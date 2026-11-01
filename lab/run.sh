@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# The lab, inside the container (started by lab/lab.sh): learn, watch quietly,
+# attack, remember, and check gate 1b (docs/fase1.md).
+#
+# Environment: LEARN_SECS (300), QUIET_SECS (300), RATE requests/s (8),
+#              ATTACK_SECS per attack (20), LEARN_ARGS (extra `helix learn` flags).
+set -uo pipefail
+
+NAME=${1:-run}
+OUT=/lab/out/$NAME
+LEARN_SECS=${LEARN_SECS:-300}
+QUIET_SECS=${QUIET_SECS:-300}
+RATE=${RATE:-8}
+ATTACK_SECS=${ATTACK_SECS:-20}
+LEARN_ARGS=${LEARN_ARGS:-}
+CTL=$OUT/control
+OPERATOR="lab operator (scripted)"
+export OUT
+
+rm -rf "$OUT" && mkdir -p "$OUT" "$CTL"
+now() { date +%s%3N; }
+mark() { printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >> "$OUT/timeline.tsv"; }
+log() { echo "[lab $(date +%T)] $*" | tee -a "$OUT/lab.log"; }
+
+source /lab/attacks.sh
+bash /lab/setup-cgroups.sh
+echo "$NAME LEARN_SECS=$LEARN_SECS QUIET_SECS=$QUIET_SECS RATE=$RATE LEARN_ARGS=$LEARN_ARGS" > "$OUT/config.txt"
+helix --help > /dev/null || { log "helix binary missing"; exit 2; }
+
+# --- The service (watched) and the attacker's infrastructure (not watched) -----
+mkdir -p /srv/notes /srv/uploads
+for i in $(seq 1 20); do yes "note $i: remember the milk" | head -n $((i * 7)) > /srv/notes/note-$i.txt; done
+bash -c 'echo $$ > /sys/fs/cgroup/helix/watched/cgroup.procs; exec python3 /lab/service/app.py' &
+SERVER=$!
+python3 -m http.server 8000 --bind 127.0.0.1 --directory /lab/attacker > /dev/null 2>&1 &
+nc -lk 3333 > "$OUT/pool.log" 2>&1 &
+for _ in $(seq 1 50); do curl -s -o /dev/null http://127.0.0.1:8080/ && break; sleep 0.2; done
+log "service up as pid $SERVER"
+
+# --- 1. Learn self -------------------------------------------------------------
+log "learning: ${LEARN_SECS}s of legitimate traffic at ${RATE} req/s"
+python3 /lab/traffic.py "$LEARN_SECS" "$RATE" 1 2>> "$OUT/lab.log" &
+helix capture --out "$OUT/capture.log" --seconds "$LEARN_SECS" 2>> "$OUT/lab.log"
+wait $!
+# shellcheck disable=SC2086
+helix learn --events "$OUT/capture.log" --out "$OUT/state.json" $LEARN_ARGS | tee "$OUT/learn.txt"
+
+# --- 2. Watch, quiet: only unseen legitimate traffic ---------------------------
+helix watch --state "$OUT/state.json" --policy /lab/policy.hx --audit "$OUT/audit.jsonl" \
+  --control "$CTL" --evidence "$OUT/evidence" > "$OUT/alerts.log" 2>> "$OUT/lab.log" &
+WATCH=$!
+sleep 3
+log "quiet window: ${QUIET_SECS}s of unseen legitimate traffic"
+s=$(now); python3 /lab/traffic.py "$QUIET_SECS" "$RATE" 2 2>> "$OUT/lab.log"; mark quiet traffic "$s" "$(now)"
+
+# --- 3. Attacks, with legitimate traffic going on -------------------------------
+python3 /lab/traffic.py 100000 "$RATE" 3 2>> "$OUT/lab.log" &
+BG=$!
+release_service() {
+  if ! grep -q "helix/watched" "/proc/$SERVER/cgroup"; then
+    log "service is under a measure after $1: the operator releases it"
+    helix revert "$SERVER" --who "$OPERATOR" --why "service restored after the $1 attack; evidence kept" \
+      --control "$CTL" | tee -a "$OUT/lab.log"
+  fi
+}
+for a in traversal reverse_shell miner persistence recon; do
+  log "attack: $a"
+  s=$(now); "attack_$a"; sleep "$ATTACK_SECS"; mark attack "$a" "$s" "$(now)"
+  release_service "$a"
+done
+
+# --- 4. Memory: confirm the reverse shell, then try it again ---------------------
+TID=$(python3 /lab/gate.py --find "$OUT" reverse_shell bash)
+if [ -n "$TID" ]; then
+  helix confirm "$TID" "reverse shell" --who "$OPERATOR" --why "the bash that called the attacker back" \
+    --control "$CTL" | tee -a "$OUT/lab.log"
+else
+  log "no escalated bash in the reverse shell attack: nothing to confirm"
+fi
+log "attack: reverse_shell (again)"
+s=$(now); attack_reverse_shell reverse_shell_again; sleep "$ATTACK_SECS"; mark attack reverse_shell_again "$s" "$(now)"
+release_service reverse_shell_again
+
+# --- 5. Stop and check -----------------------------------------------------------
+kill "$BG" 2> /dev/null
+helix stop --control "$CTL" > /dev/null
+wait "$WATCH"
+helix audit verify "$OUT/audit.jsonl" | tee "$OUT/audit-verify.txt"
+python3 /lab/gate.py "$OUT" | tee "$OUT/gate.md"
+for g in quarantine limited; do echo 1 > "/sys/fs/cgroup/helix/$g/cgroup.kill" 2> /dev/null; done
+log "done"

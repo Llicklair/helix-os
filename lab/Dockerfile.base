@@ -1,0 +1,9 @@
+# Lab base: Ubuntu with bpftrace (the eBPF sensor) plus what the scenarios use
+# (server, normal traffic and attacks). Kept apart from the helix binary so that
+# rebuilding helix does not reinstall packages.
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      bpftrace python3 curl netcat-openbsd procps ca-certificates \
+ && rm -rf /var/lib/apt/lists/*

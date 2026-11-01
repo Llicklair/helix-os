@@ -1,0 +1,5 @@
+/target
+# Downloaded datasets and intermediate tables (fetched by lab/adfa.sh)
+/lab/data/
+# What the lab leaves behind when it runs (profiles, audit logs, control files)
+/lab/out/

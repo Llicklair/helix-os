@@ -1,0 +1,5 @@
+# Cross-compile the Linux binary from any host with the toolchain's own linker:
+#   cargo build --release -p helix --target x86_64-unknown-linux-musl
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "link-self-contained=yes"]

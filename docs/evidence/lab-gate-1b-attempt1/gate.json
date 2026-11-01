@@ -1,0 +1,135 @@
+{
+  "passed": false,
+  "criteria": [
+    [
+      "attacks reaching limit+ (by engine or policy)",
+      4,
+      5,
+      ">="
+    ],
+    [
+      "legitimate processes reaching limit+ in the quiet window",
+      9,
+      0,
+      "<="
+    ],
+    [
+      "audit chain sound",
+      1,
+      1,
+      ">="
+    ],
+    [
+      "reverts that released the process",
+      2,
+      2,
+      ">="
+    ]
+  ],
+  "detected": {
+    "traversal": false,
+    "reverse_shell": true,
+    "miner": true,
+    "persistence": true,
+    "recon": true,
+    "reverse_shell_again": true
+  },
+  "contained": {
+    "traversal": true,
+    "persistence": false,
+    "miner": true,
+    "recon": true,
+    "reverse_shell": true,
+    "reverse_shell_again": true
+  },
+  "quiet_counts": {
+    "log": 1,
+    "watch": 1,
+    "limit": 8,
+    "isolate": 1
+  },
+  "quiet_false_positives": [
+    {
+      "explanation": "pid 58 (`python3`) watch \u2192 limit: strays from self: 2.7 bits of surprise per syscall over its recent syscalls (threshold 2.0, judged by its own `python3` profile), sustained for 10 syscalls. Last thing it did: futex \u2192 futex \u2192 poll \u2192 accept4 \u2192 getsockname \u2192 rt_sigprocmask \u2192 clone3 \u2192 rt_sigprocmask \u2192 futex \u2192 futex \u2192 futex \u2192 futex. Measure: CPU limited.",
+      "from": "watch",
+      "pid": 58,
+      "program": "python3",
+      "syscalls": 33,
+      "to": "limit",
+      "time_ms": 1793501045276
+    },
+    {
+      "explanation": "pid 5369 (`python3`) normal \u2192 limit: inherits its parent's measure (pid 58). Measure: CPU limited.",
+      "from": "normal",
+      "pid": 5369,
+      "program": "python3",
+      "syscalls": 0,
+      "to": "limit",
+      "time_ms": 1793501045345
+    },
+    {
+      "explanation": "pid 5370 (`python3`) normal \u2192 limit: inherits its parent's measure (pid 5369). Measure: CPU limited.",
+      "from": "normal",
+      "pid": 5370,
+      "program": "python3",
+      "syscalls": 0,
+      "to": "limit",
+      "time_ms": 1793501045348
+    },
+    {
+      "explanation": "pid 5371 (`sh`) normal \u2192 limit: inherits its parent's measure (pid 5370). Measure: CPU limited.",
+      "from": "normal",
+      "pid": 5371,
+      "program": "sh",
+      "syscalls": 0,
+      "to": "limit",
+      "time_ms": 1793501045352
+    },
+    {
+      "explanation": "pid 5372 (`sh`) normal \u2192 limit: inherits its parent's measure (pid 5370). Measure: CPU limited.",
+      "from": "normal",
+      "pid": 5372,
+      "program": "sh",
+      "syscalls": 0,
+      "to": "limit",
+      "time_ms": 1793501045355
+    },
+    {
+      "explanation": "pid 5373 (`python3`) normal \u2192 limit: inherits its parent's measure (pid 58). Measure: CPU limited.",
+      "from": "normal",
+      "pid": 5373,
+      "program": "python3",
+      "syscalls": 0,
+      "to": "limit",
+      "time_ms": 1793501045469
+    },
+    {
+      "explanation": "pid 5374 (`python3`) normal \u2192 limit: inherits its parent's measure (pid 58). Measure: CPU limited.",
+      "from": "normal",
+      "pid": 5374,
+      "program": "python3",
+      "syscalls": 0,
+      "to": "limit",
+      "time_ms": 1793501045590
+    },
+    {
+      "explanation": "pid 5375 (`python3`) normal \u2192 limit: inherits its parent's measure (pid 58). Measure: CPU limited.",
+      "from": "normal",
+      "pid": 5375,
+      "program": "python3",
+      "syscalls": 0,
+      "to": "limit",
+      "time_ms": 1793501045595
+    },
+    {
+      "explanation": "pid 58 (`python3`) limit \u2192 isolate: strays from self: 6.0 bits of surprise per syscall over its recent syscalls (threshold 4.0, judged by its own `python3` profile), sustained for 30 syscalls. Last thing it did: futex \u2192 futex \u2192 poll \u2192 accept4 \u2192 getsockname \u2192 rt_sigprocmask \u2192 clone3 \u2192 rt_sigprocmask \u2192 futex \u2192 futex \u2192 futex \u2192 futex. Measure: frozen in quarantine, evidence preserved.",
+      "from": "limit",
+      "pid": 58,
+      "program": "python3",
+      "syscalls": 79,
+      "to": "isolate",
+      "time_ms": 1793501045599
+    }
+  ],
+  "memory_recognized": true
+}

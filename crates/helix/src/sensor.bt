@@ -1,0 +1,70 @@
+// Hélix phase 1 sensor: the observation bus, built from kernel tracepoints.
+// Only tasks in the watched cgroups are traced ($1 watched, $2 limited, $3 quarantine),
+// so helix and bpftrace never observe themselves.
+//
+// Task ids are reported as the task's *own* pid namespace sees them (not the
+// kernel's global ids), so they match /proc inside a container. bpftrace only takes
+// literal array indices, hence the chains over the namespace level.
+//
+// One line per event, parsed by sensor.rs:
+//   S <tid> <syscall nr>              every syscall entry
+//   F <parent tid> <child tid> <tgid> fork/clone (processes and threads); tgid of the child
+//   E <tid> <comm> <filename>         execve succeeded
+//   X <tid>                           task exit
+//   O <tid> <flags> <path>            openat (policy: read/write)
+//   C <tid> <port>                    connect to an IPv4/IPv6 port (policy)
+
+tracepoint:raw_syscalls:sys_enter
+/cgroup == $1 || cgroup == $2 || cgroup == $3/
+{
+  $p = curtask->thread_pid; $l = $p->level;
+  $t = $l == 0 ? $p->numbers[0].nr : $l == 1 ? $p->numbers[1].nr : $l == 2 ? $p->numbers[2].nr : $l == 3 ? $p->numbers[3].nr : $l == 4 ? $p->numbers[4].nr : $l == 5 ? $p->numbers[5].nr : $p->numbers[6].nr;
+  printf("S %d %d\n", $t, args.id);
+}
+
+kprobe:wake_up_new_task
+/cgroup == $1 || cgroup == $2 || cgroup == $3/
+{
+  $c = ((struct task_struct *)arg0)->thread_pid; $cl = $c->level;
+  $child = $cl == 0 ? $c->numbers[0].nr : $cl == 1 ? $c->numbers[1].nr : $cl == 2 ? $c->numbers[2].nr : $cl == 3 ? $c->numbers[3].nr : $cl == 4 ? $c->numbers[4].nr : $cl == 5 ? $c->numbers[5].nr : $c->numbers[6].nr;
+  $g = ((struct task_struct *)arg0)->group_leader->thread_pid; $gl = $g->level;
+  $group = $gl == 0 ? $g->numbers[0].nr : $gl == 1 ? $g->numbers[1].nr : $gl == 2 ? $g->numbers[2].nr : $gl == 3 ? $g->numbers[3].nr : $gl == 4 ? $g->numbers[4].nr : $gl == 5 ? $g->numbers[5].nr : $g->numbers[6].nr;
+  $p = curtask->thread_pid; $l = $p->level;
+  $t = $l == 0 ? $p->numbers[0].nr : $l == 1 ? $p->numbers[1].nr : $l == 2 ? $p->numbers[2].nr : $l == 3 ? $p->numbers[3].nr : $l == 4 ? $p->numbers[4].nr : $l == 5 ? $p->numbers[5].nr : $p->numbers[6].nr;
+  printf("F %d %d %d\n", $t, $child, $group);
+}
+
+tracepoint:sched:sched_process_exec
+/cgroup == $1 || cgroup == $2 || cgroup == $3/
+{
+  $p = curtask->thread_pid; $l = $p->level;
+  $t = $l == 0 ? $p->numbers[0].nr : $l == 1 ? $p->numbers[1].nr : $l == 2 ? $p->numbers[2].nr : $l == 3 ? $p->numbers[3].nr : $l == 4 ? $p->numbers[4].nr : $l == 5 ? $p->numbers[5].nr : $p->numbers[6].nr;
+  printf("E %d %s %s\n", $t, comm, str(args.filename));
+}
+
+tracepoint:sched:sched_process_exit
+/cgroup == $1 || cgroup == $2 || cgroup == $3/
+{
+  $p = curtask->thread_pid; $l = $p->level;
+  $t = $l == 0 ? $p->numbers[0].nr : $l == 1 ? $p->numbers[1].nr : $l == 2 ? $p->numbers[2].nr : $l == 3 ? $p->numbers[3].nr : $l == 4 ? $p->numbers[4].nr : $l == 5 ? $p->numbers[5].nr : $p->numbers[6].nr;
+  printf("X %d\n", $t);
+}
+
+tracepoint:syscalls:sys_enter_openat
+/cgroup == $1 || cgroup == $2 || cgroup == $3/
+{
+  $p = curtask->thread_pid; $l = $p->level;
+  $t = $l == 0 ? $p->numbers[0].nr : $l == 1 ? $p->numbers[1].nr : $l == 2 ? $p->numbers[2].nr : $l == 3 ? $p->numbers[3].nr : $l == 4 ? $p->numbers[4].nr : $l == 5 ? $p->numbers[5].nr : $p->numbers[6].nr;
+  printf("O %d %d %s\n", $t, args.flags, str(args.filename));
+}
+
+tracepoint:syscalls:sys_enter_connect
+/cgroup == $1 || cgroup == $2 || cgroup == $3/
+{
+  $sa = (struct sockaddr_in *)args.uservaddr;
+  if ($sa->sin_family == 2 || $sa->sin_family == 10) {
+    $p = curtask->thread_pid; $l = $p->level;
+    $t = $l == 0 ? $p->numbers[0].nr : $l == 1 ? $p->numbers[1].nr : $l == 2 ? $p->numbers[2].nr : $l == 3 ? $p->numbers[3].nr : $l == 4 ? $p->numbers[4].nr : $l == 5 ? $p->numbers[5].nr : $p->numbers[6].nr;
+    printf("C %d %d\n", $t, (($sa->sin_port & 0xff) << 8) | ($sa->sin_port >> 8));
+  }
+}

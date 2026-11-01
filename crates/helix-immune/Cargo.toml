@@ -1,0 +1,14 @@
+[package]
+name = "helix-immune"
+description = "Hélix immune engine: learns each program's self and responds to non-self in graded steps (no_std)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+libm.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

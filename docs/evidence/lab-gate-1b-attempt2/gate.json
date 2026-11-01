@@ -1,0 +1,53 @@
+{
+  "passed": true,
+  "criteria": [
+    [
+      "attacks reaching limit+ (by engine or policy)",
+      5,
+      5,
+      ">="
+    ],
+    [
+      "legitimate processes reaching limit+ in the quiet window",
+      0,
+      0,
+      "<="
+    ],
+    [
+      "audit chain sound",
+      1,
+      1,
+      ">="
+    ],
+    [
+      "reverts that released the process",
+      1,
+      1,
+      ">="
+    ]
+  ],
+  "detected": {
+    "traversal": true,
+    "reverse_shell": true,
+    "miner": true,
+    "persistence": true,
+    "recon": true,
+    "reverse_shell_again": true
+  },
+  "contained": {
+    "traversal": false,
+    "persistence": false,
+    "miner": true,
+    "recon": true,
+    "reverse_shell": true,
+    "reverse_shell_again": true
+  },
+  "quiet_counts": {
+    "log": 1,
+    "watch": 0,
+    "limit": 0,
+    "isolate": 0
+  },
+  "quiet_false_positives": [],
+  "memory_recognized": true
+}
