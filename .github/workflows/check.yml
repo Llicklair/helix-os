@@ -1,0 +1,46 @@
+# Every push and pull request: the checks of check.sh, and the BPF programs of sensor/
+# and enforcer/ compiled against the runner kernel's BTF (they cannot be loaded here: the
+# runner has no BPF LSM). Only GitHub's own actions; Rust comes from the runner's rustup.
+name: check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --target x86_64-unknown-none
+          rustup default stable
+          rustc --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+      - name: check.sh
+        run: bash check.sh
+
+  bpf:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain for the BPF programs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm make gcc libbpf-dev libelf-dev zlib1g-dev linux-tools-generic
+          ls /sys/kernel/btf/vmlinux
+      - name: helix-sensor
+        run: make -C sensor OUT="$PWD/target/sensor"
+      - name: helix-enforcer
+        run: make -C enforcer OUT="$PWD/target/enforcer"
