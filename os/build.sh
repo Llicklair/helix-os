@@ -57,7 +57,8 @@ cp -r /src/os/rootfs/. "$ROOT/"
 find "$ROOT/etc/systemd/system" -type f -exec chmod 644 {} +
 chmod 644 "$ROOT/root/.profile" "$ROOT/etc/helix/helix.conf" "$ROOT/etc/helix/desktop.conf"
 chmod 755 "$ROOT/usr/lib/helix/start.sh" "$ROOT/usr/lib/helix/selftest.sh" "$ROOT/usr/lib/helix/quietcheck.sh" \
-  "$ROOT/usr/lib/helix/desktopcheck.sh" "$ROOT/usr/lib/helix/desktop/kiosk.py" "$ROOT/usr/sbin/helix-install"
+  "$ROOT/usr/lib/helix/desktopcheck.sh" "$ROOT/usr/lib/helix/desktop/kiosk.py" "$ROOT/usr/sbin/helix-install" \
+  "$ROOT/usr/lib/helix/power.sh" "$ROOT/usr/lib/helix/usercheck.py" "$ROOT/usr/lib/helix/powercheck.py"
 # The desktop session's user: no password and no shell, it only runs the kiosk. seatd lets
 # the video group have the seat.
 chroot "$ROOT" id helix > /dev/null 2>&1 || chroot "$ROOT" useradd -m -s /usr/sbin/nologin helix
@@ -65,7 +66,8 @@ chroot "$ROOT" usermod -aG video helix
 rm -f "$ROOT/etc/pam.d/helix-desktop"   # the first desktop used a logind session (hito D, first boot)
 chroot "$ROOT" systemctl enable helix.service helix-selftest.service helix-autoinstall.service \
   helix-quietcheck.service helix-demo-traffic.service \
-  helix-shell.service helix-desktop.service helix-desktopcheck.service getty@tty2.service seatd.service
+  helix-shell.service helix-desktop.service helix-desktopcheck.service getty@tty2.service seatd.service \
+  helix-power.path helix-usercheck.service helix-powercheck.service
 chroot "$ROOT" systemctl disable getty@tty1.service
 chroot "$ROOT" systemctl set-default graphical.target
 echo helix > "$ROOT/etc/hostname"

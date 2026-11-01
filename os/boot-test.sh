@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 # Boots Hélix Live in QEMU (UEFI with OVMF, no network) and waits on the serial console for
 # the checks that run inside it (docs/sistema.md): the boot self-test (A3), the quiet check
-# (C2) and the desktop check (D2, D3). Then it takes a picture of the first screen, the
-# desktop (D1), and of the second console, helix top (A4).
+# (C2), the desktop check (D2, D3) and the user check (G2-G4). Then it takes a picture of
+# the first screen, the desktop (D1), and of the second console, helix top (A4).
 #   boot-test.sh <disk image> <out dir> [minutes]     CHECKS="SELFTEST QUIET" waits on fewer
+# With POWER=1 the machine gets the helix.powertest credential: the desktop's shell is
+# asked to power it off (G1), and the boot passes if it goes down by itself.
 set -uo pipefail
 
 DISK=$1
 OUT=$2
 MINUTES=${3:-40}
-CHECKS=${CHECKS:-SELFTEST QUIET DESKTOP}
+CHECKS=${CHECKS:-SELFTEST QUIET DESKTOP USER}
+EXTRA=()
+[ -n "${POWER:-}" ] && EXTRA=(-smbios type=11,value=io.systemd.credential:helix.powertest=1)
 # UEFI firmware as two flash chips, code (read-only) and this machine's own variables:
 # OVMF_CODE cannot be loaded with -bios.
 CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
@@ -24,7 +28,7 @@ ACCEL=tcg
 [ -e /dev/kvm ] && ACCEL=kvm
 qemu-system-x86_64 -machine q35,accel=$ACCEL -cpu max -smp 2 -m 2048 "${FIRMWARE[@]}" \
   -drive file="$DISK",format=raw,if=virtio -nic none -display none -vga std \
-  -serial file:"$SERIAL" -monitor unix:/tmp/qemu-monitor,server,nowait 2> "$OUT/qemu.err" &
+  -serial file:"$SERIAL" -monitor unix:/tmp/qemu-monitor,server,nowait "${EXTRA[@]}" 2> "$OUT/qemu.err" &
 QEMU=$!
 
 monitor() {
@@ -57,6 +61,27 @@ EOF
 }
 
 result=timeout
+if [ -n "${POWER:-}" ]; then
+  # G1: the machine has to go down by itself, after the desktop asked for it.
+  for _ in $(seq $((MINUTES * 12))); do
+    kill -0 $QEMU 2> /dev/null || break
+    sleep 5
+  done
+  if kill -0 $QEMU 2> /dev/null; then
+    result=timeout
+  elif grep -aq "HELIX-POWER: the desktop asked to poweroff" "$SERIAL" && grep -aq "reboot: Power down" "$SERIAL"; then
+    result=pass
+  else
+    result=fail
+  fi
+  echo "[boot] $(date +%T) the desktop powered the machine off: $result"
+  grep -a "HELIX-POWER\|reboot: Power down" "$SERIAL" | grep -av "^\[ *[0-9]*\.[0-9]*\] HELIX" | sed 's/\r//'
+  kill $QEMU 2> /dev/null
+  wait $QEMU 2> /dev/null
+  echo "$result" > "$OUT/result.txt"
+  [ "$result" = pass ]
+  exit
+fi
 for _ in $(seq $((MINUTES * 12))); do
   # Every check has to pass; any one failing ends the boot.
   passed=yes

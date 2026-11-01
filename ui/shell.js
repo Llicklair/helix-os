@@ -9,7 +9,7 @@
 // log goes in as text, never as HTML.
 import { icon } from "./icons.js";
 import { makeApps, plain } from "./apps.js";
-import { vfs } from "./vfs.js";
+import { initVfs, vfs } from "./vfs.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -512,6 +512,9 @@ function withComp(change) { const c = structuredClone(comp); change(c); return c
 function understand(raw) {
   const s = norm(raw);
   let m;
+  if (/^(apaga|apagar)( el equipo| el ordenador)?$/.test(s)) { askPower("poweroff"); return null; }
+  if (/^(reinicia|reiniciar)( el equipo| el ordenador)?$/.test(s)) { askPower("reboot"); return null; }
+  if (/^(acerca de|sobre)( este equipo| mi equipo| el equipo)?$|^que equipo (es|tengo)$/.test(s)) { closeStart(); closeSearch(); openApp("settings", undefined, { page: "about" }); return null; }
   if (!s || s === "ayuda") return answer("Prueba: «abre notas», «tema claro», «acento azul», «fondo bosque», «barra arriba», «ancla terminal», «desancla navegador», «¿qué pasa?», «¿qué es seguridad?».");
   if ((m = s.match(/^(abre|abrir|lanza|muestra|ensename|quiero)\s+(.+)$/)) && findApp(m[2])) { closeStart(); closeSearch(); openApp(findApp(m[2])); return null; }
   if ((m = s.match(/^(cierra|cerrar)\s+(.+)$/)) && findApp(m[2])) { const id = findApp(m[2]); closeApp(id); return answer(`Cerrado: ${APPS[id].name}.`); }
@@ -541,7 +544,7 @@ function openStart() {
   $("center").hidden = true;
   $("start-input").focus();
 }
-function closeStart() { document.body.classList.remove("launcher"); $("start").hidden = true; $("start-input").value = ""; $("start-result").replaceChildren(); filterStart(""); }
+function closeStart() { document.body.classList.remove("launcher"); $("start").hidden = true; $("power-menu").hidden = true; $("start-input").value = ""; $("start-result").replaceChildren(); filterStart(""); }
 
 function filterStart(q) {
   const s = norm(q);
@@ -631,7 +634,38 @@ function lock() {
 }
 
 // --- Start --------------------------------------------------------------------------------------------
+// --- Power: the shell can only ask; a root unit of the machine does it (helix-power.path) ---
+const QUICK_NOTE = ["Documentos", "Nota rápida.txt"];
+
+function askPower(action) {
+  const word = action === "reboot" ? "Reiniciar" : "Apagar";
+  closeStart();
+  $("dialog").replaceChildren(el("div", { class: "dialog-box", role: "dialog", "aria-label": `${word} el equipo` },
+    el("h2", { text: `¿${word} el equipo?` }),
+    el("p", { text: "Lo que tengas abierto en el escritorio ya está guardado en el disco de este equipo." }),
+    el("div", { class: "row" },
+      el("button", { class: "btn", type: "button", text: "Cancelar", on: { click: () => { $("dialog").hidden = true; } } }),
+      el("button", { class: "btn primary", type: "button", text: word, on: { click: () => { $("dialog").hidden = true; power(action); } } }))));
+  $("dialog").hidden = false;
+}
+
+async function power(action) {
+  let r = null;
+  try {
+    r = await fetch("/power", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action }) });
+  } catch { /* no server */ }
+  if (!r?.ok) {
+    notify({ title: action === "reboot" ? "Reiniciar" : "Apagar",
+      text: r?.status === 501 ? "Este escritorio corre en un navegador, fuera de un equipo Hélix: aquí no hay nada que apagar." : "No he podido pedírselo al equipo." });
+    return;
+  }
+  $("lock-time").textContent = action === "reboot" ? "Reiniciando…" : "Apagando…";
+  $("lock-date").textContent = "Hasta ahora.";
+  $("lock").hidden = false;
+}
+
 async function main() {
+  await initVfs(); // the desktop's files, from this machine's disk
   comp = await getJSON("/composition");
   render();
   for (const o of comp.open || []) if (APPS[o.app]) openApp(o.app, o);
@@ -655,8 +689,8 @@ async function main() {
   $("start-button").setAttribute("data-label", "Todas las apps");
   for (const id of ["w-core", "dock-core"]) $(id).addEventListener("click", () => openApp("security"));
   const note = $("w-note");
-  try { note.value = localStorage.getItem("helix.quicknote") || ""; } catch { /* storage blocked: the note just isn't kept */ }
-  note.addEventListener("input", () => { try { localStorage.setItem("helix.quicknote", note.value); } catch { /* ignore */ } });
+  note.value = vfs.read(QUICK_NOTE) || "";
+  note.addEventListener("input", () => vfs.write(QUICK_NOTE, note.value));
   $("tray-net").append(icon("wifiOff", 18));
   $("tray-vol").append(icon("volume", 18));
   $("tray-bell").prepend(icon("bell", 18));
@@ -667,7 +701,14 @@ async function main() {
   $("start-lock").append(icon("lock", 18));
   $("start-lock").addEventListener("click", () => { closeStart(); lock(); });
   $("start-power").append(icon("power", 18));
-  $("start-power").addEventListener("click", () => notify({ title: "Apagar", text: "En un prototipo en el navegador no hay nada que apagar.", quiet: true }));
+  $("start-power").addEventListener("click", (e) => {
+    e.stopPropagation();
+    const menu = $("power-menu");
+    menu.hidden = !menu.hidden;
+  });
+  $("power-menu").replaceChildren(
+    el("button", { class: "power-item", type: "button", on: { click: () => askPower("reboot") } }, icon("helix", 16), el("span", { text: "Reiniciar" })),
+    el("button", { class: "power-item", type: "button", on: { click: () => askPower("poweroff") } }, icon("power", 16), el("span", { text: "Apagar" })));
   $("lock").addEventListener("click", () => { $("lock").hidden = true; });
   $("start-input").addEventListener("input", (e) => filterStart(e.target.value));
   $("start-input").addEventListener("keydown", (e) => {
@@ -704,7 +745,11 @@ async function main() {
   // ?open=files,settings opens those apps, ?start opens the start menu.
   const params = new URLSearchParams(location.search);
   if (!params.has("unlock")) lock();
-  for (const id of (params.get("open") || "").split(",")) if (APPS[id]) openApp(id);
+  // ?open=files,settings:about opens those apps, the part after ":" being a page of the app.
+  for (const item of (params.get("open") || "").split(",")) {
+    const [id, page] = item.split(":");
+    if (APPS[id]) openApp(id, undefined, page ? { page } : undefined);
+  }
   await poll();
   if (params.has("start")) openStart();
   if (params.has("search")) {

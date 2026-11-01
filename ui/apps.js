@@ -25,6 +25,14 @@ export function makeApps(sys) {
   const { el } = sys;
   const btn = (text, onClick, cls = "btn") => el("button", { class: cls, type: "button", text, on: { click: onClick } });
   const n = (x) => x.toLocaleString("es-ES");
+  const bytes = (b) => b >= 1e9 ? `${(b / 1e9).toLocaleString("es-ES", { maximumFractionDigits: 1 })} GB`
+    : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : `${Math.round(b / 1e3)} kB`;
+  const duration = (s) => {
+    const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+    return d ? `${d} d ${h} h` : h ? `${h} h ${String(m).padStart(2, "0")} min` : `${m} min`;
+  };
+  /** JSON from the shell server, or null when it is not there (a browser off a Hélix machine). */
+  const fetchJSON = async (url) => { try { const r = await fetch(url, { cache: "no-store" }); return r.ok ? r.json() : null; } catch { return null; } };
 
   /** The first boot, while it learns: what it is doing and what comes next. */
   function firstBoot(l) {
@@ -126,7 +134,8 @@ export function makeApps(sys) {
               },
             } }, icon(it.folder ? "folder" : "file", 34), el("span", { text: it.name })))
             : [el("p", { class: "muted", text: "Esta carpeta está vacía." })]);
-          body.replaceChildren(el("div", { class: "files" }, side, el("div", { class: "files-main" }, crumbs, grid)));
+          const where = el("p", { class: "muted files-where", text: `Tus archivos se guardan ${vfs.where()}.` });
+          body.replaceChildren(el("div", { class: "files" }, side, el("div", { class: "files-main" }, crumbs, grid, where)));
         };
         draw();
         return draw;
@@ -220,10 +229,24 @@ export function makeApps(sys) {
               el("div", { class: "row" }, btn("Abrir Composición", () => sys.openApp("composition")),
                 btn("Restablecer el escritorio", async () => sys.proposeReplace("Restablecer el escritorio", "restablecer el escritorio", await sys.defaultComp())))));
           } else {
+            const machine = el("div", { class: "setting" }, el("h3", { text: "Este equipo" }), el("p", { class: "muted", text: "Leyendo el equipo…" }));
             main.append(el("div", { class: "setting" }, el("div", { class: "about" }, icon("helix", 56),
               el("div", {}, el("h2", { text: "Hélix" }),
-                el("p", { text: "Prototipo del escritorio del perfil local. Por debajo, hoy: el sistema inmune de la fase 1 sobre Linux." }),
-                el("p", { class: "muted", text: "Libre, sin telemetría, y la IA asiste pero no gobierna." })))));
+                el("p", { text: "El escritorio de Hélix. Por debajo, hoy: el sistema inmune de la fase 1 sobre el núcleo Linux, mientras el núcleo propio de Hélix crece aparte." }),
+                el("p", { class: "muted", text: "Libre, sin telemetría, y la IA asiste pero no gobierna." })))), machine);
+            fetchJSON("/system").then((s) => {
+              if (!s?.available) {
+                machine.replaceChildren(el("h3", { text: "Este equipo" }), el("p", { class: "muted", text: "Este escritorio corre en un navegador, fuera de un equipo Hélix: no hay equipo que describir." }));
+                return;
+              }
+              const row = (k, v) => [el("dt", { text: k }), el("dd", { text: v })];
+              machine.replaceChildren(el("h3", { text: "Este equipo" }), el("dl", { class: "facts" },
+                row("Nombre", s.hostname), row("Sistema", s.system), row("Núcleo", `${s.kernel} (${s.machine})`),
+                row("Procesador", `${s.cpu} · ${s.cpus} ${s.cpus === 1 ? "núcleo" : "núcleos"}`),
+                row("Memoria", `${bytes(s.memory_total)} · ${bytes(s.memory_available)} libres`),
+                row("Disco", `${bytes(s.disk_total)} · ${bytes(s.disk_free)} libres`),
+                row("Encendido desde hace", duration(s.uptime_s))));
+            });
           }
           body.replaceChildren(el("div", { class: "settings" }, nav, main));
         };
@@ -237,7 +260,33 @@ export function makeApps(sys) {
       purpose: "Nada oculto: qué está abierto o corriendo, para qué y quién responde de ello.",
       responsible: "Hélix", caps: ["leer: lista de procesos"],
       mount(body) {
+        let procs = null;
+        let asked = 0;
+        const LEVEL = { watched: "watch", limited: "limit", quarantine: "isolate" };
+        const WORD = { watched: "vigilado", limited: "limitado", quarantine: "aislado" };
         return () => {
+          if (Date.now() - asked > 1500) {
+            asked = Date.now();
+            fetchJSON("/processes").then((p) => { procs = p; });
+          }
+          const machine = [];
+          if (procs?.available) {
+            const list = [...procs.processes].sort((a, b) => b.cpu - a.cpu || b.memory - a.memory);
+            const cpu = list.reduce((t, p) => t + p.cpu, 0);
+            const memory = list.reduce((t, p) => t + p.memory, 0);
+            const watched = list.filter((p) => p.helix).length;
+            machine.push(
+              el("h3", { text: "En este equipo" }),
+              el("p", { class: "muted", text: `${list.length} procesos · CPU ${cpu.toLocaleString("es-ES", { maximumFractionDigits: 1 })} % · memoria en uso ${bytes(memory)} de ${bytes(procs.memory_total)} · ${watched} bajo la vigilancia de Hélix` }),
+              el("table", { class: "procs" },
+                el("thead", {}, el("tr", {}, ["Programa", "PID", "Usuario", "CPU", "Memoria", "Hélix"].map((h) => el("th", { text: h })))),
+                el("tbody", {}, list.slice(0, 60).map((p) => el("tr", {},
+                  el("td", { text: p.name }), el("td", { class: "mono num", text: String(p.pid) }), el("td", { class: "muted", text: p.user }),
+                  el("td", { class: "mono num", text: `${p.cpu.toLocaleString("es-ES", { maximumFractionDigits: 1 })} %` }),
+                  el("td", { class: "mono num", text: bytes(p.memory) }),
+                  el("td", {}, p.helix ? el("span", { class: "badge " + LEVEL[p.helix], text: WORD[p.helix] }) : null))))),
+              list.length > 60 ? el("p", { class: "muted", text: `y ${list.length - 60} más, con menos CPU y memoria.` }) : null);
+          }
           const open = sys.openIds().map((id) => el("tr", {},
             el("td", {}, el("span", { class: "with-icon" }, icon(sys.app(id).icon, 16), el("span", { text: sys.app(id).name }))),
             el("td", { class: "muted", text: sys.app(id).purpose }), el("td", { text: sys.app(id).responsible }),
@@ -245,13 +294,125 @@ export function makeApps(sys) {
           const watched = (sys.live.status?.escalated || []).map(([pid, program, level]) => el("tr", {},
             el("td", { class: "mono", text: `${program} (${pid})` }), el("td", {}, sys.badge(level)),
             el("td", {}, btn("¿Por qué?", () => sys.explain({ type: "process", pid, program, level }), "link"))));
-          body.replaceChildren(
+          // replaceChildren, unlike el(), would write out a null: leave the missing parts out.
+          body.replaceChildren(...[
+            ...machine,
             el("h3", { text: "Abierto en tu escritorio" }),
             el("table", {}, el("tbody", {}, open)),
-            el("h3", { text: "Vigilado por el sistema inmune (lo que se ha salido de lo normal)" }),
+            el("h3", { text: "Lo que se ha salido de lo normal" }),
             watched.length ? el("table", {}, el("tbody", {}, watched)) : el("p", { class: "muted", text: sys.live.connected ? "Nada fuera de lo normal." : "El sistema inmune no está conectado." }),
-            el("p", { class: "muted", text: "Aún no lista todos los procesos del equipo: el sistema inmune solo publica los que han escalado." }));
+            procs?.available ? null : el("p", { class: "muted", text: "Este escritorio corre en un navegador, fuera de un equipo Hélix: no hay procesos del equipo que listar." }),
+          ].filter(Boolean));
         };
+      },
+    },
+
+    calculator: {
+      name: "Calculadora", icon: "calc", aliases: ["calculadora", "calcular", "cuentas"],
+      purpose: "Sumar, restar, multiplicar y dividir.",
+      responsible: "Hélix", caps: ["ninguno"],
+      mount(body) {
+        let expr = "";
+        let shown = "0";
+        // A small parser of its own: the page's CSP forbids eval, and it should.
+        const evaluate = (s) => {
+          if (s.startsWith("-")) s = "0" + s; // a negative number to start with
+          const tokens = s.match(/\d+(?:[.,]\d+)?|[+\-×÷]/g) || [];
+          const values = [];
+          const ops = [];
+          const rank = { "+": 1, "-": 1, "×": 2, "÷": 2 };
+          const apply = () => {
+            const b = values.pop(), a = values.pop(), op = ops.pop();
+            if (a === undefined || b === undefined) throw new Error("incompleta");
+            values.push(op === "+" ? a + b : op === "-" ? a - b : op === "×" ? a * b : a / b);
+          };
+          for (const t of tokens) {
+            if (rank[t]) {
+              while (ops.length && rank[ops.at(-1)] >= rank[t]) apply();
+              ops.push(t);
+            } else values.push(parseFloat(t.replace(",", ".")));
+          }
+          while (ops.length) apply();
+          if (values.length !== 1 || !Number.isFinite(values[0])) throw new Error("no da un número");
+          return values[0];
+        };
+        const press = (k) => {
+          if (k === "C") { expr = ""; shown = "0"; }
+          else if (k === "←") { expr = expr.slice(0, -1); shown = expr || "0"; }
+          else if (k === "=") {
+            try {
+              const v = evaluate(expr);
+              shown = v.toLocaleString("es-ES", { maximumFractionDigits: 10, useGrouping: false });
+              expr = shown;
+            } catch { shown = "Error"; expr = ""; }
+          } else if (k === "%") {
+            try { const v = evaluate(expr) / 100; expr = v.toLocaleString("es-ES", { maximumFractionDigits: 10, useGrouping: false }); shown = expr; } catch { shown = "Error"; expr = ""; }
+          } else { expr += k; shown = expr; }
+          draw();
+        };
+        const keys = ["C", "←", "%", "÷", "7", "8", "9", "×", "4", "5", "6", "-", "1", "2", "3", "+", "0", ",", "="];
+        const display = el("output", { class: "calc-display", "aria-live": "polite" });
+        const pad = el("div", { class: "calc-keys" }, keys.map((k) => el("button", {
+          class: "calc-key" + (/[÷×\-+=]/.test(k) ? " op" : "") + (k === "0" ? " wide" : ""), type: "button", text: k, on: { click: () => press(k) } })));
+        const root = el("div", { class: "calc", tabindex: "0" }, display, pad);
+        root.addEventListener("keydown", (e) => {
+          const map = { "*": "×", "/": "÷", Enter: "=", Backspace: "←", Escape: "C", ".": "," };
+          const k = map[e.key] || e.key;
+          if (keys.includes(k)) { e.preventDefault(); press(k); }
+        });
+        const draw = () => { display.textContent = shown; };
+        body.replaceChildren(root);
+        draw();
+        setTimeout(() => root.focus(), 0);
+        return null;
+      },
+    },
+
+    calendar: {
+      name: "Calendario", icon: "calendar", aliases: ["calendario", "agenda", "fecha", "dia"],
+      purpose: "Ver el mes y apuntar lo de cada día.",
+      responsible: "Hélix", caps: ["leer y escribir tus notas del calendario"],
+      mount(body) {
+        const today = new Date();
+        let month = new Date(today.getFullYear(), today.getMonth(), 1);
+        let picked = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+        const key = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        const notePath = (d) => ["Documentos", "Calendario", `${key(d)}.txt`];
+        const same = (a, b) => key(a) === key(b);
+        const draw = () => {
+          const title = month.toLocaleDateString("es-ES", { month: "long", year: "numeric" });
+          const head = el("div", { class: "cal-head" },
+            el("button", { class: "icon-btn", type: "button", "aria-label": "Mes anterior", on: { click: () => { month = new Date(month.getFullYear(), month.getMonth() - 1, 1); draw(); } } }, icon("back", 16)),
+            el("h3", { text: title.charAt(0).toUpperCase() + title.slice(1) }),
+            el("button", { class: "icon-btn flip", type: "button", "aria-label": "Mes siguiente", on: { click: () => { month = new Date(month.getFullYear(), month.getMonth() + 1, 1); draw(); } } }, icon("back", 16)),
+            el("span", { class: "spacer" }),
+            btn("Hoy", () => { month = new Date(today.getFullYear(), today.getMonth(), 1); picked = new Date(today.getFullYear(), today.getMonth(), today.getDate()); draw(); }));
+          const offset = (month.getDay() + 6) % 7; // weeks start on Monday
+          const days = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+          const cells = [];
+          for (let i = 0; i < offset; i++) cells.push(el("span", { class: "cal-day empty" }));
+          for (let d = 1; d <= days; d++) {
+            const date = new Date(month.getFullYear(), month.getMonth(), d);
+            const noted = (vfs.read(notePath(date)) || "").trim() !== "";
+            cells.push(el("button", {
+              class: "cal-day" + (same(date, today) ? " today" : "") + (same(date, picked) ? " on" : "") + (noted ? " noted" : ""), type: "button",
+              text: String(d), "aria-label": date.toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long" }),
+              on: { click: () => { picked = date; draw(); } } }));
+          }
+          const grid = el("div", { class: "cal-grid" }, ["L", "M", "X", "J", "V", "S", "D"].map((w) => el("span", { class: "cal-week", text: w })), cells);
+          const label = picked.toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long" });
+          const note = el("textarea", { class: "cal-note", "aria-label": `Notas del ${label}`, placeholder: "Apunta algo para este día…" });
+          note.value = vfs.read(notePath(picked)) || "";
+          note.addEventListener("input", () => {
+            vfs.mkdir(["Documentos", "Calendario"]);
+            vfs.write(notePath(picked), note.value);
+          });
+          note.addEventListener("change", draw); // the day gets its dot when you leave it
+          body.replaceChildren(el("div", { class: "cal" }, head, grid,
+            el("h3", { text: label.charAt(0).toUpperCase() + label.slice(1) }), note));
+        };
+        draw();
+        return null;
       },
     },
 

@@ -1,0 +1,9 @@
+[Unit]
+Description=Hélix: the desktop's requests to power off or restart
+Documentation=file:///usr/share/doc/helix/sistema.md
+
+[Path]
+PathExists=/run/helix-ui/power
+
+[Install]
+WantedBy=graphical.target

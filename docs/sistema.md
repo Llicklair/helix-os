@@ -304,3 +304,48 @@ Funciones de verdad, no de maqueta, en el escritorio de Hélix Live:
 
 La prueba automática de G1 a G4 usa la misma interfaz que la shell (su servidor en
 127.0.0.1); la de G5, capturas.
+
+**Cómo está hecho**:
+
+- **G1, apagar y reiniciar.**
+  - El menú de inicio tiene «Reiniciar» y «Apagar», con confirmación, y el buscador
+    entiende «apaga» y «reinicia».
+  - La shell no puede apagar nada: solo deja la petición en `/run/helix-ui/power`, su
+    carpeta de ejecución.
+  - `helix-power.path`, una unidad de root, la lee y solo acepta exactamente `poweroff` o
+    `reboot`. Rechaza un enlace simbólico en su lugar e ignora todo lo demás.
+  - Fuera de un equipo Hélix (`ui/serve.py` sin `--power-dir`), el servidor contesta que
+    ahí no hay nada que apagar.
+- **G2 y G3.** El servidor de la shell lee `/proc`, `/etc/os-release` y `statvfs`:
+  `/system` da Ajustes › Acerca de, y `/processes` da el Monitor. El uso de CPU se mide
+  entre dos lecturas. Un proceso sale como vigilado, limitado o aislado según su cgroup
+  bajo `helix.service`.
+- **G4.**
+  - Archivos, Notas, la nota rápida y las notas del Calendario se guardan en
+    `/var/lib/helix-ui/vfs.local.json`, a través de `/vfs`.
+  - Si no hay servidor que los guarde, se quedan en el navegador, y Archivos dice dónde
+    están.
+  - Hoy, si dos escritorios abiertos a la vez guardan, gana el último.
+- **G5.** La calculadora tiene su propio analizador de expresiones, porque la CSP prohíbe
+  `eval`, y debe prohibirlo. El calendario guarda una nota por día en
+  `Documentos/Calendario/`.
+- **La prueba.**
+  - `helix-usercheck.service` pregunta al servidor lo mismo que el escritorio y lo compara
+    con la máquina. En el primer arranque guarda un fichero, y en el segundo lo busca.
+  - Un tercer arranque recibe la credencial `helix.powertest`: `helix-powercheck.service`
+    pide apagar, como el menú, y `boot-test.sh` exige que la máquina se apague sola.
+  - Las capturas de G5 son de la sesión de quiosco de verdad (cage + WebKitGTK) en un
+    contenedor: [`evidence/hito-g/`](evidence/hito-g/).
+
+**Resultado (2026-11-02): cumplido**, los cinco criterios. Lo comprueba `bash os/os.sh`
+(tres arranques del mismo disco), y los brutos están en [`evidence/hito-g/`](evidence/hito-g/).
+
+| # | Resultado |
+|---|---|
+| G1 | ✓ En el arranque 3, `helix-powercheck` pide apagar a la shell, `helix-power` lo hace («the desktop asked to poweroff») y la máquina se apaga sola en 65 s. **Reiniciar** usa la misma unidad y el mismo camino, pero en la máquina virtual solo se probó apagar |
+| G2 | ✓ En los dos arranques, lo que dice Acerca de (núcleo 6.8.0-147, 2 procesadores, 1960 MiB, disco, tiempo encendido) coincide con `/proc` |
+| G3 | ✓ Monitor lista 119 de 119 procesos (y 117 de 117 en el arranque 2), y el servicio sale vigilado |
+| G4 | ✓ El fichero guardado por la interfaz del escritorio en el arranque 1 sigue ahí, igual, en el arranque 2 |
+| G5 | ✓ Calculadora y calendario, en las capturas de la sesión de quiosco. Las cuentas se comprueban aparte: precedencia, negativos, coma decimal, y error ante una expresión incompleta o una división entre cero |
+
+C y D se siguen cumpliendo en los arranques 1 y 2 con todo esto puesto.

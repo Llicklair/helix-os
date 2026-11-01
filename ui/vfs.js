@@ -1,8 +1,11 @@
-// A small virtual file system for the prototype, kept in this browser (localStorage). It
-// stands in for the real one until the shell can reach the system: Archivos and Notas use
-// it, and the Papelera keeps what you delete.
+// The desktop's files: Archivos and Notas use them, and the Papelera keeps what you
+// delete. They live on this machine's disk, through the shell server (/vfs, in its state
+// folder); only if the server cannot keep them do they stay in this browser
+// (localStorage), and the shell says so (`vfs.where()`).
 
 const KEY = "helix.vfs.v1";
+let onDisk = false;
+let pending = null;
 
 const SEED = {
   Documentos: {
@@ -25,7 +28,31 @@ function load() {
 
 let tree = load();
 
+/** Reads the files the machine keeps; the first time there are none, it keeps these. */
+export async function initVfs() {
+  try {
+    const r = await fetch("/vfs", { cache: "no-store" });
+    if (r.ok) {
+      const v = await r.json();
+      if (v.tree && typeof v.tree === "object") tree = v.tree;
+      onDisk = true;
+    } else if (r.status === 404) {
+      onDisk = true;
+      save();
+    }
+  } catch { /* no server: the files stay in this browser */ }
+}
+
 function save() {
+  if (onDisk) {
+    // Many changes in a row (typing a note) become one write.
+    clearTimeout(pending);
+    pending = setTimeout(() => {
+      fetch("/vfs", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tree }) })
+        .catch(() => { /* the next change tries again */ });
+    }, 400);
+    return;
+  }
   try { localStorage.setItem(KEY, JSON.stringify(tree)); } catch { /* keeps working in memory */ }
 }
 
@@ -39,6 +66,10 @@ function at(path) {
 }
 
 export const vfs = {
+  /** Where the files are kept, in words. */
+  where() {
+    return onDisk ? "en el disco de este equipo" : "solo en este navegador";
+  },
   /** Entries of a folder: [{ name, folder }]. */
   list(path) {
     const node = at(path);

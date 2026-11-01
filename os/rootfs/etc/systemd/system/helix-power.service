@@ -1,0 +1,7 @@
+[Unit]
+Description=Hélix: power off or restart, because the desktop asked
+Documentation=file:///usr/share/doc/helix/sistema.md
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/helix/power.sh

@@ -1,0 +1,11 @@
+[Unit]
+Description=Hélix test image: what the desktop shows of the machine is the machine, and its files are kept
+After=helix-selftest.service helix-shell.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/lib/helix/usercheck.py
+StandardOutput=journal
+
+[Install]
+WantedBy=graphical.target

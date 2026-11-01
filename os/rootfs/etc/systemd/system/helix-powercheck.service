@@ -1,0 +1,12 @@
+[Unit]
+Description=Hélix test image: ask the desktop's shell to power the machine off, as its menu does
+# Only when the machine is given that credential (QEMU: -smbios type=11,value=io.systemd.credential:helix.powertest=1).
+ConditionCredential=helix.powertest
+After=helix-shell.service helix-power.path
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/lib/helix/powercheck.py
+
+[Install]
+WantedBy=graphical.target

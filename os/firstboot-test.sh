@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Hito C (docs/sistema.md): boots a fresh Hélix Live twice from the same disk. The first
 # boot has to learn and then watch; the second must not learn again. Both have to pass
-# the boot self-test (A3) and the quiet check (C2).
+# every check of boot-test.sh (A3, C2, D2-D3, G2-G4; G4 writes on the first, reads on the
+# second). A third boot asks the desktop to power the machine off (G1).
 #   firstboot-test.sh <disk image> <out dir>
 set -uo pipefail
 DISK=$1
@@ -19,5 +20,7 @@ if grep -aq "helix: first boot: learning" "$OUT/boot2/serial.log"; then
   echo fail > "$OUT/firstboot-result.txt"
   exit 1
 fi
-echo "[firstboot] pass: learned once, watched both times"
+echo "[firstboot] boot 3: the desktop powers the machine off"
+POWER=1 bash "$HERE/boot-test.sh" "$DISK" "$OUT/boot3" 20 || { echo fail > "$OUT/firstboot-result.txt"; exit 1; }
+echo "[firstboot] pass: learned once, watched both times, and the desktop powered it off"
 echo pass > "$OUT/firstboot-result.txt"

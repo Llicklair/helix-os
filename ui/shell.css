@@ -335,6 +335,38 @@ body.searching .search-bar kbd { display: none; }
 .task[data-label]:hover::before { opacity: 1; transform: translateX(-50%) translateY(0); }
 :root[data-bar="top"] .task[data-label]::before { bottom: auto; top: calc(100% + 12px); }
 .w-core .stats { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+/* Ajustes > Acerca de, Monitor, Archivos */
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0; }
+.facts dt { color: var(--muted); } .facts dd { margin: 0; }
+.procs { width: 100%; border-collapse: collapse; font-size: 13px; }
+.procs th { text-align: left; font: 600 11px var(--display); letter-spacing: 1.5px; text-transform: uppercase; color: var(--muted); padding: 6px 8px; border-bottom: 1px solid var(--edge); }
+.procs td { padding: 5px 8px; border-bottom: 1px solid var(--edge); }
+.procs .num, .procs th:nth-child(2), .procs th:nth-child(4), .procs th:nth-child(5) { text-align: right; }
+.files-where { margin: 10px 2px 0; font-size: 12.5px; }
+.start-foot { position: relative; }
+.power-menu { position: absolute; right: 0; bottom: 46px; display: grid; min-width: 170px; padding: 6px; border-radius: 14px; border: 1px solid var(--edge); background: var(--window-solid); box-shadow: var(--shadow); z-index: 5; }
+.power-item { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: 0; border-radius: 10px; background: transparent; cursor: pointer; text-align: left; }
+.power-item:hover { background: var(--glass-hi); }
+/* Calculadora */
+.calc { display: grid; gap: 12px; max-width: 320px; margin: 0 auto; outline: none; }
+.calc-display { display: block; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--edge); background: var(--glass-hi); font: 600 32px var(--display); text-align: right; overflow-wrap: anywhere; min-height: 64px; }
+.calc-keys { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.calc-key { padding: 14px 0; border-radius: 12px; border: 1px solid var(--edge); background: var(--glass-hi); font: 600 18px var(--display); cursor: pointer; }
+.calc-key:hover { border-color: var(--edge-hi); }
+.calc-key.op { color: var(--accent); }
+.calc-key.wide { grid-column: span 2; }
+/* Calendario */
+.cal-head { display: flex; align-items: center; gap: 8px; }
+.cal-head h3 { margin: 0 6px; min-width: 170px; text-align: center; }
+.icon-btn.flip svg { transform: scaleX(-1); }
+.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin: 12px 0; }
+.cal-week { text-align: center; font: 600 11px var(--display); letter-spacing: 1.5px; color: var(--muted); padding: 4px 0; }
+.cal-day { position: relative; height: 40px; border-radius: 10px; border: 1px solid var(--edge); background: transparent; cursor: pointer; font: 500 14px var(--display); }
+.cal-day.empty { border: 0; cursor: default; }
+.cal-day.today { border-color: var(--accent); color: var(--accent); }
+.cal-day.on { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.cal-day.noted::after { content: ""; position: absolute; left: 50%; bottom: 5px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: var(--accent); }
+.cal-note { width: 100%; min-height: 90px; resize: vertical; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--edge); background: var(--glass-hi); color: inherit; font: inherit; }
 .progress { display: block; width: 100%; height: 6px; border-radius: 3px; overflow: hidden; background: color-mix(in srgb, var(--learn) 16%, transparent); }
 .progress > span { display: block; height: 100%; width: 0; border-radius: 3px; background: var(--learn); box-shadow: 0 0 10px var(--learn); transition: width 1s linear; }
 .stat { display: inline-flex; align-items: baseline; gap: 4px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--edge); font-size: 11.5px; color: var(--muted); }
