@@ -5,6 +5,7 @@ import { icon } from "./icons.js";
 import { vfs } from "./vfs.js";
 
 const VERB = { read: "leer", write: "escribir en", connect: "conectarse al puerto", exec: "ejecutar" };
+const RANK = { log: 1, watch: 2, limit: 3, isolate: 4 };
 const DONE = { log: "lo ha anotado", watch: "lo ha puesto en vigilancia", limit: "lo ha frenado (menos CPU)", isolate: "lo ha congelado, sin borrar nada" };
 
 /** One audit entry as a sentence for a person, or null if it is not worth telling. */
@@ -38,13 +39,19 @@ export function makeApps(sys) {
             el("div", {},
               el("h2", { text: !w.st ? "El sistema inmune no está conectado" : alert ? `Hay ${w.strong.length} aviso(s) que revisar` : w.running ? "Tu equipo está protegido" : "El sistema inmune está parado" }),
               el("p", { class: "muted", text: sys.immuneSummary() })));
-          const events = (sys.live.audit || []).map((e) => ({ e, text: plain(e) })).filter((x) => x.text).slice(-12).reverse();
-          const list = events.length
-            ? el("ul", { class: "events" }, events.map(({ e, text }) => el("li", {},
-                sys.badge(e.level || "blocked"),
-                el("span", { text }),
-                btn("¿Por qué?", () => sys.explain({ type: "entry", entry: e }), "link"))))
-            : el("p", { class: "muted", text: "No ha pasado nada que contar." });
+          // What matters (watch and above, and what the law blocked) one by one; the minor
+          // notes, which a person does not need one at a time, in a single line.
+          const told = (sys.live.audit || []).map((e) => ({ e, text: plain(e) })).filter((x) => x.text);
+          const important = told.filter(({ e }) => !e.level || RANK[e.level] >= RANK.watch).slice(-10).reverse();
+          const minor = told.filter(({ e }) => e.level === "log");
+          const item = ({ e, text }) => el("li", {}, sys.badge(e.level || "blocked"), el("span", { text }),
+            btn("¿Por qué?", () => sys.explain({ type: "entry", entry: e }), "link"));
+          const names = [...new Set(minor.map(({ e }) => (e.program === "?" ? "desconocido" : e.program)))];
+          const list = el("ul", { class: "events" }, important.map(item),
+            minor.length ? el("li", { class: "minor" }, sys.badge("log"), el("details", {},
+              el("summary", { text: `${minor.length} cosas menores anotadas (${names.slice(0, 6).join(", ")}${names.length > 6 ? "…" : ""})` }),
+              el("ul", { class: "events" }, minor.slice(-20).reverse().map(item)))) : null);
+          if (!important.length && !minor.length) list.append(el("li", { class: "muted", text: "No ha pasado nada que contar." }));
           const tech = el("details", {}, el("summary", { text: "Detalles técnicos" }),
             el("table", {}, el("tbody", {}, (sys.live.status?.escalated || []).map(([pid, program, level]) =>
               el("tr", {}, el("td", { class: "mono", text: `${program} (${pid})` }), el("td", {}, sys.badge(level)))))),

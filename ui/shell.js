@@ -148,6 +148,7 @@ function renderStartApps() {
   $("start-pinned").replaceChildren(...(comp.pinned || []).filter((id) => APPS[id]).map(tile));
   $("start-all").replaceChildren(...Object.keys(APPS).filter((id) => !(comp.pinned || []).includes(id)).map(tile));
   $("start-user").textContent = comp.user || "tú";
+  for (const a of document.querySelectorAll(".avatar")) a.textContent = (comp.user || "?").charAt(0).toUpperCase();
 }
 
 function taskClick(id) {
@@ -433,7 +434,8 @@ function lock() {
   const tick = () => {
     const d = new Date();
     $("lock-time").textContent = d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
-    $("lock-date").textContent = d.toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long" });
+    const date = d.toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long" });
+    $("lock-date").textContent = date.charAt(0).toUpperCase() + date.slice(1);
   };
   tick();
 }
@@ -489,8 +491,13 @@ async function main() {
   });
   renderTray();
   setInterval(renderTray, 15000);
-  lock();
+  // For looking at the shell while working on it: ?unlock skips the lock screen,
+  // ?open=files,settings opens those apps, ?start opens the start menu.
+  const params = new URLSearchParams(location.search);
+  if (!params.has("unlock")) lock();
+  for (const id of (params.get("open") || "").split(",")) if (APPS[id]) openApp(id);
   await poll();
+  if (params.has("start")) openStart();
   setInterval(poll, 2000);
 }
 
