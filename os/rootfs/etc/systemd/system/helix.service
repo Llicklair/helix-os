@@ -1,0 +1,16 @@
+[Unit]
+Description=Hélix immune system: watches the protected services from boot
+Documentation=file:///usr/share/doc/helix/sistema.md
+After=local-fs.target
+
+[Service]
+Type=simple
+# systemd hands this unit its own cgroup subtree: the only place helix may create cgroups
+# (systemd.io/CGROUP_DELEGATION). Under it: self, watched, limited, quarantine.
+Delegate=yes
+ExecStart=/usr/lib/helix/start.sh
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

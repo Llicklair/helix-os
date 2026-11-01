@@ -56,6 +56,15 @@ pub fn tgid_of(tid: u32) -> Option<u32> {
     status.lines().find_map(|l| l.strip_prefix("Tgid:")).and_then(|v| v.trim().parse().ok())
 }
 
+/// The cgroup2 mount point, from /proc/mounts.
+fn cgroup2_mount() -> Option<PathBuf> {
+    read_proc("/proc/mounts")?.lines().find_map(|line| {
+        let mut f = line.split_whitespace();
+        let (_, path, kind) = (f.next()?, f.next()?, f.next()?);
+        (kind == "cgroup2").then(|| PathBuf::from(path))
+    })
+}
+
 /// The cgroup directory a process is in (cgroup v2: the `0::` line).
 fn cgroup_of(tgid: u32, mount: &Path) -> Option<PathBuf> {
     let text = read_proc(&format!("/proc/{tgid}/cgroup"))?;
@@ -79,9 +88,12 @@ impl Cgroups {
         Ok(Self { root, evidence, applied: HashMap::new(), groups: HashMap::new() })
     }
 
+    /// Where cgroup2 is mounted. The lab's root is `<mount>/helix`, but a systemd
+    /// service's delegated subtree sits deeper (`<mount>/system.slice/helix.service`,
+    /// docs/sistema.md), so ask /proc/mounts before guessing from the root.
     fn mount(&self) -> PathBuf {
-        // root is <mount>/helix
-        self.root.parent().map(Path::to_path_buf).unwrap_or_else(|| self.root.clone())
+        cgroup2_mount()
+            .unwrap_or_else(|| self.root.parent().map(Path::to_path_buf).unwrap_or_else(|| self.root.clone()))
     }
 
     /// Copies what /proc knows about the process before touching it.

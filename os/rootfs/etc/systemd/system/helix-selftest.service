@@ -1,0 +1,12 @@
+[Unit]
+Description=Hélix boot self-test: the law blocks in the kernel, inside the watched cgroup only
+After=helix.service
+Wants=helix.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/helix/selftest.sh
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target

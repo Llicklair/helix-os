@@ -15,11 +15,11 @@ Va por delante del orden de fases: la puerta 1 no está cruzada, y Marcos decidi
 
 | Pieza | Qué pide el whitepaper | Hoy | Siguiente paso |
 |---|---|---|---|
-| **Firmware y arranque** | Arranque verificado: cadena de confianza del firmware a cada componente, con firmas que el propio usuario puede comprobar | Nada | Hélix Live arranca por UEFI con systemd-boot (hito A). Después, Secure Boot con claves del propio usuario (`sbctl`) y arranque medido con el TPM |
+| **Firmware y arranque** | Arranque verificado: cadena de confianza del firmware a cada componente, con firmas que el propio usuario puede comprobar | Arranque UEFI con systemd-boot (hito A), sin firmas todavía | Secure Boot con claves del propio usuario (`sbctl`) y arranque medido con el TPM |
 | **Núcleo** | Microkernel en Rust, seguridad por capacidades (fases 2 y 3) | El sistema inmune corre sobre Linux y su motor ya es `no_std` | El hito A usa el núcleo de Ubuntu (con BTF y el LSM BPF activado por la línea de arranque). El núcleo propio llega en la fase 2, con la puerta 1 cruzada |
 | **Arranque del espacio de usuario (init)** | «Nada oculto: ningún servicio arranca sin que algo lo pida», «mínimo por defecto» | — | systemd por ahora. helix es su propia unidad, con un subárbol de cgroups **delegado** (`Delegate=yes`), así que no choca con systemd (`docs/despliegue.md`) |
-| **Sistema inmune desde el arranque** | La capa inmune es parte del sistema, no un añadido | Solo en el contenedor del laboratorio | Hito A: helix arranca con el sistema y vigila desde el primer momento, con sensor y bloqueo en el kernel |
-| **Instalador** | — | Nada | Hito B: `helix-install` desde el sistema en vivo (particiones GPT, ESP, raíz y cargador) a otro disco, y arrancar desde él |
+| **Sistema inmune desde el arranque** | La capa inmune es parte del sistema, no un añadido | **Hito A cumplido**: helix arranca con el sistema y bloquea en el kernel desde el primer momento | Aprender en la propia máquina en el primer arranque: un perfil traído de fuera congela el servicio al arrancar |
+| **Instalador** | — | **Hito B cumplido**: `helix-install` desde Hélix Live, probado en una máquina virtual | Un asistente gráfico para elegir el disco; cifrado |
 | **Discos y sistema de ficheros** | Sistema base **inmutable** de solo lectura | — | Primero ext4, para el hito B. Después, la raíz en una imagen de solo lectura (EROFS o squashfs) con `/var` y `/home` aparte, y cifrado LUKS2 atado al TPM |
 | **Actualizaciones** | Atómicas, con reversión automática si fallan | — | Dos ranuras A/B de la imagen base: la nueva se escribe en la que no está en uso y, si no arranca, se vuelve a la anterior |
 | **Configuración** | El estado del sistema se describe de forma declarativa; todo cambio se puede deshacer | La composición declarativa del escritorio, con historial (`ui/`) | Una composición del sistema entero (servicios, políticas, capacidades) con el mismo historial |
@@ -55,6 +55,36 @@ Al arrancar:
 | A3 | La autoprueba de arranque: dentro de `watched`, leer `/etc/shadow` se bloquea (`EPERM`) y queda en la auditoría; fuera, se lee |
 | A4 | En la consola, `helix top` muestra el sistema inmune en marcha |
 
+**Resultado**: cumplido, los cuatro criterios. Lo comprueba `bash os/os.sh`, y los brutos
+están en [`evidence/hito-a/`](evidence/hito-a/).
+
+| # | Resultado |
+|---|---|
+| A1 | ✓ Arranca por UEFI (OVMF) hasta el espacio de usuario en unos 70 s, con la máquina emulada por software (Docker en Windows 10 no tiene KVM) |
+| A2 | ✓ helix arranca con el sistema sobre el núcleo **6.8.0-147-generic** de Ubuntu: «watching (sensor helix-sensor); 6 policy rules (5 blocked in the kernel)». Es la primera vez fuera del 6.18 de WSL2 |
+| A3 | ✓ Dentro de `watched`, `/etc/shadow` **bloqueado**; fuera, se lee; queda en la auditoría; el sensor ve llamadas |
+| A4 | ✓ La primera consola abre en `helix top` (captura en `tty1.png`) |
+
+**Lo que destapó**:
+
+1. **El enforcer no cargaba en Linux 6.8.**
+   - El verificador rechazaba el bucle de las reglas como «infinite loop»: un contador de
+     32 bits guardado en la pila pierde su cota en verificadores anteriores.
+   - Arreglo: un contador de 64 bits y una copia de 32 bits como clave del mapa.
+   - En WSL2 (6.18) no se veía, porque su verificador es más listo. Solo arrancar en otro
+     núcleo lo podía encontrar.
+2. **El actuador daba por hecho la jerarquía de cgroups del laboratorio**, y revertir una
+   medida fuera de ella habría devuelto el proceso a una ruta que no existe. Arreglo: lee
+   el montaje real de cgroup2 en `/proc/mounts`.
+3. **Un falso positivo que los criterios no miden.** Unos 30 s después de arrancar, el
+   motor llevó el servicio vigilado (python3) a aislar, con 7,1 bits/llamada.
+   - El perfil que lleva la imagen se aprendió en el laboratorio, donde el servicio ya
+     estaba en marcha al empezar el aprendizaje: su arranque (los `import` de Python)
+     nunca fue parte de «lo propio».
+   - Es la razón práctica del asistente de primer arranque: **cada máquina tiene que
+     aprender lo suyo**, incluido cómo arrancan sus servicios. Es el siguiente paso, y sin
+     él Hélix Live no es usable tal cual.
+
 ## Hito B · instalar desde el arranque (después del A)
 
 `helix-install <disco>`, desde Hélix Live, hace esto:
@@ -65,3 +95,21 @@ Al arrancar:
 
 **Criterio**: la máquina virtual arranca **solo** desde el disco instalado, y A2–A4 se
 siguen cumpliendo.
+
+**Resultado**: cumplido. Lo comprueba `INSTALL=1 bash os/os.sh`, y los brutos están en
+[`evidence/hito-b/`](evidence/hito-b/).
+
+1. Hélix Live arranca con un segundo disco vacío y la credencial `helix.install=/dev/vdb`,
+   que le llega por SMBIOS.
+2. `helix-install` particiona, formatea, copia el sistema y pone systemd-boot, y la
+   máquina se apaga sola.
+3. Arrancada **solo** desde el disco instalado, la autoprueba vuelve a pasar: bloqueado
+   dentro, permitido fuera, en la auditoría. `helix top` está en la consola.
+
+Fuera de la prueba automática, `helix-install /dev/<disco>` pide escribir `YES` y se niega
+a tocar el disco del que ha arrancado. Lo que aún no hace:
+
+- cifrado;
+- raíz de solo lectura;
+- ranuras A/B;
+- elegir el disco desde un asistente.

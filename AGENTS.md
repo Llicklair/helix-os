@@ -37,6 +37,9 @@ docker run --rm -v "$(pwd -W)/lab:/lab" \
   -v "$(pwd -W)/target/x86_64-unknown-linux-musl/release/helix:/usr/local/bin/helix:ro" \
   helix-lab-base bash /lab/engine-bench.sh motor
 
+bash os/os.sh                                   # Hélix Live (docs/sistema.md): imagen UEFI + arranque en QEMU (hito A)
+BOOT_ONLY=1 bash os/os.sh                       # repite la prueba de arranque con la última imagen
+
 # helix-sensor (sensor/) y helix-enforcer (enforcer/), C + libbpf, se compilan en Linux
 # contra el BTF del kernel (lab/lab.sh ya lo hace):
 docker run --rm -v "$(pwd -W):/src" -w /src helix-lab-base \
@@ -49,6 +52,14 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
 
 ## Cosas que no son obvias
 
+- Hélix Live (`os/`):
+  - **QEMU en Docker no tiene KVM** en Windows 10, porque WSL2 no da virtualización
+    anidada: la máquina se emula por software y arrancar tarda minutos.
+  - El sistema base queda en caché en el volumen `helix-os-work`
+    (`docker volume rm helix-os-work` para empezar de cero).
+  - No edites `os/build.sh` mientras se ejecuta: bash lee el guion según avanza.
+  - El núcleo de Ubuntu trae el LSM BPF compilado pero no activo: la entrada de arranque
+    añade `lsm=…,bpf`, y sin eso el enforcer no carga.
 - No recompiles `target/` (helix para musl, `target/sensor`, `target/enforcer`) mientras
   corre una pasada del laboratorio: el contenedor tiene esos binarios montados y en
   ejecución. Para trabajar en paralelo, compila con otro `--target-dir` u `OUT=`.

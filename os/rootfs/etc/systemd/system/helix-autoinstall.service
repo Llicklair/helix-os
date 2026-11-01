@@ -1,0 +1,15 @@
+[Unit]
+Description=Hélix: install onto the disk named by the helix.install credential, then power off
+# Only when the machine is given that credential (QEMU: -smbios type=11,value=io.systemd.credential:helix.install=/dev/vdb).
+ConditionCredential=helix.install
+After=local-fs.target systemd-udev-settle.service
+Before=helix.service
+
+[Service]
+Type=oneshot
+ImportCredential=helix.install
+ExecStart=/bin/sh -c 'helix-install --yes "$(cat "$CREDENTIALS_DIRECTORY/helix.install")" > /dev/console 2>&1 && echo "HELIX-INSTALL: DONE" > /dev/console || echo "HELIX-INSTALL: FAIL" > /dev/console'
+ExecStartPost=/bin/systemctl poweroff
+
+[Install]
+WantedBy=multi-user.target

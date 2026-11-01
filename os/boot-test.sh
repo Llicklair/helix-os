@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Boots Hélix Live in QEMU (UEFI with OVMF, no network) and checks hito A (docs/sistema.md)
+# from the serial console; then takes a picture of the first console (helix top).
+#   boot-test.sh <disk image> <out dir> [minutes]
+set -uo pipefail
+
+DISK=$1
+OUT=$2
+MINUTES=${3:-25}
+# UEFI firmware as two flash chips, code (read-only) and this machine's own variables:
+# OVMF_CODE cannot be loaded with -bios.
+CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
+VARS=/tmp/ovmf-vars-$$.fd
+cp /usr/share/OVMF/OVMF_VARS_4M.fd "$VARS"
+FIRMWARE=(-drive if=pflash,format=raw,readonly=on,file="$CODE" -drive if=pflash,format=raw,file="$VARS")
+mkdir -p "$OUT"
+SERIAL=$OUT/serial.log
+: > "$SERIAL"
+echo "[boot] $(date +%T) QEMU, UEFI (OVMF), KVM: $([ -e /dev/kvm ] && echo yes || echo no, software)"
+ACCEL=tcg
+[ -e /dev/kvm ] && ACCEL=kvm
+qemu-system-x86_64 -machine q35,accel=$ACCEL -cpu max -smp 2 -m 2048 "${FIRMWARE[@]}" \
+  -drive file="$DISK",format=raw,if=virtio -nic none -display none -vga std \
+  -serial file:"$SERIAL" -monitor unix:/tmp/qemu-monitor,server,nowait 2> "$OUT/qemu.err" &
+QEMU=$!
+
+monitor() {
+  python3 - "$1" << 'EOF'
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX)
+s.connect("/tmp/qemu-monitor")
+time.sleep(0.3)
+s.sendall((sys.argv[1] + "\n").encode())
+time.sleep(1.5)
+EOF
+}
+
+result=timeout
+for _ in $(seq $((MINUTES * 12))); do
+  if grep -q "HELIX-SELFTEST: PASS" "$SERIAL"; then result=pass; break; fi
+  if grep -q "HELIX-SELFTEST: FAIL" "$SERIAL"; then result=fail; break; fi
+  kill -0 $QEMU 2> /dev/null || { result=qemu-exited; cat "$OUT/qemu.err"; break; }
+  sleep 5
+done
+echo "[boot] $(date +%T) self-test: $result"
+grep "HELIX-SELFTEST" "$SERIAL" | sed 's/\r//'
+
+if [ "$result" = pass ] || [ "$result" = fail ]; then
+  sleep 25   # let tty1 log in and draw helix top
+  monitor "screendump /tmp/tty1.ppm"
+  python3 - /tmp/tty1.ppm "$OUT/tty1.png" << 'EOF'
+import struct, sys, zlib
+data = open(sys.argv[1], "rb").read()
+# P6 header: magic, width, height, maxval, then raw RGB
+parts = data.split(maxsplit=4)
+w, h = int(parts[1]), int(parts[2])
+pixels = parts[4][: w * h * 3]
+rows = b"".join(b"\x00" + pixels[y * w * 3:(y + 1) * w * 3] for y in range(h))
+chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b"")
+open(sys.argv[2], "wb").write(png)
+print(f"[boot] picture of tty1: {w}x{h}")
+EOF
+fi
+monitor quit > /dev/null 2>&1
+wait $QEMU 2> /dev/null
+echo "$result" > "$OUT/result.txt"
+[ "$result" = pass ]

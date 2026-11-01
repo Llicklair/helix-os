@@ -1,0 +1,64 @@
+#!/bin/sh
+# Installs the running Hélix Live onto a disk (docs/sistema.md, hito B):
+#
+#   helix-install /dev/vdb          asks for confirmation
+#   helix-install --yes /dev/vdb    does not ask
+#
+# GPT with an EFI system partition (systemd-boot, kernel and initrd) and an ext4 root;
+# the running system is copied over, without this live session's audit log and evidence,
+# and the boot entry points at the new root by its PARTUUID. The disk is wiped.
+set -eu
+
+YES=no
+[ "${1:-}" = "--yes" ] && { YES=yes; shift; }
+DISK=${1:?usage: helix-install [--yes] /dev/<disk>}
+ESP_MB=256
+say() { echo "helix-install: $*"; }
+
+[ -b "$DISK" ] || { say "$DISK is not a disk"; exit 2; }
+LIVE=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")
+[ "/dev/$LIVE" != "$DISK" ] || { say "$DISK holds the running system: refusing"; exit 2; }
+if [ "$YES" != yes ]; then
+  printf 'helix-install: this wipes %s (%s). Type YES to go on: ' "$DISK" "$(lsblk -dno SIZE,MODEL "$DISK")"
+  read -r answer
+  [ "$answer" = YES ] || { say "nothing done"; exit 1; }
+fi
+
+say "partitioning $DISK (GPT: EFI system ${ESP_MB} MiB, root the rest)"
+ROOT_UUID=$(cat /proc/sys/kernel/random/uuid)
+# Not sgdisk -q: with it, the new partitions are silently dropped.
+sgdisk -Z "$DISK" > /dev/null
+sgdisk -n 1:2048:+${ESP_MB}M -t 1:ef00 -c 1:"EFI system" \
+       -n 2:0:0 -t 2:8304 -c 2:"Helix root" -u 2:"$ROOT_UUID" "$DISK" > /dev/null
+udevadm settle
+case "$DISK" in *[0-9]) P="${DISK}p" ;; *) P="$DISK" ;; esac
+ESP=${P}1
+ROOT=${P}2
+
+say "formatting"
+mkfs.vfat -F 32 -n HELIX-ESP "$ESP" > /dev/null
+mkfs.ext4 -q -F -L helix-root "$ROOT"
+
+TARGET=$(mktemp -d)
+mount "$ROOT" "$TARGET"
+trap 'umount "$TARGET/boot/efi" 2> /dev/null; umount "$TARGET" 2> /dev/null; rmdir "$TARGET" 2> /dev/null' EXIT
+
+say "copying the system"
+cp -ax / "$TARGET/"
+# A fresh machine: its own identity, an empty audit log, no evidence from the live session.
+: > "$TARGET/etc/machine-id"
+rm -rf "$TARGET/var/lib/helix/audit.jsonl" "$TARGET/var/lib/helix/evidence" "$TARGET/tmp/"* 2> /dev/null || true
+
+say "boot loader (systemd-boot) on the EFI system partition"
+mkdir -p "$TARGET/boot/efi"
+mount "$ESP" "$TARGET/boot/efi"
+E=$TARGET/boot/efi
+mkdir -p "$E/EFI/BOOT" "$E/loader/entries"
+cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi "$E/EFI/BOOT/BOOTX64.EFI"
+cp "$(ls /boot/vmlinuz-* | sort -V | tail -1)" "$E/vmlinuz"
+cp "$(ls /boot/initrd.img-* | sort -V | tail -1)" "$E/initrd.img"
+printf 'default helix.conf\ntimeout 0\n' > "$E/loader/loader.conf"
+printf 'title Hélix\nlinux /vmlinuz\ninitrd /initrd.img\noptions root=PARTUUID=%s rw console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1\n' \
+  "$ROOT_UUID" > "$E/loader/entries/helix.conf"
+echo "PARTUUID=$ROOT_UUID / ext4 defaults 0 1" > "$TARGET/etc/fstab"
+say "installed on $DISK (root PARTUUID $ROOT_UUID): boot from it"

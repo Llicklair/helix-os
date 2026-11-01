@@ -7,3 +7,7 @@
 # Hélix shell prototype: local state (the composition you changed and its history)
 /ui/*.local.json
 /ui/*.local.jsonl
+
+# Hélix Live builds
+/os/out/
+/os-build.log

@@ -35,6 +35,12 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 > - Mejora 4 (el motor, más rápido sin cambiar ni un resultado): **cumplida**. Pasa de
 >   0,93 a **3,0 M llamadas/s** en un hilo, con resultados idénticos byte a byte.
 >
+> - **Hélix Live** (`os/`, `docs/sistema.md`): una imagen UEFI que **arranca y vigila desde
+>   el arranque** sobre el núcleo de Ubuntu 6.8. Bloquea en el kernel dentro del cgroup
+>   vigilado y nada fuera, y se **instala desde el arranque** en otro disco. Probado en
+>   una máquina virtual. Aún congela su propio servicio al arrancar: le falta aprender en
+>   la propia máquina.
+>
 > **La puerta 1 no está cruzada.** Las dos pruebas offline juzgan con un único modelo
 > general, porque los conjuntos no guardan qué programa produjo cada traza. Falta una con
 > nombres de programa (LID-DS 2021).

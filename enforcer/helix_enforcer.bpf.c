@@ -145,7 +145,11 @@ int BPF_PROG(helix_file_open, struct file *file, int ret)
 	/* bpf_d_path only reads the path; its prototype just lacks the const. */
 	if (bpf_d_path((struct path *)&file->f_path, s->path, sizeof(s->path)) < 0)
 		return 0;
-	for (__u32 i = 0; i < MAX_RULES; i++) {
+	/* A 64-bit counter, and a 32-bit copy as the map key: older verifiers (Linux 6.8)
+	 * do not track a 32-bit value spilled to the stack, lose the loop's bound and
+	 * reject it as infinite. */
+	for (__u64 n = 0; n < MAX_RULES; n++) {
+		__u32 i = (__u32)n;
 		struct helix_rule *r = bpf_map_lookup_elem(&rules, &i);
 		if (!r || r->kind == KIND_NONE)
 			break;
@@ -182,7 +186,11 @@ int BPF_PROG(helix_socket_connect, struct socket *sock, struct sockaddr *address
 	if (!s)
 		return 0;
 	s->port = port;
-	for (__u32 i = 0; i < MAX_RULES; i++) {
+	/* A 64-bit counter, and a 32-bit copy as the map key: older verifiers (Linux 6.8)
+	 * do not track a 32-bit value spilled to the stack, lose the loop's bound and
+	 * reject it as infinite. */
+	for (__u64 n = 0; n < MAX_RULES; n++) {
+		__u32 i = (__u32)n;
 		struct helix_rule *r = bpf_map_lookup_elem(&rules, &i);
 		if (!r || r->kind == KIND_NONE)
 			break;
