@@ -113,3 +113,37 @@ a tocar el disco del que ha arrancado. Lo que aún no hace:
 - raíz de solo lectura;
 - ranuras A/B;
 - elegir el disco desde un asistente.
+
+## Hito C · aprender en la propia máquina (fijado el 2026-11-01, antes de construirlo)
+
+El hito A destapó que un perfil traído de fuera congela el servicio al arrancar. En el
+**primer arranque**, Hélix Live aprende lo propio de esa máquina:
+
+1. Durante `LEARN_SECS` (120 s por omisión, en `/etc/helix/helix.conf`) captura con el
+   sensor. La ley sigue bloqueando en el kernel todo ese tiempo: no necesita aprender.
+2. El sensor se engancha **antes** de arrancar el servicio, para que su arranque forme
+   parte de lo propio.
+3. Aprende y empieza a vigilar. En cada arranque posterior vigila directamente con lo
+   aprendido, y el servicio vuelve a arrancar después del sensor, igual que cuando aprendió.
+
+Para la prueba, la imagen lleva un generador de tráfico normal hacia el servicio, que hace
+de los usuarios.
+
+| # | Criterio (máquina virtual, sin red) |
+|---|---|
+| C1 | Primer arranque: aprende y después vigila. La autoprueba de A3 pasa |
+| C2 | 300 s de vigilancia con tráfico normal tras la autoprueba: 0 procesos legítimos en limitar o más |
+| C3 | Segundo arranque del mismo disco: no vuelve a aprender, y C1 (autoprueba) y C2 se cumplen |
+
+## Hito D · arrancar en el escritorio de Hélix (después del C)
+
+El arranque gráfico abre directamente la shell de `ui/` en una sesión de quiosco, sin
+gestor de sesiones, conectada al sistema inmune de esa máquina.
+
+| # | Criterio |
+|---|---|
+| D1 | La máquina arranca en el escritorio de Hélix, y una captura de pantalla lo muestra |
+| D2 | El escritorio muestra en directo el sistema inmune de esa máquina |
+| D3 | La sesión no sale de la máquina: la shell solo habla con 127.0.0.1 |
+
+La velocidad en la máquina emulada no dice nada de la de un equipo real.
