@@ -49,6 +49,13 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
 
 ## Cosas que no son obvias
 
+- No recompiles `target/` (helix para musl, `target/sensor`, `target/enforcer`) mientras
+  corre una pasada del laboratorio: el contenedor tiene esos binarios montados y en
+  ejecución. Para trabajar en paralelo, compila con otro `--target-dir` u `OUT=`.
+- Los programas BPF se compilan con `-fms-extensions`: los kernels recientes incrustan
+  structs anónimos con nombre (por ejemplo, `struct filename` mete `name` en uno) y, sin
+  esa opción, clang no ve sus campos. Lo destapó la CI, cuyo kernel es más nuevo que el
+  6.18 de WSL2.
 - Las mitades de **prueba** de ADFA-LD y de PLAID ya se usaron (puertas 1a y 1a′): no se
   ajusta nada mirándolas. Para elegir hiperparámetros, solo `--half dev`.
 - LID-DS 2021 solo se distribuye por Proton Drive (enlace en el README de

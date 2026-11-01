@@ -16,7 +16,7 @@ $(OUT)/vmlinux.h: | $(OUT)
 	$(BPFTOOL) btf dump file /sys/kernel/btf/vmlinux format c > $@
 
 $(OUT)/helix_enforcer.bpf.o: helix_enforcer.bpf.c helix_enforcer.h $(OUT)/vmlinux.h
-	$(CLANG) -g -O2 -Wall -target bpf -D__TARGET_ARCH_x86 -I$(OUT) -I. -c $< -o $@
+	$(CLANG) -g -O2 -Wall -fms-extensions -Wno-microsoft-anon-tag -target bpf -D__TARGET_ARCH_x86 -I$(OUT) -I. -c $< -o $@
 
 $(OUT)/helix_enforcer.skel.h: $(OUT)/helix_enforcer.bpf.o
 	$(BPFTOOL) gen skeleton $< > $@
