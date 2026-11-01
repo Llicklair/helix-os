@@ -373,6 +373,18 @@ línea lleva el pid, el nombre del proceso y el hilo. Por eso esta es la primera
 offline que juzga a helix como trabaja en vivo, con un modelo por programa. Se usan los
 escenarios que Marcos descargue (dos o tres).
 
+**Qué escenarios** (fijado el 2026-11-01, antes de abrir ninguno). Marcos pidió que los
+bajara Claude. La carpeta compartida tiene 12 escenarios, cada uno un `.zip` de 1,4 a
+15 GB. Se eligen **por tamaño, los tres más pequeños**, una regla que no mira nada de
+dentro:
+
+- CVE-2020-23839 (1,39 GB);
+- CWE-89-SQL-injection (3,68 GB);
+- PHP_CWE-434 (3,77 GB).
+
+Se bajan con un navegador automatizado (Playwright con Edge), porque Proton Drive descifra
+en el navegador.
+
 **Preparación** (`lab/lidds_export.py`, sin abrir resultados): cada grabación (un `.zip`
 con `.sc` y `.json`) se convierte en una captura con el formato del bus de helix:
 
