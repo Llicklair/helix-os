@@ -268,3 +268,38 @@ Además, las reglas de `exec` solo son reactivas.
 | C4 | Las mismas operaciones fuera de `<dir>` dentro del cgroup, y todas fuera del cgroup | todas permitidas |
 | C5 | Las comprobaciones que ya tenía la autoprueba | siguen pasando |
 | C6 | Laboratorio: una pasada `gate-1b-lsm2` con la configuración de `gate-1b-core` | los cuatro criterios de la 1b y los cuatro de la mejora 1 |
+
+## Mejora 4 · el motor, más rápido sin cambiar ni un resultado (fijada el 2026-11-01, antes de escribir el código)
+
+Con el sensor nuevo, el cuello de botella es `helix watch`. Un perfil con `perf` de la
+repetición de una captura del laboratorio reparte así el tiempo:
+
+- **El cálculo del motor, un 37 %**: `Model::probability`, `knows`, `log2` y
+  `Scorer::step`.
+- **Fontanería, cerca del 60 %**: reservas y liberaciones de memoria (con su cerrojo, que
+  en musl pesa), copias y el canal entre hilos.
+
+Cada llamada puntuada hace unas 12 búsquedas en `BTreeMap`, busca su modelo por el nombre
+del programa y copia ese nombre. Repartir el motor en hilos multiplicaría esa fontanería,
+así que primero se quita. El reparto en hilos queda para después, si hace falta.
+
+**Qué se construye**, sin cambiar las cuentas:
+
+- un índice hash congelado de los n-gramas para puntuar (el `BTreeMap` sigue siendo lo
+  que se aprende y se guarda);
+- el modelo de cada proceso se resuelve al nacer o al hacer exec, no en cada llamada;
+- `Tracker` deja de reservar memoria por llamada;
+- el canal lleva lotes de líneas.
+
+**Línea base** (binario de Linux en el contenedor del laboratorio, mediana de 3, con
+`lab/engine-bench.sh`): 930 703 llamadas/s repitiendo la captura de `gate-1b-core` y
+974 844 con la de `gate-1b-lsm`.
+
+**Criterios**:
+
+| # | Criterio | Umbral |
+|---|---|---|
+| C1 | Mismos resultados: los JSON de `eval adfa --half dev --calibrate dev` y de `eval plaid --half dev --window 50` (AUC, umbrales y detecciones por traza) son iguales byte a byte; las repeticiones de las dos capturas dan las mismas alertas y entradas de auditoría (sin los tiempos); pasan todas las pruebas | idéntico |
+| C2 | Velocidad: repetición de la captura de `gate-1b-core` con el binario de Linux en el contenedor, mediana de 3 | ≥ 2 × la línea base (≥ 1 861 406 llamadas/s) |
+
+Solo se usan mitades de desarrollo: las de prueba están gastadas.
