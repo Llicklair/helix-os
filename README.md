@@ -113,5 +113,6 @@ helix revert <pid> --why "falso positivo: copia de seguridad nocturna"
 - [`docs/whitepaper.pdf`](docs/whitepaper.pdf): la visión.
 - [`docs/fase1.md`](docs/fase1.md): qué es la fase 1 y su puerta, fijada antes de medir.
 - [`docs/evidencia.md`](docs/evidencia.md): lo medido, incluido lo que no salió.
-- [`ARCHITECTURE.md`](ARCHITECTURE.md): reglas R1–R10 y decisiones.
+- [`docs/despliegue.md`](docs/despliegue.md): por qué helix aún no sirve fuera del laboratorio (systemd) y cómo llevarlo a una máquina real.
+- [`ARCHITECTURE.md`](ARCHITECTURE.md): reglas R1–R11 y decisiones.
 - [`AGENTS.md`](AGENTS.md): comandos y trampas, para quien (o lo que) trabaje aquí.
