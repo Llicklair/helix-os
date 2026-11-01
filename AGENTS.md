@@ -37,8 +37,11 @@ docker run --rm -v "$(pwd -W)/lab:/lab" \
   -v "$(pwd -W)/target/x86_64-unknown-linux-musl/release/helix:/usr/local/bin/helix:ro" \
   helix-lab-base bash /lab/engine-bench.sh motor
 
-bash os/os.sh                                   # Hélix Live (docs/sistema.md): imagen UEFI + arranque en QEMU (hito A)
+bash os/os.sh                                   # Hélix Live (docs/sistema.md): imagen UEFI + dos arranques en QEMU (hitos A, C y D)
 BOOT_ONLY=1 bash os/os.sh                       # repite la prueba de arranque con la última imagen
+INSTALL=1 bash os/os.sh                         # además, instala en un segundo disco y arranca desde él (hito B)
+# la sesión de escritorio (cage + WebKitGTK) sin máquina virtual, en una salida sin pantalla:
+MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" -v "$(pwd -W)/os/out:/out" ubuntu:24.04 bash /src/os/kiosk-try.sh
 
 # helix-sensor (sensor/) y helix-enforcer (enforcer/), C + libbpf, se compilan en Linux
 # contra el BTF del kernel (lab/lab.sh ya lo hace):
@@ -57,7 +60,14 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     anidada: la máquina se emula por software y arrancar tarda minutos.
   - El sistema base queda en caché en el volumen `helix-os-work`
     (`docker volume rm helix-os-work` para empezar de cero).
-  - No edites `os/build.sh` mientras se ejecuta: bash lee el guion según avanza.
+  - No edites `os/build.sh` ni `os/boot-test.sh` mientras se ejecutan: bash lee el guion
+    según avanza.
+  - En la máquina emulada, cargar los programas BPF tarda segundos. Nada que deba
+    aprenderse desde su arranque puede lanzarse tras una espera fija: `helix capture
+    --ready FILE` avisa cuando el sensor está enganchado.
+  - Una comprobación de «calma» tiene que exigir actividad: un servicio congelado también
+    está en calma (hito C, primera pasada).
+  - tty1 es el escritorio (`helix-desktop.service`); `helix top` está en tty2.
   - El núcleo de Ubuntu trae el LSM BPF compilado pero no activo: la entrada de arranque
     añade `lsm=…,bpf`, y sin eso el enforcer no carga.
 - No recompiles `target/` (helix para musl, `target/sensor`, `target/enforcer`) mientras

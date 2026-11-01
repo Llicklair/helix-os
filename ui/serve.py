@@ -2,8 +2,10 @@
 """Hélix shell prototype, served to a browser on 127.0.0.1 only.
 
   python ui/serve.py [--run lab/out/<run>] [--port 8090]     then open http://127.0.0.1:8090
-  serve.py --control /run/helix --audit /var/lib/helix/audit.jsonl --state-dir /var/lib/helix/ui
-      on a Hélix machine: the watcher of this very machine (os/, docs/sistema.md, hito D)
+  serve.py --control /run/helix --audit /var/lib/helix/audit.jsonl --learned /var/lib/helix/learn.txt
+           --state-dir /var/lib/helix-ui
+      on a Hélix machine: the watcher of this very machine, and its first boot's learning
+      (os/, docs/sistema.md, hitos C and D)
 
 It serves the shell's own files, the desktop composition and its history, and (with
 --run) what a `helix watch` of that lab run writes, read-only. The default composition is
@@ -53,14 +55,28 @@ def history():
     return out
 
 
-def live_state(run, status_path, audit_path):
-    """What `helix watch` wrote: its status and its audit log (tail)."""
+def read_json(path):
+    try:
+        return json.loads(read(path)) if path else None
+    except ValueError:
+        return None
+
+
+def learned_report(path):
+    """What `helix learn` said on the first boot (learn.txt), and when."""
+    text = read(path) if path else ""
+    if not text:
+        return None
+    return {"time_ms": int(os.path.getmtime(path) * 1000), "lines": text.splitlines()[:40]}
+
+
+def live_state(run, status_path, audit_path, learning_path=None, learned_path=None):
+    """What `helix watch` wrote: its status and its audit log (tail). On a Hélix machine,
+    also whether the first boot is still learning (start.sh writes learning.json) and what
+    it learned."""
     if not status_path:
         return {"connected": False}
-    try:
-        status = json.loads(read(status_path))
-    except ValueError:
-        status = None
+    status = read_json(status_path)
     entries = []
     for line in read(audit_path).splitlines():
         try:
@@ -76,13 +92,16 @@ def live_state(run, status_path, audit_path):
                 pass
         entries.append(item)
     return {"connected": True, "run": run, "now_ms": int(time.time() * 1000),
-            "status": status, "audit": entries[-120:], "entries": len(entries)}
+            "status": status, "audit": entries[-120:], "entries": len(entries),
+            "learning": read_json(learning_path), "learned": learned_report(learned_path)}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     run = None
     status_path = None
     audit_path = None
+    learning_path = None
+    learned_path = None
 
     def log_message(self, *args):
         pass
@@ -104,7 +123,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/history":
             return self.reply(200, json.dumps(history()))
         if path == "/state":
-            return self.reply(200, json.dumps(live_state(self.run, self.status_path, self.audit_path)))
+            return self.reply(200, json.dumps(live_state(self.run, self.status_path, self.audit_path,
+                                                         self.learning_path, self.learned_path)))
         name = "index.html" if path == "/" else path.lstrip("/")
         full = os.path.realpath(os.path.join(HERE, name))
         ext = os.path.splitext(full)[1]
@@ -142,6 +162,7 @@ def main():
     ap.add_argument("--run", help="a lab run folder (lab/out/<run>) to show live")
     ap.add_argument("--control", help="the control folder of a running helix watch (its status.json)")
     ap.add_argument("--audit", help="that watcher's audit log")
+    ap.add_argument("--learned", help="what helix learn said on the first boot (learn.txt)")
     ap.add_argument("--state-dir", help="where to keep the composition you change and its history")
     ap.add_argument("--port", type=int, default=8090)
     args = ap.parse_args()
@@ -158,6 +179,8 @@ def main():
         Handler.run = None   # not a lab run: this very machine
         Handler.status_path = os.path.join(args.control, "status.json")
         Handler.audit_path = args.audit or "/var/lib/helix/audit.jsonl"
+        Handler.learning_path = os.path.join(args.control, "learning.json")
+        Handler.learned_path = args.learned
     print(f"Hélix shell: http://127.0.0.1:{args.port}" + (f"  (live: {Handler.run or 'this machine'})" if Handler.status_path else ""))
     http.server.ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
 

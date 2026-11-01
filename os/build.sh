@@ -31,7 +31,8 @@ EOF
 chroot "$ROOT" apt-get update -q
 chroot "$ROOT" env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
   linux-image-virtual initramfs-tools systemd-sysv udev kmod libbpf1 libelf1t64 zlib1g python3 procps less \
-  gdisk dosfstools e2fsprogs systemd-boot-efi util-linux iproute2   cage python3-gi gir1.2-webkit2-4.1 libpam-systemd dbus fonts-dejavu-core
+  gdisk dosfstools e2fsprogs systemd-boot-efi util-linux iproute2 \
+  cage seatd python3-gi gir1.2-webkit2-4.1 fonts-dejavu-core
 chroot "$ROOT" apt-get clean
 
 # --- 2. Hélix ----------------------------------------------------------------------------
@@ -54,11 +55,17 @@ rm -rf "$ROOT/etc/systemd/system/getty@tty1.service.d"
 cp -r /src/os/rootfs/. "$ROOT/"
 # A Windows checkout marks everything executable: only the programs should be.
 find "$ROOT/etc/systemd/system" -type f -exec chmod 644 {} +
-chmod 644 "$ROOT/root/.profile" "$ROOT/etc/pam.d/helix-desktop" "$ROOT/etc/helix/helix.conf" "$ROOT/etc/helix/desktop.conf"
-chmod 755 "$ROOT/usr/lib/helix/start.sh" "$ROOT/usr/lib/helix/selftest.sh" "$ROOT/usr/lib/helix/quietcheck.sh"   "$ROOT/usr/lib/helix/desktopcheck.sh" "$ROOT/usr/lib/helix/desktop/kiosk.py" "$ROOT/usr/sbin/helix-install"
-# The desktop session's user: no password and no shell, it only runs the kiosk.
+chmod 644 "$ROOT/root/.profile" "$ROOT/etc/helix/helix.conf" "$ROOT/etc/helix/desktop.conf"
+chmod 755 "$ROOT/usr/lib/helix/start.sh" "$ROOT/usr/lib/helix/selftest.sh" "$ROOT/usr/lib/helix/quietcheck.sh" \
+  "$ROOT/usr/lib/helix/desktopcheck.sh" "$ROOT/usr/lib/helix/desktop/kiosk.py" "$ROOT/usr/sbin/helix-install"
+# The desktop session's user: no password and no shell, it only runs the kiosk. seatd lets
+# the video group have the seat.
 chroot "$ROOT" id helix > /dev/null 2>&1 || chroot "$ROOT" useradd -m -s /usr/sbin/nologin helix
-chroot "$ROOT" systemctl enable helix.service helix-selftest.service helix-autoinstall.service   helix-quietcheck.service helix-demo-traffic.service   helix-shell.service helix-desktop.service helix-desktopcheck.service getty@tty2.service
+chroot "$ROOT" usermod -aG video helix
+rm -f "$ROOT/etc/pam.d/helix-desktop"   # the first desktop used a logind session (hito D, first boot)
+chroot "$ROOT" systemctl enable helix.service helix-selftest.service helix-autoinstall.service \
+  helix-quietcheck.service helix-demo-traffic.service \
+  helix-shell.service helix-desktop.service helix-desktopcheck.service getty@tty2.service seatd.service
 chroot "$ROOT" systemctl disable getty@tty1.service
 chroot "$ROOT" systemctl set-default graphical.target
 echo helix > "$ROOT/etc/hostname"

@@ -166,6 +166,24 @@ dijo `pass` en los dos arranques, y era falso:
 - `quietcheck` exige además que el vigilante vea al menos 1000 llamadas en la ventana:
   un servicio congelado también está «en calma».
 
+**Segunda pasada (2026-11-01, con los arreglos y el escritorio del hito D): cumplido**, los
+tres criterios. Lo comprueba `bash os/os.sh`, y los brutos están en
+[`evidence/hito-c/`](evidence/hito-c/).
+
+| # | Arranque 1 (aprende) | Arranque 2 (mismo disco) |
+|---|---|---|
+| C1 | ✓ Aprende 692 trazas, 3 linajes y 3 programas, y después vigila. La autoprueba pasa | ✓ No vuelve a aprender. La autoprueba pasa |
+| C2 | ✓ 0 procesos legítimos en limitar o más desde el arranque; 161 516 llamadas en los 300 s | ✓ 0; 143 648 llamadas |
+| C3 | — | ✓ |
+
+- El vigilante ve **4156 llamadas al hacer la autoprueba**, frente a las 336 de la primera
+  pasada en todo el arranque: el servicio arranca y trabaja.
+- Lo aprendido incluye el linaje que faltaba, el del servicio al arrancar (3 linajes en
+  vez de 2).
+- Por debajo del umbral de C2 queda una cosa: en el arranque 2, el servicio (python3) llega
+  a **vigilar** al arrancar. No lo frena, pero tampoco está del todo dentro de lo propio:
+  un solo arranque aprendido es poca muestra de cómo arranca.
+
 ## Hito D · arrancar en el escritorio de Hélix (después del C)
 
 El arranque gráfico abre directamente la shell de `ui/` en una sesión de quiosco, sin
@@ -208,6 +226,18 @@ La velocidad en la máquina emulada no dice nada de la de un equipo real.
   navegando. Además se miran los sockets abiertos de la sesión.
 - `os/kiosk-try.sh` prueba la sesión sin máquina virtual: cage en una salida sin pantalla,
   dentro de un contenedor.
+
+**Resultado (2026-11-01): cumplido**, los tres criterios y en los dos arranques. Lo
+comprueba `bash os/os.sh`, y las capturas están en [`evidence/hito-d/`](evidence/hito-d/).
+
+| # | Resultado |
+|---|---|
+| D1 | ✓ La máquina arranca en el escritorio, con Seguridad abierta (`boot1/tty1.png`, `boot2/tty1.png`). `helix top` está en tty2 (`tty2.png`) |
+| D2 | ✓ Muestra el sistema inmune de esa máquina y se actualiza: «Todo en calma · He revisado 18 mil llamadas y he bloqueado 1 intento», el bloqueo de su propia autoprueba |
+| D3 | ✓ La petición de la página a 198.51.100.7 la rechaza su CSP, la navegación la rechaza la sesión, y la sesión no tiene sockets fuera de la máquina |
+
+Para llegar aquí hizo falta cambiar logind por seatd (arriba). D3 se mide en una máquina
+sin red: la prueba demuestra que las dos barreras actúan, no que no haya otra salida.
 
 ## Hito E · instalar programas de Linux, Windows y macOS (fijado el 2026-11-01, antes de probarlo)
 

@@ -1,9 +1,11 @@
 [Unit]
 Description=Hélix desktop: the shell on the first screen, as a kiosk session (cage)
 Documentation=file:///usr/share/doc/helix/sistema.md
-# A logind session on tty1, with no session manager (github.com/cage-kiosk/cage/wiki).
-Wants=helix-shell.service dbus.socket systemd-logind.service
-After=helix-shell.service dbus.socket systemd-logind.service systemd-user-sessions.service
+# No session manager and no logind session: seatd (running as root) hands the screen and the
+# input devices to the kiosk's user. logind would need polkit to let a user activate a
+# session (systemd 255), and the image has no polkit.
+Wants=helix-shell.service seatd.service
+After=helix-shell.service seatd.service systemd-user-sessions.service
 Conflicts=getty@tty1.service
 After=getty@tty1.service
 ConditionPathExists=/dev/tty0
@@ -11,7 +13,6 @@ ConditionPathExists=/dev/tty0
 [Service]
 Type=simple
 User=helix
-PAMName=helix-desktop
 TTYPath=/dev/tty1
 TTYReset=yes
 TTYVHangup=yes
@@ -22,8 +23,12 @@ StandardError=journal
 SyslogIdentifier=helix-desktop
 UtmpIdentifier=tty1
 UtmpMode=user
+# Wayland's socket and WebKit's runtime files, for this user only.
+RuntimeDirectory=helix-desktop
+RuntimeDirectoryMode=0700
 # No GPU is needed: wlroots and WebKit draw on the CPU (simpledrm on the firmware's framebuffer).
-Environment=XDG_SESSION_TYPE=wayland WLR_RENDERER=pixman WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1
+Environment=LIBSEAT_BACKEND=seatd XDG_RUNTIME_DIR=/run/helix-desktop XDG_SESSION_TYPE=wayland
+Environment=WLR_RENDERER=pixman WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1
 EnvironmentFile=-/etc/helix/desktop.conf
 ExecStart=/usr/bin/cage -d -- /usr/bin/python3 /usr/lib/helix/desktop/kiosk.py
 Restart=always

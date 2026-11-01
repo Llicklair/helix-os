@@ -7,7 +7,7 @@ After=helix.service
 Type=simple
 # It only reads what helix watch writes (its status and its audit log) and keeps the
 # composition you change in its own state folder; it runs as a user of its own.
-ExecStart=/usr/bin/python3 /usr/lib/helix/ui/serve.py --control /run/helix --audit /var/lib/helix/audit.jsonl --state-dir /var/lib/helix-ui --port 8090
+ExecStart=/usr/bin/python3 /usr/lib/helix/ui/serve.py --control /run/helix --audit /var/lib/helix/audit.jsonl --learned /var/lib/helix/learn.txt --state-dir /var/lib/helix-ui --port 8090
 DynamicUser=yes
 StateDirectory=helix-ui
 NoNewPrivileges=yes

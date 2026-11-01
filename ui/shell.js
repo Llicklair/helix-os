@@ -39,6 +39,7 @@ let live = { connected: false };
 const windows = new Map();   // app id -> { win, update }
 let z = 10;
 let notified = null;         // audit seqs already turned into notifications
+let sawLearning = false;     // this page saw the first boot learning: tell when it is done
 const notifications = [];
 
 // --- The system interface the apps use ---------------------------------------------------
@@ -55,6 +56,8 @@ const sys = {
   openApp: (...a) => openApp(...a),
   explain: (s) => explain(s),
   watcher: () => watcher(),
+  learnedReport: () => learnedReport(),
+  clock: (secs) => clock(secs),
   immuneSummary: () => immuneSummary(),
   immuneHeadline: () => immuneHeadline(),
   applyDirect: (after, why) => applyDirect(after, why),
@@ -337,10 +340,34 @@ function explain(subject) {
 function watcher() {
   const st = live.status;
   if (!live.connected) return { state: "sin conectar" };
+  const running = !!st && live.now_ms - st.time_ms < 4000;
+  // The first boot learns before it watches (start.sh): until the watcher runs, say so.
+  if (!running && live.learning) {
+    const l = live.learning;
+    const elapsed = Math.min(l.secs, Math.max(0, (live.now_ms - l.started_ms) / 1000));
+    return { state: "aprendiendo", learning: { ...l, elapsed, done: !!l.done_ms } };
+  }
   if (!st) return { state: "sin estado" };
-  const running = live.now_ms - st.time_ms < 4000;
   const strong = (st.escalated || []).filter(([, , l]) => RANK[l] >= RANK.limit);
   return { state: running ? "en marcha" : "parado", running, strong, st };
+}
+
+/** "1 intento", "3 intentos": a count and its noun, in agreement. */
+function counted(n, one, many) { return `${n} ${n === 1 ? one : many}`; }
+
+function clock(secs) {
+  const s = Math.round(secs);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/** What the first boot learned (learn.txt, as `helix learn` writes it), or null. */
+function learnedReport() {
+  const l = live.learned;
+  if (!l) return null;
+  const m = (l.lines[0] || "").match(/learned (\d+) traces \((\d+) set aside for calibration\), (\d+) lineages, (\d+) programs/);
+  const programs = l.lines.map((line) => line.match(/^\s+(\S+)\s+(\d+) traces\s+(\d+) syscalls/)).filter(Boolean)
+    .map(([, name, traces, syscalls]) => ({ name, traces: +traces, syscalls: +syscalls }));
+  return { time_ms: l.time_ms, traces: m ? +m[1] : null, heldOut: m ? +m[2] : null, lineages: m ? +m[3] : null, programs };
 }
 
 function compact(n) {
@@ -350,6 +377,7 @@ function compact(n) {
 /** How Hélix is, in a few words. */
 function immuneHeadline() {
   const w = watcher();
+  if (w.learning) return w.learning.done ? "Ya he aprendido: empiezo a vigilar" : "Estoy aprendiendo cómo es este equipo";
   if (!w.st) return "No estoy conectado";
   if (!w.running) return "Estoy parado";
   return w.strong.length ? "He tenido que actuar" : "Todo en calma";
@@ -358,17 +386,23 @@ function immuneHeadline() {
 /** What Hélix says about itself, in the first person. */
 function immuneSummary() {
   const w = watcher();
+  if (w.learning) {
+    const l = w.learning;
+    if (l.done) return "Ya sé qué es lo normal aquí. En unos segundos empiezo a vigilar con lo aprendido.";
+    return `Es el primer arranque: llevo ${clock(l.elapsed)} de ${clock(l.secs)} mirando qué hace normalmente este equipo. Mientras, las reglas siguen bloqueando en el kernel.`;
+  }
   if (!w.st) return "No veo el sistema inmune de este equipo.";
   if (!w.running) return "El sistema inmune no está en marcha: ahora mismo no vigilo nada.";
   const c = w.st.counters;
   const seen = `He revisado ${compact(c.syscalls)} llamadas`;
-  const blocks = c.policy_blocks ? ` y he bloqueado ${c.policy_blocks} intento(s) de saltarse las reglas` : "";
-  if (w.strong.length) return `${seen}${blocks}. Tengo ${w.strong.length} programa(s) frenados o congelados: míralo en Seguridad.`;
+  const blocks = c.policy_blocks ? ` y he bloqueado ${counted(c.policy_blocks, "intento", "intentos")} de saltarse las reglas` : "";
+  if (w.strong.length) return `${seen}${blocks}. Tengo ${counted(w.strong.length, "programa frenado o congelado", "programas frenados o congelados")}: míralo en Seguridad.`;
   return `${seen}${blocks}${c.policy_blocks ? "" : " y no he tenido que intervenir"}.`;
 }
 
 function coreState() {
   const w = watcher();
+  if (w.learning) return "learn";
   if (!w.running) return "off";
   if (w.strong.length) return "alert";
   return (w.st.escalated || []).some(([, , l]) => l === "watch") ? "watch" : "calm";
@@ -381,15 +415,25 @@ function renderWidgets() {
   $("w-date").textContent = date.charAt(0).toUpperCase() + date.slice(1);
   const state = coreState();
   for (const id of ["w-core-orb", "dock-core-orb"]) $(id).className = "core" + (id === "dock-core-orb" ? " small" : "") + (state === "calm" ? "" : " " + state);
-  $("pulse").className = "pulse" + (state === "alert" ? " alert" : state === "off" ? " off" : "");
+  $("pulse").className = "pulse" + (state === "calm" || state === "watch" ? "" : " " + state);
   $("w-core-head").textContent = immuneHeadline();
   $("w-core-say").textContent = immuneSummary();
   const c = live.status?.counters;
   const stat = (cls, n, label) => el("span", { class: "stat " + cls }, el("b", { text: String(n || 0) }), el("span", { text: label }));
+  const learning = watcher().learning;
+  if (learning) return $("w-core-stats").replaceChildren(progress(learning.done ? 1 : learning.elapsed / learning.secs));
   $("w-core-stats").replaceChildren(...(c ? [
     ...["log", "watch", "limit", "isolate"].map((l) => stat(l, c.escalations?.[l], LEVELS[l])),
     stat("blocked", c.policy_blocks, "bloqueos"),
   ] : []));
+}
+
+/** A thin bar, `share` of it full (0 to 1). */
+function progress(share) {
+  const bar = el("span", { class: "progress", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.round(share * 100)) },
+    el("span", {}));
+  bar.firstChild.style.width = `${(share * 100).toFixed(1)}%`;   // CSSOM: the CSP allows it
+  return bar;
 }
 
 function notify({ title, text, actions = [], alert = false, quiet = false }) {
@@ -411,8 +455,9 @@ function renderTray() {
   const shield = $("tray-shield");
   const alarmed = w.running && w.strong?.length > 0;
   shield.replaceChildren(icon(alarmed ? "shieldAlert" : "shield", 18));
-  shield.className = "tray-btn" + (alarmed ? " alert" : w.running ? " ok" : " off");
-  shield.title = alarmed ? `Seguridad: ${w.strong.length} aviso(s)` : w.running ? "Seguridad: protegido" : "Seguridad: parado o sin conectar";
+  shield.className = "tray-btn" + (alarmed ? " alert" : w.running ? " ok" : w.learning ? " learn" : " off");
+  shield.title = alarmed ? `Seguridad: ${counted(w.strong.length, "aviso", "avisos")}` : w.running ? "Seguridad: protegido"
+    : w.learning ? "Seguridad: aprendiendo (primer arranque); las reglas ya bloquean" : "Seguridad: parado o sin conectar";
   const count = notifications.length;
   $("tray-bell-count").textContent = count ? String(Math.min(count, 99)) : "";
   const now = new Date();
@@ -429,6 +474,15 @@ function renderCenter() {
 
 async function poll() {
   try { live = await getJSON("/state"); } catch { live = { connected: false }; }
+  const w = watcher();
+  if (w.learning) sawLearning = true;
+  else if (sawLearning && w.running) {
+    sawLearning = false;
+    const r = learnedReport();
+    const what = r?.programs.length ? ` (${r.programs.map((p) => p.name).join(", ")})` : "";
+    notify({ title: "Hélix · ya conozco este equipo", text: `He aprendido lo propio de este equipo${what}. Desde ahora vigilo: lo que se salga de ahí lo freno y te explico por qué.`,
+      actions: [["Ver Seguridad", () => openApp("security")]] });
+  }
   const entries = live.audit || [];
   if (notified === null) notified = new Set(entries.map((e) => e.seq)); // old news is not news
   for (const e of entries) {

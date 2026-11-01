@@ -24,6 +24,33 @@ export function plain(e) {
 export function makeApps(sys) {
   const { el } = sys;
   const btn = (text, onClick, cls = "btn") => el("button", { class: cls, type: "button", text, on: { click: onClick } });
+  const n = (x) => x.toLocaleString("es-ES");
+
+  /** The first boot, while it learns: what it is doing and what comes next. */
+  function firstBoot(l) {
+    const step = l.done ? 2 : 1;
+    const steps = [
+      ["Mirar", `Observo qué hacen los servicios de este equipo, también cómo arrancan (${sys.clock(l.elapsed)} de ${sys.clock(l.secs)}).`],
+      ["Aprender", "Con lo que he visto construyo lo propio: lo que es normal aquí y en ningún otro equipo."],
+      ["Vigilar", "Desde entonces, lo que se salga de lo propio lo freno, y te explico por qué."],
+    ];
+    return el("div", {},
+      el("h3", { text: "Primer arranque" }),
+      el("ol", { class: "steps" }, steps.map(([name, text], i) =>
+        el("li", { class: i + 1 < step ? "done" : i + 1 === step ? "now" : "" },
+          el("span", { class: "n", text: String(i + 1) }), el("span", {}, el("strong", { text: name }), el("span", { class: "muted", text: " · " + text }))))),
+      el("p", { class: "muted", text: "Las reglas del sistema no necesitan aprender: ya bloquean en el kernel lo que nunca debe pasar, como leer las contraseñas del sistema." }));
+  }
+
+  /** What the first boot learned, in a few lines. */
+  function ownSelf() {
+    const r = sys.learnedReport();
+    if (!r) return [];
+    const when = new Date(r.time_ms).toLocaleString("es-ES", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+    return [el("h3", { text: "Lo propio de este equipo" }),
+      el("p", { class: "muted", text: `Lo aprendí el ${when}${r.traces ? `, de ${n(r.traces)} trazas` : ""}${r.lineages !== null ? `; ${r.lineages} linajes (quién lanza a quién)` : ""}.` }),
+      el("div", { class: "chips" }, r.programs.map((p) => el("span", { class: "stat" }, el("b", { text: p.name }), el("span", { text: `${n(p.traces)} trazas · ${n(p.syscalls)} llamadas` }))))];
+  }
 
   return {
     security: {
@@ -34,15 +61,19 @@ export function makeApps(sys) {
         let drawn = "";
         return () => {
           const w = sys.watcher();
-          const now = `${sys.live.entries}|${w.running}|${JSON.stringify(sys.live.status?.escalated || [])}|${sys.comp().theme.mode}`;
+          const learning = w.learning;
+          const now = `${sys.live.entries}|${w.running}|${JSON.stringify(sys.live.status?.escalated || [])}|${sys.comp().theme.mode}`
+            + `|${learning ? Math.floor(learning.elapsed) + String(learning.done) : ""}|${sys.live.learned?.time_ms || ""}`;
           if (now === drawn) return;
           drawn = now;
           const alert = w.running && w.strong?.length > 0; // a stopped watcher is off, not alarmed
-          const head = el("div", { class: "hero" + (alert ? " alert" : w.running ? "" : " off") },
-            el("span", { class: "core" + (alert ? " alert" : w.running ? "" : " off"), "aria-hidden": "true" }),
+          const mood = alert ? " alert" : w.running ? "" : learning ? " learn" : " off";
+          const head = el("div", { class: "hero" + mood },
+            el("span", { class: "core" + mood, "aria-hidden": "true" }),
             el("div", {},
               el("h2", { text: sys.immuneHeadline() }),
               el("p", { text: sys.immuneSummary() })));
+          if (learning) return body.replaceChildren(head, firstBoot(learning));
           // What matters (watch and above, and what the law blocked) one by one; the minor
           // notes, which a person does not need one at a time, in a single line.
           const told = (sys.live.audit || []).map((e) => ({ e, text: plain(e) })).filter((x) => x.text);
@@ -60,7 +91,7 @@ export function makeApps(sys) {
             el("table", {}, el("tbody", {}, (sys.live.status?.escalated || []).map(([pid, program, level]) =>
               el("tr", {}, el("td", { class: "mono", text: `${program} (${pid})` }), el("td", {}, sys.badge(level)))))),
             el("p", { class: "muted mono", text: sys.live.connected ? `${sys.live.run ? "pasada " + sys.live.run : "este equipo"} · ${sys.live.entries} entradas de auditoría` : "python ui/serve.py --run lab/out/<pasada>" }));
-          body.replaceChildren(head, el("h3", { text: "Lo último que ha pasado" }), list, tech);
+          body.replaceChildren(head, el("h3", { text: "Lo último que ha pasado" }), list, ...ownSelf(), tech);
         };
       },
     },

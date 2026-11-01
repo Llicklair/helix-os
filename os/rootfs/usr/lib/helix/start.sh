@@ -30,6 +30,9 @@ service() { sh -c "echo \$\$ > '$ROOT/watched/cgroup.procs'; exec python3 /usr/l
 if [ ! -s "$STATE" ]; then
   # First boot: learn self here, with the law blocking in the kernel meanwhile.
   console "first boot: learning what is normal on this machine for ${LEARN_SECS}s"
+  # For the desktop: that it is learning, since when and for how long.
+  STARTED=$(date +%s%3N)
+  echo "{\"started_ms\": $STARTED, \"secs\": $LEARN_SECS}" > /run/helix/learning.json
   rm -f /run/helix/capturing
   helix capture --out /var/lib/helix/capture.log --seconds "$LEARN_SECS" --cgroups "$ROOT" \
     --sensor "$SENSOR" --policy "$POLICY" --enforce "$ENFORCER" --ready /run/helix/capturing &
@@ -42,6 +45,7 @@ if [ ! -s "$STATE" ]; then
   wait "$CAPTURE"
   helix learn --events /var/lib/helix/capture.log --out "$STATE.new" > /var/lib/helix/learn.txt
   mv "$STATE.new" "$STATE"
+  echo "{\"started_ms\": $STARTED, \"secs\": $LEARN_SECS, \"done_ms\": $(date +%s%3N)}" > /run/helix/learning.json
   console "learned: $(head -1 /var/lib/helix/learn.txt)"
   # Stop the service, so that watching sees it start again, as on every later boot.
   echo 1 > "$ROOT/watched/cgroup.kill"
