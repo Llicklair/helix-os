@@ -236,3 +236,35 @@ defecto.
   lector deja de despertarse en cada evento.
 
 Ver `docs/evidencia.md`.
+
+## Mejora 3 · el bloqueo cubre crear, renombrar, enlazar, borrar y ejecutar (fijada el 2026-11-01, antes de escribir el código)
+
+Hoy `helix-enforcer` solo engancha `file_open` y `socket_connect`. Por eso una regla de
+escritura como `no process can write /root/.ssh/**` deja pasar varias operaciones:
+
+- crear un fichero vacío con `O_CREAT`, porque el kernel lo crea antes de `file_open`;
+- `mkdir`, `rename`, los enlaces y el borrado dentro del directorio.
+
+Además, las reglas de `exec` solo son reactivas.
+
+**Qué se construye**:
+
+- **Reglas de escritura**, aplicadas a la ruta completa con estos ganchos LSM-BPF:
+  `path_mknod` (crear con `O_CREAT` o con `mknod`), `path_mkdir`, `path_rename` (los dos
+  extremos), `path_link`, `path_symlink`, `path_unlink`, `path_rmdir` y `path_truncate`.
+- **Reglas de `exec`** de ruta exacta o de directorio, aplicadas con
+  `bprm_check_security` al fichero que se va a ejecutar, y también al intérprete de un
+  script.
+- **El propio directorio**: en las operaciones sobre nombres, una regla `/dir/**` protege
+  también la entrada `/dir`, para que no se pueda sustituir el directorio entero.
+
+**Criterios** (`lab/enforcer-selftest.sh` ampliada, en el contenedor del laboratorio):
+
+| # | Criterio | Umbral |
+|---|---|---|
+| C1 | Con `no process can write <dir>/**`, dentro del cgroup vigilado se bloquea esto: crear un fichero nuevo, `mkdir`, renombrar hacia dentro y desde dentro, un enlace duro y uno simbólico hacia dentro, borrar un fichero de dentro, truncarlo y renombrar otro directorio sobre `<dir>` | las 9, bloqueadas |
+| C2 | Con `<programa> cannot exec <ruta>`, ese programa no puede ejecutar esa ruta, ni directamente ni como intérprete de un script; otros programas sí pueden, y otros binarios también se ejecutan | bloqueado el primero; permitidos los demás |
+| C3 | Tras los intentos bloqueados, `<dir>` no tiene entradas nuevas (ni ficheros vacíos) ni ha perdido ninguna | 0 cambios |
+| C4 | Las mismas operaciones fuera de `<dir>` dentro del cgroup, y todas fuera del cgroup | todas permitidas |
+| C5 | Las comprobaciones que ya tenía la autoprueba | siguen pasando |
+| C6 | Laboratorio: una pasada `gate-1b-lsm2` con la configuración de `gate-1b-core` | los cuatro criterios de la 1b y los cuatro de la mejora 1 |
