@@ -303,3 +303,7 @@ así que primero se quita. El reparto en hilos queda para después, si hace falt
 | C2 | Velocidad: repetición de la captura de `gate-1b-core` con el binario de Linux en el contenedor, mediana de 3 | ≥ 2 × la línea base (≥ 1 861 406 llamadas/s) |
 
 Solo se usan mitades de desarrollo: las de prueba están gastadas.
+
+**Resultado**: cumplida. Resultados idénticos byte a byte y 3 001 041 llamadas/s
+(× 3,22). Lo que más aportó, visto con `perf`, fue cambiar cómo se reservan los lotes del
+canal, no el cálculo. Ver `docs/evidencia.md`.

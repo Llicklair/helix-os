@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufReader, Write};
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::Child;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -72,6 +72,9 @@ struct Daemon {
     counters: Counters,
     /// Policy lines the kernel enforces (the reactive layer leaves them alone).
     kernel_lines: Vec<usize>,
+    /// Buffers for each line's events and facts, reused so a syscall allocates nothing.
+    events: Vec<sensor::Ev>,
+    facts: Vec<sensor::FactOwned>,
 }
 
 impl Daemon {
@@ -108,7 +111,8 @@ impl Daemon {
 
     fn handle(&mut self, line: &sensor::Line) {
         self.counters.lines += 1;
-        let (events, facts) = self.tracker.translate(line);
+        let (mut events, mut facts) = (std::mem::take(&mut self.events), std::mem::take(&mut self.facts));
+        self.tracker.translate_into(line, &mut events, &mut facts);
         for ev in &events {
             if matches!(ev, sensor::Ev::Syscall(..)) {
                 self.counters.syscalls += 1;
@@ -145,6 +149,9 @@ impl Daemon {
                 self.act(&e);
             }
         }
+        events.clear();
+        facts.clear();
+        (self.events, self.facts) = (events, facts);
     }
 
     fn command(&mut self, cmd: &control::Command) -> String {
@@ -227,6 +234,8 @@ pub fn run(opts: Options) -> Result<(), String> {
         actuator: opts.actuator,
         counters: Counters::default(),
         kernel_lines: Vec::new(),
+        events: Vec::new(),
+        facts: Vec::new(),
     };
 
     let (tx, rx) = mpsc::channel();
@@ -259,7 +268,7 @@ pub fn run(opts: Options) -> Result<(), String> {
         Source::Live { cgroups, sensor } => child = Some(sensor::spawn(sensor, cgroups, tx)?),
         Source::File(path) => {
             let f = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            thread::spawn(move || sensor::forward(BufReader::new(f), Stream::Replay, &tx));
+            thread::spawn(move || sensor::forward(f, Stream::Replay, &tx));
         }
     }
 
@@ -268,7 +277,7 @@ pub fn run(opts: Options) -> Result<(), String> {
     let mut stop = false;
     while !stop {
         match rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(Msg::Line(l)) => d.handle(&l),
+            Ok(Msg::Lines(lines)) => lines.iter().for_each(|l| d.handle(l)),
             Ok(Msg::Warning(w)) => {
                 if !w.contains("deprecated") {
                     d.counters.sensor_warnings += 1;

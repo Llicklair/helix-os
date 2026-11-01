@@ -113,6 +113,18 @@ cual) y por eso solo se usa para comparar.
 
 ## Decisiones (y por qué)
 
+- **Puntuar con un índice congelado y no con los mapas que se aprenden** (mejora 4). Lo
+  que se aprende y se guarda sigue siendo `BTreeMap` (ordenado, `no_std`, un JSON
+  estable). Para puntuar, cada `Model` construye la primera vez una tabla hash de
+  direccionamiento abierto con las mismas cuentas, y la tira si vuelve a aprender. Las
+  cuentas son las mismas, así que los resultados son idénticos byte a byte (comprobado
+  con las evaluaciones de desarrollo).
+- **El bus va por lotes pequeños, reservados de una vez** (mejora 4). Un lote sale cuando
+  el lector no tiene nada más en el búfer (la siguiente lectura esperaría) o al llegar a
+  256 líneas. Así no añade retraso en reposo y bajo carga cuesta un envío por lote. Los
+  lotes de 1024 líneas que crecían al llenarse hacían que el `malloc` de musl pidiera
+  páginas nuevas al kernel en cada lote.
+
 - **Modelo de n-gramas con Witten-Bell y no una red neuronal.** Funciona dentro del
   presupuesto del whitepaper (motor siempre activo con menos del 1 % de CPU), es `no_std`,
   y cada decisión se explica con las llamadas concretas que sorprendieron. La sorpresa se

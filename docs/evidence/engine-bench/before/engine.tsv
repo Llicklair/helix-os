@@ -1,0 +1,7 @@
+capture	run	lines	syscalls	seconds
+gate-1b-core	1	320299	294102	0.333
+gate-1b-core	2	320299	294102	0.316
+gate-1b-core	3	320299	294102	0.310
+gate-1b-lsm	1	308812	286604	0.294
+gate-1b-lsm	2	308812	286604	0.294
+gate-1b-lsm	3	308812	286604	0.294

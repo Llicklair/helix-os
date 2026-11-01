@@ -133,15 +133,17 @@ fn cmd_capture(mut args: Args) -> Result<ExitCode, String> {
     let mut tracker = sensor::Tracker::new(true);
     while Instant::now() < deadline {
         match rx.recv_timeout(Duration::from_millis(200)) {
-            Ok(sensor::Msg::Line(l)) => {
-                lines += 1;
-                for ev in tracker.translate(&l).0 {
-                    if let sensor::Ev::Appears(tid, comm) = ev {
-                        writeln!(w, "{}", sensor::format(&sensor::Line::Appears { tid, comm }))
-                            .map_err(|e| e.to_string())?;
+            Ok(sensor::Msg::Lines(batch)) => {
+                for l in batch {
+                    lines += 1;
+                    for ev in tracker.translate(&l).0 {
+                        if let sensor::Ev::Appears(tid, comm) = ev {
+                            writeln!(w, "{}", sensor::format(&sensor::Line::Appears { tid, comm }))
+                                .map_err(|e| e.to_string())?;
+                        }
                     }
+                    writeln!(w, "{}", sensor::format(&l)).map_err(|e| e.to_string())?;
                 }
-                writeln!(w, "{}", sensor::format(&l)).map_err(|e| e.to_string())?;
             }
             Ok(sensor::Msg::Warning(m)) if !m.contains("deprecated") => eprintln!("helix: sensor: {m}"),
             Ok(sensor::Msg::End) => break,

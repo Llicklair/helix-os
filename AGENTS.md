@@ -29,6 +29,10 @@ SENSOR=bpftrace bash lab/lab.sh viejo           # el laboratorio con el sensor a
 LAB_SCRIPT=sensor-selftest.sh bash lab/lab.sh autoprueba             # mejora 2, C1-C2: verdad conocida y líneas falsificadas
 LAB_SCRIPT=sensor-selftest.sh SENSOR=bpftrace bash lab/lab.sh ref   # la misma autoprueba con bpftrace
 LAB_SCRIPT=sensor-bench.sh bash lab/lab.sh banco                     # mejora 2, C3-C5: capacidad de los dos sensores (~10 min)
+# mejora 4: velocidad del motor repitiendo capturas del laboratorio (necesita lab/out/gate-1b-core y gate-1b-lsm)
+docker run --rm -v "$(pwd -W)/lab:/lab" \
+  -v "$(pwd -W)/target/x86_64-unknown-linux-musl/release/helix:/usr/local/bin/helix:ro" \
+  helix-lab-base bash /lab/engine-bench.sh motor
 
 # helix-sensor (sensor/) y helix-enforcer (enforcer/), C + libbpf, se compilan en Linux
 # contra el BTF del kernel (lab/lab.sh ya lo hace):
@@ -68,7 +72,15 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
 - helix-sensor lee las aperturas en `do_filp_open`, así que el `exec` también aparece como
   una apertura de lectura del binario (`O <tid> ... /usr/bin/python3`), igual que lo ve
   el gancho `file_open` del enforcer.
-- Toda línea que lea helix pasa por `sensor::lossy_lines` y por `Stream::accepts`
+- Un cambio en el motor que deba ser solo de velocidad se demuestra con los JSON de
+  `eval adfa --half dev --calibrate dev` y `eval plaid --half dev --window 50`, idénticos
+  byte a byte antes y después (`docs/evidence/engine-bench/`).
+- Los lotes del bus (`sensor::BATCH`) se reservan enteros y son pequeños a propósito.
+  Lotes grandes que crecen al llenarse hacen que el `malloc` de musl pida páginas nuevas
+  al kernel en cada lote: un 20 % del tiempo. Para perfilar el binario musl, compílalo
+  con `-C force-frame-pointers=yes` y usa `perf ... --call-graph fp`; el `memcpy` de musl
+  no se deja desenrollar de otra forma.
+- Toda línea que lea helix pasa por `sensor::lossy_lines` (o `stream_lines`) y por `Stream::accepts`
   (R11): no leas un flujo con `BufRead::lines()`, que se para al primer byte que no es
   UTF-8.
 - No edites ficheros con Python `open(p, 'w')` en Windows: escribe CRLF. Usa

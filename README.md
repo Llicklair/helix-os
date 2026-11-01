@@ -29,6 +29,8 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >   cerrados: un nombre de fichero podía fabricar líneas del bus, un byte que no es
 >   UTF-8 dejaba ciego al vigilante, y las rutas que aún no estaban en memoria llegaban
 >   vacías.
+> - Mejora 4 (el motor, más rápido sin cambiar ni un resultado): **cumplida**. Pasa de
+>   0,93 a **3,0 M llamadas/s** en un hilo, con resultados idénticos byte a byte.
 >
 > **La puerta 1 no está cruzada.** Las dos pruebas offline juzgan con un único modelo
 > general, porque los conjuntos no guardan qué programa produjo cada traza. Falta una con
@@ -93,9 +95,9 @@ helix revert <pid> --why "falso positivo: copia de seguridad nocturna"
   no están cubiertos.
 - **Las acciones de vida muy corta escapan a la medida.** Si el proceso ya terminó cuando
   llega la decisión, solo queda la auditoría.
-- **El motor va en un solo hilo**: puntúa unas 670 000 llamadas/s (i7-8700). Por
-  encima, el sensor no pierde nada, pero la cola hacia el motor crece sin límite y con
-  ella el retraso y la memoria.
+- **El motor va en un solo hilo**: puntúa unos 3 M llamadas/s (i7-8700, binario de
+  Linux), tras la mejora 4. Por encima de eso, el sensor no pierde nada, pero la cola
+  hacia el motor crece sin límite, y con ella el retraso y la memoria.
 - **Cada llamada vigilada pasa por un programa BPF**. Un proceso que no hace otra cosa
   que llamadas al sistema va al 77 % de su velocidad (con bpftrace, al 81 %). Un servicio
   normal no lo nota.

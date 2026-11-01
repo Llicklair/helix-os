@@ -425,9 +425,9 @@ Freno al proceso vigilado (generador sin freno, un hilo, 5 s; referencia):
     proceso que no hace otra cosa que llamadas al sistema.
 - **El motor no se ha medido en este banco**: `helix capture` solo escribe, no puntúa.
   Aparte, repitiendo la captura de `gate-1b-core` (320 299 líneas) con `helix watch
-  --events`, el motor puntúa unas **670 000 llamadas/s en un solo hilo** (i7-8700, tres
-  repeticiones de 0,43–0,44 s, arranque incluido). Por encima de eso, el cuello de
-  botella es el motor y no el sensor. La cola entre los dos no tiene límite: no se pierde
+  --events`, el motor puntuaba unas **670 000 llamadas/s en un solo hilo** (i7-8700, tres
+  repeticiones de 0,43–0,44 s, arranque incluido, binario de Windows). Por encima de
+  eso, el cuello de botella era el motor y no el sensor; la mejora 4 lo triplica. La cola entre los dos no tiene límite: no se pierde
   nada, pero crecen el retraso y la memoria.
 - Es un solo kernel (WSL2 6.18) y una sola máquina.
 
@@ -448,6 +448,48 @@ de la shell inversa se reconoció por memoria inmunológica, igual que en la pas
 bpftrace. Los umbrales aprendidos son los mismos ([0,5, 1, 2, 4] bits/llamada, todos en el
 suelo).
 
+## Mejora 4 · el motor, más rápido sin cambiar ni un resultado — **cumplida**
+
+Criterios y línea base fijados antes del código, en [`fase1.md`](fase1.md) (commit
+`a7414b5`). Brutos en [`evidence/engine-bench/`](evidence/engine-bench/). Medido con
+`lab/engine-bench.sh`: repetición de las capturas del laboratorio con su estado aprendido,
+binario de Linux en el contenedor y mediana de 3.
+
+| Paso | `gate-1b-core` (llamadas/s) | × |
+|---|---|---|
+| Línea base | 930 703 | 1,00 |
+| Índice hash congelado para puntuar (en vez de unas 12 búsquedas en `BTreeMap` por llamada) | 1 380 761 | 1,48 |
+| `Tracker` sin reservas por llamada y canal por lotes de 1024 líneas | 1 477 899 | 1,59 |
+| Claves de n-grama calculadas a partir de la del contexto, sin `copy_from_slice` (que llamaba a `memcpy` unas seis veces por llamada) | 1 671 034 | 1,80 |
+| **Lotes de 256 líneas reservados de una vez** | **3 001 041** | **3,22** |
+
+Lo que más pesó no se veía en el código. Los lotes de 1024 líneas crecían a medida que se
+llenaban, se reservaban en el hilo lector y se liberaban en el principal. El `malloc` de
+musl los devolvía al sistema cada vez, y cada lote nuevo volvía a pedir páginas: `munmap`
+y los fallos de página se llevaban una quinta parte del tiempo. Se vio con `perf` y un
+binario con punteros de marco. Con lotes más pequeños y reservados enteros de una vez,
+ese coste desaparece: lotes de 64 y de 256 líneas dan lo mismo.
+
+| Criterio | Resultado |
+|---|---|
+| C1 · mismos resultados | ✓ idénticos byte a byte: los JSON de `eval adfa --half dev --calibrate dev` (AUC 0,8114844525126313, umbrales, detecciones) y de `eval plaid --half dev --window 50` (39 KB, detalle por traza), sus informes y lo que decidieron las repeticiones; pasan las 66 pruebas, dos de ellas nuevas (el índice da las mismas cuentas que los mapas y se rehace al aprender; extender una clave es empaquetar la secuencia unida) |
+| C2 · ≥ 2 × la línea base | ✓ 3 001 041 llamadas/s (× 3,22); con `gate-1b-lsm`, 3 149 495 (× 3,23) |
+
+**Lectura honesta.**
+
+- Las repeticiones de las capturas del laboratorio no producen ninguna decisión: son
+  tráfico normal, el del aprendizaje. Que sus alertas coincidan prueba poco. La prueba
+  fuerte de C1 son las evaluaciones de desarrollo, que pasan por el mismo `Engine` (R7) y
+  cuyo JSON depende de cada puntuación.
+- La velocidad incluye el arranque (unos 28 ms de los 98), como en la línea base.
+- Es un solo hilo. No ha hecho falta repartir el motor: 3 M llamadas/s ya es lo que el
+  sensor entrega sin pérdidas (mejora 2), y unas 4300 veces el ritmo del laboratorio.
+- Como la mejora toca el camino en vivo (los lotes), se repitieron dos pruebas, sin
+  criterio. La autoprueba del sensor pasa C1 y C2. La pasada corta del laboratorio
+  (`smoke-mejora4`: 60 s de aprendizaje y 45 s de ventana tranquila) da 5/5 ataques, 0
+  escaladas a limitar en la ventana tranquila (solo una a «registrar»), contención 6/6 y
+  0 avisos del sensor.
+
 ## Resumen de la puerta 1
 
 | | Resultado |
@@ -456,6 +498,7 @@ suelo).
 | 1b · laboratorio eBPF | **cruzada** en el segundo intento (5/5 detectados, 0 falsos positivos), con una contención de 4 de 6 |
 | Mejora 1 · LSM-BPF | **cumplida**: contención de 6 de 6, y el bloqueo no sale de los cgroups vigilados |
 | 1a′ · PLAID (datos nuevos) | **no cruzada**: 0,35 % de falsos positivos (✓), pero solo el 21,5 % de las trazas de ataque llega a limitar (✗); AUC 0,926 |
+| Mejora 4 · motor | **cumplida**: ×3,2 (de 0,93 a 3,0 M llamadas/s en un hilo) con resultados idénticos byte a byte |
 | Mejora 2 · sensor CO-RE | **cumplida**: sin pérdidas hasta 3 M llamadas/s; cierra tres fallos de seguridad del sensor anterior (líneas falsificadas, vigilante ciego por un byte no UTF-8, rutas vacías) y uno de helix (pérdidas de bpftrace en silencio); laboratorio igual de bien |
 
 **La puerta 1 no está cruzada**: las dos pruebas offline fallan, cada una por un lado.
@@ -465,7 +508,7 @@ fase 2 no debería empezar todavía. Lo que falta, por orden de impacto:
 1. Una prueba offline con nombres de programa (LID-DS 2021, que hay que bajar a mano).
    Con un único modelo general, helix falla en ADFA-LD y en PLAID por lados opuestos, y
    ninguno de los dos conjuntos permite juzgarlo como trabaja en vivo.
-2. Repetir el laboratorio con más servicios y más tiempo. El sensor ya no es el límite
-   (mejora 2): ahora lo es el motor, con unas 670 000 llamadas/s en un hilo.
+2. Repetir el laboratorio con más servicios y más tiempo. Ni el sensor (mejora 2) ni el
+   motor (mejora 4, unos 3 M llamadas/s en un hilo) son ya el límite.
 3. Cerrar los huecos del bloqueo: `inode_create`, `path_mkdir`, `path_rename` y
    `bprm_check_security` (`exec`).

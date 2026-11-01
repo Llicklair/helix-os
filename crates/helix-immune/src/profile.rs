@@ -8,6 +8,9 @@
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::cell::OnceCell;
 
 use serde::{Deserialize, Serialize};
 
@@ -38,12 +41,16 @@ pub(crate) fn pack(seq: &[u16]) -> u64 {
     k
 }
 
+/// The key of a packed sequence of length `len` followed by `nr`: the same as packing
+/// the joined sequence, without building it (scoring does this for every n-gram).
+fn then(key: u64, len: usize, nr: u16) -> u64 {
+    ((len as u64 + 1) << 60) | (key & ((1 << 60) - 1)) | (u64::from(nr & 0x3ff) << (BITS * len))
+}
+
 /// Key of the full-length n-gram `ctx + nr`.
 pub(crate) fn full_key(ctx: &[u16], nr: u16) -> u64 {
-    let mut g = [0u16; MAX_ORDER];
-    g[..ctx.len()].copy_from_slice(ctx);
-    g[ctx.len()] = normalize(nr);
-    pack(&g[..=ctx.len()])
+    let body = ctx.iter().enumerate().fold(0, |k, (i, &s)| k | (u64::from(s & 0x3ff) << (BITS * i)));
+    then(body, ctx.len(), normalize(nr))
 }
 
 /// A process's last `order - 1` syscalls: the context of the next one.
@@ -71,6 +78,68 @@ impl History {
     }
 }
 
+/// What scoring needs to know about one packed sequence: its count as an n-gram and,
+/// as a context, how often it was seen and how many distinct syscalls followed it.
+#[derive(Clone, Copy, Debug, Default)]
+struct Counts {
+    gram: u32,
+    seen: u32,
+    distinct: u32,
+}
+
+/// A read-only hash table over a model's counts, built the first time the model scores
+/// after learning. Scoring a syscall takes about a dozen lookups, and each one in a
+/// `BTreeMap` walks several nodes; here it is one probe or a few. Same numbers, found
+/// faster: the `BTreeMap`s stay what is learned and saved.
+#[derive(Clone, Debug, Default)]
+struct Index {
+    /// Open addressing with linear probing; 0 marks an empty slot (a packed sequence is
+    /// never 0, since its length is in the top bits).
+    keys: Vec<u64>,
+    counts: Vec<Counts>,
+    mask: usize,
+}
+
+impl Index {
+    fn build(grams: &BTreeMap<u64, u32>, contexts: &BTreeMap<u64, (u32, u32)>) -> Self {
+        let size = ((grams.len() + contexts.len()) * 2).next_power_of_two().max(16);
+        let mut ix = Self { keys: vec![0; size], counts: vec![Counts::default(); size], mask: size - 1 };
+        for (&k, &n) in grams {
+            ix.slot(k).gram = n;
+        }
+        for (&k, &(seen, distinct)) in contexts {
+            let c = ix.slot(k);
+            (c.seen, c.distinct) = (seen, distinct);
+        }
+        ix
+    }
+
+    fn home(&self, key: u64) -> usize {
+        // Fibonacci hashing: the packed syscalls sit in the low bits, so mix them up.
+        (key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as usize & self.mask
+    }
+
+    fn slot(&mut self, key: u64) -> &mut Counts {
+        let mut i = self.home(key);
+        while self.keys[i] != 0 && self.keys[i] != key {
+            i = (i + 1) & self.mask;
+        }
+        self.keys[i] = key;
+        &mut self.counts[i]
+    }
+
+    fn get(&self, key: u64) -> Counts {
+        let mut i = self.home(key);
+        loop {
+            match self.keys[i] {
+                0 => return Counts::default(),
+                k if k == key => return self.counts[i],
+                _ => i = (i + 1) & self.mask,
+            }
+        }
+    }
+}
+
 /// N-gram model of one program (or of all of them together).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Model {
@@ -85,12 +154,27 @@ pub struct Model {
     grams: BTreeMap<u64, u32>,
     /// For every context of length 1..order: (times seen, distinct continuations).
     contexts: BTreeMap<u64, (u32, u32)>,
+    /// The counts above, for scoring; rebuilt after any learning.
+    #[serde(skip)]
+    index: OnceCell<Index>,
 }
 
 impl Model {
     pub fn new(order: usize) -> Self {
         assert!((1..=MAX_ORDER).contains(&order), "order outside 1..={MAX_ORDER}");
-        Self { order, total: 0, vocabulary: 0, traces: 0, grams: BTreeMap::new(), contexts: BTreeMap::new() }
+        Self {
+            order,
+            total: 0,
+            vocabulary: 0,
+            traces: 0,
+            grams: BTreeMap::new(),
+            contexts: BTreeMap::new(),
+            index: OnceCell::new(),
+        }
+    }
+
+    fn index(&self) -> &Index {
+        self.index.get_or_init(|| Index::build(&self.grams, &self.contexts))
     }
 
     pub fn order(&self) -> usize {
@@ -124,6 +208,7 @@ impl Model {
     }
 
     fn count(&mut self, ctx: &[u16], nr: u16) {
+        self.index.take();
         let uni = self.grams.entry(pack(&[nr])).or_insert(0);
         if *uni == 0 {
             self.vocabulary += 1;
@@ -149,23 +234,22 @@ impl Model {
     /// Probability of `nr` after `ctx` (Witten-Bell interpolation from unigram up to
     /// the full order). Never zero: the unseen is improbable, not impossible.
     pub fn probability(&self, ctx: &[u16], nr: u16) -> f64 {
+        let ix = self.index();
         let nr = normalize(nr);
         // Base: add-one unigram, with the unseen mass shared among every syscall
         // that was never seen, so the distribution sums to 1.
-        let c1 = self.grams.get(&pack(&[nr])).copied().unwrap_or(0);
+        let c1 = ix.get(pack(&[nr])).gram;
         let denom = self.total as f64 + f64::from(self.vocabulary) + 1.0;
         let mut p =
             if c1 > 0 { (f64::from(c1) + 1.0) / denom } else { 1.0 / (denom * f64::from(ALPHABET - self.vocabulary)) };
-        let mut g = [0u16; MAX_ORDER];
         for k in 1..self.order {
-            let h = &ctx[ctx.len() - k..];
+            let h = pack(&ctx[ctx.len() - k..]);
             // If a short context was never seen, the longer ones ending in it weren't either.
-            let Some(&(seen, distinct)) = self.contexts.get(&pack(h)) else {
+            let Counts { seen, distinct, .. } = ix.get(h);
+            if seen == 0 {
                 break;
-            };
-            g[..k].copy_from_slice(h);
-            g[k] = nr;
-            let c = self.grams.get(&pack(&g[..=k])).copied().unwrap_or(0);
+            }
+            let c = ix.get(then(h, k, nr)).gram;
             let (seen, distinct) = (f64::from(seen), f64::from(distinct));
             p = (f64::from(c) + distinct * p) / (seen + distinct);
         }
@@ -179,7 +263,7 @@ impl Model {
 
     /// Was the full sequence `ctx + nr` ever seen? (Forrest's test)
     pub fn knows(&self, ctx: &[u16], nr: u16) -> bool {
-        self.grams.contains_key(&full_key(ctx, nr))
+        self.index().get(full_key(ctx, nr)).gram > 0
     }
 }
 
@@ -261,6 +345,38 @@ mod tests {
         assert_ne!(pack(&[0]), pack(&[0, 0]));
         assert_ne!(pack(&[1, 2]), pack(&[2, 1]));
         assert_ne!(pack(&[START, 5]), pack(&[5]));
+    }
+
+    #[test]
+    fn extending_a_key_is_packing_the_joined_sequence() {
+        let seq = [START, 3, 1021, 0, 59];
+        for len in 1..=seq.len() {
+            for nr in [0, 7, 1022] {
+                let mut joined = seq[..len].to_vec();
+                joined.push(nr);
+                assert_eq!(then(pack(&seq[..len]), len, nr), pack(&joined));
+                assert_eq!(full_key(&seq[..len], nr), pack(&joined));
+            }
+        }
+        assert_eq!(full_key(&[], 5), pack(&[5]), "order 1: no context");
+    }
+
+    #[test]
+    fn the_index_finds_the_same_counts_as_the_maps() {
+        let mut m = Model::new(4);
+        m.learn(&[1, 2, 3, 1, 2, 4, 1, 2, 3]);
+        m.learn(&[5, 1, 2]);
+        let ix = m.index();
+        for (&k, &n) in &m.grams {
+            assert_eq!(ix.get(k).gram, n);
+        }
+        for (&k, &(seen, distinct)) in &m.contexts {
+            assert_eq!((ix.get(k).seen, ix.get(k).distinct), (seen, distinct));
+        }
+        assert_eq!(ix.get(pack(&[9, 9])).gram, 0, "an unseen key counts 0");
+        let before = m.probability(&[START, 1, 2], 3);
+        m.learn(&[1, 2, 3]);
+        assert!(m.probability(&[START, 1, 2], 3) > before, "learning rebuilds the index");
     }
 
     #[test]

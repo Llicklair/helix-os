@@ -6,7 +6,7 @@
 //! and loader) and the original bpftrace script, kept to compare against.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Sender};
@@ -294,20 +294,26 @@ impl Tracker {
         helix_immune::engine::UNKNOWN.to_string()
     }
 
-    /// Makes sure a task is known, emitting `Appears` the first time.
-    fn known(&mut self, tid: u32, out: &mut Vec<Ev>) -> String {
-        if let Some(p) = self.programs.get(&tid) {
-            return p.clone();
+    /// Makes sure a task is known, emitting `Appears` the first time. Every syscall
+    /// line goes through here, so it neither copies nor allocates once the task is known.
+    fn ensure(&mut self, tid: u32, out: &mut Vec<Ev>) {
+        if self.programs.contains_key(&tid) {
+            return;
         }
         let p = self.proc_comm(tid);
-        self.programs.insert(tid, p.clone());
         if self.live {
             if let Some(g) = crate::actuator::tgid_of(tid) {
                 self.tgids.insert(tid, g);
             }
         }
         out.push(Ev::Appears(tid, p.clone()));
-        p
+        self.programs.insert(tid, p);
+    }
+
+    /// The program a task is (made known first, if need be).
+    fn known(&mut self, tid: u32, out: &mut Vec<Ev>) -> String {
+        self.ensure(tid, out);
+        self.programs.get(&tid).cloned().unwrap_or_default()
     }
 
     fn absolute(&self, tid: u32, path: &str) -> String {
@@ -326,21 +332,26 @@ impl Tracker {
     }
 
     pub fn translate(&mut self, line: &Line) -> (Vec<Ev>, Vec<FactOwned>) {
-        let mut evs = Vec::new();
-        let mut facts = Vec::new();
+        let (mut evs, mut facts) = (Vec::new(), Vec::new());
+        self.translate_into(line, &mut evs, &mut facts);
+        (evs, facts)
+    }
+
+    /// `translate`, appending to buffers the caller reuses (the watcher's hot path).
+    pub fn translate_into(&mut self, line: &Line, evs: &mut Vec<Ev>, facts: &mut Vec<FactOwned>) {
         match line {
             Line::Syscall { tid, nr } => {
-                self.known(*tid, &mut evs);
+                self.ensure(*tid, evs);
                 evs.push(Ev::Syscall(*tid, *nr));
             }
             Line::Fork { parent, child, tgid } => {
-                let p = self.known(*parent, &mut evs);
+                let p = self.known(*parent, evs);
                 self.programs.insert(*child, p);
                 self.tgids.insert(*child, *tgid);
                 evs.push(Ev::Fork(*child, *parent, tgid != child));
             }
             Line::Exec { tid, comm, path } => {
-                let before = self.known(*tid, &mut evs);
+                let before = self.known(*tid, evs);
                 self.programs.insert(*tid, comm.clone());
                 evs.push(Ev::Exec(*tid, comm.clone()));
                 facts.push(FactOwned::Exec { tid: *tid, program: before, path: self.absolute(*tid, path) });
@@ -351,7 +362,7 @@ impl Tracker {
                 evs.push(Ev::Exit(*tid));
             }
             Line::Open { tid, flags, path } => {
-                let program = self.known(*tid, &mut evs);
+                let program = self.known(*tid, evs);
                 let path = self.absolute(*tid, path);
                 // O_ACCMODE: 0 read-only, 1 write-only, 2 read-write.
                 if flags & 3 != 1 {
@@ -362,7 +373,7 @@ impl Tracker {
                 }
             }
             Line::Connect { tid, port } => {
-                let program = self.known(*tid, &mut evs);
+                let program = self.known(*tid, evs);
                 facts.push(FactOwned::Connect { tid: *tid, program, port: *port });
             }
             Line::Appears { tid, comm } => {
@@ -379,13 +390,13 @@ impl Tracker {
                 }
             }
         }
-        (evs, facts)
     }
 }
 
 /// What the reading thread sends.
 pub enum Msg {
-    Line(Line),
+    /// Lines in their order, in batches (see `stream_lines`).
+    Lines(Vec<Line>),
     /// Something the sensor said besides events (errors, lost events): never ignored.
     Warning(String),
     End,
@@ -439,16 +450,7 @@ fn spawn_bpftrace(ids: [u64; 3], tx: Sender<Msg>) -> Result<Child, String> {
     });
     // bpftrace says "Lost N events" on stdout, among the events: a loss is a warning.
     thread::spawn(move || {
-        lossy_lines(BufReader::new(stdout), |line| {
-            let msg = if line.starts_with("Lost ") {
-                Msg::Warning(line.to_string())
-            } else if let Some(l) = parse(line).filter(|l| Stream::Sensor.accepts(l)) {
-                Msg::Line(l)
-            } else {
-                return true;
-            };
-            tx.send(msg).is_ok()
-        });
+        stream_lines(stdout, Stream::Sensor, &tx, |line| line.starts_with("Lost ").then(|| Msg::Warning(line.into())));
         let _ = tx.send(Msg::End);
     });
     Ok(child)
@@ -479,19 +481,15 @@ pub fn spawn_loader(exe: &Path, args: &[String], stream: Stream, tx: Sender<Msg>
     });
     let (ready_tx, ready_rx) = mpsc::channel();
     thread::spawn(move || {
-        lossy_lines(BufReader::new(stdout), |line| {
+        stream_lines(stdout, stream, &tx, |line| {
             if line.starts_with("READY") {
                 let _ = ready_tx.send(());
-            } else if let Some(n) = line.strip_prefix("L ") {
-                let what = match stream {
-                    Stream::Enforcer => format!("enforcer: {n} denials could not be reported"),
-                    _ => format!("{n} events lost so far: the ring buffer was full, so some syscalls went unseen"),
-                };
-                let _ = tx.send(Msg::Warning(what));
-            } else if let Some(l) = parse(line).filter(|l| stream.accepts(l)) {
-                let _ = tx.send(Msg::Line(l));
             }
-            true
+            let n = line.strip_prefix("L ")?;
+            Some(Msg::Warning(match stream {
+                Stream::Enforcer => format!("enforcer: {n} denials could not be reported"),
+                _ => format!("{n} events lost so far: the ring buffer was full, so some syscalls went unseen"),
+            }))
         });
         // Neither the sensor nor the law goes quiet silently.
         let _ = tx.send(match stream {
@@ -528,12 +526,61 @@ pub fn lossy_lines(mut reader: impl BufRead, mut f: impl FnMut(&str) -> bool) {
     }
 }
 
+/// Most lines in one batch. Each batch is reserved whole up front and kept small (about
+/// 24 KB): batches of 1024 lines, grown as they filled, went through musl's allocator
+/// as fresh pages every time (munmap and page faults took a fifth of the watcher's time).
+const BATCH: usize = 256;
+
+/// Reads `reader` line by line, as `lossy_lines` does, and sends the lines `stream` may
+/// say to `tx` in batches. A batch goes out when nothing more is buffered (the next
+/// read would wait) or at `BATCH` lines: a busy sensor costs one send per batch, and a
+/// quiet one adds no delay. Lines that are not events (`READY`, `L <n>`...) go to
+/// `other`, whose message, if any, is sent after the lines before it. Returns false if
+/// `tx` was closed.
+fn stream_lines(
+    reader: impl Read,
+    stream: Stream,
+    tx: &Sender<Msg>,
+    mut other: impl FnMut(&str) -> Option<Msg>,
+) -> bool {
+    fn flush(batch: &mut Vec<Line>, tx: &Sender<Msg>) -> bool {
+        batch.is_empty() || tx.send(Msg::Lines(std::mem::replace(batch, Vec::with_capacity(BATCH)))).is_ok()
+    }
+    let mut reader = BufReader::with_capacity(1 << 16, reader);
+    let (mut buf, mut batch) = (Vec::new(), Vec::with_capacity(BATCH));
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => return flush(&mut batch, tx),
+            Ok(_) => {}
+        }
+        if buf.last() == Some(&b'\n') {
+            buf.pop();
+        }
+        let line = String::from_utf8_lossy(&buf);
+        match parse(&line) {
+            Some(l) => {
+                if stream.accepts(&l) {
+                    batch.push(l);
+                }
+            }
+            None => {
+                if let Some(m) = other(&line) {
+                    if !flush(&mut batch, tx) || tx.send(m).is_err() {
+                        return false;
+                    }
+                }
+            }
+        }
+        if (reader.buffer().is_empty() || batch.len() >= BATCH) && !flush(&mut batch, tx) {
+            return false;
+        }
+    }
+}
+
 /// Forwards every parsable line of `reader` that `stream` may say, then `End`.
-pub fn forward(reader: impl BufRead, stream: Stream, tx: &Sender<Msg>) {
-    lossy_lines(reader, |line| match parse(line).filter(|l| stream.accepts(l)) {
-        Some(l) => tx.send(Msg::Line(l)).is_ok(),
-        None => true,
-    });
+pub fn forward(reader: impl Read, stream: Stream, tx: &Sender<Msg>) {
+    stream_lines(reader, stream, tx, |_| None);
     let _ = tx.send(Msg::End);
 }
 
@@ -594,7 +641,7 @@ mod tests {
         let input: &[u8] = b"S 1 2\nO 1 0 /tmp/\xff\xfe\nS 1 3\n";
         let (tx, rx) = mpsc::channel();
         forward(input, Stream::Sensor, &tx);
-        let got: Vec<Line> = rx.try_iter().filter_map(|m| if let Msg::Line(l) = m { Some(l) } else { None }).collect();
+        let got: Vec<Line> = rx.try_iter().flat_map(|m| if let Msg::Lines(ls) = m { ls } else { Vec::new() }).collect();
         assert_eq!(got.len(), 3);
         assert_eq!(got[1], Line::Open { tid: 1, flags: 0, path: "/tmp/\u{fffd}\u{fffd}".into() });
         assert_eq!(got[2], Line::Syscall { tid: 1, nr: 3 });
