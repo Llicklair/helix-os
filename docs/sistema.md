@@ -186,10 +186,19 @@ La velocidad en la máquina emulada no dice nada de la de un equipo real.
   auditoría) y guarda la composición que cambies en `/var/lib/helix-ui`. El kernel le
   prohíbe cualquier dirección que no sea loopback (`IPAddressDeny=any`), no solo la
   dirección en la que escucha.
-- `helix-desktop.service` abre en tty1 una sesión de logind para el usuario `helix`, sin
-  contraseña ni gestor de sesiones. En ella corre cage, un compositor Wayland de quiosco, y
-  dentro una sola ventana a pantalla completa con WebKitGTK (`desktop/kiosk.py`). Todo se
-  dibuja en la CPU (simpledrm sobre el framebuffer del firmware), así que no hace falta GPU.
+- `helix-desktop.service` arranca en tty1, como el usuario `helix` y sin contraseña ni
+  gestor de sesiones, cage, un compositor Wayland de quiosco. Dentro corre una sola ventana
+  a pantalla completa con WebKitGTK (`desktop/kiosk.py`). La pantalla y el teclado se los
+  da **seatd**, un gestor de asiento mínimo que corre como root. Todo se dibuja en la CPU
+  (simpledrm sobre el framebuffer del firmware), así que no hace falta GPU.
+- El primer intento usó una sesión de logind, y cage no arrancaba: en systemd 255, logind
+  solo deja activar una sesión a un usuario que no es root si polkit lo autoriza (acción
+  `org.freedesktop.login1.chvt`; solo se libra quien tiene `CAP_SYS_ADMIN`, según
+  `src/login/logind-polkit.c`), y la imagen no lleva polkit. seatd es la pieza más pequeña
+  que resuelve lo mismo.
+- Mientras el primer arranque aprende, el escritorio lo dice: cuánto lleva y qué viene
+  después. Al terminar, avisa de lo aprendido, y Seguridad lo muestra («Lo propio de este
+  equipo»). `start.sh` lo anuncia en `/run/helix/learning.json`.
 - La ventana se niega a navegar fuera de 127.0.0.1:8090 y a abrir ventanas nuevas. La
   propia página prohíbe por CSP cualquier petición fuera.
 - `helix top` pasa a la segunda consola (Ctrl+Alt+F2).
@@ -199,3 +208,53 @@ La velocidad en la máquina emulada no dice nada de la de un equipo real.
   navegando. Además se miran los sockets abiertos de la sesión.
 - `os/kiosk-try.sh` prueba la sesión sin máquina virtual: cage en una salida sin pantalla,
   dentro de un contenedor.
+
+## Hito E · instalar programas de Linux, Windows y macOS (fijado el 2026-11-01, antes de probarlo)
+
+Marcos pidió comprobar si se pueden instalar y usar programas de los tres sistemas. La
+pregunta es dónde está hoy el límite de la compatibilidad, así que **un criterio que no se
+cumpla es un resultado**, no algo que maquillar.
+
+En la máquina virtual, con el sistema inmune vigilando y **sin red**: lo que hay que
+instalar va dentro de la imagen de prueba, y se instala y se ejecuta en el arranque.
+
+| # | Criterio |
+|---|---|
+| E1 | **Linux, paquetes de Ubuntu**: `apt` instala `jq` y `sqlite3` desde sus `.deb`, y los dos dan el resultado esperado en una operación comprobable |
+| E2 | **Linux, programa de su autor**: ripgrep 14.1.1 (binario estático de su web de versiones) encuentra lo esperado en un texto conocido |
+| E3 | **Windows, un instalador**: con Wine, el instalador oficial de 7-Zip 24.09 (x64) se instala en silencio, y su `7z.exe` comprime y descomprime un fichero que sale idéntico (mismo SHA-256) |
+| E4 | **Windows, un programa de consola**: ripgrep 14.1.1 para Windows (`rg.exe`) da la misma salida que el nativo de E2 |
+| E5 | **macOS**: ripgrep 14.1.1 para macOS (x86_64) se ejecuta y da la misma salida, con la capa de compatibilidad que exista para Ubuntu 24.04 |
+| E6 | Instalar y ejecutar todo eso no toca lo vigilado: 0 procesos legítimos en limitar o más, y la autoprueba de A3 pasa |
+
+Los programas de prueba son de código abierto, de sus páginas oficiales, y se comprueba
+su SHA-256 antes de meterlos en la imagen. Las apps gráficas no entran todavía: el
+escritorio es una sola ventana (la shell) y no tiene dónde abrir otras.
+
+## Hito F · el núcleo funciona bien (fijado el 2026-11-01, antes de probarlo)
+
+Hélix Live usa el núcleo 6.8 de Ubuntu con el LSM BPF activado, programas BPF propios y
+cgroups congelados y matados por helix. Para dar por bueno el núcleo con todo eso puesto:
+
+| # | Criterio |
+|---|---|
+| F1 | `stress-ng --verify` en CPU, memoria, sistema de ficheros, procesos, comunicación entre procesos y planificador: ningún fallo ni error de verificación |
+| F2 | En todo el arranque, el registro del núcleo no tiene ningún `Oops`, `BUG:`, `WARNING:`, `Call Trace`, `soft lockup`, `hung task` ni `panic` |
+| F3 | El núcleo no queda marcado (`/proc/sys/kernel/tainted` = 0) |
+| F4 | Lo que usa helix funciona con un proceso de prueba: un cgroup se congela (su `cgroup.events` dice `frozen 1` y el proceso no avanza), se descongela y avanza, y `cgroup.kill` lo mata |
+| F5 | helix sigue vigilando durante la carga: su estado no deja de renovarse más de 10 s seguidos |
+
+## Hito G · lo que un usuario espera de un sistema operativo (fijado el 2026-11-01, antes de construirlo)
+
+Funciones de verdad, no de maqueta, en el escritorio de Hélix Live:
+
+| # | Criterio |
+|---|---|
+| G1 | **Apagar y reiniciar** desde el escritorio, y la máquina lo hace. La shell solo puede pedir esas dos cosas; las ejecuta una unidad de root |
+| G2 | **Acerca de este equipo**: sistema, núcleo, procesador, memoria, disco y tiempo encendido, leídos de la máquina y iguales a lo que dice `/proc` |
+| G3 | **Monitor**: los procesos reales, con su CPU y memoria, marcando los que vigila Hélix (el servicio sale como vigilado) |
+| G4 | **Archivos y notas en el disco**: lo que se guarda desde el escritorio queda en la máquina, no en el navegador, y sigue ahí tras reiniciar |
+| G5 | **Apps de diario**: calculadora y calendario que funcionan |
+
+La prueba automática de G1 a G4 usa la misma interfaz que la shell (su servidor en
+127.0.0.1); la de G5, capturas.
