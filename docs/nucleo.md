@@ -14,8 +14,8 @@ andamio, la vía que el whitepaper da para la fase 1. A partir de aquí:
 |---|---|
 | Microkernel en Rust: el núcleo solo gestiona memoria, planificación, interrupciones y comunicación entre procesos | Eso y nada más. Drivers, sistemas de ficheros y red, fuera, como procesos (hitos posteriores) |
 | Unos pocos miles de líneas, para poder verificarlo | Se cuenta en cada hito. **Ninguna dependencia de fuera del repositorio**: todo lo que se ejecuta en el anillo 0 está aquí y se puede leer |
-| Capacidades no falsificables; no hay root | Cada tarea solo puede usar lo que su tabla de capacidades le da (hito N2) |
-| La capa inmune observa los eventos del núcleo | El motor (`helix-immune`, ya `no_std`) ve las llamadas al sistema directamente, sin eBPF (hito N2) |
+| Capacidades no falsificables; no hay root | Cada tarea solo puede usar lo que su tabla de capacidades le da (hito N3) |
+| La capa inmune observa los eventos del núcleo | El motor (`helix-immune`, ya `no_std`) ve las llamadas al sistema directamente, sin eBPF (hito N3) |
 | Unificación: lo mejor de Linux, macOS y Windows; sus programas con capas aisladas | Un núcleo y varias **personalidades**: Linux traduciendo sus llamadas al sistema (como WSL1), Windows con Wine sobre esa capa y, por petición de Marcos, macOS (como Darling). Ninguna capa da más permisos por venir de donde viene |
 
 No se fusionan los núcleos de Linux, Windows y macOS: son decenas de millones de líneas con
@@ -37,10 +37,14 @@ diseños incompatibles. Se toman sus ideas y se ejecutan sus programas.
 | Hito | Qué | Estado |
 |---|---|---|
 | N1 | Arranca y se gobierna solo: memoria, interrupciones, temporizador, planificación | **cumplido** (2026-11-02) |
-| N2 | Tareas de usuario aisladas, llamadas al sistema, mensajes con capacidades y el sistema inmune dentro | se fija antes de empezarlo |
-| N3 | Personalidad Linux: un binario estático de Linux, sin modificar, se ejecuta | — |
-| N4 | Drivers fuera del núcleo (virtio), disco y sistema de ficheros | — |
-| N5 | Windows sobre la personalidad Linux (Wine); macOS (cargador Mach-O, como Darling) | — |
+| N2 | Tareas de usuario aisladas y llamadas al sistema; el núcleo, protegido contra sí mismo | criterios abajo |
+| N3 | Mensajes con capacidades entre tareas, y el sistema inmune dentro del núcleo | se fija antes de empezarlo |
+| N4 | Personalidad Linux: un binario estático de Linux, sin modificar, se ejecuta | — |
+| N5 | Drivers fuera del núcleo (virtio), disco y sistema de ficheros | — |
+| N6 | Windows sobre la personalidad Linux (Wine); macOS (cargador Mach-O, como Darling) | — |
+
+El 2026-11-02, antes de empezarlo, el antiguo N2 se partió en dos (N2 y N3): era
+demasiado para un solo paso, y cada mitad se puede comprobar sola.
 
 ## Hito N1 · el núcleo arranca y se gobierna solo (fijado el 2026-11-01, antes de construirlo)
 
@@ -89,3 +93,18 @@ y seL4, el microkernel verificado, ronda las 10 000 de C.
 
 **Lo que N1 aún no tiene** (para N2): permisos por segmento (hoy todo el núcleo se puede
 escribir), páginas de guarda en las pilas, y que el código de usuario pueda pedir algo.
+
+
+## Hito N2 · tareas aisladas y llamadas al sistema (fijado el 2026-11-02, antes de construirlo)
+
+En QEMU con OVMF, por el puerto serie, como N1. Los programas de prueba son ELF propios,
+hechos en este repositorio, que el núcleo lleva dentro.
+
+| # | Criterio |
+|---|---|
+| N2.1 | **Tareas de usuario**: el núcleo carga dos programas en el anillo 3, cada uno en su propio espacio de direcciones, y los dos avanzan con desalojo |
+| N2.2 | **Aislamiento**: una tarea que lee la memoria del núcleo, escribe en la de otra tarea o ejecuta una instrucción privilegiada (`cli`, `hlt`, `out`) es terminada por el núcleo con la causa en el puerto serie, y las demás siguen sin notarlo |
+| N2.3 | **Llamadas al sistema** con `syscall`: escribir en la consola, ceder el turno, saber el tiempo y terminar. Un número desconocido o un puntero fuera de la memoria de la tarea devuelve un error, y nunca cuelga ni tumba el núcleo |
+| N2.4 | **El núcleo, protegido contra sí mismo**: su código no se puede escribir y sus datos no se pueden ejecutar (W^X con NX), y las pilas tienen página de guarda. Una escritura en el código del núcleo o un desbordamiento de pila es un fallo detectado, nunca una corrupción silenciosa |
+| N2.5 | **Salud**: 1000 tareas creadas y terminadas una tras otra, y al final los marcos y el montón libres son los del principio, en 3 arranques seguidos |
+| N2.6 | **Medido**: se publica lo que cuesta una llamada al sistema vacía (ciclos), junto a lo que cuesta en Linux en la misma máquina virtual |
