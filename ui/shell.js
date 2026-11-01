@@ -124,6 +124,7 @@ function render() {
   root.dataset.mode = comp.theme?.mode === "light" ? "light" : "dark";
   root.dataset.bar = comp.bar?.position === "top" ? "top" : "bottom";
   root.dataset.wallpaper = WALLPAPERS[comp.theme?.wallpaper] ? comp.theme.wallpaper : "aurora";
+  root.dataset.effects = comp.theme?.effects === "full" ? "full" : "light";
   root.style.setProperty("--accent", HEX.test(comp.theme?.accent || "") ? comp.theme.accent : COLORS.verde);
   renderDesktopIcons();
   renderTaskbar();

@@ -31,8 +31,12 @@ export function makeApps(sys) {
       purpose: "Ver cómo te protege el sistema inmune: qué se ha salido de lo normal, qué ha bloqueado la ley y por qué.",
       responsible: "Hélix (helix watch)", caps: ["leer: estado del sistema inmune"],
       mount(body) {
+        let drawn = "";
         return () => {
           const w = sys.watcher();
+          const now = `${sys.live.entries}|${w.running}|${JSON.stringify(sys.live.status?.escalated || [])}|${sys.comp().theme.mode}`;
+          if (now === drawn) return;
+          drawn = now;
           const alert = w.running && w.strong?.length > 0; // a stopped watcher is off, not alarmed
           const head = el("div", { class: "hero" + (alert ? " alert" : w.running ? "" : " off") },
             el("span", { class: "core" + (alert ? " alert" : w.running ? "" : " off"), "aria-hidden": "true" }),
@@ -162,7 +166,9 @@ export function makeApps(sys) {
                 Object.entries(sys.WALLPAPERS).map(([k, label]) => el("button", {
                   class: "wall-thumb wall-" + k + (comp.theme.wallpaper === k ? " on" : ""), type: "button", "aria-label": `Fondo ${label}`, title: label,
                   on: { click: () => set(`fondo ${label}`, (c) => { c.theme.wallpaper = k; }) } }, el("span", { text: label }))))),
-              choice("Barra de tareas", [["bottom", "Abajo"], ["top", "Arriba"]], comp.bar.position, (v) => set(`barra ${v === "top" ? "arriba" : "abajo"}`, (c) => { c.bar.position = v; })));
+              choice("Barra de tareas", [["bottom", "Abajo"], ["top", "Arriba"]], comp.bar.position, (v) => set(`barra ${v === "top" ? "arriba" : "abajo"}`, (c) => { c.bar.position = v; })),
+              choice("Efectos", [["light", "Ligeros (más fluido)"], ["full", "Completos (cristal y auroras en movimiento)"]], comp.theme.effects === "full" ? "full" : "light",
+                (v) => set(`efectos ${v === "full" ? "completos" : "ligeros"}`, (c) => { c.theme.effects = v; })));
           } else if (page === "privacy") {
             const grants = Object.entries(comp.grants || {}).filter(([, caps]) => caps?.length);
             main.append(
@@ -262,8 +268,12 @@ export function makeApps(sys) {
         const area = el("textarea", { class: "code", "aria-label": "Composición (JSON)", spellcheck: "false" });
         const msg = el("p", { class: "muted" });
         const hist = el("div");
+        let shown = null;
         const refresh = async () => {
-          if (document.activeElement !== area) area.value = JSON.stringify(sys.comp(), null, 2);
+          const text = JSON.stringify(sys.comp(), null, 2);
+          if (text === shown) return;
+          shown = text;
+          if (document.activeElement !== area) area.value = text;
           const h = await sys.history();
           const row = (e) => el("tr", {},
             el("td", { class: "mono", text: new Date(e.time_ms).toLocaleTimeString("es-ES") }),
