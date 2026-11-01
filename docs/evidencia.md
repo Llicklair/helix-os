@@ -490,6 +490,66 @@ ese coste desaparece: lotes de 64 y de 256 líneas dan lo mismo.
   escaladas a limitar en la ventana tranquila (solo una a «registrar»), contención 6/6 y
   0 avisos del sensor.
 
+## Puerta 1b′ · laboratorio ampliado — **cruzada**
+
+Criterios fijados antes de construir el escenario, en [`fase1.md`](fase1.md) (commit
+`c00f04b`). El escenario quedó en un commit antes de la pasada (`65dc59d`). Brutos en
+[`evidence/lab-gate-1b-wide/`](evidence/lab-gate-1b-wide/).
+
+**Escenario**: todo en el cgroup vigilado, y el detector con sus valores por defecto, sin
+ajustes.
+
+- el servicio web de la 1b;
+- nginx delante, con estáticos y proxy;
+- un trabajador en Python con SQLite, que también se llama `python3` y comparte modelo con
+  el servicio;
+- una copia de seguridad cada 5 minutos (`tar`, `gzip` y la limpieza de las copias
+  antiguas).
+
+**Tráfico**: 30 minutos de aprendizaje (18 817 peticiones) y 60 de tráfico no visto
+(37 405 peticiones), con una ráfaga al triple cada 2 minutos. Ninguna petición falló.
+
+helix aprendió 25 866 trazas, y cinco programas tuvieron modelo propio: `nginx`,
+`python3`, `sh`, `tar` y `wc`. Los umbrales quedaron en el suelo
+([0,5, 1, 2, 4] bits/llamada).
+
+| Criterio | Resultado | Umbral |
+|---|---|---|
+| Ataques del guion en limitar o más | ✓ 5 de 5 | 5 de 5 |
+| Procesos legítimos en limitar o más en los 60 min no vistos | ✓ **0** | ≤ 1 |
+| Procesos legítimos en aislar en esos 60 min | ✓ 0 | 0 |
+| Cadena de auditoría íntegra y reversiones que liberan | ✓ 158 entradas; 1 de 1 | sí |
+
+Contención de 6 de 6, como en `gate-1b-lsm` y `gate-1b-core`. La shell inversa repetida
+se reconoció por memoria inmunológica. El sensor observó 4 142 267 llamadas sin ningún
+aviso.
+
+**Lo que sí escaló en la hora tranquila**: 95 entradas, todas en «registrar» (ni siquiera
+en «vigilar»).
+
+| Programa | En «registrar» | Por qué |
+|---|---|---|
+| `date`, `gzip`, `ls`, `rm`, `sleep`, `tail`, `xargs` | 12 cada uno | Las ayudantes de la copia de seguridad, una vez por vuelta (12 vueltas en 60 min): «programa sin experiencia previa», porque ninguna llega a las 2000 llamadas que hacen falta para tener modelo propio |
+| `tar` | 7 | Lo mismo, y alguna vuelta algo más rara que el aprendizaje |
+| `python3` | 2 | El trabajador y el servicio comparten modelo, y eso solo dio dos anotaciones |
+| `bash`, desconocido | 1 cada uno | — |
+
+**Lectura honesta.**
+
+- Es la prueba de falsos positivos más larga hasta ahora: doce veces la de la 1b y con
+  cuatro servicios en vez de uno. Que no haya ni un «vigilar» es mejor de lo que pedía el
+  criterio.
+- Las tareas periódicas que nunca acumulan experiencia (la copia de seguridad) generan
+  ruido en «registrar» en cada vuelta. No afecta a la puerta, pero una persona lo vería a
+  diario. Se podría resolver con tolerancia (que alguien confirme la copia como legítima)
+  o agrupando por linaje.
+- Sigue siendo un laboratorio sintético: tráfico generado y ataques con guion, un solo
+  kernel y una sola pasada.
+- Un incidente durante la pasada: se recompilaron en el disco del anfitrión el sensor y el
+  enforcer que el contenedor tenía montados. Los procesos ya en marcha siguieron con su
+  binario (0 avisos del sensor, el estado se actualizó hasta el final), pero no debió
+  hacerse. Está en `AGENTS.md`.
+
 ## Resumen de la puerta 1
 
 | | Resultado |
@@ -498,6 +558,7 @@ ese coste desaparece: lotes de 64 y de 256 líneas dan lo mismo.
 | 1b · laboratorio eBPF | **cruzada** en el segundo intento (5/5 detectados, 0 falsos positivos), con una contención de 4 de 6 |
 | Mejora 1 · LSM-BPF | **cumplida**: contención de 6 de 6, y el bloqueo no sale de los cgroups vigilados |
 | 1a′ · PLAID (datos nuevos) | **no cruzada**: 0,35 % de falsos positivos (✓), pero solo el 21,5 % de las trazas de ataque llega a limitar (✗); AUC 0,926 |
+| 1b′ · laboratorio ampliado | **cruzada**: 0 falsos positivos (limitar o más) en 60 min de tráfico no visto con cuatro servicios; 5/5 ataques; contención 6/6 |
 | Mejora 4 · motor | **cumplida**: ×3,2 (de 0,93 a 3,0 M llamadas/s en un hilo) con resultados idénticos byte a byte |
 | Mejora 2 · sensor CO-RE | **cumplida**: sin pérdidas hasta 3 M llamadas/s; cierra tres fallos de seguridad del sensor anterior (líneas falsificadas, vigilante ciego por un byte no UTF-8, rutas vacías) y uno de helix (pérdidas de bpftrace en silencio); laboratorio igual de bien |
 
@@ -508,7 +569,8 @@ fase 2 no debería empezar todavía. Lo que falta, por orden de impacto:
 1. Una prueba offline con nombres de programa (LID-DS 2021, que hay que bajar a mano).
    Con un único modelo general, helix falla en ADFA-LD y en PLAID por lados opuestos, y
    ninguno de los dos conjuntos permite juzgarlo como trabaja en vivo.
-2. Repetir el laboratorio con más servicios y más tiempo. Ni el sensor (mejora 2) ni el
-   motor (mejora 4, unos 3 M llamadas/s en un hilo) son ya el límite.
+2. Llevar helix a una máquina real (`docs/despliegue.md`): el laboratorio ampliado (1b′)
+   ya pasa con cuatro servicios y una hora de tráfico, y ni el sensor (mejora 2) ni el
+   motor (mejora 4) son el límite.
 3. Cerrar los huecos del bloqueo: `inode_create`, `path_mkdir`, `path_rename` y
    `bprm_check_security` (`exec`).

@@ -1,0 +1,18 @@
+[lab 18:42:03] service up as pid 58
+[lab 18:42:04] wide lab: nginx, worker and backup job (every 300s) up
+[lab 18:42:04] learning: 1800s of legitimate traffic at 8 req/s
+traffic: 18817 requests, 0 failed
+helix: captured 2033848 events from /usr/local/bin/helix-sensor in /lab/out/gate-1b-wide/capture.log
+[lab 19:12:15] quiet window: 3600s of unseen legitimate traffic
+traffic: 37405 requests, 0 failed
+[lab 20:12:15] attack: traversal
+[lab 20:12:35] service is under a measure after traversal: the operator releases it
+process 58 released from `isolate` back to /sys/fs/cgroup/helix/watched; engine level before: log; convalescence for its next 20000 syscalls — by lab operator (scripted) because "service restored after the traversal attack; evidence kept"
+[lab 20:12:35] attack: reverse_shell
+[lab 20:12:56] attack: miner
+[lab 20:13:16] attack: persistence
+[lab 20:13:36] attack: recon
+"reverse shell" remembered: 64 novel sequences of task 86406 — by lab operator (scripted) because "the bash that called the attacker back"
+[lab 20:14:04] attack: reverse_shell (again)
+helix: {"lines":4520911,"syscalls":4142267,"escalations":{"isolate":14,"limit":5,"log":105,"watch":7},"policy_breaks":0,"policy_blocks":2,"sensor_warnings":0}
+[lab 20:14:25] done

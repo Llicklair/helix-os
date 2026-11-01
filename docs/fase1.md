@@ -354,6 +354,17 @@ solo para depurar el escenario y nunca para ajustar el detector.
 Se informa, sin criterio, de qué servicio produjo cada falso positivo y de las escaladas
 de menor nivel.
 
+**Resultado (`gate-1b-wide`)**: cruzada, los cinco criterios, en la única pasada que
+cuenta.
+
+- **Tráfico no visto**: 60 minutos, 37 405 peticiones y ninguna fallida. **0** procesos
+  legítimos en limitar o más y 0 en aislar.
+- **Ataques**: 5 de 5 detectados, contención de 6 de 6 y la shell inversa repetida
+  reconocida por memoria.
+
+Hubo una sola pasada corta de desarrollo (`wide-dev1`), para comprobar que el escenario
+funcionaba; en ella no se tocó el detector. Ver `docs/evidencia.md`.
+
 ## Puerta 1a″ · LID-DS 2021 (fijada el 2026-11-01, antes de tener los datos)
 
 Las puertas 1a y 1a′ juzgaron con un único modelo general, porque ADFA-LD y PLAID no

@@ -1,0 +1,16 @@
+learned 25866 traces (12911 set aside for calibration), 11 lineages, 5 programs with their own model
+  ?                     1 traces         3 syscalls
+  bash                 25 traces      1029 syscalls
+  date                  4 traces       176 syscalls
+  gzip                  4 traces       388 syscalls
+  ls                    4 traces       296 syscalls
+  nginx                 2 traces     98042 syscalls
+  python3           12132 traces    704707 syscalls
+  rm                    1 traces        39 syscalls
+  sh                10256 traces    242773 syscalls
+  sleep                 4 traces       137 syscalls
+  tail                  4 traces       154 syscalls
+  tar                   8 traces     22020 syscalls
+  wc                 3416 traces    177621 syscalls
+  xargs                 5 traces       247 syscalls
+thresholds [0.5, 1.0, 2.0, 4.0] bits/syscall, evidence [1, 1, 10, 30]

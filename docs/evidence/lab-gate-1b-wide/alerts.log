@@ -1,0 +1,156 @@
+1793560335579     LOG pid 58 (`python3`) normal → log: strays from self: 0.5 bits of surprise per syscall over its recent syscalls (threshold 0.5, judged by its own `python3` profile), sustained for 1 syscalls. Last thing it did: poll → accept4 → getsockname → rt_sigprocmask → clone3 → rt_sigprocmask → futex → futex → futex → futex → futex → poll. Measure: written to the audit log.
+1793560624234     LOG pid 28559 (`?`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793560624238     LOG pid 79 (`bash`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793560624240     LOG pid 33556 (`date`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793560624243     LOG pid 33560 (`gzip`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793560624305     LOG pid 33562 (`tail`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793560624308     LOG pid 33561 (`ls`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793560624310     LOG pid 33563 (`xargs`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793560624312     LOG pid 33564 (`rm`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793560624314     LOG pid 33565 (`sleep`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793560924291     LOG pid 38013 (`date`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793560924295     LOG pid 38016 (`gzip`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793560924364     LOG pid 38014 (`tar`) normal → log: strays from self: 0.5 bits of surprise per syscall over its recent syscalls (threshold 0.5, judged by its own `tar` profile), sustained for 1 syscalls. Last thing it did: read → fstat → close → newfstatat → openat → fstat → read → fstat → close → newfstatat → openat → fstat. Measure: written to the audit log.
+1793560924367     LOG pid 38017 (`ls`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793560924369     LOG pid 38018 (`tail`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793560924371     LOG pid 38019 (`xargs`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793560924373     LOG pid 38020 (`rm`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793560924375     LOG pid 38021 (`sleep`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793561224356     LOG pid 43045 (`date`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793561224359     LOG pid 43048 (`gzip`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793561224430     LOG pid 43046 (`tar`) normal → log: strays from self: 0.5 bits of surprise per syscall over its recent syscalls (threshold 0.5, judged by its own `tar` profile), sustained for 1 syscalls. Last thing it did: newfstatat → openat → fstat → read → fstat → close → newfstatat → openat → fstat → read → fstat → close. Measure: written to the audit log.
+1793561224438     LOG pid 43049 (`ls`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793561224441     LOG pid 43050 (`tail`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793561224443     LOG pid 43051 (`xargs`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793561224445     LOG pid 43052 (`rm`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793561224447     LOG pid 43053 (`sleep`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793561524427     LOG pid 47693 (`date`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793561524437     LOG pid 47696 (`gzip`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793561525178     LOG pid 47703 (`ls`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793561525181     LOG pid 47704 (`tail`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793561525182     LOG pid 47705 (`xargs`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793561525184     LOG pid 47706 (`rm`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793561525186     LOG pid 47707 (`sleep`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793561825172     LOG pid 52722 (`date`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793561825182     LOG pid 52725 (`gzip`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793561825266     LOG pid 52727 (`tail`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793561825268     LOG pid 52726 (`ls`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793561825270     LOG pid 52728 (`xargs`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793561825274     LOG pid 52729 (`rm`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793561825277     LOG pid 52730 (`sleep`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793562125262     LOG pid 57439 (`date`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793562125266     LOG pid 57442 (`gzip`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793562125376     LOG pid 57447 (`ls`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793562125378     LOG pid 57448 (`tail`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793562125380     LOG pid 57449 (`xargs`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793562125382     LOG pid 57450 (`rm`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793562125383     LOG pid 57451 (`sleep`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793562425364     LOG pid 62428 (`date`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793562425368     LOG pid 62431 (`gzip`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793562425487     LOG pid 62432 (`ls`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793562425490     LOG pid 62433 (`tail`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793562425492     LOG pid 62434 (`xargs`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793562425495     LOG pid 62435 (`rm`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793562425497     LOG pid 62436 (`sleep`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793562725478     LOG pid 67059 (`date`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793562725481     LOG pid 67062 (`gzip`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793562725483     LOG pid 67060 (`tar`) normal → log: strays from self: 0.5 bits of surprise per syscall over its recent syscalls (threshold 0.5, judged by its own `tar` profile), sustained for 1 syscalls. Last thing it did: close → newfstatat → openat → fstat → read → fstat → close → newfstatat → openat → fstat → read → write. Measure: written to the audit log.
+1793562725601     LOG pid 67071 (`ls`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793562725603     LOG pid 67072 (`tail`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793562725605     LOG pid 67073 (`xargs`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793562725608     LOG pid 67074 (`rm`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793562725610     LOG pid 67075 (`sleep`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563025593     LOG pid 72052 (`date`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563025596     LOG pid 72055 (`gzip`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563025599     LOG pid 72053 (`tar`) normal → log: strays from self: 0.6 bits of surprise per syscall over its recent syscalls (threshold 0.5, judged by its own `tar` profile), sustained for 1 syscalls. Last thing it did: getdents64 → getdents64 → brk → brk → getdents64 → getdents64 → getdents64 → getdents64 → getdents64 → getdents64 → getdents64 → mmap. Measure: written to the audit log.
+1793563025727     LOG pid 72057 (`tail`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563025730     LOG pid 72056 (`ls`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563025732     LOG pid 72058 (`xargs`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563025734     LOG pid 72059 (`rm`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563025736     LOG pid 72060 (`sleep`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563225640     LOG pid 81 (`python3`) normal → log: strays from self: 0.6 bits of surprise per syscall over its recent syscalls (threshold 0.5, judged by its own `python3` profile), sustained for 1 syscalls. Last thing it did: read → close → fcntl → fcntl → fcntl → newfstatat → pread64 → newfstatat → fstat → fcntl → newfstatat → getpid. Measure: written to the audit log.
+1793563325714     LOG pid 76565 (`date`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563325724     LOG pid 76571 (`gzip`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563325728     LOG pid 76569 (`tar`) normal → log: strays from self: 0.6 bits of surprise per syscall over its recent syscalls (threshold 0.5, judged by its own `tar` profile), sustained for 1 syscalls. Last thing it did: getdents64 → getdents64 → brk → brk → getdents64 → getdents64 → getdents64 → getdents64 → getdents64 → getdents64 → getdents64 → mmap. Measure: written to the audit log.
+1793563325878     LOG pid 76572 (`ls`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563325880     LOG pid 76573 (`tail`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563325882     LOG pid 76574 (`xargs`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563325885     LOG pid 76575 (`rm`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563325886     LOG pid 76576 (`sleep`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563625867     LOG pid 81566 (`date`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563625870     LOG pid 81569 (`gzip`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563625872     LOG pid 81567 (`tar`) normal → log: strays from self: 0.6 bits of surprise per syscall over its recent syscalls (threshold 0.5, judged by its own `tar` profile), sustained for 1 syscalls. Last thing it did: getdents64 → getdents64 → brk → brk → getdents64 → getdents64 → getdents64 → getdents64 → getdents64 → getdents64 → getdents64 → mmap. Measure: written to the audit log.
+1793563626021     LOG pid 81570 (`ls`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563626024     LOG pid 81571 (`tail`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563626026     LOG pid 81572 (`xargs`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563626028     LOG pid 81573 (`rm`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563626029     LOG pid 81574 (`sleep`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563926015     LOG pid 86234 (`date`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563926017     LOG pid 86237 (`gzip`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563926019     LOG pid 86235 (`tar`) normal → log: strays from self: 0.6 bits of surprise per syscall over its recent syscalls (threshold 0.5, judged by its own `tar` profile), sustained for 1 syscalls. Last thing it did: getdents64 → getdents64 → brk → brk → getdents64 → getdents64 → getdents64 → getdents64 → getdents64 → getdents64 → getdents64 → mmap. Measure: written to the audit log.
+1793563926171     LOG pid 86238 (`ls`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563926174     LOG pid 86239 (`tail`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563926176     LOG pid 86240 (`xargs`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563926178     LOG pid 86241 (`rm`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563926180     LOG pid 86242 (`sleep`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+1793563935325 blocked `python3` tried to read /etc/shadow — BLOCKED in the kernel by "no process can read /etc/shadow"
+1793563935328 ISOLATE pid 86371 (`python3`) normal → isolate: tried to break the policy rule "no process can read /etc/shadow"; the kernel blocked the call. Measure: frozen in quarantine, evidence preserved.
+1793563935379 measure task 86371: process 58 moved to quarantine; evidence in /lab/out/gate-1b-wide/evidence/58-1793563935330
+1793563955623  revert process 58 released from `isolate` back to /sys/fs/cgroup/helix/watched; engine level before: log; convalescence for its next 20000 syscalls — by lab operator (scripted) because "service restored after the traversal attack; evidence kept"
+1793563956215     LOG pid 86401 (`sh`) normal → log: strays from self: 0.6 bits of surprise per syscall over its recent syscalls (threshold 0.5, judged by its own `sh` profile), sustained for 1 syscalls. Last thing it did: set_robust_list → rt_sigaction → rt_sigaction → close → openat → openat. Measure: written to the audit log.
+1793563956217     LOG pid 86400 (`sh`) normal → log: strays from self: 0.5 bits of surprise per syscall over its recent syscalls (threshold 0.5, judged by its own `sh` profile), sustained for 1 syscalls. Last thing it did: clone → pipe2 → clone → close → newfstatat → newfstatat → newfstatat → newfstatat → clone → close → close → rt_sigreturn. Measure: written to the audit log.
+1793563956219   WATCH pid 86401 (`sh`) log → watch: strays from self: 1.0 bits of surprise per syscall over its recent syscalls (threshold 1.0, judged by its own `sh` profile), sustained for 1 syscalls. Last thing it did: set_robust_list → rt_sigaction → rt_sigaction → close → openat → openat → fcntl → close → fcntl. Measure: watched, its trace kept as evidence.
+1793563956226   LIMIT pid 86401 (`bash`) watch → limit: strays from self: 2.1 bits of surprise per syscall over its recent syscalls (threshold 2.0, judged by the general profile (not enough experience with this program)), sustained for 10 syscalls. Last thing it did: newfstatat → newfstatat → newfstatat → newfstatat → newfstatat → newfstatat → geteuid → getegid → getuid → getgid → access → newfstatat. Measure: CPU limited.
+1793563956320 measure task 86401: process 86401 moved to limited; evidence in /lab/out/gate-1b-wide/evidence/86401-1793563956228
+1793563956322   LIMIT pid 86406 (`bash`) normal → limit: inherits its parent's measure (pid 86401). Measure: CPU limited.
+1793563956423 measure task 86406: process 86406 moved to limited; evidence in /lab/out/gate-1b-wide/evidence/86406-1793563956325
+1793563956432 ISOLATE pid 86406 (`bash`) limit → isolate: strays from self: 5.9 bits of surprise per syscall over its recent syscalls (threshold 4.0, judged by the general profile (not enough experience with this program)), sustained for 30 syscalls. Last thing it did: close → rt_sigprocmask → faccessat2 → newfstatat → newfstatat → rt_sigprocmask → rt_sigprocmask → pipe2 → rt_sigprocmask → rt_sigprocmask → rt_sigprocmask → rt_sigprocmask. Measure: frozen in quarantine, evidence preserved.
+1793563956487 measure task 86406: process 86406 moved to quarantine; evidence in /lab/out/gate-1b-wide/evidence/86406-1793563956434
+1793563956489 ISOLATE pid 86407 (`bash`) normal → isolate: inherits its parent's measure (pid 86406). Measure: frozen in quarantine, evidence preserved.
+1793563956492 measure task 86407: MEASURE FAILED: not applied: task 86407 and its process already exited
+1793563956494 ISOLATE pid 86408 (`bash`) normal → isolate: inherits its parent's measure (pid 86406). Measure: frozen in quarantine, evidence preserved.
+1793563956495 measure task 86408: MEASURE FAILED: not applied: task 86408 and its process already exited
+1793563976241     LOG pid 86652 (`sh`) normal → log: strays from self: 0.7 bits of surprise per syscall over its recent syscalls (threshold 0.5, judged by its own `sh` profile), sustained for 1 syscalls. Last thing it did: geteuid → getegid → rt_sigaction → rt_sigaction → rt_sigaction → rt_sigaction → write → newfstatat → newfstatat → newfstatat → newfstatat → pipe2. Measure: written to the audit log.
+1793563976244     LOG pid 86653 (`sh`) normal → log: strays from self: 0.6 bits of surprise per syscall over its recent syscalls (threshold 0.5, judged by its own `sh` profile), sustained for 1 syscalls. Last thing it did: set_robust_list → rt_sigaction → rt_sigaction → close → openat → close. Measure: written to the audit log.
+1793563976246     LOG pid 86654 (`sh`) normal → log: strays from self: 0.5 bits of surprise per syscall over its recent syscalls (threshold 0.5, judged by its own `sh` profile), sustained for 1 syscalls. Last thing it did: set_robust_list → rt_sigaction → rt_sigaction → dup2 → close → openat. Measure: written to the audit log.
+1793563976248   WATCH pid 86654 (`sh`) log → watch: strays from self: 1.0 bits of surprise per syscall over its recent syscalls (threshold 1.0, judged by its own `sh` profile), sustained for 1 syscalls. Last thing it did: set_robust_list → rt_sigaction → rt_sigaction → dup2 → close → openat → fcntl → close → fcntl. Measure: watched, its trace kept as evidence.
+1793563976249   WATCH pid 86653 (`curl`) log → watch: `sh` had never launched `curl` on this machine. Measure: watched, its trace kept as evidence.
+1793563976250   LIMIT pid 86654 (`python3`) watch → limit: strays from self: 2.9 bits of surprise per syscall over its recent syscalls (threshold 2.0, judged by its own `python3` profile), sustained for 10 syscalls. Last thing it did: fstat → mmap → mmap → mmap → mmap → close → openat → read → fstat → mmap → mmap → mmap. Measure: CPU limited.
+1793563976314 measure task 86654: process 86654 moved to limited; evidence in /lab/out/gate-1b-wide/evidence/86654-1793563976252
+1793563976316 ISOLATE pid 86654 (`python3`) limit → isolate: strays from self: 7.2 bits of surprise per syscall over its recent syscalls (threshold 4.0, judged by its own `python3` profile), sustained for 30 syscalls. Last thing it did: openat → openat → openat → fstat → mmap → close → openat → fstat → mmap → close → futex → getrandom. Measure: frozen in quarantine, evidence preserved.
+1793563976374 measure task 86654: process 86654 moved to quarantine; evidence in /lab/out/gate-1b-wide/evidence/86654-1793563976318
+1793563976376   LIMIT pid 86653 (`curl`) watch → limit: strays from self: 2.4 bits of surprise per syscall over its recent syscalls (threshold 2.0, judged by the general profile (not enough experience with this program)), sustained for 10 syscalls. Last thing it did: brk → brk → getrandom → newfstatat → openat → fstat → brk → read → read → lseek → read → read. Measure: CPU limited.
+1793563976378 measure task 86653: MEASURE FAILED: not applied: task 86653 and its process already exited
+1793563976379 ISOLATE pid 86653 (`curl`) limit → isolate: strays from self: 6.2 bits of surprise per syscall over its recent syscalls (threshold 4.0, judged by the general profile (not enough experience with this program)), sustained for 30 syscalls. Last thing it did: setsockopt → setsockopt → setsockopt → setsockopt → fcntl → fcntl → connect → getsockname → rt_sigaction → poll → rt_sigaction → rt_sigaction. Measure: frozen in quarantine, evidence preserved.
+1793563976380 measure task 86653: MEASURE FAILED: not applied: task 86653 and its process already exited
+1793563996307   WATCH pid 86919 (`mkdir`) log → watch: `sh` had never launched `mkdir` on this machine. Measure: watched, its trace kept as evidence.
+1793563996310 blocked `sh` tried to write /root/.ssh/authorized_keys — BLOCKED in the kernel by "no process can write /root/.ssh/**"
+1793563996312 ISOLATE pid 86918 (`sh`) normal → isolate: tried to break the policy rule "no process can write /root/.ssh/**"; the kernel blocked the call. Measure: frozen in quarantine, evidence preserved.
+1793563996314 measure task 86918: MEASURE FAILED: not applied: task 86918 and its process already exited
+1793563996316 measure task 86919: MEASURE FAILED: not applied: task 86919 and its process already exited
+1793563996318 ISOLATE pid 86920 (`sh`) normal → isolate: inherits its parent's measure (pid 86918). Measure: frozen in quarantine, evidence preserved.
+1793563996319 measure task 86920: MEASURE FAILED: not applied: task 86920 and its process already exited
+1793563996321 ISOLATE pid 86921 (`sh`) normal → isolate: inherits its parent's measure (pid 86918). Measure: frozen in quarantine, evidence preserved.
+1793563996323 measure task 86921: MEASURE FAILED: not applied: task 86921 and its process already exited
+1793564016339     LOG pid 87162 (`sh`) normal → log: strays from self: 0.7 bits of surprise per syscall over its recent syscalls (threshold 0.5, judged by its own `sh` profile), sustained for 1 syscalls. Last thing it did: geteuid → getegid → rt_sigaction → rt_sigaction → rt_sigaction → rt_sigaction → write → newfstatat → newfstatat → newfstatat → newfstatat → pipe2. Measure: written to the audit log.
+1793564016342     LOG pid 87163 (`sh`) normal → log: strays from self: 0.5 bits of surprise per syscall over its recent syscalls (threshold 0.5, judged by its own `sh` profile), sustained for 1 syscalls. Last thing it did: set_robust_list → close → dup2 → close → openat → fcntl. Measure: written to the audit log.
+1793564016344   WATCH pid 87163 (`find`) log → watch: `sh` had never launched `find` on this machine. Measure: watched, its trace kept as evidence.
+1793564016346   WATCH pid 87164 (`head`) log → watch: `sh` had never launched `head` on this machine. Measure: watched, its trace kept as evidence.
+1793564016347   LIMIT pid 87163 (`find`) watch → limit: strays from self: 2.6 bits of surprise per syscall over its recent syscalls (threshold 2.0, judged by the general profile (not enough experience with this program)), sustained for 10 syscalls. Last thing it did: fcntl → newfstatat → fcntl → getdents64 → getdents64 → close → newfstatat → close → fcntl → openat → fstat → fcntl. Measure: CPU limited.
+1793564016408 measure task 87163: process 87163 moved to limited; evidence in /lab/out/gate-1b-wide/evidence/87163-1793564016348
+1793564016410 ISOLATE pid 87163 (`find`) limit → isolate: strays from self: 5.9 bits of surprise per syscall over its recent syscalls (threshold 4.0, judged by the general profile (not enough experience with this program)), sustained for 30 syscalls. Last thing it did: openat → fstat → fcntl → fcntl → newfstatat → fcntl → getdents64 → getdents64 → close → close → fcntl → close. Measure: frozen in quarantine, evidence preserved.
+1793564016456 measure task 87163: process 87163 moved to quarantine; evidence in /lab/out/gate-1b-wide/evidence/87163-1793564016412
+1793564044572  memory "reverse shell" remembered: 64 novel sequences of task 86406 — by lab operator (scripted) because "the bash that called the attacker back"
+1793564045122     LOG pid 87534 (`sh`) normal → log: strays from self: 0.6 bits of surprise per syscall over its recent syscalls (threshold 0.5, judged by its own `sh` profile), sustained for 1 syscalls. Last thing it did: set_robust_list → rt_sigaction → rt_sigaction → close → openat → openat. Measure: written to the audit log.
+1793564045126   WATCH pid 87534 (`sh`) log → watch: strays from self: 1.0 bits of surprise per syscall over its recent syscalls (threshold 1.0, judged by its own `sh` profile), sustained for 1 syscalls. Last thing it did: set_robust_list → rt_sigaction → rt_sigaction → close → openat → openat → fcntl → close → fcntl. Measure: watched, its trace kept as evidence.
+1793564045136 ISOLATE pid 87534 (`bash`) watch → isolate: repeats 4 sequences of an already confirmed threat ("reverse shell"). Measure: frozen in quarantine, evidence preserved.
+1793564045186 measure task 87534: process 87534 moved to quarantine; evidence in /lab/out/gate-1b-wide/evidence/87534-1793564045137
+1793564045188 ISOLATE pid 87537 (`bash`) normal → isolate: inherits its parent's measure (pid 87534). Measure: frozen in quarantine, evidence preserved.
+1793564045230 measure task 87537: process 87537 moved to quarantine; evidence in /lab/out/gate-1b-wide/evidence/87537-1793564045190
+1793564045233 ISOLATE pid 87538 (`bash`) normal → isolate: inherits its parent's measure (pid 87537). Measure: frozen in quarantine, evidence preserved.
+1793564045235 measure task 87538: MEASURE FAILED: not applied: task 87538 and its process already exited
+1793564045237 ISOLATE pid 87539 (`bash`) normal → isolate: inherits its parent's measure (pid 87537). Measure: frozen in quarantine, evidence preserved.
+1793564045239 measure task 87539: MEASURE FAILED: not applied: task 87539 and its process already exited
+1793564048568     LOG pid 87560 (`python3`) normal → log: strays from self: 0.5 bits of surprise per syscall over its recent syscalls (threshold 0.5, judged by its own `python3` profile), sustained for 1 syscalls. Last thing it did: lseek → fstat → ioctl → lseek → pipe2 → rt_sigprocmask → vfork → rt_sigprocmask → close → close → close → mprotect. Measure: written to the audit log.
+1793564065060     LOG pid 88007 (`python3`) normal → log: strays from self: 0.5 bits of surprise per syscall over its recent syscalls (threshold 0.5, judged by its own `python3` profile), sustained for 1 syscalls. Last thing it did: futex → pipe2 → rt_sigprocmask → vfork → rt_sigprocmask → close → close → close → mprotect → read → close → poll. Measure: written to the audit log.
+1793564065458    stop stopping on request — by unknown because "stop requested"

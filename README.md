@@ -20,6 +20,9 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >   AUC 0,926.
 > - Puerta 1b (laboratorio eBPF en vivo): **cruzada en el segundo intento**. Detecta los 5
 >   ataques reales con 0 falsos positivos en 300 s de tráfico legítimo no visto.
+> - Puerta 1b′ (laboratorio ampliado): **cruzada**. Con nginx, un trabajador y una copia de
+>   seguridad periódica además del servicio, hay **0** falsos positivos en **60 minutos**
+>   de tráfico no visto (37 405 peticiones). Detecta 5/5 ataques y contiene 6/6.
 > - Mejora 1 (la ley bloquea en el kernel con LSM-BPF): **cumplida**. La contención sube
 >   de 4 a **6 de 6** ataques; el traversal y la persistencia se paran antes de la
 >   llamada, y el bloqueo no sale de los cgroups vigilados.
