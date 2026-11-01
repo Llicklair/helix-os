@@ -10,36 +10,57 @@
 </head>
 <body>
 <div id="desktop">
-  <header id="topbar">
-    <span class="brand">Hélix</span>
-    <span id="comp-name"></span>
+  <div id="desktop-surface">
+    <div id="icons" aria-label="Escritorio"></div>
+    <main id="windows" aria-label="Ventanas"></main>
+  </div>
+
+  <nav id="taskbar" aria-label="Barra de tareas">
+    <button id="start-button" class="task start" type="button" aria-label="Inicio"></button>
+    <button id="search-button" class="search-pill" type="button"><span>Busca o pídeselo al sistema</span></button>
+    <div id="task-apps"></div>
     <span class="spacer"></span>
-    <button id="immune-chip" class="chip" type="button" title="Sistema inmune">inmune: …</button>
-    <span id="clock"></span>
-  </header>
-  <main id="windows" aria-label="Ventanas"></main>
-  <div id="toasts" aria-live="polite"></div>
-  <nav id="dock" aria-label="Aplicaciones">
-    <button id="agent-button" class="dock-item agent" type="button" title="Agente (Ctrl+K)">¿Qué quieres hacer?</button>
-    <span id="dock-apps"></span>
+    <div class="tray">
+      <button id="tray-shield" class="tray-btn" type="button" aria-label="Seguridad"></button>
+      <button id="tray-net" class="tray-btn" type="button" aria-label="Red: sin conexión" title="Sin red: Hélix no se conecta a nada sin que se lo pidas"></button>
+      <button id="tray-vol" class="tray-btn" type="button" aria-label="Volumen" title="Volumen (aún no conectado)"></button>
+      <button id="tray-bell" class="tray-btn bell" type="button" aria-label="Notificaciones"><span id="tray-bell-count"></span></button>
+      <span class="clock"><span id="tray-time"></span><span id="tray-date"></span></span>
+    </div>
   </nav>
 </div>
 
-<div id="agent" hidden>
-  <div class="agent-box" role="dialog" aria-label="Agente">
-    <label for="agent-input" class="agent-label">Pídeselo al sistema</label>
-    <input id="agent-input" autocomplete="off" spellcheck="false" placeholder="abre terminal · tema claro · acento azul · ¿qué pasa? · ayuda">
-    <div id="agent-result"></div>
-    <p class="agent-note">Agente local con reglas, sin modelo todavía. Lo que cambia el sistema te lo propone; tú lo apruebas.</p>
-  </div>
-</div>
+<section id="start" class="flyout" hidden aria-label="Inicio">
+  <input id="start-input" autocomplete="off" spellcheck="false" aria-label="Busca o pídeselo al sistema" placeholder="Busca una app o pide algo: «tema claro», «abre notas», «¿qué pasa?»">
+  <div id="start-result"></div>
+  <h3>Ancladas</h3>
+  <div id="start-pinned" class="tiles"></div>
+  <h3>Todas las apps</h3>
+  <div id="start-all" class="tiles"></div>
+  <p class="agent-note">El agente es local y de reglas, sin modelo todavía. Lo que cambia tu sistema te lo propone; tú lo apruebas.</p>
+  <footer class="start-foot">
+    <span class="user"><span class="avatar" aria-hidden="true"></span><span id="start-user"></span></span>
+    <span class="spacer"></span>
+    <button id="start-lock" class="tray-btn" type="button" aria-label="Bloquear"></button>
+    <button id="start-power" class="tray-btn" type="button" aria-label="Apagar"></button>
+  </footer>
+</section>
 
-<div id="explain" hidden>
-  <div class="explain-box" role="dialog" aria-label="¿Qué es esto?">
-    <h2 id="explain-title"></h2>
-    <div id="explain-body"></div>
-    <button id="explain-close" type="button">Cerrar</button>
+<section id="center" class="flyout right" hidden aria-label="Notificaciones">
+  <div class="row"><h3>Notificaciones</h3><span class="spacer"></span><button id="center-clear" class="btn" type="button">Borrar todo</button></div>
+  <ul id="center-list"></ul>
+</section>
+
+<div id="toasts" aria-live="polite"></div>
+<div id="menu" class="menu" hidden></div>
+<div id="dialog" class="overlay" hidden></div>
+
+<div id="lock" hidden>
+  <div class="lock-clock">
+    <div id="lock-time"></div>
+    <div id="lock-date"></div>
   </div>
+  <div class="lock-who"><span class="avatar big" aria-hidden="true"></span><span id="lock-user"></span><span class="muted">Haz clic para entrar</span></div>
 </div>
 
 <script type="module" src="/shell.js"></script>

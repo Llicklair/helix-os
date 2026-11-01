@@ -92,9 +92,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        path = self.path.split("?", 1)[0]
+        path, _, query = self.path.partition("?")
         if path == "/composition":
-            return self.reply(200, json.dumps(composition()))
+            # ?default=1: the versioned default, to propose going back to it.
+            return self.reply(200, read(DEFAULT) if query == "default=1" else json.dumps(composition()))
         if path == "/history":
             return self.reply(200, json.dumps(history()))
         if path == "/state":

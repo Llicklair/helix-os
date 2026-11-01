@@ -1,68 +1,82 @@
-// Hélix shell prototype (the local profile's desktop, in a browser for now).
+// Hélix shell prototype: the local profile's desktop, in a browser for now.
 //
-// The desktop is a declarative composition (ui/composition.json): theme, dock, the windows
-// that open at start, the capabilities granted to each app. The agent turns a request into
-// a proposed change to that composition, shown as before → after, and nothing changes until
-// you approve it; every applied change is recorded and can be undone. Any window, process
-// or alert can be asked "what is this and why is it here?". The immune system's state comes
-// live from helix. Everything from the system or the audit log goes in as text, never HTML.
+// Everything on screen comes from a declarative composition (ui/composition.json): theme,
+// wallpaper, pinned apps, desktop icons, open windows, the capabilities granted to each
+// app. What you change yourself (in Ajustes) applies at once, with an undo; what the agent
+// suggests comes as a proposal, before → after, and waits for your approval. Every change
+// is recorded and can be undone. Anything can be asked "what is this and why is it here?",
+// and the immune system's state comes live from helix. Text from the system or the audit
+// log goes in as text, never as HTML.
+import { icon } from "./icons.js";
+import { makeApps, plain } from "./apps.js";
 
 const $ = (id) => document.getElementById(id);
 
-/** Builds an element: el("div", { class, text, title, on: { click } }, ...children). */
+/** Builds an element: el("div", { class, text, on: { click } }, ...children). */
 function el(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
     if (v === undefined || v === null) continue;
     if (k === "class") e.className = v;
     else if (k === "text") e.textContent = v;
+    else if (k === "value") e.value = v;
     else if (k === "on") for (const [ev, fn] of Object.entries(v)) e.addEventListener(ev, fn);
     else e.setAttribute(k, v);
   }
-  for (const kid of kids.flat()) if (kid !== null && kid !== undefined) e.append(kid);
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false) e.append(kid);
   return e;
 }
 
-const LEVELS = { log: "registrar", watch: "vigilar", limit: "limitar", isolate: "aislar" };
+const LEVELS = { log: "registrar", watch: "vigilar", limit: "limitar", isolate: "aislar", blocked: "bloqueado" };
 const RANK = { log: 1, watch: 2, limit: 3, isolate: 4 };
+const COLORS = { verde: "#4fc3a1", azul: "#5aa9ff", naranja: "#f0a35e", morado: "#b48cff", rosa: "#ff8fc0", amarillo: "#e3c341", rojo: "#ff7272" };
+const WALLPAPERS = { helix: "Hélice", night: "Noche", forest: "Bosque", sand: "Arena" };
+const HEX = /^#[0-9a-fA-F]{6}$/;
 
-// --- Apps: each says what it is for, who answers for it, and what it may touch -----------
-const APPS = {
-  immune: {
-    name: "Sistema inmune", aliases: ["sistema inmune", "inmune", "helix", "seguridad"],
-    purpose: "Ver qué decide el sistema inmune y por qué: lo que se aparta de lo propio, lo que la ley bloquea.",
-    responsible: "Hélix (helix watch)", caps: ["leer: estado y auditoría de helix"], mount: mountImmune,
-  },
-  processes: {
-    name: "Procesos", aliases: ["procesos", "tareas", "administrador"],
-    purpose: "Nada oculto: todo lo que corre, para qué está y quién responde de ello.",
-    responsible: "Hélix", caps: ["leer: lista de procesos"], mount: mountProcesses,
-  },
-  files: {
-    name: "Archivos", aliases: ["archivos", "ficheros", "explorador", "documentos"],
-    purpose: "Ver y abrir tus documentos.",
-    responsible: "Hélix", caps: ["leer ~/Documentos"], needsGrant: true, mount: mountFiles,
-  },
-  terminal: {
-    name: "Terminal", aliases: ["terminal", "consola", "shell"],
-    purpose: "Órdenes de texto, con las mismas capacidades explícitas que cualquier app.",
-    responsible: "tú", caps: ["ejecutar: órdenes que tú escribes"], mount: mountTerminal,
-  },
-  composition: {
-    name: "Composición", aliases: ["composicion", "ajustes", "configuracion", "escritorio", "historial"],
-    purpose: "El escritorio es este fichero: cámbialo y se recompone. Cada cambio queda en el historial y se puede deshacer.",
-    responsible: "tú", caps: ["escribir: la composición del escritorio"], mount: mountComposition,
-  },
-};
-
-let comp = null;               // the composition in force
+let comp = null;
 let live = { connected: false };
-const windows = new Map();     // app id -> { win, update }
+const windows = new Map();   // app id -> { win, update }
 let z = 10;
-let notified = null;           // audit seqs already shown as notifications
+let notified = null;         // audit seqs already turned into notifications
+const notifications = [];
 
-// --- Composition: load, diff, propose, apply ---------------------------------------------
+// --- The system interface the apps use ---------------------------------------------------
+const sys = {
+  el, COLORS, WALLPAPERS,
+  get live() { return live; },
+  comp: () => comp,
+  app: (id) => APPS[id],
+  openIds: () => [...windows.keys()],
+  layout: () => [...windows.entries()].map(([app, { win }]) => ({ app, x: win.offsetLeft, y: win.offsetTop, w: win.offsetWidth, h: win.offsetHeight })),
+  history: () => getJSON("/history"),
+  defaultComp: () => getJSON("/composition?default=1"),
+  badge: (level) => el("span", { class: "badge " + (level || "other"), text: LEVELS[level] || level || "—" }),
+  openApp: (...a) => openApp(...a),
+  explain: (s) => explain(s),
+  watcher: () => watcher(),
+  immuneSummary: () => immuneSummary(),
+  applyDirect: (after, why) => applyDirect(after, why),
+  proposeReplace: (title, why, after) => showProposal(title, why, after),
+};
+const APPS = makeApps(sys);
+
+// --- Composition: changes, proposals, undo -------------------------------------------------
 async function getJSON(url) { return (await fetch(url, { cache: "no-store" })).json(); }
+
+async function save(after, why) {
+  const r = await fetch("/composition", { method: "PUT", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ composition: after, who: "tú", why }) });
+  if (!r.ok) throw new Error("no se pudo guardar la composición");
+  comp = after;
+  render();
+}
+
+/** A change you make yourself: applied at once, recorded, with an undo at hand. */
+async function applyDirect(after, why) {
+  const before = comp;
+  await save(after, why);
+  notify({ title: "Cambio aplicado", text: why, actions: [["Deshacer", () => save(before, `deshacer «${why}»`)]], quiet: true });
+}
 
 function flatten(obj, prefix = "", out = {}) {
   if (obj && typeof obj === "object" && !Array.isArray(obj)) {
@@ -77,138 +91,169 @@ function diff(before, after) {
     .filter((k) => a[k] !== b[k]).map((k) => ({ path: k, old: a[k], new: b[k] }));
 }
 
-function proposalCard(title, why, after, onDone) {
+/** What the agent suggests: shown before → after; nothing changes until you approve it. */
+function proposalCard(title, why, after) {
   const changes = diff(comp, after);
   if (!changes.length) return el("p", { text: "Eso ya es así: no cambia nada." });
   const box = el("div", { class: "proposal" },
     el("h3", { text: title }),
-    el("p", { class: "muted", text: "Propuesta. No cambia nada hasta que la apruebes; luego se puede deshacer." }),
+    el("p", { class: "muted", text: "Te lo propongo: no cambia nada hasta que lo apruebes, y luego se puede deshacer." }),
     el("div", { class: "diff" }, changes.map((c) => el("div", {},
       el("span", { text: c.path + ": " }),
       c.old !== undefined ? el("span", { class: "old", text: c.old }) : el("span", { class: "muted", text: "(nada)" }),
       el("span", { text: " → " }),
       c.new !== undefined ? el("span", { class: "new", text: c.new }) : el("span", { class: "muted", text: "(se quita)" })))));
-  const row = el("div", { class: "row" },
-    el("button", { class: "btn primary", type: "button", text: "Aplicar",
-      on: { click: async () => { await apply(after, why); box.replaceWith(el("p", { text: "Hecho. Está en el historial de Composición." })); onDone?.(); } } }),
-    el("button", { class: "btn", type: "button", text: "Descartar", on: { click: () => box.replaceWith(el("p", { class: "muted", text: "Descartado." })) } }));
-  box.append(row);
+  box.append(el("div", { class: "row" },
+    el("button", { class: "btn primary", type: "button", text: "Aplicar", on: { click: async () => {
+      await save(after, why); box.replaceWith(el("p", { text: "Hecho. Queda en el historial y se puede deshacer." })); } } }),
+    el("button", { class: "btn", type: "button", text: "Descartar", on: { click: () => box.replaceWith(el("p", { class: "muted", text: "Descartado." })) } })));
   return box;
 }
 
-async function apply(after, why) {
-  const r = await fetch("/composition", { method: "PUT", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ composition: after, who: "tú", why }) });
-  if (!r.ok) throw new Error("no se pudo guardar la composición");
-  comp = after;
-  render();
+function showProposal(title, why, after) {
+  openStart();
+  $("start-result").replaceChildren(proposalCard(title, why, after));
 }
 
-function propose(title, why, change) {
-  const after = structuredClone(comp);
-  change(after);
-  openAgent();
-  $("agent-result").replaceChildren(proposalCard(title, why, after));
-}
-
-// --- Rendering the desktop from the composition -------------------------------------------
-const HEX = /^#[0-9a-fA-F]{6}$/;
-
+// --- Rendering the desktop from the composition ---------------------------------------------
 function render() {
   const root = document.documentElement;
   root.dataset.mode = comp.theme?.mode === "light" ? "light" : "dark";
   root.dataset.bar = comp.bar?.position === "top" ? "top" : "bottom";
-  root.style.setProperty("--accent", HEX.test(comp.theme?.accent || "") ? comp.theme.accent : "#4fc3a1");
-  $("comp-name").textContent = comp.name || "";
-  renderDock();
+  root.dataset.wallpaper = WALLPAPERS[comp.theme?.wallpaper] ? comp.theme.wallpaper : "helix";
+  root.style.setProperty("--accent", HEX.test(comp.theme?.accent || "") ? comp.theme.accent : COLORS.verde);
+  renderDesktopIcons();
+  renderTaskbar();
+  renderStartApps();
   for (const w of windows.values()) w.update?.();
 }
 
-function renderDock() {
-  const ids = (comp.dock || []).filter((id) => APPS[id]);
-  $("dock-apps").replaceChildren(...ids.map((id) => el("button", {
-    class: "dock-item" + (windows.has(id) ? " open" : ""), type: "button", text: APPS[id].name,
-    title: APPS[id].purpose, on: { click: () => dockClick(id) } })));
+function renderDesktopIcons() {
+  $("icons").replaceChildren(...(comp.desktop || []).filter((id) => APPS[id]).map((id) => el("button", {
+    class: "desk-icon", type: "button", title: APPS[id].purpose,
+    on: { dblclick: () => openApp(id), keydown: (e) => { if (e.key === "Enter") openApp(id); } } },
+    el("span", { class: "desk-glyph" }, icon(APPS[id].icon, 30)), el("span", { text: APPS[id].name }))));
 }
 
-function dockClick(id) {
+function renderTaskbar() {
+  const ids = [...new Set([...(comp.pinned || []), ...windows.keys()])].filter((id) => APPS[id]);
+  $("task-apps").replaceChildren(...ids.map((id) => el("button", {
+    class: "task" + (windows.has(id) ? " open" : "") + (windows.get(id)?.win.classList.contains("focused") ? " active" : ""),
+    type: "button", title: APPS[id].name, "aria-label": APPS[id].name, on: { click: () => taskClick(id) } }, icon(APPS[id].icon, 22))));
+}
+
+function renderStartApps() {
+  const tile = (id) => el("button", { class: "tile", type: "button", on: { click: () => { closeStart(); openApp(id); } } },
+    icon(APPS[id].icon, 26), el("span", { text: APPS[id].name }));
+  $("start-pinned").replaceChildren(...(comp.pinned || []).filter((id) => APPS[id]).map(tile));
+  $("start-all").replaceChildren(...Object.keys(APPS).filter((id) => !(comp.pinned || []).includes(id)).map(tile));
+  $("start-user").textContent = comp.user || "tú";
+}
+
+function taskClick(id) {
   const w = windows.get(id);
   if (!w) return openApp(id);
   if (w.win.classList.contains("minimized") || !w.win.classList.contains("focused")) {
     w.win.classList.remove("minimized");
     focus(id);
-  } else w.win.classList.add("minimized");
+  } else {
+    w.win.classList.add("minimized");
+    w.win.classList.remove("focused");
+    renderTaskbar();
+  }
 }
 
-// --- Windows ---------------------------------------------------------------------------------
+// --- Windows ----------------------------------------------------------------------------------
 function focus(id) {
   for (const [k, w] of windows) w.win.classList.toggle("focused", k === id);
   const w = windows.get(id);
   if (w) w.win.style.zIndex = String(++z);
+  renderTaskbar();
 }
 
 function granted(id) {
-  const caps = APPS[id].caps;
   const have = comp.grants?.[id] || [];
-  return caps.every((c) => have.includes(c));
+  return APPS[id].caps.every((c) => have.includes(c));
 }
 
-function openApp(id, geom) {
+function askGrant(id, then) {
+  const app = APPS[id];
+  const box = el("div", { class: "dialog-box", role: "dialog", "aria-label": "Permiso" },
+    el("div", { class: "with-icon big" }, icon(app.icon, 28), el("h2", { text: `${app.name} pide permiso` })),
+    el("p", { text: `Quiere: ${app.caps.join(", ")}.` }),
+    el("p", { class: "muted", text: "En Hélix nada tiene permiso para nada salvo que tú se lo concedas. Puedes retirarlo cuando quieras en Ajustes › Privacidad y permisos." }),
+    el("div", { class: "row" },
+      el("button", { class: "btn primary", type: "button", text: "Permitir", on: { click: async () => {
+        $("dialog").hidden = true;
+        const c = structuredClone(comp);
+        c.grants = { ...(c.grants || {}), [id]: [...app.caps] };
+        await save(c, `conceder a ${app.name}: ${app.caps.join(", ")}`);
+        then();
+      } } }),
+      el("button", { class: "btn", type: "button", text: "Ahora no", on: { click: () => { $("dialog").hidden = true; } } })));
+  $("dialog").replaceChildren(box);
+  $("dialog").hidden = false;
+}
+
+function openApp(id, geom, arg) {
   const app = APPS[id];
   if (!app) return;
-  if (windows.has(id)) { windows.get(id).win.classList.remove("minimized"); return focus(id); }
-  if (app.needsGrant && !granted(id)) {
-    // Security by construction: nothing may touch anything unless you grant it.
-    return propose(`${app.name} pide: ${app.caps.join(", ")}`, `conceder a ${app.name}: ${app.caps.join(", ")}`,
-      (c) => { c.grants = { ...(c.grants || {}), [id]: [...app.caps] }; });
+  if (windows.has(id) && !arg) {
+    windows.get(id).win.classList.remove("minimized");
+    return focus(id);
   }
+  if (windows.has(id)) closeApp(id);
+  if (app.needsGrant && !granted(id)) return askGrant(id, () => openApp(id, geom, arg));
   const area = $("windows").getBoundingClientRect();
-  const g = geom || { x: 60 + windows.size * 28, y: 60 + windows.size * 24, w: 560, h: 380 };
+  const n = windows.size;
+  const g = geom || { x: Math.max(20, area.width / 2 - 340 + n * 30), y: Math.max(16, 50 + n * 26), w: 680, h: 460 };
   const body = el("div", { class: "body" });
   const win = el("section", { class: "window", "aria-label": app.name },
     el("div", { class: "titlebar" },
+      icon(app.icon, 16),
       el("h2", { text: app.name }),
-      el("span", { class: "caps" }, app.caps.map((c) => el("span", { class: "cap", text: c }))),
+      el("button", { class: "why", type: "button", title: "¿Qué es esto y por qué está aquí?", text: "?", on: { click: () => explain({ type: "app", id }) } }),
       el("span", { class: "spacer" }),
-      el("button", { type: "button", "aria-label": "¿Qué es esto?", title: "¿Qué es esto?", text: "?", on: { click: () => explain({ type: "app", id }) } }),
-      el("button", { type: "button", "aria-label": "Minimizar", title: "Minimizar", text: "–", on: { click: () => { win.classList.add("minimized"); } } }),
-      el("button", { type: "button", "aria-label": "Maximizar", title: "Maximizar", text: "□", on: { click: () => toggleMax(win, area) } }),
-      el("button", { type: "button", "aria-label": "Cerrar", title: "Cerrar", text: "×", on: { click: () => closeApp(id) } })),
+      el("button", { class: "ctl", type: "button", "aria-label": "Minimizar", on: { click: () => { win.classList.add("minimized"); win.classList.remove("focused"); renderTaskbar(); } } }, icon("minimize", 14)),
+      el("button", { class: "ctl", type: "button", "aria-label": "Maximizar", on: { click: () => toggleMax(win) } }, icon("maximize", 13)),
+      el("button", { class: "ctl close", type: "button", "aria-label": "Cerrar", on: { click: () => closeApp(id) } }, icon("close", 14))),
     body);
   Object.assign(win.style, { left: g.x + "px", top: g.y + "px", width: g.w + "px", height: g.h + "px" });
   win.addEventListener("pointerdown", () => focus(id));
   drag(win);
   $("windows").append(win);
-  const update = app.mount(body);
+  const update = app.mount(body, sys, arg);
   windows.set(id, { win, update });
   focus(id);
   update?.();
-  renderDock();
 }
 
 function closeApp(id) {
   windows.get(id)?.win.remove();
   windows.delete(id);
-  renderDock();
+  renderTaskbar();
 }
 
 function toggleMax(win) {
   if (win.dataset.restore) {
     Object.assign(win.style, JSON.parse(win.dataset.restore));
     delete win.dataset.restore;
+    win.classList.remove("maxed");
   } else {
     win.dataset.restore = JSON.stringify({ left: win.style.left, top: win.style.top, width: win.style.width, height: win.style.height });
     Object.assign(win.style, { left: "0px", top: "0px", width: "100%", height: "100%" });
+    win.classList.add("maxed");
   }
 }
 
 /** Drag by the title bar; let go at a side edge to fill that half, at the top to maximize. */
 function drag(win) {
   const bar = win.querySelector(".titlebar");
-  bar.addEventListener("dblclick", () => toggleMax(win));
+  bar.addEventListener("dblclick", (e) => { if (!e.target.closest("button")) toggleMax(win); });
   bar.addEventListener("pointerdown", (e) => {
     if (e.target.closest("button")) return;
     const area = $("windows").getBoundingClientRect();
+    if (win.dataset.restore) toggleMax(win);
     const start = { x: e.clientX, y: e.clientY, left: win.offsetLeft, top: win.offsetTop };
     bar.setPointerCapture(e.pointerId);
     const move = (m) => {
@@ -230,46 +275,41 @@ function drag(win) {
   });
 }
 
-function currentLayout() {
-  return [...windows.entries()].map(([app, { win }]) => ({
-    app, x: win.offsetLeft, y: win.offsetTop, w: win.offsetWidth, h: win.offsetHeight }));
-}
-
-// --- Explainer: "what is this and why is it here?" ----------------------------------------
+// --- Explainer: "what is this and why is it here?" ---------------------------------------------
 function explain(subject) {
-  const title = $("explain-title"), body = $("explain-body");
   const dl = (pairs) => el("dl", {}, pairs.flatMap(([k, v]) => [el("dt", { text: k }), el("dd", { text: v })]));
+  let title, body;
   if (subject.type === "app") {
     const app = APPS[subject.id];
-    const why = windows.has(subject.id)
-      ? ((comp.open || []).some((o) => o.app === subject.id) ? "Está en tu composición: se abre al empezar." : "La abriste tú.")
-      : "Está en el dock de tu composición.";
-    title.textContent = app.name;
-    body.replaceChildren(dl([["Para qué", app.purpose], ["Responde", app.responsible],
-      ["Puede", app.caps.join(", ") + (app.needsGrant ? (granted(subject.id) ? " (concedido por ti)" : " (sin conceder)") : "")],
-      ["Por qué está aquí", why]]));
+    const why = windows.has(subject.id) ? "La abriste tú." : (comp.pinned || []).includes(subject.id) ? "Está anclada en tu barra de tareas." : "Está instalada en este escritorio.";
+    title = app.name;
+    body = dl([["Para qué", app.purpose], ["Responde", app.responsible],
+      ["Puede", app.caps.join(", ") + (app.needsGrant ? (granted(subject.id) ? " (lo permitiste tú)" : " (aún no lo has permitido)") : "")],
+      ["Por qué está aquí", why]]);
   } else if (subject.type === "entry") {
     const e = subject.entry;
-    title.textContent = e.level ? `${e.program} (pid ${e.pid}) → ${LEVELS[e.level] || e.level}` : `Auditoría: ${e.kind}`;
-    body.replaceChildren(dl([["Qué pasó", e.text], ["Cuándo", new Date(e.time_ms).toLocaleTimeString("es-ES")],
-      ["Quién lo decidió", e.kind === "escalation" ? "el motor inmune (la IA solo endurece: nunca relaja una medida)"
-        : e.text.includes("BLOCKED") ? "la ley, en el kernel, antes de que la llamada surtiera efecto" : "Hélix"],
-      ["Y ahora", "Relajar una medida lo decide una persona y con un motivo, que queda en la auditoría: helix revert <pid> --why …"]]));
+    title = e.level ? `${e.program} (pid ${e.pid}) → ${LEVELS[e.level] || e.level}` : "Bloqueado por la ley";
+    body = dl([["Qué pasó", e.text], ["Cuándo", new Date(e.time_ms).toLocaleTimeString("es-ES")],
+      ["Quién lo decidió", e.kind === "escalation" ? "el sistema inmune (la IA solo endurece: nunca relaja una medida)"
+        : "la ley del sistema, en el kernel, antes de que la llamada surtiera efecto"],
+      ["Y ahora", "Relajar una medida lo decide una persona y con un motivo, que queda en la auditoría."]]);
   } else if (subject.type === "process") {
     const last = (live.audit || []).filter((e) => e.pid === subject.pid).at(-1);
-    title.textContent = `${subject.program} (pid ${subject.pid})`;
-    body.replaceChildren(dl([["Nivel", LEVELS[subject.level] || subject.level],
-      ["Por qué", last ? last.text : "No hay explicación en la parte de la auditoría que se muestra."],
-      ["Lo vigila", "helix watch, en el cgroup vigilado"]]));
+    title = `${subject.program} (pid ${subject.pid})`;
+    body = dl([["Nivel", LEVELS[subject.level] || subject.level],
+      ["Por qué", last ? last.text : "No hay explicación en la parte de la auditoría que se ve."],
+      ["Lo vigila", "el sistema inmune (helix watch)"]]);
   } else {
-    title.textContent = "Sistema inmune";
-    body.replaceChildren(el("p", { text: immuneSummary() }));
+    title = "Sistema inmune";
+    body = el("p", { text: immuneSummary() });
   }
-  $("explain").hidden = false;
-  $("explain-close").focus();
+  $("dialog").replaceChildren(el("div", { class: "dialog-box", role: "dialog", "aria-label": "¿Qué es esto?" },
+    el("h2", { text: title }), body,
+    el("button", { class: "btn", type: "button", text: "Cerrar", on: { click: () => { $("dialog").hidden = true; } } })));
+  $("dialog").hidden = false;
 }
 
-// --- Live state and notifications -----------------------------------------------------------
+// --- Live state, the tray and notifications --------------------------------------------------------
 function watcher() {
   const st = live.status;
   if (!live.connected) return { state: "sin conectar" };
@@ -281,213 +321,177 @@ function watcher() {
 
 function immuneSummary() {
   const w = watcher();
-  if (!w.st) return `El sistema inmune está ${w.state}. Arranca la shell con --run lab/out/<pasada> para verlo en directo.`;
+  if (!w.st) return "El sistema inmune no está conectado a este escritorio.";
   const c = w.st.counters;
-  const esc = Object.entries(c.escalations || {}).map(([l, n]) => `${n} a ${LEVELS[l] || l}`).join(", ") || "ninguna escalada";
-  const now = w.strong.length ? `Ahora mismo hay ${w.strong.length} proceso(s) limitados o aislados.` : "Ahora mismo no hay nada limitado ni aislado.";
-  return `El vigilante está ${w.state}: ${c.syscalls.toLocaleString("es-ES")} llamadas observadas, ${esc}, ` +
-    `${c.policy_blocks} bloqueos del kernel y ${c.sensor_warnings} avisos del sensor. ${now}`;
+  const blocks = c.policy_blocks ? `Ha bloqueado ${c.policy_blocks} intento(s) de saltarse las reglas.` : "No ha tenido que bloquear nada.";
+  const now = w.strong.length ? `Ahora hay ${w.strong.length} programa(s) frenados o congelados.` : "Ahora mismo no hay nada frenado ni congelado.";
+  return `Ha revisado ${c.syscalls.toLocaleString("es-ES")} llamadas de los programas vigilados. ${blocks} ${now}`;
 }
 
-function toast(entry) {
-  const strong = RANK[entry.level] >= RANK.limit || entry.text.includes("BLOCKED");
-  const t = el("div", { class: "toast" + (strong ? " alert" : "") },
-    el("strong", { text: entry.level ? `helix · ${LEVELS[entry.level]}` : "helix · bloqueado en el kernel" }),
-    el("p", { text: entry.text.length > 220 ? entry.text.slice(0, 220) + "…" : entry.text }),
-    el("div", { class: "row" },
-      el("button", { class: "btn", type: "button", text: "¿Qué es esto?", on: { click: () => explain({ type: "entry", entry }) } }),
+function notify({ title, text, actions = [], alert = false, quiet = false }) {
+  const item = { title, text, alert, time: Date.now() };
+  if (!quiet) notifications.unshift(item);
+  notifications.splice(50);
+  const t = el("div", { class: "toast" + (alert ? " alert" : "") },
+    el("strong", { text: title }), el("p", { text: text.length > 200 ? text.slice(0, 200) + "…" : text }),
+    el("div", { class: "row" }, actions.map(([label, fn]) => el("button", { class: "btn", type: "button", text: label, on: { click: () => { fn(); t.remove(); } } })),
       el("button", { class: "btn", type: "button", text: "Cerrar", on: { click: () => t.remove() } })));
   $("toasts").prepend(t);
   while ($("toasts").children.length > 3) $("toasts").lastChild.remove();
-  setTimeout(() => t.remove(), 12000);
+  setTimeout(() => t.remove(), alert ? 15000 : 7000);
+  renderTray();
+}
+
+function renderTray() {
+  const w = watcher();
+  const shield = $("tray-shield");
+  shield.replaceChildren(icon(w.strong?.length ? "shieldAlert" : "shield", 18));
+  shield.className = "tray-btn" + (w.strong?.length ? " alert" : w.running ? " ok" : " off");
+  shield.title = w.strong?.length ? `Seguridad: ${w.strong.length} aviso(s)` : w.running ? "Seguridad: protegido" : "Seguridad: sin conectar";
+  const count = notifications.length;
+  $("tray-bell-count").textContent = count ? String(Math.min(count, 99)) : "";
+  const now = new Date();
+  $("tray-time").textContent = now.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
+  $("tray-date").textContent = now.toLocaleDateString("es-ES", { day: "numeric", month: "short" });
+}
+
+function renderCenter() {
+  $("center-list").replaceChildren(...(notifications.length ? notifications.map((n) => el("li", { class: n.alert ? "alert" : "" },
+    el("strong", { text: n.title }), el("span", { class: "muted", text: new Date(n.time).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" }) }),
+    el("p", { text: n.text }))) : [el("li", { class: "muted", text: "No hay notificaciones." })]));
 }
 
 async function poll() {
   try { live = await getJSON("/state"); } catch { live = { connected: false }; }
-  const w = watcher();
-  const chip = $("immune-chip");
-  chip.className = "chip" + (w.strong?.length ? " alert" : w.running ? " calm" : "");
-  chip.textContent = w.strong?.length ? `inmune: ${w.strong.length} en alerta` : `inmune: ${w.running ? "en calma" : w.state}`;
   const entries = live.audit || [];
-  if (notified === null) notified = new Set(entries.map((e) => e.seq)); // no flood of old news
+  if (notified === null) notified = new Set(entries.map((e) => e.seq)); // old news is not news
   for (const e of entries) {
     if (notified.has(e.seq)) continue;
     notified.add(e.seq);
-    if (RANK[e.level] >= RANK.watch || (e.kind === "policy" && e.text.includes("BLOCKED"))) toast(e);
+    const blocked = e.kind === "policy" && e.text.includes("BLOCKED");
+    if (!blocked && !(RANK[e.level] >= RANK.watch)) continue;
+    const text = plain(e) || e.text;
+    notify({ title: blocked ? "Seguridad: bloqueado" : `Seguridad: ${LEVELS[e.level]}`, text, alert: blocked || RANK[e.level] >= RANK.limit,
+      actions: [["¿Por qué?", () => explain({ type: "entry", entry: e })], ["Ver Seguridad", () => openApp("security")]] });
   }
-  for (const win of windows.values()) win.update?.();
+  renderTray();
+  for (const w of windows.values()) w.update?.();
 }
 
-// --- The apps ----------------------------------------------------------------------------------
-function badge(level) { return el("span", { class: "badge " + (level || "other"), text: LEVELS[level] || level || "—" }); }
-
-function mountImmune(body) {
-  return () => {
-    const w = watcher();
-    if (!w.st) {
-      body.replaceChildren(el("p", { text: immuneSummary() }),
-        el("p", { class: "muted mono", text: "python ui/serve.py --run lab/out/gate-1b-wide" }));
-      return;
-    }
-    const rows = (w.st.escalated || []).map(([pid, program, level]) => el("tr", {},
-      el("td", { class: "mono", text: String(pid) }), el("td", { class: "mono", text: program }), el("td", {}, badge(level)),
-      el("td", {}, el("button", { class: "link", type: "button", text: "¿por qué?", on: { click: () => explain({ type: "process", pid, program, level }) } }))));
-    const decisions = (live.audit || []).filter((e) => e.kind === "escalation" || e.kind === "policy").slice(-25).reverse()
-      .map((e) => el("tr", {},
-        el("td", {}, e.level ? badge(e.level) : e.text.includes("BLOCKED")
-          ? el("span", { class: "badge blocked", text: "bloqueado" }) : el("span", { class: "badge limit", text: "ley" })),
-        el("td", { text: e.text.length > 140 ? e.text.slice(0, 140) + "…" : e.text }),
-        el("td", {}, el("button", { class: "link", type: "button", text: "?", "aria-label": "¿Qué es esto?", on: { click: () => explain({ type: "entry", entry: e }) } }))));
-    body.replaceChildren(
-      el("p", { text: immuneSummary() }),
-      el("h3", { text: "Procesos escalados ahora" }),
-      rows.length ? el("table", {}, el("tbody", {}, rows)) : el("p", { class: "muted", text: "Ninguno: todo lo vigilado está en normal." }),
-      el("h3", { text: "Últimas decisiones" }),
-      decisions.length ? el("table", {}, el("tbody", {}, decisions)) : el("p", { class: "muted", text: "Todavía ninguna." }),
-      el("p", { class: "muted", text: `Pasada: ${live.run} · ${live.entries} entradas de auditoría.` }));
-  };
-}
-
-function mountProcesses(body) {
-  return () => {
-    const mine = [...windows.keys()].map((id) => el("tr", {},
-      el("td", { text: APPS[id].name }), el("td", { class: "muted", text: APPS[id].purpose }), el("td", { text: APPS[id].responsible }),
-      el("td", {}, el("button", { class: "link", type: "button", text: "?", "aria-label": "¿Qué es esto?", on: { click: () => explain({ type: "app", id }) } }))));
-    const watched = (live.status?.escalated || []).map(([pid, program, level]) => el("tr", {},
-      el("td", { class: "mono", text: `${program} (${pid})` }), el("td", {}, badge(level)),
-      el("td", {}, el("button", { class: "link", type: "button", text: "?", on: { click: () => explain({ type: "process", pid, program, level }) } }))));
-    body.replaceChildren(
-      el("h3", { text: "En este escritorio" }),
-      el("table", {}, el("thead", {}, el("tr", {}, ["App", "Para qué", "Responde", ""].map((h) => el("th", { text: h })))), el("tbody", {}, mine)),
-      el("h3", { text: "Vigilados por helix (los escalados)" }),
-      watched.length ? el("table", {}, el("tbody", {}, watched)) : el("p", { class: "muted", text: live.connected ? "Ninguno escalado." : "Sin conectar con helix." }),
-      el("p", { class: "muted", text: "Todavía no muestra todos los procesos de la máquina: helix solo publica los escalados. Es lo siguiente que debe exponer." }));
-  };
-}
-
-function mountFiles(body) {
-  body.replaceChildren(
-    el("p", { text: "Tiene concedido: leer ~/Documentos. Nada más." }),
-    el("p", { class: "muted", text: "No está conectada al sistema de ficheros todavía. Cuando lo esté, solo verá lo que su capacidad permite, y cada apertura quedará en la auditoría." }),
-    el("button", { class: "btn", type: "button", text: "Retirar el permiso", on: { click: () => propose("Retirar a Archivos: leer ~/Documentos", "retirar a Archivos su permiso", (c) => { delete c.grants.files; }) } }));
-}
-
-function mountTerminal(body) {
-  const out = el("div", { class: "term", text: "hélix$ " });
-  const input = el("input", { class: "mono", "aria-label": "Orden", placeholder: "escribe una orden y pulsa Intro", style: "width:100%; margin-top:8px; padding:8px; border-radius:8px; border:1px solid var(--line); background:var(--ground); color:var(--text)" });
-  input.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter") return;
-    out.textContent += input.value + "\nno conectada todavía: esta terminal tendrá capacidades explícitas, como cualquier app.\nhélix$ ";
-    input.value = "";
-  });
-  body.replaceChildren(out, input);
-}
-
-function mountComposition(body) {
-  const area = el("textarea", { "aria-label": "Composición (JSON)", spellcheck: "false" });
-  const msg = el("p", { class: "muted" });
-  const hist = el("div");
-  const refresh = async () => {
-    area.value = JSON.stringify(comp, null, 2);
-    const h = await getJSON("/history");
-    // Undoing is a change like any other: proposed, shown, approved, recorded.
-    const undo = (e) => {
-      openAgent();
-      $("agent-result").replaceChildren(proposalCard(`Deshacer: ${e.why}`, `deshacer «${e.why}»`, e.before));
-    };
-    const row = (e) => el("tr", {},
-      el("td", { class: "mono", text: new Date(e.time_ms).toLocaleTimeString("es-ES") }),
-      el("td", { text: e.why || "(sin motivo)" }),
-      el("td", { class: "muted", text: e.who }),
-      el("td", {}, el("button", { class: "link", type: "button", text: "deshacer", on: { click: () => undo(e) } })));
-    const newest = h.slice().reverse().slice(0, 30);
-    hist.replaceChildren(newest.length
-      ? el("table", {}, el("tbody", {}, newest.map(row)))
-      : el("p", { class: "muted", text: "Sin cambios todavía." }));
-  };
-  body.replaceChildren(
-    el("p", { class: "muted", text: "Este es tu escritorio, entero. Cámbialo y propón el cambio: verás qué cambia antes de aplicarlo." }),
-    area,
-    el("div", { class: "row" },
-      el("button", { class: "btn primary", type: "button", text: "Proponer este cambio", on: { click: () => {
-        try { const after = JSON.parse(area.value); openAgent(); $("agent-result").replaceChildren(proposalCard("Cambio a mano en la composición", "cambio a mano en la composición", after)); msg.textContent = ""; }
-        catch (err) { msg.textContent = "No es JSON válido: " + err.message; } } } }),
-      el("button", { class: "btn", type: "button", text: "Guardar la disposición de las ventanas", on: { click: () => propose("Guardar la disposición actual", "guardar la disposición de las ventanas", (c) => { c.open = currentLayout(); }) } })),
-    msg, el("h3", { text: "Historial" }), hist);
-  refresh();
-  return () => { if (document.activeElement !== area) refresh(); };
-}
-
-// --- The agent: a request becomes an answer, an action, or a proposal you approve ------------
-const COLORS = { verde: "#4fc3a1", azul: "#5aa9ff", naranja: "#f0a35e", morado: "#b48cff", rosa: "#ff8fc0", amarillo: "#e3c341", gris: "#9aa5b1", rojo: "#ff7272" };
-
+// --- Start menu and the agent -----------------------------------------------------------------------
 function norm(s) { return s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[¿?¡!.,]/g, "").trim(); }
-
 function findApp(words) {
   const w = norm(words);
   return Object.keys(APPS).find((id) => APPS[id].aliases.some((a) => w.includes(norm(a))));
 }
+const answer = (text) => el("p", { text });
 
-function answer(text) { return el("p", { text }); }
+function withComp(change) { const c = structuredClone(comp); change(c); return c; }
 
+/** A request becomes an answer, an action that changes nothing, or a proposal to approve. */
 function understand(raw) {
   const s = norm(raw);
   let m;
-  if (!s || s === "ayuda") return answer("Prueba: «abre terminal», «cierra procesos», «tema claro», «acento azul», «barra arriba», «pon terminal en el dock», «quita archivos del dock», «¿qué pasa?», «¿qué es procesos?».");
-  if ((m = s.match(/^(abre|abrir|lanza|muestra|ensename)\s+(.+)$/)) && findApp(m[2])) {
-    const id = findApp(m[2]); closeAgent(); openApp(id); return null; // opening changes nothing in the system
+  if (!s || s === "ayuda") return answer("Prueba: «abre notas», «tema claro», «acento azul», «fondo bosque», «barra arriba», «ancla terminal», «desancla navegador», «¿qué pasa?», «¿qué es seguridad?».");
+  if ((m = s.match(/^(abre|abrir|lanza|muestra|ensename|quiero)\s+(.+)$/)) && findApp(m[2])) { closeStart(); openApp(findApp(m[2])); return null; }
+  if ((m = s.match(/^(cierra|cerrar)\s+(.+)$/)) && findApp(m[2])) { const id = findApp(m[2]); closeApp(id); return answer(`Cerrado: ${APPS[id].name}.`); }
+  if ((m = s.match(/^(tema|modo)\s+(oscuro|claro)$/))) return proposalCard(`Modo ${m[2]}`, `modo ${m[2]}`, withComp((c) => { c.theme.mode = m[2] === "claro" ? "light" : "dark"; }));
+  if ((m = s.match(/^(acento|color)\s+(\S+)$/)) && (COLORS[m[2]] || HEX.test(m[2]))) return proposalCard(`Acento ${m[2]}`, `acento ${m[2]}`, withComp((c) => { c.theme.accent = COLORS[m[2]] || m[2]; }));
+  if ((m = s.match(/^fondo\s+(\S+)$/))) {
+    const k = Object.keys(WALLPAPERS).find((w) => norm(WALLPAPERS[w]) === m[1]);
+    if (k) return proposalCard(`Fondo ${WALLPAPERS[k]}`, `fondo ${WALLPAPERS[k]}`, withComp((c) => { c.theme.wallpaper = k; }));
   }
-  if ((m = s.match(/^(cierra|cerrar)\s+(.+)$/)) && findApp(m[2])) { closeApp(findApp(m[2])); return answer(`Cerrado: ${APPS[findApp(m[2])].name}.`); }
-  if ((m = s.match(/^(tema|modo)\s+(oscuro|claro)$/))) {
-    const mode = m[2] === "claro" ? "light" : "dark";
-    return proposalCard(`Tema ${m[2]}`, `tema ${m[2]}`, Object.assign(structuredClone(comp), { theme: { ...comp.theme, mode } }));
-  }
-  if ((m = s.match(/^(acento|color)\s+(\S+)$/)) && (COLORS[m[2]] || HEX.test(m[2]))) {
-    return proposalCard(`Acento ${m[2]}`, `acento ${m[2]}`, Object.assign(structuredClone(comp), { theme: { ...comp.theme, accent: COLORS[m[2]] || m[2] } }));
-  }
-  if ((m = s.match(/^barra\s+(arriba|abajo)$/))) {
-    return proposalCard(`Barra ${m[1]}`, `barra ${m[1]}`, Object.assign(structuredClone(comp), { bar: { position: m[1] === "arriba" ? "top" : "bottom" } }));
-  }
-  if ((m = s.match(/^(pon|anade|agrega|fija)\s+(.+?)\s+(en el|al)\s+(dock|barra)$/)) && findApp(m[2])) {
+  if ((m = s.match(/^barra\s+(arriba|abajo)$/))) return proposalCard(`Barra ${m[1]}`, `barra ${m[1]}`, withComp((c) => { c.bar.position = m[1] === "arriba" ? "top" : "bottom"; }));
+  if ((m = s.match(/^(ancla|fija|pon)\s+(.+)$/)) && findApp(m[2])) {
     const id = findApp(m[2]);
-    return proposalCard(`Fijar ${APPS[id].name} en el dock`, `fijar ${APPS[id].name} en el dock`,
-      Object.assign(structuredClone(comp), { dock: [...new Set([...(comp.dock || []), id])] }));
+    return proposalCard(`Anclar ${APPS[id].name} a la barra`, `anclar ${APPS[id].name}`, withComp((c) => { c.pinned = [...new Set([...(c.pinned || []), id])]; }));
   }
-  if ((m = s.match(/^(quita|saca)\s+(.+?)\s+(del dock|de la barra)$/)) && findApp(m[2])) {
+  if ((m = s.match(/^(desancla|quita|saca)\s+(.+)$/)) && findApp(m[2])) {
     const id = findApp(m[2]);
-    return proposalCard(`Quitar ${APPS[id].name} del dock`, `quitar ${APPS[id].name} del dock`,
-      Object.assign(structuredClone(comp), { dock: (comp.dock || []).filter((d) => d !== id) }));
+    return proposalCard(`Desanclar ${APPS[id].name}`, `desanclar ${APPS[id].name}`, withComp((c) => { c.pinned = (c.pinned || []).filter((p) => p !== id); }));
   }
-  if (/^(que pasa|estado|como va|como esta todo|hay algo raro)/.test(s)) return answer(immuneSummary());
-  if ((m = s.match(/^(que es|para que sirve|por que esta)\s+(.+)$/)) && findApp(m[2])) { closeAgent(); explain({ type: "app", id: findApp(m[2]) }); return null; }
-  return answer("Todavía no entiendo eso: este agente es de reglas, sin modelo. Con un modelo local entenderá lenguaje natural de verdad, y seguirá proponiéndote los cambios en vez de hacerlos. Escribe «ayuda» para ver qué sé hacer.");
+  if (/^(que pasa|estado|como va|como esta todo|hay algo raro|estoy seguro)/.test(s)) return answer(immuneSummary());
+  if ((m = s.match(/^(que es|para que sirve|por que esta)\s+(.+)$/)) && findApp(m[2])) { closeStart(); explain({ type: "app", id: findApp(m[2]) }); return null; }
+  return answer("Todavía no entiendo eso: el agente es de reglas, sin modelo. Con un modelo local entenderá lenguaje natural, y seguirá proponiéndote los cambios en vez de hacerlos. Escribe «ayuda».");
 }
 
-function openAgent() { $("agent").hidden = false; $("agent-input").focus(); }
-function closeAgent() { $("agent").hidden = true; $("agent-input").value = ""; $("agent-result").replaceChildren(); }
+function openStart() {
+  $("start").hidden = false;
+  $("center").hidden = true;
+  $("start-input").focus();
+}
+function closeStart() { $("start").hidden = true; $("start-input").value = ""; $("start-result").replaceChildren(); filterStart(""); }
 
-// --- Start ---------------------------------------------------------------------------------------
+function filterStart(q) {
+  const s = norm(q);
+  for (const tile of document.querySelectorAll("#start .tile")) tile.hidden = s && !norm(tile.textContent).includes(s);
+}
+
+function lock() {
+  $("lock").hidden = false;
+  $("lock-user").textContent = comp.user || "";
+  const tick = () => {
+    const d = new Date();
+    $("lock-time").textContent = d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
+    $("lock-date").textContent = d.toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long" });
+  };
+  tick();
+}
+
+// --- Start --------------------------------------------------------------------------------------------
 async function main() {
   comp = await getJSON("/composition");
   render();
   for (const o of comp.open || []) if (APPS[o.app]) openApp(o.app, o);
-  $("agent-button").addEventListener("click", openAgent);
-  $("immune-chip").addEventListener("click", () => (windows.has("immune") ? focus("immune") : openApp("immune")));
-  $("agent-input").addEventListener("keydown", (e) => {
+  $("start-button").append(icon("helix", 22, "Inicio"));
+  $("start-button").addEventListener("click", () => ($("start").hidden ? openStart() : closeStart()));
+  $("search-button").prepend(icon("search", 16));
+  $("search-button").addEventListener("click", openStart);
+  $("tray-net").append(icon("wifiOff", 18));
+  $("tray-vol").append(icon("volume", 18));
+  $("tray-bell").prepend(icon("bell", 18));
+  $("tray-shield").addEventListener("click", () => openApp("security"));
+  $("tray-net").addEventListener("click", () => notify({ title: "Red", text: "Hélix no se conecta a nada sin que se lo pidas. Ninguna app tiene permiso de red.", quiet: true }));
+  $("tray-bell").addEventListener("click", () => { renderCenter(); $("center").hidden = !$("center").hidden; $("start").hidden = true; });
+  $("center-clear").addEventListener("click", () => { notifications.length = 0; renderCenter(); renderTray(); });
+  $("start-lock").append(icon("lock", 18));
+  $("start-lock").addEventListener("click", () => { closeStart(); lock(); });
+  $("start-power").append(icon("power", 18));
+  $("start-power").addEventListener("click", () => notify({ title: "Apagar", text: "En un prototipo en el navegador no hay nada que apagar.", quiet: true }));
+  $("lock").addEventListener("click", () => { $("lock").hidden = true; });
+  $("start-input").addEventListener("input", (e) => filterStart(e.target.value));
+  $("start-input").addEventListener("keydown", (e) => {
     if (e.key !== "Enter") return;
-    const result = understand(e.target.value);
-    if (result) $("agent-result").replaceChildren(result);
+    const r = understand(e.target.value);
+    if (r) $("start-result").replaceChildren(r);
   });
-  $("agent").addEventListener("click", (e) => { if (e.target.id === "agent") closeAgent(); });
-  $("explain").addEventListener("click", (e) => { if (e.target.id === "explain") $("explain").hidden = true; });
-  $("explain-close").addEventListener("click", () => { $("explain").hidden = true; });
+  $("desktop-surface").addEventListener("contextmenu", (e) => {
+    if (e.target.closest(".window")) return;
+    e.preventDefault();
+    const menu = $("menu");
+    menu.replaceChildren(
+      el("button", { type: "button", text: "Personalizar…", on: { click: () => { menu.hidden = true; openApp("settings", undefined, { page: "look" }); } } }),
+      el("button", { type: "button", text: "Nueva nota", on: { click: () => { menu.hidden = true; openApp("notes", undefined, { folder: ["Documentos"] }); } } }),
+      el("button", { type: "button", text: "Abrir Archivos", on: { click: () => { menu.hidden = true; openApp("files"); } } }),
+      el("button", { type: "button", text: "¿Qué es esto?", on: { click: () => { menu.hidden = true; explain({ type: "immune" }); } } }));
+    Object.assign(menu.style, { left: e.clientX + "px", top: e.clientY + "px" });
+    menu.hidden = false;
+  });
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest("#menu")) $("menu").hidden = true;
+    if (!$("start").hidden && !e.target.closest("#start") && !e.target.closest("#start-button") && !e.target.closest("#search-button")) closeStart();
+    if (!$("center").hidden && !e.target.closest("#center") && !e.target.closest("#tray-bell")) $("center").hidden = true;
+  });
+  $("dialog").addEventListener("click", (e) => { if (e.target.id === "dialog") $("dialog").hidden = true; });
   document.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openAgent(); }
-    if (e.key === "Escape") { closeAgent(); $("explain").hidden = true; }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openStart(); }
+    if (e.key === "Escape") { closeStart(); $("dialog").hidden = true; $("center").hidden = true; $("menu").hidden = true; }
   });
-  const tick = () => { $("clock").textContent = new Date().toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" }); };
-  tick(); setInterval(tick, 10000);
-  await poll(); setInterval(poll, 2000);
+  renderTray();
+  setInterval(renderTray, 15000);
+  lock();
+  await poll();
+  setInterval(poll, 2000);
 }
 
 main();

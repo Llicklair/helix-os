@@ -1,11 +1,29 @@
 {
   "name": "Mi escritorio",
-  "theme": { "mode": "dark", "accent": "#4fc3a1" },
-  "bar": { "position": "bottom" },
-  "dock": ["immune", "processes", "files", "terminal", "composition"],
-  "open": [
-    { "app": "immune", "x": 32, "y": 48, "w": 640, "h": 470 },
-    { "app": "processes", "x": 704, "y": 48, "w": 540, "h": 360 }
+  "user": "Marcos",
+  "theme": {
+    "mode": "dark",
+    "accent": "#4fc3a1",
+    "wallpaper": "helix"
+  },
+  "bar": {
+    "position": "bottom"
+  },
+  "pinned": [
+    "files",
+    "notes",
+    "browser",
+    "settings",
+    "security"
   ],
+  "desktop": [
+    "files",
+    "notes",
+    "browser",
+    "security",
+    "settings",
+    "trash"
+  ],
+  "open": [],
   "grants": {}
 }
