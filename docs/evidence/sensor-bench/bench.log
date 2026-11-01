@@ -1,0 +1,23 @@
+[bench 13:17:41] overhead: none
+[bench 13:17:46] overhead: core
+[bench 13:17:51] overhead: bpftrace
+[bench 13:17:58] alone: core at 10000/s
+[bench 13:18:12] alone: core at 30000/s
+[bench 13:18:25] alone: core at 100000/s
+[bench 13:18:38] alone: core at 300000/s
+[bench 13:18:52] alone: core at 1000000/s
+[bench 13:19:06] alone: core at 3000000/s
+[bench 13:19:21] alone: bpftrace at 10000/s
+[bench 13:19:36] alone: bpftrace at 30000/s
+[bench 13:19:51] alone: bpftrace at 100000/s
+[bench 13:20:06] alone: bpftrace at 300000/s
+[bench 13:20:22] alone: bpftrace at 1000000/s
+[bench 13:20:37] alone: bpftrace at 3000000/s
+[bench 13:20:52] chain: core at 10000/s
+[bench 13:21:17] chain: core at 30000/s
+[bench 13:21:41] chain: core at 100000/s
+[bench 13:22:05] chain: core at 300000/s
+[bench 13:22:30] chain: bpftrace at 10000/s
+[bench 13:22:55] chain: bpftrace at 30000/s
+[bench 13:23:19] chain: bpftrace at 100000/s
+[bench 13:23:44] chain: bpftrace at 300000/s

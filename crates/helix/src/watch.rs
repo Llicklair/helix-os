@@ -20,12 +20,12 @@ use crate::actuator::Actuator;
 use crate::auditlog::{AuditLog, now_ms};
 use crate::control::{self, Action};
 use crate::enforcer::Enforcer;
-use crate::sensor::{self, Msg, Tracker};
+use crate::sensor::{self, Msg, Sensor, Stream, Tracker};
 use crate::state::State;
 
 pub enum Source {
-    /// Live: bpftrace on the cgroups under this root.
-    Bpftrace(PathBuf),
+    /// Live: this sensor on the cgroups under this root.
+    Live { cgroups: PathBuf, sensor: Sensor },
     /// Replay of a capture file.
     File(PathBuf),
 }
@@ -216,7 +216,7 @@ pub fn run(opts: Options) -> Result<(), String> {
     let state = State::load(&opts.state)?;
     let engine = Engine::new(state.profile.clone(), state.thresholds, state.memory.clone(), state.settings.window);
     let audit = AuditLog::open(&opts.audit)?;
-    let live = matches!(opts.source, Source::Bpftrace(_));
+    let live = matches!(opts.source, Source::Live { .. });
     let mut d = Daemon {
         engine,
         state,
@@ -231,7 +231,7 @@ pub fn run(opts: Options) -> Result<(), String> {
 
     let (tx, rx) = mpsc::channel();
     let enforcer = match (&opts.enforcer, &opts.source) {
-        (Some(exe), Source::Bpftrace(root)) => Some(Enforcer::start(exe, &d.policy, root, tx.clone())?),
+        (Some(exe), Source::Live { cgroups, .. }) => Some(Enforcer::start(exe, &d.policy, cgroups, tx.clone())?),
         (Some(_), Source::File(_)) => return Err("--enforce needs the live sensor, not a replay".into()),
         (None, _) => None,
     };
@@ -248,14 +248,18 @@ pub fn run(opts: Options) -> Result<(), String> {
         th.evidence,
         d.engine.memory().signatures().len()
     );
-    d.record("start", &format!("watching; {rules}; {engine}"));
+    let source = match &opts.source {
+        Source::Live { sensor, .. } => format!("sensor {}", sensor.name()),
+        Source::File(path) => format!("replay of {}", path.display()),
+    };
+    d.record("start", &format!("watching ({source}); {rules}; {engine}"));
 
     let mut child: Option<Child> = None;
     match &opts.source {
-        Source::Bpftrace(root) => child = Some(sensor::spawn_bpftrace(root, tx)?),
+        Source::Live { cgroups, sensor } => child = Some(sensor::spawn(sensor, cgroups, tx)?),
         Source::File(path) => {
             let f = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            thread::spawn(move || sensor::forward(BufReader::new(f), &tx));
+            thread::spawn(move || sensor::forward(BufReader::new(f), Stream::Replay, &tx));
         }
     }
 

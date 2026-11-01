@@ -1,0 +1,1 @@
+gate-1b-core LEARN_SECS=300 QUIET_SECS=300 RATE=8 LEARN_ARGS= ENFORCE=1 SENSOR=/usr/local/bin/helix-sensor

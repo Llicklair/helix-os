@@ -224,3 +224,15 @@ Como referencia, sin criterio:
 
 Si se cumplen C1–C6, helix-sensor pasa a ser el sensor por defecto. Si no, se informa y
 el defecto no cambia.
+
+**Resultado**: cumplida, los seis criterios. helix-sensor pasa a ser el sensor por
+defecto.
+
+- La autoprueba contra el sensor anterior confirmó los dos fallos de seguridad y destapó
+  un tercero: rutas vacías cuando la página aún no estaba cargada.
+- El banco destapó un cuarto: helix perdía en silencio los avisos de pérdidas de
+  bpftrace, que salen por stdout.
+- Antes de las pasadas que cuentan, se cambió una cosa vista en una pasada de humo: el
+  lector deja de despertarse en cada evento.
+
+Ver `docs/evidencia.md`.

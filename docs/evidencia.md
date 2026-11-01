@@ -7,7 +7,9 @@ ficheros en bruto están en [`evidence/`](evidence/).
 **En una línea**: la puerta 1 no está cruzada. Offline, la 1a (ADFA-LD) falla por poco en
 falsos positivos y la 1a′ (PLAID, datos nuevos) falla en detección. En vivo, la 1b
 (laboratorio eBPF) pasa en el segundo intento, y con la mejora 1 (la ley bloquea en el
-kernel con LSM-BPF) la contención sube de 4 a 6 de 6 ataques.
+kernel con LSM-BPF) la contención sube de 4 a 6 de 6 ataques. Con la mejora 2, el sensor
+es un programa CO-RE propio que no pierde nada hasta 3 M llamadas/s. Al cambiarlo
+salieron a la luz tres fallos de seguridad del sensor anterior, que ya están cerrados.
 Detalle y resumen [al final](#resumen-de-la-puerta-1).
 
 ## Puerta 1a · ADFA-LD — **no cruzada**
@@ -284,6 +286,168 @@ el kernel, y helix aísla el proceso que lo intentó.
 - `mkdir`, `rename` y `exec` no se bloquean.
 - Es una sola pasada en un laboratorio sintético.
 
+## Mejora 2 · sensor CO-RE propio — **cumplida**
+
+Criterios fijados antes de escribir el código, en [`fase1.md`](fase1.md) (commit
+`0303872`, anterior a todo el código de esta mejora). `helix-sensor` (`sensor/`, C con
+libbpf) sustituye al script de bpftrace:
+
+- **Programas**: `tp_btf/sys_enter`, `sched_process_{fork,exec,exit}`, y `fentry` en
+  `do_filp_open` y `security_socket_connect`.
+- **Registros**: binarios, en un único búfer en anillo de 16 MB para todas las CPU.
+- **Cargador**: escribe las mismas líneas que antes.
+
+bpftrace sigue disponible (`--sensor bpftrace`) y se ha medido a la par como referencia.
+
+### Antes: la autoprueba contra el sensor de entonces
+
+Brutos en [`evidence/sensor-selftest-before/`](evidence/sensor-selftest-before/). Se
+pasó la autoprueba (C1–C2) al binario de la mejora 1, con bpftrace, antes de cambiar nada.
+Confirmó los dos fallos de seguridad que se sospechaban al leer el código, y apareció un
+tercero:
+
+| Fallo | Qué pasó en la autoprueba | Consecuencia |
+|---|---|---|
+| **Líneas falsificadas** | Al abrir `"/tmp/helix-nl\nX 47\nD 47 47 1 read forged /etc/shadow"`, la captura recibió un `X 47` y una denegación `D` que no existían | Quien vigilamos podía hacer que helix olvidara su historial (`X`) o inventar una denegación del kernel, que aísla al proceso que se nombre |
+| **Vigilante ciego** | Al abrir una ruta con un byte no UTF-8 (`\xff`), `helix capture` dejó de leer: faltan las llamadas de después, el exec y las salidas | La lectura usaba `BufRead::lines()`, que se para al primer byte inválido. En `watch`, el vigilante se habría detenido: un solo `open` lo apagaba |
+| **Rutas vacías** (no previsto) | La apertura de `/etc/hostname` llegó con la ruta vacía | bpftrace lee la ruta de la memoria del proceso en la entrada de la llamada; si esa página aún no está cargada, la lectura falla. La ley reactiva no veía esas aperturas |
+
+Al probar el banco salió un cuarto fallo: bpftrace avisa de `Lost N events` por
+**stdout**, y helix solo escuchaba stderr. Con bpftrace, las pérdidas pasaban por
+`helix capture` y `helix watch` en silencio.
+
+### Arreglos
+
+- **helix-sensor** (sin falsificación ni rutas vacías):
+  - sustituye los caracteres de control por `?` y, en los nombres, los espacios por `_`;
+  - lee las rutas de las copias del kernel (`struct filename` en `do_filp_open`, la
+    `sockaddr` ya copiada en `security_socket_connect`).
+- **helix-enforcer**: también limpia las rutas que escribe.
+- **En `helix`** (regla R11 de `ARCHITECTURE.md`):
+  - la lectura es tolerante (`sensor::lossy_lines`);
+  - cada flujo solo admite sus etiquetas (`Stream::accepts`);
+  - el `Lost` de bpftrace es un aviso;
+  - los ficheros de `/proc` que llevan el nombre que elige el proceso se leen sin exigir
+    UTF-8.
+
+  Antes, un nombre no UTF-8 en `/proc/<pid>/status` impedía encontrar el proceso de una
+  tarea anterior al vigilante, y con ello aplicarle una medida.
+
+### Desarrollo: despertar al lector en cada evento
+
+La primera versión enviaba cada registro con `bpf_ringbuf_submit(e, 0)`. Eso despierta al
+lector cada vez que este se ha puesto al día, que con un lector rápido es casi siempre.
+Cada despertar es una interrupción (`irq_work`), y en la máquina virtual de WSL2 cuesta
+una salida al hipervisor. En la pasada de humo del banco, con el generador sin freno, el
+proceso vigilado bajó al **23 %** de su velocidad, con bpftrace al 63 %.
+
+Arreglo: se despierta al lector solo cuando hay 256 KB pendientes, y este lee cada 10 ms
+por su cuenta. Así el retraso de un evento queda acotado a unos 10 ms. Con eso el proceso
+vigilado pasó al 78 %. Era desarrollo, antes de las pasadas que cuentan.
+
+### Resultados
+
+**C1–C2 · autoprueba** ([`evidence/sensor-selftest/`](evidence/sensor-selftest/)).
+helix-sensor informa exactas todas las llamadas conocidas:
+- 1000, 7 y 5 `getppid` de cada tarea;
+- las aperturas con su modo de acceso y el puerto del `connect`;
+- las tres bifurcaciones con su tgid, **antes** de la primera llamada de cada nueva tarea
+  (el orden global del búfer único);
+- el exec y las salidas;
+- nada del proceso de fuera.
+
+Ninguna línea falsificada pasa:
+
+```
+O 27 32768 /tmp/helix-nl?X 27?D 27 27 1 read forged /etc/shadow
+O 27 32768 /tmp/helix-��-not-utf8
+E 30 e?X_1?A_1_sshd /tmp/e?X 1?A 1 sshd
+```
+
+bpftrace, incluso con la lectura nueva de helix, sigue fallando cuatro comprobaciones:
+- la ruta vacía de `/etc/hostname`;
+- el exec perdido, porque el nombre con saltos de línea rompe su línea;
+- dos líneas sobre tareas que no existen (`X 1`, `A 1 sshd`);
+- un `X` falso del proceso principal.
+
+**C3–C5 · banco** ([`evidence/sensor-bench/`](evidence/sensor-bench/)). Un generador de 4
+hilos hace `getppid` a ritmo fijo durante 10 s por paso, en el cgroup vigilado. El kernel 6.18
+de WSL2 tiene 12 CPU.
+
+Una pérdida es una llamada hecha que no llega. «Silenciosa» es una pérdida que el sensor
+no dijo.
+
+| Ritmo | helix-sensor solo: perdidas | CPU del sensor | bpftrace solo: perdidas | CPU de bpftrace |
+|---|---|---|---|---|
+| 10 k/s | 0 | 0,11 s | 0 | 3,24 s |
+| 30 k/s | 0 | 0,13 s | 0 | 4,51 s |
+| 100 k/s | 0 | 0,16 s | 0 | 7,08 s |
+| 300 k/s | 0 | 0,21 s | 0 | 10,88 s |
+| **1 M/s** | **0** | 0,47 s | 6 550 496 (65 %) | 11,24 s |
+| 3 M/s (referencia) | 0 | 7,10 s | 26 858 965 (90 %) | 11,22 s |
+
+Ninguna pérdida fue silenciosa: bpftrace dijo las suyas, leído directamente. A través de
+`helix capture` (cadena completa), los dos sensores llegan sin pérdidas a 10 k, 30 k,
+100 k y 300 k/s.
+
+Freno al proceso vigilado (generador sin freno, un hilo, 5 s; referencia):
+
+| Sensor | Velocidad del proceso vigilado | CPU del sensor |
+|---|---|---|
+| ninguno | 1 574 451 llamadas/s | — |
+| helix-sensor | 77 % | 1,00 s |
+| bpftrace | 81 % | 6,13 s |
+
+| Criterio | Resultado |
+|---|---|
+| C1 · fidelidad | ✓ todo exacto |
+| C2 · falsificación | ✓ 0 líneas falsas, y sigue informando después |
+| C3 · sensor solo, sin pérdidas hasta 1 M/s | ✓ (y también a 3 M/s) |
+| C4 · `helix capture`, sin pérdidas a 100 k/s | ✓ (y también a 300 k/s) |
+| C5 · nunca en silencio | ✓ |
+| C6 · laboratorio `gate-1b-core` | ✓ los cuatro criterios de la 1b y los cuatro de la mejora 1 (detalle abajo) |
+
+**Lectura honesta.**
+
+- **Lo que más importa no es la velocidad, sino los fallos de seguridad.**
+  - Con el sensor anterior, cualquier proceso vigilado podía cegar a helix con un solo
+    `open`, inventar denegaciones y borrar su propio historial.
+  - Ninguna puerta anterior lo vio: ni ADFA-LD ni el laboratorio intentaban atacar al
+    propio vigilante. El whitepaper sí lo pone entre sus riesgos («Ataques contra la IA:
+    envenenar el aprendizaje o enmascarar el ataque como normal»), pero las pruebas no
+    lo cubrían. Borrar el propio historial con un `X` falso es exactamente enmascararse.
+- **En velocidad, la mejora está en el sensor, no en el proceso vigilado.**
+  - helix-sensor gasta unas 20 veces menos CPU y no pierde nada donde bpftrace pierde dos
+    tercios.
+  - El coste para el proceso vigilado es parecido en los dos (77 % frente a 81 %, dentro
+    del ruido entre pasadas).
+  - Es el coste de un programa BPF en cada llamada al sistema, y solo se nota en un
+    proceso que no hace otra cosa que llamadas al sistema.
+- **El motor no se ha medido en este banco**: `helix capture` solo escribe, no puntúa.
+  Aparte, repitiendo la captura de `gate-1b-core` (320 299 líneas) con `helix watch
+  --events`, el motor puntúa unas **670 000 llamadas/s en un solo hilo** (i7-8700, tres
+  repeticiones de 0,43–0,44 s, arranque incluido). Por encima de eso, el cuello de
+  botella es el motor y no el sensor. La cola entre los dos no tiene límite: no se pierde
+  nada, pero crecen el retraso y la memoria.
+- Es un solo kernel (WSL2 6.18) y una sola máquina.
+
+**C6 · laboratorio con helix-sensor (`gate-1b-core`)**, con la misma configuración que
+`gate-1b-lsm` y el sensor nuevo. Brutos en
+[`evidence/lab-gate-1b-core/`](evidence/lab-gate-1b-core/).
+
+| Criterio | Resultado |
+|---|---|
+| Ataques que llegan a limitar o más | ✓ 5 de 5 (los 5 llegan a aislar) |
+| Procesos legítimos en limitar o más en 300 s de tráfico no visto | ✓ 0, y ninguna escalada de ningún nivel (2448 peticiones) |
+| Cadena de auditoría íntegra | ✓ 60 entradas |
+| Reversiones que liberaron el proceso | ✓ 1 de 1 |
+| Traversal y persistencia contenidos en el kernel; alcance | ✓ contención de 6 de 6; fuera de los cgroups vigilados, `/etc/shadow` se sigue leyendo |
+
+El sensor observó 419 526 llamadas durante la vigilancia sin ningún aviso. La repetición
+de la shell inversa se reconoció por memoria inmunológica, igual que en la pasada con
+bpftrace. Los umbrales aprendidos son los mismos ([0,5, 1, 2, 4] bits/llamada, todos en el
+suelo).
+
 ## Resumen de la puerta 1
 
 | | Resultado |
@@ -292,6 +456,7 @@ el kernel, y helix aísla el proceso que lo intentó.
 | 1b · laboratorio eBPF | **cruzada** en el segundo intento (5/5 detectados, 0 falsos positivos), con una contención de 4 de 6 |
 | Mejora 1 · LSM-BPF | **cumplida**: contención de 6 de 6, y el bloqueo no sale de los cgroups vigilados |
 | 1a′ · PLAID (datos nuevos) | **no cruzada**: 0,35 % de falsos positivos (✓), pero solo el 21,5 % de las trazas de ataque llega a limitar (✗); AUC 0,926 |
+| Mejora 2 · sensor CO-RE | **cumplida**: sin pérdidas hasta 3 M llamadas/s; cierra tres fallos de seguridad del sensor anterior (líneas falsificadas, vigilante ciego por un byte no UTF-8, rutas vacías) y uno de helix (pérdidas de bpftrace en silencio); laboratorio igual de bien |
 
 **La puerta 1 no está cruzada**: las dos pruebas offline fallan, cada una por un lado.
 Según la regla del whitepaper («cada fase solo empieza cuando se cruza su puerta»), la
@@ -300,8 +465,7 @@ fase 2 no debería empezar todavía. Lo que falta, por orden de impacto:
 1. Una prueba offline con nombres de programa (LID-DS 2021, que hay que bajar a mano).
    Con un único modelo general, helix falla en ADFA-LD y en PLAID por lados opuestos, y
    ninguno de los dos conjuntos permite juzgarlo como trabaja en vivo.
-2. Repetir el laboratorio con más servicios y más tiempo, y con un sensor CO-RE propio en
-   vez de bpftrace (el enforcer ya demuestra que la cadena libbpf + CO-RE funciona en
-   este kernel).
+2. Repetir el laboratorio con más servicios y más tiempo. El sensor ya no es el límite
+   (mejora 2): ahora lo es el motor, con unas 670 000 llamadas/s en un hilo.
 3. Cerrar los huecos del bloqueo: `inode_create`, `path_mkdir`, `path_rename` y
    `bprm_check_security` (`exec`).

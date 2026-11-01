@@ -56,22 +56,33 @@ static const char *kind_name(__u32 kind)
 	}
 }
 
+/* Copies a NUL-terminated field of at most `max` bytes into `out` (max + 1 bytes), with
+ * control characters as '?' and, for a name (one word), spaces as '_': no file or
+ * program name can end the line or forge another one. */
+static void clean(char *out, const char *in, size_t max, int name)
+{
+	size_t i = 0;
+	for (; i < max && in[i]; i++) {
+		unsigned char c = (unsigned char)in[i];
+		out[i] = c < 0x20 || c == 0x7f ? '?' : name && c == ' ' ? '_' : (char)c;
+	}
+	out[i] = 0;
+}
+
 static int on_event(void *ctx, void *data, size_t size)
 {
 	(void)ctx;
 	const struct helix_event *e = data;
 	if (size < sizeof(*e))
 		return 0;
-	char comm[17] = {0};
-	memcpy(comm, e->comm, 16);
-	for (char *c = comm; *c; c++)
-		if (*c == ' ')
-			*c = '_';
-	if (e->kind == KIND_CONNECT)
+	char comm[17], path[EVENT_PATH + 1];
+	clean(comm, e->comm, 16, 1);
+	if (e->kind == KIND_CONNECT) {
 		printf("D %u %u %u %s %s %u\n", e->tid, e->tgid, e->line, kind_name(e->kind), comm, e->port);
-	else
-		printf("D %u %u %u %s %s %.*s\n", e->tid, e->tgid, e->line, kind_name(e->kind), comm, EVENT_PATH,
-		       e->path);
+	} else {
+		clean(path, e->path, EVENT_PATH, 0);
+		printf("D %u %u %u %s %s %s\n", e->tid, e->tgid, e->line, kind_name(e->kind), comm, path);
+	}
 	fflush(stdout);
 	return 0;
 }

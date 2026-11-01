@@ -23,6 +23,12 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 > - Mejora 1 (la ley bloquea en el kernel con LSM-BPF): **cumplida**. La contención sube
 >   de 4 a **6 de 6** ataques; el traversal y la persistencia se paran antes de la
 >   llamada, y el bloqueo no sale de los cgroups vigilados.
+> - Mejora 2 (sensor CO-RE propio en vez de bpftrace): **cumplida**. No pierde ninguna
+>   llamada hasta 3 M/s (bpftrace pierde el 65 % a 1 M/s) y el laboratorio sale igual
+>   de bien. Al cambiar de sensor salieron tres fallos de seguridad del anterior, ya
+>   cerrados: un nombre de fichero podía fabricar líneas del bus, un byte que no es
+>   UTF-8 dejaba ciego al vigilante, y las rutas que aún no estaban en memoria llegaban
+>   vacías.
 >
 > **La puerta 1 no está cruzada.** Las dos pruebas offline juzgan con un único modelo
 > general, porque los conjuntos no guardan qué programa produjo cada traza. Falta una con
@@ -35,7 +41,8 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 | [`crates/helix-immune`](crates/helix-immune) | El motor inmune (`no_std`). Aprende lo propio de cada programa como un modelo de lenguaje de n-gramas de llamadas al sistema (Witten-Bell) y mide en bits cuánto se aparta cada proceso. Responde por grados: registrar → vigilar → limitar → aislar, con evidencia sostenida. Además tiene memoria inmunológica (reconoce al instante una amenaza ya confirmada), tolerancia (una persona confirma que algo era legítimo y pasa a ser propio) y una explicación legible de cada decisión. |
 | [`crates/helix-policy`](crates/helix-policy) | La ley (`no_std`): reglas legibles como `no process can read /etc/shadow`, deterministas y nunca aprendidas. |
 | [`crates/helix-audit`](crates/helix-audit) | Registro de auditoría encadenado con SHA-256 (`no_std`): editar, borrar o reordenar una entrada rompe la cadena. |
-| [`crates/helix`](crates/helix) | El binario. Sensor eBPF (bpftrace), actuadores con cgroup v2 (limitar CPU, congelar en cuarentena guardando pruebas), `capture`/`learn`/`watch`, órdenes de personas (`revert`, `tolerate`, `confirm`) y la evaluación. |
+| [`crates/helix`](crates/helix) | El binario. Lectura del sensor, actuadores con cgroup v2 (limitar CPU, congelar en cuarentena guardando pruebas), `capture`/`learn`/`watch`, órdenes de personas (`revert`, `tolerate`, `confirm`) y la evaluación. |
+| [`sensor/`](sensor) | El sensor eBPF (C + libbpf, CO-RE, GPL-2.0): cada llamada al sistema, bifurcación, exec, salida, apertura y conexión de los cgroups vigilados, en un único búfer en anillo para todas las CPU. Cuenta lo que no cabe y no deja que un nombre de fichero fabrique líneas. El script de bpftrace original sigue disponible con `--sensor bpftrace`, para comparar. |
 | [`enforcer/`](enforcer) | El brazo de la ley en el kernel (C + libbpf, GPL-2.0): programas LSM-BPF que bloquean con `-EPERM` las aperturas y conexiones prohibidas *antes* de que surtan efecto, solo en los cgroups vigilados. |
 | [`lab/`](lab) | Laboratorio en Docker: un servicio web vulnerable, tráfico legítimo y cinco ataques reales (traversal, shell inversa, minero, persistencia por SSH y reconocimiento). |
 
@@ -59,9 +66,14 @@ cargo run --release -p helix -- eval adfa lab/data/adfa/ADFA-LD --half test
 # Puerta 1b: el sistema inmune en vivo, con eBPF, contra ataques reales (~14 min)
 bash lab/lab.sh mi-pasada                  # resultados en lab/out/mi-pasada/gate.md
 ENFORCE=0 bash lab/lab.sh sin-bloqueo      # la misma pasada sin LSM-BPF (la ley solo reacciona)
+
+# Mejora 2: el sensor, con verdad conocida y a carga alta
+LAB_SCRIPT=sensor-selftest.sh bash lab/lab.sh autoprueba
+LAB_SCRIPT=sensor-bench.sh bash lab/lab.sh banco         # ~10 min
 ```
 
-En una máquina Linux, fuera del laboratorio:
+En una máquina Linux, fuera del laboratorio, con `helix-sensor` en el `PATH` (se compila
+en `sensor/` con `make`, contra el BTF del kernel):
 
 ```bash
 helix capture --out normal.log --seconds 600       # actividad normal
@@ -81,9 +93,12 @@ helix revert <pid> --why "falso positivo: copia de seguridad nocturna"
   no están cubiertos.
 - **Las acciones de vida muy corta escapan a la medida.** Si el proceso ya terminó cuando
   llega la decisión, solo queda la auditoría.
-- **El sensor es bpftrace**, imprimiendo una línea por llamada. Sirve para un servicio,
-  no para toda una máquina con carga alta. El paso siguiente es un programa CO-RE propio
-  con un búfer en anillo.
+- **El motor va en un solo hilo**: puntúa unas 670 000 llamadas/s (i7-8700). Por
+  encima, el sensor no pierde nada, pero la cola hacia el motor crece sin límite y con
+  ella el retraso y la memoria.
+- **Cada llamada vigilada pasa por un programa BPF**. Un proceso que no hace otra cosa
+  que llamadas al sistema va al 77 % de su velocidad (con bpftrace, al 81 %). Un servicio
+  normal no lo nota.
 - **ADFA-LD es de 2013 y su mitad de prueba ya está gastada**: no se puede reajustar nada
   mirándola.
 - **El laboratorio es sintético**: un servicio, tráfico generado y ataques con guion.

@@ -4,7 +4,8 @@
 #
 # Environment: LEARN_SECS (300), QUIET_SECS (300), RATE requests/s (8),
 #              ATTACK_SECS per attack (20), LEARN_ARGS (extra `helix learn` flags),
-#              ENFORCE (1: block kernel-expressible rules with helix-enforcer; 0: reactive only).
+#              ENFORCE (1: block kernel-expressible rules with helix-enforcer; 0: reactive only),
+#              SENSOR (a helix-sensor path or "bpftrace"; default /usr/local/bin/helix-sensor).
 set -uo pipefail
 
 NAME=${1:-run}
@@ -15,6 +16,7 @@ RATE=${RATE:-8}
 ATTACK_SECS=${ATTACK_SECS:-20}
 LEARN_ARGS=${LEARN_ARGS:-}
 ENFORCE=${ENFORCE:-1}
+SENSOR=${SENSOR:-/usr/local/bin/helix-sensor}
 CTL=$OUT/control
 OPERATOR="lab operator (scripted)"
 export OUT
@@ -26,7 +28,7 @@ log() { echo "[lab $(date +%T)] $*" | tee -a "$OUT/lab.log"; }
 
 source /lab/attacks.sh
 bash /lab/setup-cgroups.sh
-echo "$NAME LEARN_SECS=$LEARN_SECS QUIET_SECS=$QUIET_SECS RATE=$RATE LEARN_ARGS=$LEARN_ARGS ENFORCE=$ENFORCE" > "$OUT/config.txt"
+echo "$NAME LEARN_SECS=$LEARN_SECS QUIET_SECS=$QUIET_SECS RATE=$RATE LEARN_ARGS=$LEARN_ARGS ENFORCE=$ENFORCE SENSOR=$SENSOR" > "$OUT/config.txt"
 helix --help > /dev/null || { log "helix binary missing"; exit 2; }
 
 # --- The service (watched) and the attacker's infrastructure (not watched) -----
@@ -42,7 +44,7 @@ log "service up as pid $SERVER"
 # --- 1. Learn self -------------------------------------------------------------
 log "learning: ${LEARN_SECS}s of legitimate traffic at ${RATE} req/s"
 python3 /lab/traffic.py "$LEARN_SECS" "$RATE" 1 2>> "$OUT/lab.log" &
-helix capture --out "$OUT/capture.log" --seconds "$LEARN_SECS" 2>> "$OUT/lab.log"
+helix capture --out "$OUT/capture.log" --seconds "$LEARN_SECS" --sensor "$SENSOR" 2>> "$OUT/lab.log"
 wait $!
 # shellcheck disable=SC2086
 helix learn --events "$OUT/capture.log" --out "$OUT/state.json" $LEARN_ARGS | tee "$OUT/learn.txt"
@@ -51,7 +53,7 @@ helix learn --events "$OUT/capture.log" --out "$OUT/state.json" $LEARN_ARGS | te
 ENFORCE_FLAGS=()
 [ "$ENFORCE" = 1 ] && ENFORCE_FLAGS=(--enforce /usr/local/bin/helix-enforcer)
 helix watch --state "$OUT/state.json" --policy /lab/policy.hx --audit "$OUT/audit.jsonl" \
-  --control "$CTL" --evidence "$OUT/evidence" "${ENFORCE_FLAGS[@]}" > "$OUT/alerts.log" 2>> "$OUT/lab.log" &
+  --control "$CTL" --evidence "$OUT/evidence" --sensor "$SENSOR" "${ENFORCE_FLAGS[@]}" > "$OUT/alerts.log" 2>> "$OUT/lab.log" &
 WATCH=$!
 sleep 3
 # Scope: this script runs outside the watched cgroups, and blocking must not reach it.

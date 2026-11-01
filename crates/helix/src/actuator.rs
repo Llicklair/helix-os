@@ -44,15 +44,21 @@ pub struct Cgroups {
     groups: HashMap<u32, u32>,
 }
 
+/// A /proc file as text. Not `read_to_string`: a process picks its own name, which
+/// shows up in some of these files, and a name that is not UTF-8 must not hide it.
+pub fn read_proc(path: &str) -> Option<String> {
+    fs::read(path).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
 /// Thread group (process) id of a task.
 pub fn tgid_of(tid: u32) -> Option<u32> {
-    let status = fs::read_to_string(format!("/proc/{tid}/status")).ok()?;
+    let status = read_proc(&format!("/proc/{tid}/status"))?;
     status.lines().find_map(|l| l.strip_prefix("Tgid:")).and_then(|v| v.trim().parse().ok())
 }
 
 /// The cgroup directory a process is in (cgroup v2: the `0::` line).
 fn cgroup_of(tgid: u32, mount: &Path) -> Option<PathBuf> {
-    let text = fs::read_to_string(format!("/proc/{tgid}/cgroup")).ok()?;
+    let text = read_proc(&format!("/proc/{tgid}/cgroup"))?;
     let rel = text.lines().find_map(|l| l.strip_prefix("0::"))?;
     Some(mount.join(rel.trim_start_matches('/')))
 }

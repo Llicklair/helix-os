@@ -1,15 +1,16 @@
 # Arquitectura · Hélix OS, fase 1
 
-La ley de diseño de este repositorio. Cada regla se puede citar (R1…R10) y dice dónde se
+La ley de diseño de este repositorio. Cada regla se puede citar (R1…R11) y dice dónde se
 hace cumplir; si una regla no tiene comprobación, lo dice.
 
 ## El flujo
 
 ```
               kernel Linux (WSL2 6.18)
-   tracepoints: raw_syscalls, sched_process_{fork,exec,exit}, openat, connect
+   tp_btf: sys_enter, sched_process_{fork,exec,exit} · fentry: do_filp_open, security_socket_connect
    LSM-BPF: file_open, socket_connect ──► -EPERM antes de que la llamada surta efecto
-                          │  bpftrace (sensor.bt) y helix-enforcer, solo los cgroups vigilados
+                          │  helix-sensor (o bpftrace, para comparar) y helix-enforcer,
+                          │  solo los cgroups vigilados
                           ▼
    ┌────────────── helix watch ──────────────────────────────────────────┐
    │  sensor::Tracker ──► Event ──► helix-immune::Engine ──► Escalation   │
@@ -28,6 +29,7 @@ hace cumplir; si una regla no tiene comprobación, lo dice.
 | `helix-policy` | sí | Inmunidad innata: políticas declarativas deterministas |
 | `helix-audit` | sí | Registro de auditoría encadenado |
 | `helix` | no | Sensor eBPF, actuadores cgroup v2, aprendizaje, demonio, CLI, evaluación |
+| `sensor/` (C, GPL-2.0) | — | El bus de observación: programas BPF CO-RE (tracepoints con BTF y fentry) y su cargador (libbpf), que escribe las líneas que lee `helix` |
 | `enforcer/` (C, GPL-2.0) | — | El brazo de la ley en el kernel: programas LSM-BPF y su cargador (libbpf). GPL porque el kernel solo admite programas compatibles con GPL en estos ganchos |
 
 ## Reglas
@@ -53,10 +55,12 @@ busca constructores fuera de ese fichero (salvo pruebas).
 
 **R4 · Nada falla en silencio.** Una política que no se entiende impide arrancar (no se
 convierte en una política vacía). Un registro de auditoría con la cadena rota impide
-añadir entradas. Un sensor que avisa por stderr (por ejemplo, eventos perdidos) genera
-una entrada `sensor` en la auditoría. Una medida que no se puede aplicar se registra como
-`MEASURE FAILED`. *Comprobado*: `a_bad_line_is_an_error_not_an_empty_policy`,
-`reopening_continues_and_tampering_blocks_appends`.
+añadir entradas. Un sensor que avisa de algo que no es un evento (un error, eventos
+perdidos) genera una entrada `sensor` en la auditoría: helix-sensor cuenta en el kernel lo
+que no cabe en el búfer y lo dice (`L <n>`), y el `Lost N events` de bpftrace, que sale por
+stdout y no por stderr, también se recoge. Una medida que no se puede aplicar se registra
+como `MEASURE FAILED`. *Comprobado*: `a_bad_line_is_an_error_not_an_empty_policy`,
+`reopening_continues_and_tampering_blocks_appends`, y C5 del banco del sensor.
 
 **R5 · Aislar no destruye.** Aislar congela el proceso (`cgroup.freeze`), nunca lo mata.
 Antes de moverlo se copian sus pruebas de `/proc` (cmdline, exe, maps, ficheros y
@@ -94,6 +98,19 @@ proceso se juzga igual). *Comprobado*:
 servidor tras congelarlo provocaba que se volviera a congelar en bucle (ver
 `docs/evidencia.md`).
 
+**R11 · Cada fuente solo dice lo que puede saber.** Las rutas y los nombres de programa
+los elige quien vigilamos, así que no pueden poder fabricar líneas del bus. helix-sensor y
+helix-enforcer sustituyen los caracteres de control (`?`) y, en los nombres, los espacios
+(`_`). En `helix`, cada flujo solo admite sus etiquetas: el sensor nunca `A` ni `D`, el
+enforcer solo `D`; las capturas, que escribe helix, todas. La lectura no depende de que
+la entrada sea UTF-8 válido (los bytes inválidos pasan a U+FFFD). *Comprobado*:
+`each_stream_says_only_what_its_source_can_know`,
+`bytes_that_are_not_utf8_do_not_stop_the_reading`,
+`names_are_one_word_without_control_characters` y la autoprueba del sensor
+(`lab/sensor-selftest.sh`), que intenta falsificar líneas con una ruta y un nombre de
+programa con saltos de línea. bpftrace no cumple la primera mitad (escribe las rutas tal
+cual) y por eso solo se usa para comparar.
+
 ## Decisiones (y por qué)
 
 - **Modelo de n-gramas con Witten-Bell y no una red neuronal.** Funciona dentro del
@@ -121,8 +138,21 @@ servidor tras congelarlo provocaba que se volviera a congelar en bucle (ver
   `/proc`. El sensor traduce con `curtask->thread_pid->numbers[level]` e informa del
   tgid de cada tarea al nacer, porque la medida actúa sobre el proceso y la tarea que la
   provocó puede ser un hilo que ya terminó.
-- **bpftrace como sensor.** Es eBPF real y se depura con facilidad; un programa CO-RE
-  propio (libbpf o aya) es el siguiente paso, cuando el formato del bus esté estable.
+- **helix-sensor como sensor, y bpftrace solo para comparar** (mejora 2). bpftrace sirvió
+  para fijar el formato del bus, pero tenía tres problemas:
+  - escribe las rutas tal cual (R11);
+  - lee las rutas de la memoria del proceso, que puede no estar cargada;
+  - con búferes por CPU y una escritura por línea, pierde dos tercios de los eventos a
+    1 M llamadas/s.
+
+  helix-sensor arregla los tres. Usa registros binarios en un único búfer en anillo de
+  16 MB, cuyo orden de reserva es global: la bifurcación de un hijo llega antes que su
+  primera llamada. Las rutas salen de las copias del kernel (`do_filp_open`,
+  `security_socket_connect`). Escribe las mismas líneas que antes, así que las capturas,
+  `learn` y `watch` no cambian. El lector se despierta por lotes (256 KB) y lee cada
+  10 ms: despertarlo en cada evento frenaba 4 veces el proceso vigilado en la VM de WSL2.
+  Se escribió en C con libbpf, igual que el enforcer, y no en Rust con aya, para tener una
+  sola cadena de herramientas BPF.
 - **La ley bloquea en el kernel lo que el kernel puede expresar** (mejora 1). Las reglas
   de ruta exacta, de directorio (`/dir/**`) o de puerto se compilan para
   `helix-enforcer`, cuyos programas LSM-BPF (`file_open`, `socket_connect`) devuelven

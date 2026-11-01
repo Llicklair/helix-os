@@ -1,0 +1,2 @@
+after start: outside read of /etc/shadow allowed
+after the attacks: outside read of /etc/shadow allowed

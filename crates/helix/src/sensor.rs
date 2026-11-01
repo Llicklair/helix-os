@@ -1,19 +1,77 @@
-//! The sensor: kernel events from eBPF (bpftrace) as lines, and their translation
-//! into engine events and policy facts. Learning and watching share this code, so
-//! a profile is learned from exactly what the watcher will later see.
+//! The sensor: kernel events from eBPF as lines, and their translation into engine
+//! events and policy facts. Learning and watching share this code, so a profile is
+//! learned from exactly what the watcher will later see.
+//!
+//! Two sensors write the same lines: helix-sensor (sensor/, our own CO-RE programs
+//! and loader) and the original bpftrace script, kept to compare against.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use helix_immune::Event;
 use helix_policy::Fact;
 
-/// The bpftrace program (see the comments in the file for the line format).
+/// The bpftrace program (see the comments in the file for the line format). It writes
+/// paths and names as they are, so a file name with a newline in it can forge lines:
+/// use it only to compare (docs/evidencia.md, improvement 2).
 pub const SCRIPT: &str = include_str!("sensor.bt");
+
+/// The sensor `capture` and `watch` use when `--sensor` is not given (looked up in PATH);
+/// it became the default once it met improvement 2 (docs/fase1.md).
+pub const DEFAULT_SENSOR: &str = "helix-sensor";
+
+/// Which program observes the kernel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sensor {
+    /// helix-sensor, at this path (or looked up in PATH).
+    Core(PathBuf),
+    Bpftrace,
+}
+
+impl Sensor {
+    /// `--sensor bpftrace`, `--sensor PATH`, or the default.
+    pub fn from_flag(flag: Option<String>) -> Self {
+        match flag.as_deref().unwrap_or(DEFAULT_SENSOR) {
+            "bpftrace" => Sensor::Bpftrace,
+            path => Sensor::Core(PathBuf::from(path)),
+        }
+    }
+
+    pub fn name(&self) -> String {
+        match self {
+            Sensor::Core(path) => path.display().to_string(),
+            Sensor::Bpftrace => "bpftrace".into(),
+        }
+    }
+}
+
+/// Where a line comes from. Each source may only say what it can know, so a forged
+/// line cannot pass for another source's (a denial from the sensor, say).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    /// The kernel sensor: never `A` (helix names tasks itself) or `D` (the enforcer's).
+    Sensor,
+    /// helix-enforcer: only `D`.
+    Enforcer,
+    /// A capture file, which helix wrote: anything.
+    Replay,
+}
+
+impl Stream {
+    pub fn accepts(self, line: &Line) -> bool {
+        match self {
+            Stream::Sensor => !matches!(line, Line::Appears { .. } | Line::Denied { .. }),
+            Stream::Enforcer => matches!(line, Line::Denied { .. }),
+            Stream::Replay => true,
+        }
+    }
+}
 
 /// One sensor line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,6 +187,23 @@ pub fn normalize(path: &str) -> String {
     format!("/{}", out.join("/"))
 }
 
+/// A program name as one word with no control characters, the way helix-sensor writes
+/// it: the same process gets the same name from /proc and from the sensor, and no name
+/// can end a line in a capture file.
+pub fn clean_name(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_control() {
+                '?'
+            } else if c == ' ' {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
 /// An engine event that owns its strings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ev {
@@ -212,8 +287,8 @@ impl Tracker {
 
     fn proc_comm(&self, tid: u32) -> String {
         if self.live {
-            if let Ok(c) = std::fs::read_to_string(format!("/proc/{tid}/comm")) {
-                return c.trim().to_string();
+            if let Some(c) = crate::actuator::read_proc(&format!("/proc/{tid}/comm")) {
+                return clean_name(c.strip_suffix('\n').unwrap_or(&c));
             }
         }
         helix_immune::engine::UNKNOWN.to_string()
@@ -311,7 +386,7 @@ impl Tracker {
 /// What the reading thread sends.
 pub enum Msg {
     Line(Line),
-    /// Something the sensor said on stderr (e.g. "Lost N events"): never ignored.
+    /// Something the sensor said besides events (errors, lost events): never ignored.
     Warning(String),
     End,
 }
@@ -331,9 +406,19 @@ pub fn cgroup_ids(_root: &Path) -> Result<[u64; 3], String> {
     Err("the live sensor needs Linux (eBPF and cgroup v2)".into())
 }
 
-/// Starts bpftrace on the watched cgroups and forwards its lines to `tx`.
-pub fn spawn_bpftrace(cgroups: &Path, tx: Sender<Msg>) -> Result<Child, String> {
+/// Starts `sensor` on the watched cgroups and forwards its lines to `tx`.
+pub fn spawn(sensor: &Sensor, cgroups: &Path, tx: Sender<Msg>) -> Result<Child, String> {
     let ids = cgroup_ids(cgroups)?;
+    match sensor {
+        Sensor::Core(exe) => {
+            let args: Vec<String> = ids.iter().map(u64::to_string).collect();
+            spawn_loader(exe, &args, Stream::Sensor, tx)
+        }
+        Sensor::Bpftrace => spawn_bpftrace(ids, tx),
+    }
+}
+
+fn spawn_bpftrace(ids: [u64; 3], tx: Sender<Msg>) -> Result<Child, String> {
     let script: PathBuf = std::env::temp_dir().join(format!("helix-sensor-{}.bt", std::process::id()));
     std::fs::write(&script, SCRIPT).map_err(|e| format!("{}: {e}", script.display()))?;
     let mut child = Command::new("bpftrace")
@@ -350,25 +435,105 @@ pub fn spawn_bpftrace(cgroups: &Path, tx: Sender<Msg>) -> Result<Child, String> 
     let stderr = child.stderr.take().ok_or("no bpftrace stderr")?;
     let tx2 = tx.clone();
     thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            if tx2.send(Msg::Warning(line)).is_err() {
-                break;
-            }
-        }
+        lossy_lines(BufReader::new(stderr), |line| tx2.send(Msg::Warning(line.to_string())).is_ok());
     });
-    thread::spawn(move || forward(BufReader::new(stdout), &tx));
+    // bpftrace says "Lost N events" on stdout, among the events: a loss is a warning.
+    thread::spawn(move || {
+        lossy_lines(BufReader::new(stdout), |line| {
+            let msg = if line.starts_with("Lost ") {
+                Msg::Warning(line.to_string())
+            } else if let Some(l) = parse(line).filter(|l| Stream::Sensor.accepts(l)) {
+                Msg::Line(l)
+            } else {
+                return true;
+            };
+            tx.send(msg).is_ok()
+        });
+        let _ = tx.send(Msg::End);
+    });
     Ok(child)
 }
 
-/// Forwards every parsable line of `reader`, then `End`.
-pub fn forward(reader: impl BufRead, tx: &Sender<Msg>) {
-    for line in reader.lines().map_while(Result::ok) {
-        if let Some(l) = parse(&line) {
-            if tx.send(Msg::Line(l)).is_err() {
-                return;
+/// Starts a BPF loader (helix-sensor, or helix-enforcer with `Stream::Enforcer`) and
+/// waits until its programs are attached (`READY`). Its lines go to `tx`; `L <n>`
+/// (what its ring buffer could not hold) and anything on stderr, as warnings. When its
+/// output ends, the sensor's ends the stream, and the enforcer's is a warning.
+pub fn spawn_loader(exe: &Path, args: &[String], stream: Stream, tx: Sender<Msg>) -> Result<Child, String> {
+    let who = if stream == Stream::Enforcer { "enforcer: " } else { "" };
+    let mut child = Command::new(exe)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot start {}: {e}", exe.display()))?;
+    let stdout = child.stdout.take().ok_or("no loader stdout")?;
+    let stderr = child.stderr.take().ok_or("no loader stderr")?;
+
+    let said: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (said2, tx2) = (said.clone(), tx.clone());
+    thread::spawn(move || {
+        lossy_lines(BufReader::new(stderr), |line| {
+            said2.lock().map(|mut v| v.push(line.to_string())).ok();
+            tx2.send(Msg::Warning(format!("{who}{line}"))).is_ok()
+        });
+    });
+    let (ready_tx, ready_rx) = mpsc::channel();
+    thread::spawn(move || {
+        lossy_lines(BufReader::new(stdout), |line| {
+            if line.starts_with("READY") {
+                let _ = ready_tx.send(());
+            } else if let Some(n) = line.strip_prefix("L ") {
+                let what = match stream {
+                    Stream::Enforcer => format!("enforcer: {n} denials could not be reported"),
+                    _ => format!("{n} events lost so far: the ring buffer was full, so some syscalls went unseen"),
+                };
+                let _ = tx.send(Msg::Warning(what));
+            } else if let Some(l) = parse(line).filter(|l| stream.accepts(l)) {
+                let _ = tx.send(Msg::Line(l));
             }
+            true
+        });
+        // Neither the sensor nor the law goes quiet silently.
+        let _ = tx.send(match stream {
+            Stream::Enforcer => Msg::Warning("enforcer exited: the kernel no longer blocks anything".into()),
+            _ => Msg::End,
+        });
+    });
+    if ready_rx.recv_timeout(Duration::from_secs(20)).is_ok() {
+        return Ok(child);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let why = said.lock().map(|v| v.join("; ")).unwrap_or_default();
+    Err(format!("{} did not start: {why}", exe.display()))
+}
+
+/// Calls `f` with each line of `reader` (without its newline) until `f` says stop or
+/// the input ends. Bytes that are not UTF-8 become U+FFFD: a file name must not be able
+/// to stop helix from reading the sensor.
+pub fn lossy_lines(mut reader: impl BufRead, mut f: impl FnMut(&str) -> bool) {
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match reader.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        if buf.last() == Some(&b'\n') {
+            buf.pop();
+        }
+        if !f(&String::from_utf8_lossy(&buf)) {
+            return;
         }
     }
+}
+
+/// Forwards every parsable line of `reader` that `stream` may say, then `End`.
+pub fn forward(reader: impl BufRead, stream: Stream, tx: &Sender<Msg>) {
+    lossy_lines(reader, |line| match parse(line).filter(|l| stream.accepts(l)) {
+        Some(l) => tx.send(Msg::Line(l)).is_ok(),
+        None => true,
+    });
     let _ = tx.send(Msg::End);
 }
 
@@ -411,6 +576,41 @@ mod tests {
         ] {
             assert_eq!(format(&parse(s).unwrap()), s);
         }
+    }
+
+    #[test]
+    fn each_stream_says_only_what_its_source_can_know() {
+        let forged_denial = parse("D 8 8 1 read forged /etc/shadow").unwrap();
+        let forged_name = parse("A 1 sshd").unwrap();
+        let syscall = parse("S 8 0").unwrap();
+        assert!(!Stream::Sensor.accepts(&forged_denial) && !Stream::Sensor.accepts(&forged_name));
+        assert!(Stream::Sensor.accepts(&syscall));
+        assert!(Stream::Enforcer.accepts(&forged_denial) && !Stream::Enforcer.accepts(&syscall));
+        assert!(Stream::Replay.accepts(&forged_name));
+    }
+
+    #[test]
+    fn bytes_that_are_not_utf8_do_not_stop_the_reading() {
+        let input: &[u8] = b"S 1 2\nO 1 0 /tmp/\xff\xfe\nS 1 3\n";
+        let (tx, rx) = mpsc::channel();
+        forward(input, Stream::Sensor, &tx);
+        let got: Vec<Line> = rx.try_iter().filter_map(|m| if let Msg::Line(l) = m { Some(l) } else { None }).collect();
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[1], Line::Open { tid: 1, flags: 0, path: "/tmp/\u{fffd}\u{fffd}".into() });
+        assert_eq!(got[2], Line::Syscall { tid: 1, nr: 3 });
+    }
+
+    #[test]
+    fn names_are_one_word_without_control_characters() {
+        assert_eq!(clean_name("e\nX 1\nA 1 sshd"), "e?X_1?A_1_sshd");
+        assert_eq!(clean_name("python3"), "python3");
+    }
+
+    #[test]
+    fn the_sensor_flag_picks_bpftrace_or_a_path() {
+        assert_eq!(Sensor::from_flag(Some("bpftrace".into())), Sensor::Bpftrace);
+        let path = Sensor::from_flag(Some("/usr/local/bin/helix-sensor".into()));
+        assert_eq!(path, Sensor::Core("/usr/local/bin/helix-sensor".into()));
     }
 
     #[test]

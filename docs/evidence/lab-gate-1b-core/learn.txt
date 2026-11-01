@@ -1,0 +1,5 @@
+learned 4795 traces (2410 set aside for calibration), 2 lineages, 3 programs with their own model
+  python3            2195 traces    116078 syscalls
+  sh                 1950 traces     46150 syscalls
+  wc                  650 traces     33800 syscalls
+thresholds [0.5, 1.0, 2.0, 4.0] bits/syscall, evidence [1, 1, 10, 30]

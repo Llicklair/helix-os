@@ -92,7 +92,11 @@ impl Recorder {
 /// Reads a capture and splits it in time: the first `1 - calibration_share` of its
 /// events go to the first recorder (learning), the rest to the second (calibration).
 pub fn record(capture: impl BufRead, calibration_share: f64) -> (Recorder, Recorder) {
-    let lines: Vec<String> = capture.lines().map_while(Result::ok).collect();
+    let mut lines: Vec<String> = Vec::new();
+    crate::sensor::lossy_lines(capture, |l| {
+        lines.push(l.to_string());
+        true
+    });
     let cut = ((1.0 - calibration_share.clamp(0.0, 1.0)) * lines.len() as f64) as usize;
     let mut tracker = Tracker::new(false);
     let mut learn = Recorder::default();

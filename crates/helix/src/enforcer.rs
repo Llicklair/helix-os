@@ -3,17 +3,13 @@
 //! they take effect, for the watched cgroups only. Rules the kernel cannot express
 //! stay with the reactive layer in `watch`.
 
-use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::Duration;
+use std::process::Child;
+use std::sync::mpsc::Sender;
 
 use helix_policy::{KernelRule, Policy, Subject};
 
-use crate::sensor::{self, Msg};
+use crate::sensor::{self, Msg, Stream};
 
 /// Rules the BPF side can hold (`MAX_RULES` in enforcer/helix_enforcer.h).
 pub const RULES_MAX: usize = 16;
@@ -60,45 +56,10 @@ impl Enforcer {
         let (text, kernel_lines) = rules_file(policy);
         let file = std::env::temp_dir().join(format!("helix-rules-{}.txt", std::process::id()));
         std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
-        let mut child = Command::new(exe)
-            .arg(&file)
-            .args(ids.iter().map(u64::to_string))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("cannot start {}: {e}", exe.display()))?;
-        let stdout = child.stdout.take().ok_or("no enforcer stdout")?;
-        let stderr = child.stderr.take().ok_or("no enforcer stderr")?;
-
-        let said: Arc<Mutex<Vec<String>>> = Arc::default();
-        let (said2, tx2) = (said.clone(), tx.clone());
-        thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                said2.lock().map(|mut v| v.push(line.clone())).ok();
-                let _ = tx2.send(Msg::Warning(format!("enforcer: {line}")));
-            }
-        });
-        let (ready_tx, ready_rx) = mpsc::channel();
-        thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if line.starts_with("READY") {
-                    let _ = ready_tx.send(());
-                } else if let Some(n) = line.strip_prefix("L ") {
-                    let _ = tx.send(Msg::Warning(format!("enforcer: {n} denials could not be reported")));
-                } else if let Some(l) = sensor::parse(&line) {
-                    let _ = tx.send(Msg::Line(l));
-                }
-            }
-            // The law does not go quiet silently.
-            let _ = tx.send(Msg::Warning("enforcer exited: the kernel no longer blocks anything".into()));
-        });
-        if ready_rx.recv_timeout(Duration::from_secs(20)).is_ok() {
-            return Ok(Self { child, kernel_lines });
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-        let why = said.lock().map(|v| v.join("; ")).unwrap_or_default();
-        Err(format!("helix-enforcer did not start: {why}"))
+        let mut args = vec![file.display().to_string()];
+        args.extend(ids.iter().map(u64::to_string));
+        let child = sensor::spawn_loader(exe, &args, Stream::Enforcer, tx)?;
+        Ok(Self { child, kernel_lines })
     }
 
     pub fn stop(mut self) {

@@ -30,15 +30,16 @@ use crate::datasets::Half;
 const USAGE: &str = "\
 helix — Hélix OS phase 1: the immune system on Linux
 
-LIVE (Linux, root, cgroup v2 + bpftrace):
-  helix capture --out FILE [--seconds N] [--cgroups DIR]
-      Records the sensor's events (normal activity) for `learn`.
+LIVE (Linux, root, cgroup v2, eBPF):
+  helix capture --out FILE [--seconds N] [--cgroups DIR] [--sensor PATH|bpftrace]
+      Records the sensor's events (normal activity) for `learn`. --sensor picks
+      helix-sensor (PATH, default: looked up in PATH) or the bpftrace script.
   helix learn --events FILE --out STATE [--calibration-share F] [--order N]
               [--window N] [--evidence a,b,c,d] [--false-rate a,b,c,d]
       Learns self from a capture and calibrates on set-aside traces.
   helix watch --state STATE [--policy FILE] [--audit FILE] [--control DIR]
               [--cgroups DIR] [--events FILE] [--dry-run] [--seconds N]
-              [--enforce PATH-TO-helix-enforcer]
+              [--enforce PATH-TO-helix-enforcer] [--sensor PATH|bpftrace]
       Runs the immune system. --events replays a capture instead of the live
       sensor (and implies --dry-run). --enforce blocks the policy rules the kernel
       can express before the call takes effect (BPF LSM, watched cgroups only).
@@ -120,9 +121,10 @@ fn cmd_capture(mut args: Args) -> Result<ExitCode, String> {
     let out = PathBuf::from(args.flag("--out").ok_or("--out FILE is required")?);
     let seconds: u64 = args.flag("--seconds").map_or(Ok(300), |v| v.parse().map_err(|_| "--seconds takes a number"))?;
     let cgroups = PathBuf::from(args.flag("--cgroups").unwrap_or_else(|| CGROUPS.into()));
+    let sensor = sensor::Sensor::from_flag(args.flag("--sensor"));
     args.finish()?;
     let (tx, rx) = mpsc::channel();
-    let mut child = sensor::spawn_bpftrace(&cgroups, tx)?;
+    let mut child = sensor::spawn(&sensor, &cgroups, tx)?;
     let mut w = BufWriter::new(File::create(&out).map_err(|e| format!("{}: {e}", out.display()))?);
     let deadline = Instant::now() + Duration::from_secs(seconds);
     let mut lines = 0u64;
@@ -149,7 +151,7 @@ fn cmd_capture(mut args: Args) -> Result<ExitCode, String> {
     let _ = child.kill();
     let _ = child.wait();
     w.flush().map_err(|e| e.to_string())?;
-    eprintln!("helix: captured {lines} events in {}", out.display());
+    eprintln!("helix: captured {lines} events from {} in {}", sensor.name(), out.display());
     Ok(ExitCode::SUCCESS)
 }
 
@@ -193,6 +195,7 @@ fn cmd_watch(mut args: Args) -> Result<ExitCode, String> {
     let evidence = PathBuf::from(args.flag("--evidence").unwrap_or_else(|| "helix-evidence".into()));
     let dry = args.switch("--dry-run") || events.is_some();
     let enforcer = args.flag("--enforce").map(PathBuf::from);
+    let sensor = sensor::Sensor::from_flag(args.flag("--sensor"));
     let duration = args
         .flag("--seconds")
         .map(|v| v.parse().map(Duration::from_secs))
@@ -203,7 +206,7 @@ fn cmd_watch(mut args: Args) -> Result<ExitCode, String> {
         if dry { Box::new(actuator::DryRun) } else { Box::new(actuator::Cgroups::new(cgroups.clone(), evidence)?) };
     let source = match events {
         Some(f) => watch::Source::File(f),
-        None => watch::Source::Bpftrace(cgroups),
+        None => watch::Source::Live { cgroups, sensor },
     };
     if let Some(dir) = &control {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;

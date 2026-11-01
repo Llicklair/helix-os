@@ -25,8 +25,15 @@ LEARN_SECS=60 QUIET_SECS=45 ATTACK_SECS=15 bash lab/lab.sh humo    # pasada cort
 ENFORCE=0 bash lab/lab.sh reactivo              # sin bloqueo en el kernel (la ley solo reacciona)
 helix policy check lab/policy.hx                # qué reglas bloquea el kernel y cuáles son reactivas
 
-# helix-enforcer (C + libbpf, en enforcer/) se compila en Linux contra el BTF del kernel:
-docker run --rm -v "$(pwd -W):/src" -w /src/enforcer helix-lab-base make OUT=/src/target/enforcer
+SENSOR=bpftrace bash lab/lab.sh viejo           # el laboratorio con el sensor antiguo (solo para comparar)
+LAB_SCRIPT=sensor-selftest.sh bash lab/lab.sh autoprueba             # mejora 2, C1-C2: verdad conocida y líneas falsificadas
+LAB_SCRIPT=sensor-selftest.sh SENSOR=bpftrace bash lab/lab.sh ref   # la misma autoprueba con bpftrace
+LAB_SCRIPT=sensor-bench.sh bash lab/lab.sh banco                     # mejora 2, C3-C5: capacidad de los dos sensores (~10 min)
+
+# helix-sensor (sensor/) y helix-enforcer (enforcer/), C + libbpf, se compilan en Linux
+# contra el BTF del kernel (lab/lab.sh ya lo hace):
+docker run --rm -v "$(pwd -W):/src" -w /src helix-lab-base \
+  sh -c 'make -C sensor OUT=/src/target/sensor && make -C enforcer OUT=/src/target/enforcer'
 # autoprueba del enforcer solo (bloquea dentro del cgroup vigilado, no fuera):
 docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
   -v "$(pwd -W)/target/enforcer/helix-enforcer:/usr/local/bin/helix-enforcer:ro" \
@@ -49,8 +56,21 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
 - Los ganchos LSM-BPF son **globales al kernel de WSL2** (lo comparten Docker Desktop y
   las distros). `helix-enforcer` solo actúa sobre los cgroups que recibe; no lo lances
   pasándole el cgroup raíz. Si muere su padre, muere él y se sueltan los enlaces.
-- `enforcer/` es GPL-2.0 por exigencia del kernel (los programas LSM-BPF y `bpf_d_path`
-  solo admiten licencias compatibles con GPL).
+- `enforcer/` y `sensor/` son GPL-2.0 por exigencia del kernel (los programas LSM-BPF,
+  `bpf_d_path` y la lectura de memoria del kernel solo admiten licencias compatibles con
+  GPL).
+- **bpftrace es inyectable**: escribe las rutas y los nombres tal cual, así que un fichero
+  con un salto de línea en el nombre fabrica líneas del bus. Solo sirve para comparar
+  (`--sensor bpftrace`). Además, avisa de `Lost N events` por stdout, no por stderr.
+- En helix-sensor, el lector no se despierta en cada evento (`WAKE_AFTER`, lectura cada
+  10 ms): despertarlo en cada envío frenaba 4 veces un proceso con muchas llamadas en
+  WSL2. No vuelvas a `bpf_ringbuf_submit(e, 0)`.
+- helix-sensor lee las aperturas en `do_filp_open`, así que el `exec` también aparece como
+  una apertura de lectura del binario (`O <tid> ... /usr/bin/python3`), igual que lo ve
+  el gancho `file_open` del enforcer.
+- Toda línea que lea helix pasa por `sensor::lossy_lines` y por `Stream::accepts`
+  (R11): no leas un flujo con `BufRead::lines()`, que se para al primer byte que no es
+  UTF-8.
 - No edites ficheros con Python `open(p, 'w')` en Windows: escribe CRLF. Usa
   `newline='\n'` o el tool Edit (`check.sh` lo vigila).
 - Los ficheros `.sh` y `.py` del laboratorio deben tener finales de línea LF

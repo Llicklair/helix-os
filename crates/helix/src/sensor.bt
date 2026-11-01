@@ -1,4 +1,7 @@
-// Hélix phase 1 sensor: the observation bus, built from kernel tracepoints.
+// Hélix phase 1 sensor, the original: kept only to compare against helix-sensor
+// (sensor/), because it prints paths and names as they are and a file name with a
+// newline in it can forge lines (docs/evidencia.md, improvement 2). The observation bus,
+// built from kernel tracepoints.
 // Only tasks in the watched cgroups are traced ($1 watched, $2 limited, $3 quarantine),
 // so helix and bpftrace never observe themselves.
 //
