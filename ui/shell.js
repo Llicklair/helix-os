@@ -124,7 +124,10 @@ function render() {
   root.dataset.mode = comp.theme?.mode === "light" ? "light" : "dark";
   root.dataset.bar = comp.bar?.position === "top" ? "top" : "bottom";
   root.dataset.wallpaper = WALLPAPERS[comp.theme?.wallpaper] ? comp.theme.wallpaper : "aurora";
-  root.dataset.effects = comp.theme?.effects === "full" ? "full" : "light";
+  // ?fx=full|light and ?still override the composition, to measure what each effect costs.
+  const q = new URLSearchParams(location.search);
+  root.dataset.effects = (q.get("fx") || comp.theme?.effects) === "full" ? "full" : "light";
+  if (q.has("still")) root.dataset.still = "";
   root.style.setProperty("--accent", HEX.test(comp.theme?.accent || "") ? comp.theme.accent : COLORS.verde);
   renderDesktopIcons();
   renderTaskbar();
