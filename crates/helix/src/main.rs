@@ -11,6 +11,7 @@ mod learn;
 mod lidds;
 mod sensor;
 mod state;
+mod top;
 mod watch;
 
 use std::fs::File;
@@ -51,6 +52,8 @@ PEOPLE (talk to a running watch through its --control DIR):
   helix confirm <pid> <name> --why TEXT [--who NAME] [--control DIR]
   helix stop [--control DIR]
   helix status [--control DIR]
+  helix top [--control DIR] [--audit FILE] [--once] [--no-color] [--width N]
+      A live view of a running watch, from its status and audit log (read-only).
 
 CHECKS:
   helix audit verify <file> [--anchor HASH]
@@ -96,6 +99,7 @@ fn main() -> ExitCode {
         Some("confirm") => cmd_person(args, Action::Confirm),
         Some("stop") => cmd_person(args, Action::Stop),
         Some("status") => cmd_status(args),
+        Some("top") => cmd_top(args),
         Some("audit") => cmd_audit(args),
         Some("policy") => cmd_policy(args),
         Some("help" | "--help" | "-h") | None => {
@@ -252,6 +256,17 @@ fn cmd_status(mut args: Args) -> Result<ExitCode, String> {
     args.finish()?;
     let path = dir.join("status.json");
     print!("{}", std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_top(mut args: Args) -> Result<ExitCode, String> {
+    let control = PathBuf::from(args.flag("--control").unwrap_or_else(|| CONTROL.into()));
+    let audit = PathBuf::from(args.flag("--audit").unwrap_or_else(|| "helix-audit.jsonl".into()));
+    let once = args.switch("--once");
+    let color = !args.switch("--no-color");
+    let width = args.flag("--width").map_or(Ok(150), |v| v.parse().map_err(|_| "--width takes a number"))?;
+    args.finish()?;
+    top::run(&control, &audit, once, color, width, Duration::from_secs(1));
     Ok(ExitCode::SUCCESS)
 }
 
