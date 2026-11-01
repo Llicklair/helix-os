@@ -8,6 +8,7 @@ mod datasets;
 mod enforcer;
 mod eval;
 mod learn;
+mod lidds;
 mod sensor;
 mod state;
 mod watch;
@@ -64,6 +65,10 @@ EVALUATION (gate 1a, docs/fase1.md):
 EVALUATION (gate 1a', PLAID; export it first with lab/plaid.sh):
   helix eval plaid-select <dir>            picks the window on the dev half (fixed rule)
   helix eval plaid <dir> [--half dev|test] [--window N] [--json FILE]
+
+EVALUATION (gate 1a'', LID-DS 2021; export it first with lab/lidds_export.py):
+  helix eval lidds-select <dir>            picks the window on the dev halves (fixed rule)
+  helix eval lidds <dir> [--half dev|test] [--window N] [--json FILE]
 ";
 
 const CGROUPS: &str = "/sys/fs/cgroup/helix";
@@ -77,6 +82,8 @@ fn main() -> ExitCode {
             Some("adfa") => cmd_eval(args, Corpus::Adfa),
             Some("plaid") => cmd_eval(args, Corpus::Plaid),
             Some("plaid-select") => cmd_plaid_select(args),
+            Some("lidds") => cmd_lidds(args),
+            Some("lidds-select") => cmd_lidds_select(args),
             Some("adfa-sweep") => cmd_eval_sweep(args),
             Some("adfa-explore") => cmd_eval_explore(args),
             _ => Err(format!("unknown eval\n\n{USAGE}")),
@@ -411,6 +418,116 @@ chosen window: {w}"
             "
 no window keeps dev normal limit+ at or under 1 %: chosen window: 200 (the default)"
         ),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Gate 1a'' (docs/fase1.md) on every exported LID-DS scenario under <dir>: the
+/// criteria must hold in each one.
+fn cmd_lidds(mut args: Args) -> Result<ExitCode, String> {
+    let half = match args.flag("--half").as_deref() {
+        None | Some("test") => Half::Test,
+        Some("dev") => Half::Dev,
+        Some(h) => return Err(format!("unknown half {h}")),
+    };
+    let window: usize = args
+        .flag("--window")
+        .map_or(Ok(Settings::default().window), |v| v.parse().map_err(|_| "--window takes a number"))?;
+    let json = args.flag("--json").map(PathBuf::from);
+    let dir = PathBuf::from(args.next().ok_or("missing folder of exported LID-DS scenarios")?);
+    args.finish()?;
+    let mut reports = Vec::new();
+    let mut all_pass = true;
+    for s in lidds::load(&dir)? {
+        let r = lidds::evaluate(&s, half, window)?;
+        println!("## {} · {} half · window {}", r.scenario, r.half, r.window);
+        println!();
+        println!(
+            "Learned from {} recordings, calibrated on {} ({} attack recordings left out of both); judged {} recordings, {} of them attacks. Thresholds {:?} bits/syscall.",
+            r.training, r.validation, r.left_out, r.recordings, r.attacks, r.thresholds
+        );
+        println!();
+        println!("| level | false alarms | rate | attacks detected | rate |");
+        println!("|---|---|---|---|---|");
+        for l in &r.levels {
+            println!(
+                "| {} | {} | {:.2} % | {} | {:.1} % |",
+                l.level,
+                l.false_alarms,
+                l.false_alarm_rate * 100.0,
+                l.detected,
+                l.detection_rate * 100.0
+            );
+        }
+        println!();
+        for (what, value, limit, met) in r.criteria() {
+            let sign = if what.starts_with("attack") { ">=" } else { "<=" };
+            println!(
+                "  [{}] {what}: {:.2} % ({sign} {:.2} %)",
+                if met { "PASS" } else { "FAIL" },
+                value * 100.0,
+                limit * 100.0
+            );
+            all_pass &= met;
+        }
+        println!();
+        reports.push(r);
+    }
+    if let Some(path) = json {
+        let text = serde_json::to_string_pretty(&reports).map_err(|e| e.to_string())?;
+        std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    println!(
+        "**Gate 1a'' ({} half): {}**",
+        half.name(),
+        if all_pass { "PASSED in every scenario" } else { "NOT PASSED" }
+    );
+    Ok(if all_pass { ExitCode::SUCCESS } else { ExitCode::from(1) })
+}
+
+/// Gate 1a'' step 3 (docs/fase1.md): one window for every scenario, among {50, 100,
+/// 200}, that detects the most dev attacks at limit or above (summed over the
+/// scenarios) while keeping the summed dev false alarms at limit or above at 1 % at
+/// most; ties go to the larger window. Looks at the dev halves only.
+fn cmd_lidds_select(mut args: Args) -> Result<ExitCode, String> {
+    let dir = PathBuf::from(args.next().ok_or("missing folder of exported LID-DS scenarios")?);
+    args.finish()?;
+    let scenarios = lidds::load(&dir)?;
+    println!(
+        "| window | dev recordings | false alarms limit+ | false alarms isolate | attacks detected limit+ | eligible |"
+    );
+    println!("|---|---|---|---|---|---|");
+    let mut best: Option<(f64, usize)> = None;
+    for window in [50usize, 100, 200] {
+        let (mut n, mut attacks, mut fa, mut fa_iso, mut det) = (0, 0, 0, 0, 0);
+        for s in &scenarios {
+            let r = lidds::evaluate(s, Half::Dev, window)?;
+            n += r.recordings;
+            attacks += r.attacks;
+            fa += r.level("limit").false_alarms;
+            fa_iso += r.level("isolate").false_alarms;
+            det += r.level("limit").detected;
+        }
+        let pct = |a: usize, b: usize| if b == 0 { 0.0 } else { a as f64 / b as f64 };
+        let eligible = pct(fa, n) <= 0.01;
+        println!(
+            "| {window} | {n} | {fa} ({:.2} %) | {fa_iso} ({:.2} %) | {det}/{attacks} ({:.1} %) | {} |",
+            pct(fa, n) * 100.0,
+            pct(fa_iso, n) * 100.0,
+            pct(det, attacks) * 100.0,
+            if eligible { "yes" } else { "no" }
+        );
+        let key = (pct(det, attacks), window);
+        if eligible && best.is_none_or(|b| key >= b) {
+            best = Some(key);
+        }
+    }
+    println!();
+    match best {
+        Some((_, w)) => println!("chosen window: {w}"),
+        None => {
+            println!("no window keeps the dev false alarms at limit+ at or under 1 %: chosen window: 200 (the default)")
+        }
     }
     Ok(ExitCode::SUCCESS)
 }

@@ -67,10 +67,16 @@ impl Recorder {
 
     /// Closes whatever is still running (in tid order, for determinism).
     pub fn finish(mut self) -> Self {
+        self.close_all();
+        self
+    }
+
+    /// Closes every running task and carries on (a recording ended; the next one
+    /// starts with no tasks).
+    pub fn close_all(&mut self) {
         for t in self.running() {
             self.close(t);
         }
-        self
     }
 
     /// Cuts every running task here: what it did so far stays in `self`, and the

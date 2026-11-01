@@ -20,6 +20,9 @@ helix eval adfa lab/data/adfa/ADFA-LD --half test --calibrate dev   # puerta 1a
 bash lab/plaid.sh                               # descarga y exporta PLAID (DongTing, Zenodo) a lab/data/plaid/
 helix eval plaid-select lab/data/plaid          # puerta 1a′: elige la ventana mirando solo desarrollo
 helix eval plaid lab/data/plaid --half test --window 50   # puerta 1a′ (su mitad de prueba ya está gastada)
+bash lab/lidds.sh                               # puerta 1a″: exporta lab/data/lid-ds-2021/<escenario>/ (bajado a mano) a lab/data/lidds/
+helix eval lidds-select lab/data/lidds          # puerta 1a″: elige la ventana mirando solo desarrollo
+helix eval lidds lab/data/lidds --half test --window <la elegida>   # puerta 1a″: una sola vez
 bash lab/lab.sh <nombre>                        # puerta 1b: laboratorio eBPF en Docker (~14 min)
 LEARN_SECS=60 QUIET_SECS=45 ATTACK_SECS=15 bash lab/lab.sh humo    # pasada corta
 ENFORCE=0 bash lab/lab.sh reactivo              # sin bloqueo en el kernel (la ley solo reacciona)
@@ -48,6 +51,12 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
 
 - Las mitades de **prueba** de ADFA-LD y de PLAID ya se usaron (puertas 1a y 1a′): no se
   ajusta nada mirándolas. Para elegir hiperparámetros, solo `--half dev`.
+- LID-DS 2021 solo se distribuye por Proton Drive (enlace en el README de
+  github.com/LID-DS/LID-DS), que no se puede descargar por script. Sus `.zip` no se
+  extraen a disco: `lab/lidds_export.py` lee solo `<nombre>.sc` y `<nombre>.json` de
+  cada uno. El formato está sacado del cargador oficial (`dataloader/syscall_2021.py`,
+  `recording_2021.py`); si los ficheros reales difieren, se adapta el conversor mirando
+  solo la estructura, nunca resultados (`docs/fase1.md`, puerta 1a″).
 - Los `.npz` de DongTing son pickle: nunca `np.load(allow_pickle=True)`. Usa
   `lab/npz_export.py`, que solo admite las clases de numpy que necesitan, y en sus listas
   el orden es [entrenamiento, validación, prueba normal, ataques], comprobado con ADFA-LD.
