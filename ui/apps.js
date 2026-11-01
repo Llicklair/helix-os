@@ -33,7 +33,7 @@ export function makeApps(sys) {
       mount(body) {
         return () => {
           const w = sys.watcher();
-          const alert = w.strong?.length > 0;
+          const alert = w.running && w.strong?.length > 0; // a stopped watcher is off, not alarmed
           const head = el("div", { class: "hero" + (alert ? " alert" : w.running ? "" : " off") },
             el("span", { class: "core" + (alert ? " alert" : w.running ? "" : " off"), "aria-hidden": "true" }),
             el("div", {},

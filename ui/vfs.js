@@ -85,4 +85,20 @@ export const vfs = {
     tree = structuredClone(SEED);
     save();
   },
+  /** Every entry whose name contains `query` (case and accents aside): [{ path, name, folder }]. */
+  find(query) {
+    const fold = (s) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+    const q = fold(query.trim());
+    const out = [];
+    const walk = (node, path) => {
+      for (const [name, v] of Object.entries(node)) {
+        const here = [...path, name];
+        const folder = typeof v === "object";
+        if (q && fold(name).includes(q)) out.push({ path: here, name, folder });
+        if (folder) walk(v, here);
+      }
+    };
+    walk(tree, []);
+    return out;
+  },
 };

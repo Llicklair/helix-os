@@ -12,7 +12,7 @@
 <div id="desktop">
   <header id="hud">
     <span class="brand"><span id="pulse" class="pulse" aria-hidden="true"></span>Hélix</span>
-    <button id="search-button" class="ask" type="button"><span>Pregúntale a Hélix…</span><kbd>Ctrl K</kbd></button>
+    <span id="hud-title" class="hud-title"></span>
     <span class="spacer"></span>
     <div class="tray">
       <button id="tray-shield" class="tray-btn" type="button" aria-label="Seguridad"></button>
@@ -29,11 +29,18 @@
       <div class="widget w-clock"><div class="time" id="w-time"></div><div class="date" id="w-date"></div></div>
       <button id="w-core" class="widget w-core" type="button">
         <span id="w-core-orb" class="core" aria-hidden="true"></span>
-        <span><span class="label">Núcleo inmune</span><span class="head" id="w-core-head"></span><span class="say" id="w-core-say"></span></span>
+        <span><span class="label">Núcleo inmune</span><span class="head" id="w-core-head"></span><span class="say" id="w-core-say"></span><span class="stats" id="w-core-stats"></span></span>
       </button>
       <div class="widget w-note"><div class="w-title">Nota rápida</div><textarea id="w-note" aria-label="Nota rápida" placeholder="Apunta algo…"></textarea></div>
     </aside>
-    <main id="windows" aria-label="Ventanas"></main>
+    <main id="windows" aria-label="Ventanas"><div id="snap" hidden></div></main>
+  </div>
+
+  <div id="search">
+    <div id="search-panel" hidden><div id="search-results" role="listbox" aria-label="Resultados"></div></div>
+    <label class="search-bar"><span id="search-glyph" aria-hidden="true"></span>
+      <input id="search-input" autocomplete="off" spellcheck="false" aria-label="Pregúntale a Hélix o busca" placeholder="Pregúntale a Hélix o busca…">
+      <kbd>Ctrl K</kbd></label>
   </div>
 
   <nav id="taskbar" aria-label="Dock">

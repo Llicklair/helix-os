@@ -9,6 +9,7 @@
 // log goes in as text, never as HTML.
 import { icon } from "./icons.js";
 import { makeApps, plain } from "./apps.js";
+import { vfs } from "./vfs.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -112,8 +113,9 @@ function proposalCard(title, why, after) {
 }
 
 function showProposal(title, why, after) {
-  openStart();
-  $("start-result").replaceChildren(proposalCard(title, why, after));
+  closeStart();
+  openSearch();
+  showInSearch(proposalCard(title, why, after));
 }
 
 // --- Rendering the desktop from the composition ---------------------------------------------
@@ -140,7 +142,10 @@ function renderTaskbar() {
   const ids = [...new Set([...(comp.pinned || []), ...windows.keys()])].filter((id) => APPS[id]);
   $("task-apps").replaceChildren(...ids.map((id) => el("button", {
     class: "task" + (windows.has(id) ? " open" : "") + (windows.get(id)?.win.classList.contains("focused") ? " active" : ""),
-    type: "button", title: APPS[id].name, "aria-label": APPS[id].name, on: { click: () => taskClick(id) } }, icon(APPS[id].icon, 22))));
+    type: "button", "data-label": APPS[id].name, "aria-label": APPS[id].name, on: { click: () => taskClick(id) } }, icon(APPS[id].icon, 22))));
+  // The HUD names what you are working in, like a menu bar.
+  const focused = [...windows.entries()].find(([, w]) => w.win.classList.contains("focused") && !w.win.classList.contains("minimized"));
+  $("hud-title").textContent = focused ? APPS[focused[0]].name : "";
 }
 
 function renderStartApps() {
@@ -258,14 +263,27 @@ function drag(win) {
     if (win.dataset.restore) toggleMax(win);
     const start = { x: e.clientX, y: e.clientY, left: win.offsetLeft, top: win.offsetTop };
     bar.setPointerCapture(e.pointerId);
+    // Where the window would land if let go here: a half, the whole surface, or nowhere.
+    const target = (cx, cy) => {
+      const x = cx - area.left, y = cy - area.top;
+      if (x < 12) return { left: 0, top: 0, width: area.width / 2, height: area.height };
+      if (x > area.width - 12) return { left: area.width / 2, top: 0, width: area.width / 2, height: area.height };
+      if (y < 6) return { left: 0, top: 0, width: area.width, height: area.height };
+      return null;
+    };
+    const snap = $("snap");
     const move = (m) => {
       const left = Math.min(Math.max(start.left + m.clientX - start.x, -win.offsetWidth + 80), area.width - 80);
       const top = Math.min(Math.max(start.top + m.clientY - start.y, 0), area.height - 40);
       Object.assign(win.style, { left: left + "px", top: top + "px" });
+      const t = target(m.clientX, m.clientY);
+      snap.hidden = !t;
+      if (t) Object.assign(snap.style, { left: t.left + "px", top: t.top + "px", width: t.width + "px", height: t.height + "px" });
     };
     const up = (u) => {
       bar.removeEventListener("pointermove", move);
       bar.removeEventListener("pointerup", up);
+      snap.hidden = true;
       const x = u.clientX - area.left, y = u.clientY - area.top;
       const half = { width: area.width / 2 + "px", height: area.height + "px", top: "0px" };
       if (x < 12) Object.assign(win.style, half, { left: "0px" });
@@ -362,6 +380,12 @@ function renderWidgets() {
   $("pulse").className = "pulse" + (state === "alert" ? " alert" : state === "off" ? " off" : "");
   $("w-core-head").textContent = immuneHeadline();
   $("w-core-say").textContent = immuneSummary();
+  const c = live.status?.counters;
+  const stat = (cls, n, label) => el("span", { class: "stat " + cls }, el("b", { text: String(n || 0) }), el("span", { text: label }));
+  $("w-core-stats").replaceChildren(...(c ? [
+    ...["log", "watch", "limit", "isolate"].map((l) => stat(l, c.escalations?.[l], LEVELS[l])),
+    stat("blocked", c.policy_blocks, "bloqueos"),
+  ] : []));
 }
 
 function notify({ title, text, actions = [], alert = false, quiet = false }) {
@@ -381,9 +405,10 @@ function notify({ title, text, actions = [], alert = false, quiet = false }) {
 function renderTray() {
   const w = watcher();
   const shield = $("tray-shield");
-  shield.replaceChildren(icon(w.strong?.length ? "shieldAlert" : "shield", 18));
-  shield.className = "tray-btn" + (w.strong?.length ? " alert" : w.running ? " ok" : " off");
-  shield.title = w.strong?.length ? `Seguridad: ${w.strong.length} aviso(s)` : w.running ? "Seguridad: protegido" : "Seguridad: sin conectar";
+  const alarmed = w.running && w.strong?.length > 0;
+  shield.replaceChildren(icon(alarmed ? "shieldAlert" : "shield", 18));
+  shield.className = "tray-btn" + (alarmed ? " alert" : w.running ? " ok" : " off");
+  shield.title = alarmed ? `Seguridad: ${w.strong.length} aviso(s)` : w.running ? "Seguridad: protegido" : "Seguridad: parado o sin conectar";
   const count = notifications.length;
   $("tray-bell-count").textContent = count ? String(Math.min(count, 99)) : "";
   const now = new Date();
@@ -430,7 +455,7 @@ function understand(raw) {
   const s = norm(raw);
   let m;
   if (!s || s === "ayuda") return answer("Prueba: «abre notas», «tema claro», «acento azul», «fondo bosque», «barra arriba», «ancla terminal», «desancla navegador», «¿qué pasa?», «¿qué es seguridad?».");
-  if ((m = s.match(/^(abre|abrir|lanza|muestra|ensename|quiero)\s+(.+)$/)) && findApp(m[2])) { closeStart(); openApp(findApp(m[2])); return null; }
+  if ((m = s.match(/^(abre|abrir|lanza|muestra|ensename|quiero)\s+(.+)$/)) && findApp(m[2])) { closeStart(); closeSearch(); openApp(findApp(m[2])); return null; }
   if ((m = s.match(/^(cierra|cerrar)\s+(.+)$/)) && findApp(m[2])) { const id = findApp(m[2]); closeApp(id); return answer(`Cerrado: ${APPS[id].name}.`); }
   if ((m = s.match(/^(tema|modo)\s+(oscuro|claro)$/))) return proposalCard(`Modo ${m[2]}`, `modo ${m[2]}`, withComp((c) => { c.theme.mode = m[2] === "claro" ? "light" : "dark"; }));
   if ((m = s.match(/^(acento|color)\s+(\S+)$/)) && (COLORS[m[2]] || HEX.test(m[2]))) return proposalCard(`Acento ${m[2]}`, `acento ${m[2]}`, withComp((c) => { c.theme.accent = COLORS[m[2]] || m[2]; }));
@@ -448,7 +473,7 @@ function understand(raw) {
     return proposalCard(`Desanclar ${APPS[id].name}`, `desanclar ${APPS[id].name}`, withComp((c) => { c.pinned = (c.pinned || []).filter((p) => p !== id); }));
   }
   if (/^(que pasa|estado|como va|como esta todo|hay algo raro|estoy seguro)/.test(s)) return answer(`${immuneHeadline()}. ${immuneSummary()}`);
-  if ((m = s.match(/^(que es|para que sirve|por que esta)\s+(.+)$/)) && findApp(m[2])) { closeStart(); explain({ type: "app", id: findApp(m[2]) }); return null; }
+  if ((m = s.match(/^(que es|para que sirve|por que esta)\s+(.+)$/)) && findApp(m[2])) { closeStart(); closeSearch(); explain({ type: "app", id: findApp(m[2]) }); return null; }
   return answer("Todavía no entiendo eso: el agente es de reglas, sin modelo. Con un modelo local entenderá lenguaje natural, y seguirá proponiéndote los cambios en vez de hacerlos. Escribe «ayuda».");
 }
 
@@ -463,6 +488,76 @@ function closeStart() { document.body.classList.remove("launcher"); $("start").h
 function filterStart(q) {
   const s = norm(q);
   for (const tile of document.querySelectorAll("#start .tile")) tile.hidden = s && !norm(tile.textContent).includes(s);
+}
+
+// --- The search bar (bottom left): apps, your files, and Hélix --------------------------------------
+const COMMAND = /^(abre|abrir|lanza|cierra|cerrar|tema|modo|acento|color|fondo|barra|ancla|fija|pon|desancla|quita|saca|que |como |por que|para que|ayuda|estado|hay )/;
+let results = [];
+let selected = 0;
+
+function searchItems(q) {
+  const s = norm(q);
+  if (!s) {
+    const mode = comp.theme?.mode === "light" ? "oscuro" : "claro";
+    return [
+      { icon: "sparkle", label: "¿Qué pasa en mi equipo?", sub: "Hélix te lo cuenta", stay: true, run: () => respond("¿qué pasa?") },
+      { icon: "note", label: "Nueva nota", sub: "Notas", run: () => openApp("notes", undefined, { folder: ["Documentos"] }) },
+      { icon: "folder", label: "Abrir Archivos", sub: "Tus documentos", run: () => openApp("files") },
+      { icon: "gear", label: `Modo ${mode}`, sub: "Te lo propongo y decides tú", stay: true, run: () => respond(`modo ${mode}`) },
+      { icon: "shield", label: "Seguridad", sub: "Cómo te protege el sistema inmune", run: () => openApp("security") },
+    ];
+  }
+  const apps = Object.keys(APPS).filter((id) => norm(APPS[id].name).includes(s) || APPS[id].aliases.some((a) => norm(a).includes(s)))
+    .map((id) => ({ icon: APPS[id].icon, label: APPS[id].name, sub: "App", run: () => openApp(id) }));
+  const files = vfs.find(q).slice(0, 5).map((f) => ({
+    icon: f.folder ? "folder" : "file", label: f.name, sub: f.path.slice(0, -1).join(" › ") || "Inicio",
+    run: () => (f.folder ? openApp("files", undefined, { path: f.path }) : openApp("notes", undefined, { path: f.path })) }));
+  const ask = { icon: "sparkle", label: `Pedírselo a Hélix: «${q.trim()}»`, sub: "Intro", stay: true, agent: true, run: () => respond(q) };
+  return COMMAND.test(s + " ") ? [ask, ...apps, ...files] : [...apps, ...files, ask];
+}
+
+function renderResults() {
+  $("search-results").replaceChildren(...results.map((r, i) => el("button", {
+    class: "result" + (i === selected ? " on" : "") + (r.agent ? " agent" : ""), type: "button", role: "option", "aria-selected": String(i === selected),
+    on: { mousemove: () => { if (selected !== i) { selected = i; renderResults(); } }, click: () => run(i) } },
+    el("span", { class: "result-icon" }, icon(r.icon, 18)),
+    el("span", { class: "result-text" }, el("span", { text: r.label }), el("span", { class: "muted", text: r.sub })))));
+}
+
+function refreshSearch() {
+  results = searchItems($("search-input").value);
+  selected = 0;
+  renderResults();
+}
+
+/** Hélix's answer, or its proposal, in place of the results. */
+function showInSearch(node) {
+  $("search-results").replaceChildren(el("div", { class: "search-answer" }, node,
+    el("button", { class: "link", type: "button", text: "← Volver", on: { click: () => { refreshSearch(); $("search-input").focus(); } } })));
+}
+
+function respond(q) {
+  const r = understand(q);
+  if (r) { openSearch(); showInSearch(r); }
+}
+
+function run(i) {
+  const r = results[i];
+  if (!r) return;
+  if (!r.stay) closeSearch();
+  r.run();
+}
+
+function openSearch() {
+  $("search-panel").hidden = false;
+  document.body.classList.add("searching");
+}
+
+function closeSearch() {
+  $("search-panel").hidden = true;
+  document.body.classList.remove("searching");
+  $("search-input").value = "";
+  $("search-input").blur();
 }
 
 function lock() {
@@ -484,12 +579,26 @@ async function main() {
   for (const o of comp.open || []) if (APPS[o.app]) openApp(o.app, o);
   $("start-button").append(icon("helix", 22, "Inicio"));
   $("start-button").addEventListener("click", () => ($("start").hidden ? openStart() : closeStart()));
-  $("search-button").prepend(icon("sparkle", 16));
+  $("search-glyph").append(icon("sparkle", 18));
+  const input = $("search-input");
+  input.addEventListener("focus", () => { openSearch(); refreshSearch(); });
+  input.addEventListener("input", refreshSearch);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      selected = (selected + (e.key === "ArrowDown" ? 1 : -1) + results.length) % Math.max(results.length, 1);
+      renderResults();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      run(selected);
+    } else if (e.key === "Escape") closeSearch();
+  });
+  $("dock-core").setAttribute("data-label", "Núcleo inmune");
+  $("start-button").setAttribute("data-label", "Todas las apps");
   for (const id of ["w-core", "dock-core"]) $(id).addEventListener("click", () => openApp("security"));
   const note = $("w-note");
   try { note.value = localStorage.getItem("helix.quicknote") || ""; } catch { /* storage blocked: the note just isn't kept */ }
   note.addEventListener("input", () => { try { localStorage.setItem("helix.quicknote", note.value); } catch { /* ignore */ } });
-  $("search-button").addEventListener("click", openStart);
   $("tray-net").append(icon("wifiOff", 18));
   $("tray-vol").append(icon("volume", 18));
   $("tray-bell").prepend(icon("bell", 18));
@@ -522,13 +631,14 @@ async function main() {
   });
   document.addEventListener("click", (e) => {
     if (!e.target.closest("#menu")) $("menu").hidden = true;
-    if (!$("start").hidden && !e.target.closest("#start") && !e.target.closest("#start-button") && !e.target.closest("#search-button")) closeStart();
+    if (!$("start").hidden && !e.target.closest("#start") && !e.target.closest("#start-button")) closeStart();
+    if (!$("search-panel").hidden && !e.target.closest("#search") && !e.target.closest("#dialog")) closeSearch();
     if (!$("center").hidden && !e.target.closest("#center") && !e.target.closest("#tray-bell")) $("center").hidden = true;
   });
   $("dialog").addEventListener("click", (e) => { if (e.target.id === "dialog") $("dialog").hidden = true; });
   document.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openStart(); }
-    if (e.key === "Escape") { closeStart(); $("dialog").hidden = true; $("center").hidden = true; $("menu").hidden = true; }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); closeStart(); $("search-input").focus(); }
+    if (e.key === "Escape") { closeStart(); closeSearch(); $("dialog").hidden = true; $("center").hidden = true; $("menu").hidden = true; }
   });
   renderTray();
   setInterval(renderTray, 15000);
@@ -539,6 +649,10 @@ async function main() {
   for (const id of (params.get("open") || "").split(",")) if (APPS[id]) openApp(id);
   await poll();
   if (params.has("start")) openStart();
+  if (params.has("search")) {
+    $("search-input").focus();
+    if (params.get("search")) { $("search-input").value = params.get("search"); refreshSearch(); }
+  }
   setInterval(poll, 2000);
 }
 
