@@ -2,6 +2,8 @@
 """Hélix shell prototype, served to a browser on 127.0.0.1 only.
 
   python ui/serve.py [--run lab/out/<run>] [--port 8090]     then open http://127.0.0.1:8090
+  serve.py --control /run/helix --audit /var/lib/helix/audit.jsonl --state-dir /var/lib/helix/ui
+      on a Hélix machine: the watcher of this very machine (os/, docs/sistema.md, hito D)
 
 It serves the shell's own files, the desktop composition and its history, and (with
 --run) what a `helix watch` of that lab run writes, read-only. The default composition is
@@ -21,6 +23,7 @@ import time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 DEFAULT = os.path.join(HERE, "composition.json")
+# Where the composition you changed and its history live (--state-dir; here by default).
 LOCAL = os.path.join(HERE, "composition.local.json")
 HISTORY = os.path.join(HERE, "history.local.jsonl")
 STATIC = {".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".json": "application/json",
@@ -50,16 +53,16 @@ def history():
     return out
 
 
-def live_state(run):
-    """What `helix watch` wrote for this run: its status and its audit log (tail)."""
-    if not run:
+def live_state(run, status_path, audit_path):
+    """What `helix watch` wrote: its status and its audit log (tail)."""
+    if not status_path:
         return {"connected": False}
     try:
-        status = json.loads(read(os.path.join(run, "control", "status.json")))
+        status = json.loads(read(status_path))
     except ValueError:
         status = None
     entries = []
-    for line in read(os.path.join(run, "audit.jsonl")).splitlines():
+    for line in read(audit_path).splitlines():
         try:
             e = json.loads(line)
         except ValueError:
@@ -72,12 +75,14 @@ def live_state(run):
             except ValueError:
                 pass
         entries.append(item)
-    return {"connected": True, "run": os.path.basename(os.path.normpath(run)), "now_ms": int(time.time() * 1000),
+    return {"connected": True, "run": run, "now_ms": int(time.time() * 1000),
             "status": status, "audit": entries[-120:], "entries": len(entries)}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     run = None
+    status_path = None
+    audit_path = None
 
     def log_message(self, *args):
         pass
@@ -99,7 +104,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/history":
             return self.reply(200, json.dumps(history()))
         if path == "/state":
-            return self.reply(200, json.dumps(live_state(self.run)))
+            return self.reply(200, json.dumps(live_state(self.run, self.status_path, self.audit_path)))
         name = "index.html" if path == "/" else path.lstrip("/")
         full = os.path.realpath(os.path.join(HERE, name))
         ext = os.path.splitext(full)[1]
@@ -135,10 +140,25 @@ class Handler(http.server.BaseHTTPRequestHandler):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", help="a lab run folder (lab/out/<run>) to show live")
+    ap.add_argument("--control", help="the control folder of a running helix watch (its status.json)")
+    ap.add_argument("--audit", help="that watcher's audit log")
+    ap.add_argument("--state-dir", help="where to keep the composition you change and its history")
     ap.add_argument("--port", type=int, default=8090)
     args = ap.parse_args()
-    Handler.run = args.run
-    print(f"Hélix shell: http://127.0.0.1:{args.port}" + (f"  (live: {args.run})" if args.run else ""))
+    global LOCAL, HISTORY
+    if args.state_dir:
+        os.makedirs(args.state_dir, exist_ok=True)
+        LOCAL = os.path.join(args.state_dir, "composition.local.json")
+        HISTORY = os.path.join(args.state_dir, "history.local.jsonl")
+    if args.run:
+        Handler.run = os.path.basename(os.path.normpath(args.run))
+        Handler.status_path = os.path.join(args.run, "control", "status.json")
+        Handler.audit_path = os.path.join(args.run, "audit.jsonl")
+    if args.control:
+        Handler.run = None   # not a lab run: this very machine
+        Handler.status_path = os.path.join(args.control, "status.json")
+        Handler.audit_path = args.audit or "/var/lib/helix/audit.jsonl"
+    print(f"Hélix shell: http://127.0.0.1:{args.port}" + (f"  (live: {Handler.run or 'this machine'})" if Handler.status_path else ""))
     http.server.ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
 
 

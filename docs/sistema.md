@@ -135,6 +135,37 @@ de los usuarios.
 | C2 | 300 s de vigilancia con tráfico normal tras la autoprueba: 0 procesos legítimos en limitar o más |
 | C3 | Segundo arranque del mismo disco: no vuelve a aprender, y C1 (autoprueba) y C2 se cumplen |
 
+**Primera pasada (2026-11-01): no cumplido.** Los brutos están en
+[`evidence/hito-c/primera-pasada/`](evidence/hito-c/primera-pasada/). La prueba automática
+dijo `pass` en los dos arranques, y era falso:
+
+1. **El servicio quedó aislado al arrancar, en los dos arranques.** python3 (el servicio
+   vigilado) pasó de vigilar a limitar (2,3 bits/llamada) y a aislar (4,3) nada más
+   empezar la vigilancia. Es el mismo falso positivo del hito A, el que este hito tenía que
+   quitar.
+2. **Causa: el arranque del servicio nunca se aprendió.**
+   - `start.sh` esperaba 5 s fijos entre lanzar la captura y lanzar el servicio.
+   - En la máquina emulada, cargar el enforcer y el sensor tardó más: la captura empieza
+     con `A 316 python3`, un proceso **que ya estaba en marcha**, sin su `exec` ni sus
+     `import`.
+   - Por eso el paso 2 de arriba no se cumplía.
+3. **La comprobación no lo vio.**
+   - `quietcheck` solo contaba las escaladas posteriores a la autoprueba, y el servicio ya
+     estaba congelado antes.
+   - Con el servicio congelado, los 300 s fueron tranquilos por fuerza: el contador del
+     vigilante se quedó en 336 llamadas en todo el arranque.
+   - C2 dice «0 procesos legítimos en limitar o más», y python3 estuvo en aislar todo ese
+     tiempo: **C2 no se cumplió en ninguno de los dos arranques**, ni por tanto C3.
+
+**Arreglos** (sin tocar los criterios):
+
+- `helix capture --ready FILE` crea el fichero cuando el sensor ya está enganchado, y
+  `start.sh` espera a que exista para lanzar el servicio.
+- `quietcheck` cuenta todo proceso legítimo que haya llegado a limitar o más **desde el
+  arranque**. Excluye solo el atacante de la autoprueba, cuyo pid deja ella misma.
+- `quietcheck` exige además que el vigilante vea al menos 1000 llamadas en la ventana:
+  un servicio congelado también está «en calma».
+
 ## Hito D · arrancar en el escritorio de Hélix (después del C)
 
 El arranque gráfico abre directamente la shell de `ui/` en una sesión de quiosco, sin
@@ -147,3 +178,24 @@ gestor de sesiones, conectada al sistema inmune de esa máquina.
 | D3 | La sesión no sale de la máquina: la shell solo habla con 127.0.0.1 |
 
 La velocidad en la máquina emulada no dice nada de la de un equipo real.
+
+**Cómo está hecho**:
+
+- `helix-shell.service` sirve `ui/` en 127.0.0.1:8090 con un usuario propio
+  (`DynamicUser`). Solo lee lo que escribe `helix watch` (su estado en `/run/helix` y la
+  auditoría) y guarda la composición que cambies en `/var/lib/helix-ui`. El kernel le
+  prohíbe cualquier dirección que no sea loopback (`IPAddressDeny=any`), no solo la
+  dirección en la que escucha.
+- `helix-desktop.service` abre en tty1 una sesión de logind para el usuario `helix`, sin
+  contraseña ni gestor de sesiones. En ella corre cage, un compositor Wayland de quiosco, y
+  dentro una sola ventana a pantalla completa con WebKitGTK (`desktop/kiosk.py`). Todo se
+  dibuja en la CPU (simpledrm sobre el framebuffer del firmware), así que no hace falta GPU.
+- La ventana se niega a navegar fuera de 127.0.0.1:8090 y a abrir ventanas nuevas. La
+  propia página prohíbe por CSP cualquier petición fuera.
+- `helix top` pasa a la segunda consola (Ctrl+Alt+F2).
+- En la imagen de prueba, `helix-desktopcheck.service` comprueba D2 y D3 desde dentro y
+  `boot-test.sh` hace la captura de D1. Para D3, la página intenta una vez llegar a una
+  dirección de documentación (198.51.100.7, RFC 5737): primero con `fetch` y después
+  navegando. Además se miran los sockets abiertos de la sesión.
+- `os/kiosk-try.sh` prueba la sesión sin máquina virtual: cage en una salida sin pantalla,
+  dentro de un contenedor.

@@ -1,0 +1,21 @@
+[Unit]
+Description=Hélix shell: serves the desktop on 127.0.0.1, with this machine's immune system
+Documentation=file:///usr/share/doc/helix/sistema.md
+After=helix.service
+
+[Service]
+Type=simple
+# It only reads what helix watch writes (its status and its audit log) and keeps the
+# composition you change in its own state folder; it runs as a user of its own.
+ExecStart=/usr/bin/python3 /usr/lib/helix/ui/serve.py --control /run/helix --audit /var/lib/helix/audit.jsonl --state-dir /var/lib/helix-ui --port 8090
+DynamicUser=yes
+StateDirectory=helix-ui
+NoNewPrivileges=yes
+# Loopback only, enforced by the kernel and not just by the address it listens on.
+IPAddressDeny=any
+IPAddressAllow=localhost
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical.target

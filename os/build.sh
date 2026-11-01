@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Hélix Live (docs/sistema.md, hito A) inside the builder container (os/os.sh):
+# Builds Hélix Live (docs/sistema.md, hitos A-D) inside the builder container (os/os.sh):
 # an Ubuntu 24.04 minimal system with helix, helix-sensor and helix-enforcer, as a GPT disk
 # image with an EFI system partition (systemd-boot) and an ext4 root. No loop devices:
 # the ESP is written with mtools and the root with mke2fs -d.
@@ -23,7 +23,7 @@ if [ ! -x "$ROOT/usr/bin/apt-get" ]; then
 fi
 for d in proc sys dev dev/pts; do mountpoint -q "$ROOT/$d" || mount --bind "/$d" "$ROOT/$d"; done
 trap 'for d in dev/pts dev sys proc; do umount -l "$ROOT/$d" 2> /dev/null || true; done' EXIT
-log "packages: kernel, systemd, libbpf, python3"
+log "packages: kernel, systemd, libbpf, python3, the desktop (cage, WebKitGTK)"
 cat > "$ROOT/etc/apt/sources.list" << EOF
 deb $MIRROR $SUITE main universe
 deb $MIRROR $SUITE-updates main universe
@@ -31,7 +31,7 @@ EOF
 chroot "$ROOT" apt-get update -q
 chroot "$ROOT" env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
   linux-image-virtual initramfs-tools systemd-sysv udev kmod libbpf1 libelf1t64 zlib1g python3 procps less \
-  gdisk dosfstools e2fsprogs systemd-boot-efi util-linux
+  gdisk dosfstools e2fsprogs systemd-boot-efi util-linux iproute2   cage python3-gi gir1.2-webkit2-4.1 libpam-systemd dbus fonts-dejavu-core
 chroot "$ROOT" apt-get clean
 
 # --- 2. Hélix ----------------------------------------------------------------------------
@@ -42,15 +42,25 @@ install -D -m 755 /src/target/enforcer/helix-enforcer "$ROOT/usr/lib/helix/helix
 install -D -m 644 /src/lab/policy.hx "$ROOT/etc/helix/policy.hx"
 install -D -m 644 /src/lab/service/app.py "$ROOT/usr/lib/helix/service/app.py"
 install -D -m 644 /src/docs/sistema.md "$ROOT/usr/share/doc/helix/sistema.md"
-# The profile of the notes service, learned in the lab (gate-1b-core). Learning on the
-# machine itself belongs to the first-boot assistant, which does not exist yet.
-install -D -m 644 "${STATE:-/src/lab/out/gate-1b-core/state.json}" "$ROOT/var/lib/helix/state.json"
+# No learned profile: the first boot learns this machine's own (docs/sistema.md, hito C).
+rm -f "$ROOT/var/lib/helix/state.json" "$ROOT/var/lib/helix/audit.jsonl"
+# Test image only: traffic that stands in for the service's users.
+install -D -m 644 /src/lab/traffic.py "$ROOT/usr/lib/helix/demo/traffic.py"
+# The desktop (hito D): the shell of ui/, served on 127.0.0.1 to its kiosk session.
+install -d "$ROOT/usr/lib/helix/ui"
+install -m 644 /src/ui/*.html /src/ui/*.css /src/ui/*.js /src/ui/composition.json /src/ui/serve.py "$ROOT/usr/lib/helix/ui/"
+# The first console is the desktop's now; helix top moved to the second one.
+rm -rf "$ROOT/etc/systemd/system/getty@tty1.service.d"
 cp -r /src/os/rootfs/. "$ROOT/"
 # A Windows checkout marks everything executable: only the programs should be.
 find "$ROOT/etc/systemd/system" -type f -exec chmod 644 {} +
-chmod 644 "$ROOT/root/.profile"
-chmod 755 "$ROOT/usr/lib/helix/start.sh" "$ROOT/usr/lib/helix/selftest.sh" "$ROOT/usr/sbin/helix-install"
-chroot "$ROOT" systemctl enable helix.service helix-selftest.service helix-autoinstall.service
+chmod 644 "$ROOT/root/.profile" "$ROOT/etc/pam.d/helix-desktop" "$ROOT/etc/helix/helix.conf" "$ROOT/etc/helix/desktop.conf"
+chmod 755 "$ROOT/usr/lib/helix/start.sh" "$ROOT/usr/lib/helix/selftest.sh" "$ROOT/usr/lib/helix/quietcheck.sh"   "$ROOT/usr/lib/helix/desktopcheck.sh" "$ROOT/usr/lib/helix/desktop/kiosk.py" "$ROOT/usr/sbin/helix-install"
+# The desktop session's user: no password and no shell, it only runs the kiosk.
+chroot "$ROOT" id helix > /dev/null 2>&1 || chroot "$ROOT" useradd -m -s /usr/sbin/nologin helix
+chroot "$ROOT" systemctl enable helix.service helix-selftest.service helix-autoinstall.service   helix-quietcheck.service helix-demo-traffic.service   helix-shell.service helix-desktop.service helix-desktopcheck.service getty@tty2.service
+chroot "$ROOT" systemctl disable getty@tty1.service
+chroot "$ROOT" systemctl set-default graphical.target
 echo helix > "$ROOT/etc/hostname"
 : > "$ROOT/etc/machine-id"
 chroot "$ROOT" passwd -d root > /dev/null   # Hélix Live: the console logs in as root, no password

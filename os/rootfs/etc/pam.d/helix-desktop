@@ -1,0 +1,5 @@
+# helix-desktop.service: a logind session on tty1 for the kiosk (its seat, VT and devices).
+# systemd opens it without a password: there is no login screen yet.
+account  required  pam_unix.so
+session  required  pam_unix.so
+session  required  pam_systemd.so

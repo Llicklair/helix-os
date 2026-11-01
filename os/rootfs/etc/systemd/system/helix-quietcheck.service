@@ -1,0 +1,11 @@
+[Unit]
+Description=Hélix test image: no false positives under normal traffic after the self-test
+After=helix-selftest.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/helix/quietcheck.sh
+StandardOutput=journal+console
+
+[Install]
+WantedBy=multi-user.target

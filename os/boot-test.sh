@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Boots Hélix Live in QEMU (UEFI with OVMF, no network) and checks hito A (docs/sistema.md)
-# from the serial console; then takes a picture of the first console (helix top).
-#   boot-test.sh <disk image> <out dir> [minutes]
+# Boots Hélix Live in QEMU (UEFI with OVMF, no network) and waits on the serial console for
+# the checks that run inside it (docs/sistema.md): the boot self-test (A3), the quiet check
+# (C2) and the desktop check (D2, D3). Then it takes a picture of the first screen, the
+# desktop (D1), and of the second console, helix top (A4).
+#   boot-test.sh <disk image> <out dir> [minutes]     CHECKS="SELFTEST QUIET" waits on fewer
 set -uo pipefail
 
 DISK=$1
 OUT=$2
-MINUTES=${3:-25}
+MINUTES=${3:-40}
+CHECKS=${CHECKS:-SELFTEST QUIET DESKTOP}
 # UEFI firmware as two flash chips, code (read-only) and this machine's own variables:
 # OVMF_CODE cannot be loaded with -bios.
 CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
@@ -35,20 +38,10 @@ time.sleep(1.5)
 EOF
 }
 
-result=timeout
-for _ in $(seq $((MINUTES * 12))); do
-  if grep -q "HELIX-SELFTEST: PASS" "$SERIAL"; then result=pass; break; fi
-  if grep -q "HELIX-SELFTEST: FAIL" "$SERIAL"; then result=fail; break; fi
-  kill -0 $QEMU 2> /dev/null || { result=qemu-exited; cat "$OUT/qemu.err"; break; }
-  sleep 5
-done
-echo "[boot] $(date +%T) self-test: $result"
-grep "HELIX-SELFTEST" "$SERIAL" | sed 's/\r//'
-
-if [ "$result" = pass ] || [ "$result" = fail ]; then
-  sleep 25   # let tty1 log in and draw helix top
-  monitor "screendump /tmp/tty1.ppm"
-  python3 - /tmp/tty1.ppm "$OUT/tty1.png" << 'EOF'
+# A picture of what the screen shows now, as <out dir>/<name>.png.
+picture() {
+  monitor "screendump /tmp/$1.ppm"
+  python3 - "/tmp/$1.ppm" "$OUT/$1.png" << 'EOF'
 import struct, sys, zlib
 data = open(sys.argv[1], "rb").read()
 # P6 header: magic, width, height, maxval, then raw RGB
@@ -59,8 +52,33 @@ rows = b"".join(b"\x00" + pixels[y * w * 3:(y + 1) * w * 3] for y in range(h))
 chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
 png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b"")
 open(sys.argv[2], "wb").write(png)
-print(f"[boot] picture of tty1: {w}x{h}")
+print(f"[boot] picture: {sys.argv[2]} ({w}x{h})")
 EOF
+}
+
+result=timeout
+for _ in $(seq $((MINUTES * 12))); do
+  # Every check has to pass; any one failing ends the boot.
+  passed=yes
+  for c in $CHECKS; do
+    grep -aq "HELIX-$c: FAIL" "$SERIAL" && result=fail
+    grep -aq "HELIX-$c: PASS" "$SERIAL" || passed=no
+  done
+  [ "$result" = fail ] && break
+  [ "$passed" = yes ] && { result=pass; break; }
+  kill -0 $QEMU 2> /dev/null || { result=qemu-exited; cat "$OUT/qemu.err"; break; }
+  sleep 5
+done
+echo "[boot] $(date +%T) checks ($CHECKS): $result"
+# What helix and the checks said, once each (systemd echoes the console lines with a timestamp).
+grep -a "HELIX-\|helix: first boot\|helix: learned" "$SERIAL" | grep -av "^\[ *[0-9]" | sed 's/\r//'
+
+if [ "$result" = pass ] || [ "$result" = fail ]; then
+  sleep 5
+  picture tty1                    # the desktop
+  monitor "sendkey ctrl-alt-f2"   # the second console: helix top
+  sleep 10
+  picture tty2
 fi
 monitor quit > /dev/null 2>&1
 wait $QEMU 2> /dev/null

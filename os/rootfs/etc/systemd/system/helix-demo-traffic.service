@@ -1,0 +1,11 @@
+[Unit]
+Description=Hélix test image: normal traffic to the protected service (stands in for its users)
+After=helix.service
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/lib/helix/demo/traffic.py 1000000 4 7
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

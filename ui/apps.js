@@ -59,7 +59,7 @@ export function makeApps(sys) {
           const tech = el("details", {}, el("summary", { text: "Detalles técnicos" }),
             el("table", {}, el("tbody", {}, (sys.live.status?.escalated || []).map(([pid, program, level]) =>
               el("tr", {}, el("td", { class: "mono", text: `${program} (${pid})` }), el("td", {}, sys.badge(level)))))),
-            el("p", { class: "muted mono", text: sys.live.connected ? `pasada ${sys.live.run} · ${sys.live.entries} entradas de auditoría` : "python ui/serve.py --run lab/out/<pasada>" }));
+            el("p", { class: "muted mono", text: sys.live.connected ? `${sys.live.run ? "pasada " + sys.live.run : "este equipo"} · ${sys.live.entries} entradas de auditoría` : "python ui/serve.py --run lab/out/<pasada>" }));
           body.replaceChildren(head, el("h3", { text: "Lo último que ha pasado" }), list, tech);
         };
       },

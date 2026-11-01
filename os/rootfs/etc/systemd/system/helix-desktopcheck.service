@@ -1,0 +1,11 @@
+[Unit]
+Description=Hélix test image: the desktop shows this machine's immune system and stays on it
+After=helix-selftest.service helix-desktop.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/helix/desktopcheck.sh
+StandardOutput=journal+console
+
+[Install]
+WantedBy=graphical.target

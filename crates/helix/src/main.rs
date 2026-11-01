@@ -34,8 +34,13 @@ helix — Hélix OS phase 1: the immune system on Linux
 
 LIVE (Linux, root, cgroup v2, eBPF):
   helix capture --out FILE [--seconds N] [--cgroups DIR] [--sensor PATH|bpftrace]
+                [--policy FILE --enforce PATH-TO-helix-enforcer] [--ready FILE]
       Records the sensor's events (normal activity) for `learn`. --sensor picks
       helix-sensor (PATH, default: looked up in PATH) or the bpftrace script.
+      --enforce keeps the law blocking in the kernel while learning. --ready
+      creates FILE once helix-sensor is attached (bpftrace does not say when):
+      start what has to be learned from its beginning (a service's start-up)
+      only after that.
   helix learn --events FILE --out STATE [--calibration-share F] [--order N]
               [--window N] [--evidence a,b,c,d] [--false-rate a,b,c,d]
       Learns self from a capture and calibrates on set-aside traces.
@@ -133,10 +138,26 @@ fn cmd_capture(mut args: Args) -> Result<ExitCode, String> {
     let seconds: u64 = args.flag("--seconds").map_or(Ok(300), |v| v.parse().map_err(|_| "--seconds takes a number"))?;
     let cgroups = PathBuf::from(args.flag("--cgroups").unwrap_or_else(|| CGROUPS.into()));
     let sensor = sensor::Sensor::from_flag(args.flag("--sensor"));
+    // The law needs no learning: with --enforce it blocks in the kernel while self is
+    // being learned (first boot, docs/sistema.md, hito C).
+    let policy = load_policy(args.flag("--policy"))?;
+    let enforce = args.flag("--enforce").map(PathBuf::from);
+    let ready = args.flag("--ready").map(PathBuf::from);
     args.finish()?;
     let (tx, rx) = mpsc::channel();
+    let enforcer = match &enforce {
+        Some(exe) => Some(enforcer::Enforcer::start(exe, &policy, &cgroups, tx.clone())?),
+        None => None,
+    };
     let mut child = sensor::spawn(&sensor, &cgroups, tx)?;
     let mut w = BufWriter::new(File::create(&out).map_err(|e| format!("{}: {e}", out.display()))?);
+    // Loading BPF programs can take seconds (many more on an emulated machine): whatever
+    // starts before this is already running when the capture begins, and its start-up
+    // never becomes part of self (docs/sistema.md, hito C).
+    if let Some(path) = &ready {
+        File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    let mut blocked = 0u64;
     let deadline = Instant::now() + Duration::from_secs(seconds);
     let mut lines = 0u64;
     // Name tasks that were already running (from /proc) the first time they show up,
@@ -146,6 +167,12 @@ fn cmd_capture(mut args: Args) -> Result<ExitCode, String> {
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(sensor::Msg::Lines(batch)) => {
                 for l in batch {
+                    // A blocked call is the law at work, not part of self: told, not learned.
+                    if let sensor::Line::Denied { kind, comm, what, .. } = &l {
+                        blocked += 1;
+                        eprintln!("helix: blocked in the kernel while learning: `{comm}` tried to {kind} {what}");
+                        continue;
+                    }
                     lines += 1;
                     for ev in tracker.translate(&l).0 {
                         if let sensor::Ev::Appears(tid, comm) = ev {
@@ -163,8 +190,15 @@ fn cmd_capture(mut args: Args) -> Result<ExitCode, String> {
     }
     let _ = child.kill();
     let _ = child.wait();
+    if let Some(e) = enforcer {
+        e.stop();
+    }
     w.flush().map_err(|e| e.to_string())?;
-    eprintln!("helix: captured {lines} events from {} in {}", sensor.name(), out.display());
+    eprintln!(
+        "helix: captured {lines} events from {} in {} ({blocked} calls blocked in the kernel)",
+        sensor.name(),
+        out.display()
+    );
     Ok(ExitCode::SUCCESS)
 }
 

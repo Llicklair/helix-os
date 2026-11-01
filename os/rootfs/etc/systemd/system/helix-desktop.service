@@ -1,0 +1,33 @@
+[Unit]
+Description=Hélix desktop: the shell on the first screen, as a kiosk session (cage)
+Documentation=file:///usr/share/doc/helix/sistema.md
+# A logind session on tty1, with no session manager (github.com/cage-kiosk/cage/wiki).
+Wants=helix-shell.service dbus.socket systemd-logind.service
+After=helix-shell.service dbus.socket systemd-logind.service systemd-user-sessions.service
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+ConditionPathExists=/dev/tty0
+
+[Service]
+Type=simple
+User=helix
+PAMName=helix-desktop
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=helix-desktop
+UtmpIdentifier=tty1
+UtmpMode=user
+# No GPU is needed: wlroots and WebKit draw on the CPU (simpledrm on the firmware's framebuffer).
+Environment=XDG_SESSION_TYPE=wayland WLR_RENDERER=pixman WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1
+EnvironmentFile=-/etc/helix/desktop.conf
+ExecStart=/usr/bin/cage -d -- /usr/bin/python3 /usr/lib/helix/desktop/kiosk.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=graphical.target

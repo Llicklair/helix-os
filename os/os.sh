@@ -4,7 +4,7 @@
 # test in QEMU. The base system is cached in the Docker volume helix-os-work, so later
 # builds skip debootstrap. Results land in os/out/.
 #
-#   bash os/os.sh             build and boot-test (hito A)
+#   bash os/os.sh             build, then boot it twice: learn, then watch (hitos A and C)
 #   INSTALL=1 bash os/os.sh   also install it onto a second disk and boot that (hito B)
 #   BOOT_ONLY=1 bash os/os.sh boot-test the last image again
 set -euo pipefail
@@ -19,8 +19,8 @@ if [ -z "${BOOT_ONLY:-}" ]; then
 fi
 docker build -q -t helix-os-builder -f os/Dockerfile.builder os > /dev/null
 mkdir -p os/out
-STEPS='bash /src/os/build.sh && bash /src/os/boot-test.sh /work/helix-live.img /out'
-[ -n "${BOOT_ONLY:-}" ] && STEPS='bash /src/os/boot-test.sh /work/helix-live.img /out'
+STEPS='bash /src/os/build.sh && bash /src/os/firstboot-test.sh /work/helix-live.img /out'
+[ -n "${BOOT_ONLY:-}" ] && STEPS='bash /src/os/boot-test.sh /work/helix-live.img /out/again'
 [ -n "${INSTALL:-}" ] && STEPS="$STEPS && bash /src/os/install-test.sh /work/helix-live.img /out"
 MSYS_NO_PATHCONV=1 docker run --rm --privileged \
   -v "$ROOT:/src:ro" -v helix-os-work:/work -v "$ROOT/os/out:/out" \
