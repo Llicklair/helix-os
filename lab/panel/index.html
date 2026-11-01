@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hélix · en directo</title>
+<style>
+  :root {
+    --ground: #0f1419; --panel: #161c23; --line: #26303b; --text: #e6e9ed; --muted: #9aa5b1;
+    --log: #8b96a3; --watch: #e0b341; --limit: #d97bd6; --isolate: #ff6b6b; --ok: #4fc3a1;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--ground); color: var(--text); font: 14px/1.45 system-ui, "Segoe UI", sans-serif; }
+  header { padding: 20px 24px 12px; border-bottom: 1px solid var(--line); }
+  h1 { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: .2px; }
+  h1 span { color: var(--muted); font-weight: 400; }
+  #phase { margin-top: 6px; color: var(--muted); font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  main { padding: 16px 24px 32px; display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+  @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); } }
+  .row { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 10px; }
+  .chip { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; min-width: 130px; }
+  .chip b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+  .chip small { color: var(--muted); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; min-width: 0; }
+  section h2 { margin: 0 0 10px; font-size: 13px; font-weight: 650; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 6px 4px; border-top: 1px solid var(--line); font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+  .badge { display: inline-block; min-width: 74px; text-align: center; border-radius: 6px; padding: 1px 8px; font: 600 12px ui-monospace, Consolas, monospace; color: #0f1419; }
+  .log { background: var(--log); } .watch { background: var(--watch); } .limit { background: var(--limit); } .isolate { background: var(--isolate); }
+  .blocked { background: var(--isolate); } .measure { background: var(--limit); } .other { background: #5b6672; color: var(--text); }
+  ol { list-style: none; margin: 0; padding: 0; }
+  li { display: grid; grid-template-columns: 64px 96px minmax(0, 1fr); gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); align-items: start; }
+  li .ago { color: var(--muted); font: 12px ui-monospace, Consolas, monospace; padding-top: 2px; }
+  li .text { overflow-wrap: anywhere; }
+  .state-ok { color: var(--ok); } .state-bad { color: var(--isolate); } .state-warn { color: var(--watch); }
+  pre { white-space: pre-wrap; margin: 0; font: 13px/1.5 ui-monospace, Consolas, monospace; color: var(--text); }
+  .empty { color: var(--muted); font-style: italic; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Hélix OS · sistema inmune en directo <span id="run"></span></h1>
+  <div id="phase">conectando…</div>
+</header>
+<main>
+  <div class="row" id="chips"></div>
+  <section>
+    <h2>Procesos escalados ahora</h2>
+    <table><tbody id="escalated"></tbody></table>
+  </section>
+  <section>
+    <h2>Decisiones (las más recientes arriba)</h2>
+    <ol id="decisions"></ol>
+  </section>
+  <section class="row" id="gate-box" hidden>
+    <h2 style="width: 100%">Resultado de la pasada</h2>
+    <pre id="gate"></pre>
+  </section>
+</main>
+<script>
+// Everything shown here comes from the audit log, where file and program names were
+// chosen by whoever is being watched: it only ever goes in as text, never as HTML.
+const $ = (id) => document.getElementById(id);
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+function ago(ms, now) {
+  const s = Math.max(0, Math.round((now - ms) / 1000));
+  return s < 60 ? s + " s" : s < 3600 ? Math.floor(s / 60) + " min" : Math.floor(s / 3600) + " h";
+}
+const NAMES = { log: "registrar", watch: "vigilar", limit: "limitar", isolate: "aislar" };
+function badgeFor(e) {
+  if (e.kind === "escalation") return [e.to || "log", NAMES[e.to] || e.to];
+  if (e.kind === "policy" && e.text.includes("BLOCKED")) return ["blocked", "bloqueado"];
+  if (e.kind === "measure") return ["measure", "medida"];
+  if (e.kind === "revert") return ["other", "revertido"];
+  if (e.kind === "policy") return ["limit", "ley"];
+  return ["other", e.kind];
+}
+function chip(value, label, cls) {
+  const c = el("div", "chip"); const b = el("b", cls || "", String(value)); c.append(b, el("small", "", label)); return c;
+}
+async function tick() {
+  let s;
+  try { s = await (await fetch("/state", { cache: "no-store" })).json(); }
+  catch { $("phase").textContent = "sin conexión con el panel (¿sigue abierto serve.py?)"; return; }
+  $("run").textContent = "· " + s.run;
+  $("phase").textContent = s.phase || "";
+  const st = s.status, now = s.now_ms;
+  const chips = $("chips"); chips.replaceChildren();
+  if (!st) { chips.append(chip("—", "aún no hay estado de helix watch", "state-warn")); }
+  else {
+    const running = now - st.time_ms < 3000;
+    const c = st.counters, esc = c.escalations || {};
+    chips.append(
+      chip(running ? "en marcha" : "parado", running ? "vigilante" : "vigilante (último estado hace " + ago(st.time_ms, now) + ")", running ? "state-ok" : "state-bad"),
+      chip(c.syscalls.toLocaleString("es-ES"), "llamadas observadas"),
+      chip(esc.log || 0, "registrar"), chip(esc.watch || 0, "vigilar", "state-warn"),
+      chip(esc.limit || 0, "limitar"), chip(esc.isolate || 0, "aislar", (esc.isolate ? "state-bad" : "")),
+      chip(c.policy_blocks, "bloqueos del kernel", c.policy_blocks ? "state-bad" : ""),
+      chip(c.sensor_warnings, "avisos del sensor", c.sensor_warnings ? "state-bad" : "state-ok"),
+      chip(s.chain.ok === true ? "íntegra" : s.chain.ok === false ? "ROTA" : "—", "cadena de auditoría · " + s.entries + " entradas",
+           s.chain.ok === true ? "state-ok" : s.chain.ok === false ? "state-bad" : "state-warn"),
+    );
+    const tb = $("escalated"); tb.replaceChildren();
+    if (!st.escalated.length) { const tr = el("tr"); tr.append(el("td", "empty", "ninguno: todo lo vigilado está en normal")); tb.append(tr); }
+    for (const [pid, program, level] of st.escalated) {
+      const tr = el("tr"); const lv = el("td"); lv.append(el("span", "badge " + level, NAMES[level] || level));
+      tr.append(el("td", "", String(pid)), el("td", "", program), lv); tb.append(tr);
+    }
+  }
+  const ol = $("decisions"); ol.replaceChildren();
+  if (!s.audit.length) ol.append(el("li", "empty", "todavía nada"));
+  for (const e of s.audit.slice().reverse()) {
+    const [cls, label] = badgeFor(e);
+    const li = el("li"); const b = el("span"); b.append(el("span", "badge " + cls, label));
+    li.append(el("span", "ago", ago(e.time_ms, now)), b, el("span", "text", e.text)); ol.append(li);
+  }
+  $("gate-box").hidden = !s.gate; $("gate").textContent = s.gate;
+}
+tick(); setInterval(tick, 1000);
+</script>
+</body>
+</html>
