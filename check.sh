@@ -35,6 +35,27 @@ crlf=$(git ls-files --eol --cached --others --exclude-standard | grep -E "w/(crl
 if [ -n "$crlf" ]; then echo "  CRLF in:"; echo "$crlf"; exit 1; fi
 echo "  ok"
 
+step "rule R9: zero telemetry (no network code, no unreviewed dependency)"
+# Every crate helix is built from, reviewed: none opens a network connection. A new one
+# fails here until someone reviews it and adds it (the lab's Python is test gear, not Hélix).
+reviewed="block-buffer cfg-if cpufeatures crypto-common digest generic-array helix helix-audit helix-immune
+helix-policy itoa libm memchr proc-macro2 quote serde serde_core serde_derive serde_json sha2 syn typenum
+unicode-ident zmij"
+bad=0
+for dep in $(cargo tree --workspace -e normal --prefix none --no-dedupe | sed 's/ (.*//; s/ v[0-9].*//' | sort -u); do
+  case " $(echo $reviewed) " in
+    *" $dep "*) ;;
+    *) echo "  dependency not reviewed for R9: $dep"; bad=1 ;;
+  esac
+done
+if grep -rnE '\b(std::net|TcpStream|UdpSocket|TcpListener|ToSocketAddrs)\b' crates --include=*.rs; then
+  echo "  network code in the crates"; bad=1
+fi
+if grep -nE '\b(socket|connect|bind|sendto|getaddrinfo)[[:space:]]*\(' sensor/helix_sensor.c enforcer/helix_enforcer.c; then
+  echo "  network calls in a BPF loader"; bad=1
+fi
+if [ "$bad" = 0 ]; then echo "  ok"; else exit 1; fi
+
 step "lab policy parses"
 cargo run -q -p helix -- policy check lab/policy.hx > /dev/null && echo "  ok"
 

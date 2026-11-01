@@ -83,8 +83,15 @@ compilan para `x86_64-unknown-none`, el target del núcleo propio de las fases 2
 *Comprobado*: `check.sh`.
 
 **R9 · Cero telemetría.** Ningún componente abre conexiones de red. `helix` no tiene
-cliente de red; el sensor solo lee el kernel local. *Sin comprobación automática todavía*
-(pendiente: una prueba que falle si aparece una dependencia de red).
+cliente de red; el sensor solo lee el kernel local. *Comprobado* por `check.sh`, que falla
+en tres casos:
+- si hay código de red en los crates (`std::net`, `TcpStream`…);
+- si hay llamadas de red en los cargadores BPF (`socket(`, `connect(`…);
+- si aparece una dependencia que no está en la lista de crates revisados.
+
+Una dependencia nueva hay que revisarla y añadirla a mano. Verificado con mutaciones: los
+tres casos hacen fallar la comprobación. El laboratorio, en Python, usa la red para sus
+ataques y su tráfico: es un banco de pruebas, no una parte de Hélix.
 
 **R10 · Contra la autoinmunidad: convalecencia.** Cuando una persona revierte un proceso,
 todos sus hilos vuelven a Normal y el proceso tiene una convalecencia de
