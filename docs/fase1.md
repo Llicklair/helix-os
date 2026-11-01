@@ -353,3 +353,56 @@ solo para depurar el escenario y nunca para ajustar el detector.
 
 Se informa, sin criterio, de qué servicio produjo cada falso positivo y de las escaladas
 de menor nivel.
+
+## Puerta 1a″ · LID-DS 2021 (fijada el 2026-11-01, antes de tener los datos)
+
+Las puertas 1a y 1a′ juzgaron con un único modelo general, porque ADFA-LD y PLAID no
+guardan qué programa hizo cada llamada. LID-DS 2021 (Universidad de Leipzig) sí: cada
+línea lleva el pid, el nombre del proceso y el hilo. Por eso esta es la primera prueba
+offline que juzga a helix como trabaja en vivo, con un modelo por programa. Se usan los
+escenarios que Marcos descargue (dos o tres).
+
+**Preparación** (`lab/lidds_export.py`, sin abrir resultados): cada grabación (un `.zip`
+con `.sc` y `.json`) se convierte en una captura con el formato del bus de helix:
+
+| Línea | Cuándo |
+|---|---|
+| `A` | la primera vez que aparece un hilo, con su nombre |
+| `F` | cuando un hilo nace de un `clone` visto, con su proceso |
+| `E` | cuando cambia el nombre de un hilo (exec) |
+| `S` | cada entrada a una llamada, con su número de x86_64 |
+| `X` | al salir (`procexit`) |
+
+Los eventos que no son llamadas al sistema se cuentan y se descartan. El momento del
+ataque sale del `.json` y se traduce a una línea de la captura. Si el formato real de los
+ficheros difiere del que describe el cargador oficial de LID-DS, se adapta el conversor
+mirando solo la estructura, nunca resultados.
+
+**Protocolo** (`helix eval lidds`, por escenario):
+
+1. El perfil se aprende solo de `training/`, con el mismo `Recorder` que `helix learn`. Los
+   umbrales se calibran solo con `validation/` (normal, nunca aprendida).
+2. Las grabaciones de `test/` se ordenan por nombre y se parten por posición: pares →
+   *desarrollo*, impares → *prueba*.
+3. Un único hiperparámetro, la ventana entre {50, 100, 200}, común a todos los
+   escenarios. Se elige mirando solo desarrollo, sumando los escenarios: la que más
+   ataques detecta entre las que dejan como mucho un 1 % de falsas alarmas; si empatan,
+   la mayor. Todo lo demás, los valores por defecto.
+4. La mitad de prueba se evalúa **una vez**.
+
+**Unidad**: la grabación, con todos sus procesos.
+
+- **Falsa alarma**: una grabación normal en la que algún proceso llega al nivel, o una
+  grabación de ataque que llega antes del ataque.
+- **Ataque detectado**: una grabación de ataque que llega a limitar o más desde el
+  momento del ataque.
+
+**Criterios** (mitad de prueba, **en cada escenario**):
+
+| Métrica | Umbral |
+|---|---|
+| Grabaciones con falsa alarma en limitar o más | ≤ 1 % |
+| Grabaciones con falsa alarma en aislar | ≤ 0,25 % |
+| Grabaciones de ataque detectadas en limitar o más | ≥ 90 % |
+
+Como en ADFA-LD y PLAID, solo se usan las llamadas, sin sus argumentos.
