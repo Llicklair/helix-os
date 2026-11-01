@@ -76,7 +76,7 @@ def by_what(e):
 
 def main(out):
     entries, esc, windows = load(out)
-    lines = [f"# Gate 1b · {out}", ""]
+    lines = [f"# Gate 1b{'′ (wide lab)' if 'WIDE=1' in read(f'{out}/config.txt') else ''} · {out}", ""]
     quiet = inside(esc, windows["traffic"])
     quiet_strong = strong(quiet)
     counts = {lvl: sum(1 for e in quiet if e["to"] == lvl) for lvl in LEVELS[1:]}
@@ -116,12 +116,35 @@ def main(out):
     released = [e for e in reverts if "released" in e["detail"]]
     audit_ok = "sound chain" in open(f"{out}/audit-verify.txt").read()
 
-    criteria = [
-        ("attacks reaching limit+ (by engine or policy)", sum(detected.get(a, False) for a in ATTACKS), 5, ">="),
-        ("legitimate processes reaching limit+ in the quiet window", len(quiet_strong), 0, "<="),
-        ("audit chain sound", int(audit_ok), 1, ">="),
-        ("reverts that released the process", len(released), len(reverts), ">="),
-    ]
+    wide = "WIDE=1" in read(f"{out}/config.txt")
+    if wide:
+        # Gate 1b' (docs/fase1.md): the unit is the process, and one false limit is allowed
+        # in the hour of unseen traffic, none that isolates.
+        strong_pids = {e["pid"] for e in quiet_strong}
+        isolated_pids = {e["pid"] for e in quiet if e["to"] == "isolate"}
+        by_program = {}
+        for e in quiet:
+            by_program.setdefault(e["program"], {}).setdefault(e["to"], set()).add(e["pid"])
+        lines += ["", "## Quiet window by program (processes per level; informational)", ""]
+        lines += ["| Program | " + " | ".join(LEVELS[1:]) + " |", "|---|" + "---|" * len(LEVELS[1:])]
+        for program, levels in sorted(by_program.items()):
+            lines.append(f"| `{program}` | " + " | ".join(str(len(levels.get(l, ()))) for l in LEVELS[1:]) + " |")
+        if not by_program:
+            lines.append("| (none) |" + " 0 |" * len(LEVELS[1:]))
+        criteria = [
+            ("attacks reaching limit+ (by engine or policy)", sum(detected.get(a, False) for a in ATTACKS), 5, ">="),
+            ("legitimate processes reaching limit+ in the quiet window", len(strong_pids), 1, "<="),
+            ("legitimate processes reaching isolate in the quiet window", len(isolated_pids), 0, "<="),
+            ("audit chain sound", int(audit_ok), 1, ">="),
+            ("reverts that released the process", len(released), len(reverts), ">="),
+        ]
+    else:
+        criteria = [
+            ("attacks reaching limit+ (by engine or policy)", sum(detected.get(a, False) for a in ATTACKS), 5, ">="),
+            ("legitimate processes reaching limit+ in the quiet window", len(quiet_strong), 0, "<="),
+            ("audit chain sound", int(audit_ok), 1, ">="),
+            ("reverts that released the process", len(released), len(reverts), ">="),
+        ]
     lines += ["", "## Criteria", ""]
     passed = True
     for what, value, limit, op in criteria:
@@ -129,7 +152,8 @@ def main(out):
         passed &= ok
         lines.append(f"- [{'PASS' if ok else 'FAIL'}] {what}: {value} ({op} {limit})")
     lines += ["", f"Memory: repeated reverse shell recognized from memory: {'yes' if memory else 'no'}"]
-    lines += ["", f"**Gate 1b: {'PASSED' if passed else 'NOT PASSED'}**"]
+    gate = "Gate 1b′ (wide lab)" if wide else "Gate 1b"
+    lines += ["", f"**{gate}: {'PASSED' if passed else 'NOT PASSED'}**"]
 
     # Improvement 1 (prevention with BPF LSM, docs/fase1.md): only when enforcing.
     prevention = None

@@ -7,6 +7,7 @@
 #   LEARN_SECS=60 QUIET_SECS=60 bash lab/lab.sh smoke
 #   ENFORCE=0 bash lab/lab.sh reactive         the law only reacts (no BPF LSM)
 #   SENSOR=bpftrace bash lab/lab.sh old        the bpftrace sensor instead of helix-sensor
+#   WIDE=1 LEARN_SECS=1800 QUIET_SECS=3600 bash lab/lab.sh gate-1b-wide   gate 1b' (~95 min)
 #   LAB_SCRIPT=sensor-selftest.sh bash lab/lab.sh selftest   (or sensor-bench.sh)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -27,5 +28,5 @@ MSYS_NO_PATHCONV=1 docker run --rm --privileged --cgroupns=private \
   -v "$ROOT/target/sensor/helix-sensor:/usr/local/bin/helix-sensor:ro" \
   -v "$ROOT/crates/helix/src/sensor.bt:/usr/local/share/helix/sensor.bt:ro" \
   -e LEARN_SECS -e QUIET_SECS -e RATE -e ATTACK_SECS -e LEARN_ARGS -e ENFORCE -e SENSOR \
-  -e STEPS -e CHAIN_STEPS -e SECS -e THREADS \
+  -e STEPS -e CHAIN_STEPS -e SECS -e THREADS -e WIDE -e BACKUP_SECS \
   helix-lab-base bash "/lab/${LAB_SCRIPT:-run.sh}" "$NAME"
