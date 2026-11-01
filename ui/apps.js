@@ -6,17 +6,17 @@ import { vfs } from "./vfs.js";
 
 const VERB = { read: "leer", write: "escribir en", connect: "conectarse al puerto", exec: "ejecutar" };
 const RANK = { log: 1, watch: 2, limit: 3, isolate: 4 };
-const DONE = { log: "lo ha anotado", watch: "lo ha puesto en vigilancia", limit: "lo ha frenado (menos CPU)", isolate: "lo ha congelado, sin borrar nada" };
+const DONE = { log: "lo he anotado", watch: "lo estoy vigilando de cerca", limit: "lo he frenado (menos CPU)", isolate: "lo he congelado; no he borrado nada" };
 
 /** One audit entry as a sentence for a person, or null if it is not worth telling. */
 export function plain(e) {
   const m = e.text.match(/^`([^`]+)` tried to (\w+) (.+?) — BLOCKED/);
-  if (m) return `El sistema impidió que ${m[1]} intentara ${VERB[m[2]] || m[2]} ${m[3]}.`;
+  if (m) return `He impedido que ${m[1]} intentara ${VERB[m[2]] || m[2]} ${m[3]}.`;
   if (e.kind === "escalation" && e.level) {
     if (e.text.includes("inherits")) return `${e.program} (pid ${e.pid}) sigue la medida de su proceso padre.`;
-    if (e.text.includes("no previous experience")) return `${e.program} es un programa nuevo en este equipo: ${DONE[e.level]}.`;
-    if (e.text.includes("already confirmed threat")) return `${e.program} repite una amenaza ya conocida: ${DONE[e.level]}.`;
-    return `${e.program} (pid ${e.pid}) se salió de lo normal: el sistema ${DONE[e.level]}.`;
+    if (e.text.includes("no previous experience")) return `${e.program} es nuevo en este equipo: ${DONE[e.level]}.`;
+    if (e.text.includes("already confirmed threat")) return `${e.program} repite una amenaza que ya conozco: ${DONE[e.level]}.`;
+    return `${e.program} (pid ${e.pid}) se estaba saliendo de lo normal: ${DONE[e.level]}.`;
   }
   return null;
 }
@@ -35,10 +35,10 @@ export function makeApps(sys) {
           const w = sys.watcher();
           const alert = w.strong?.length > 0;
           const head = el("div", { class: "hero" + (alert ? " alert" : w.running ? "" : " off") },
-            icon(alert ? "shieldAlert" : "shield", 44),
+            el("span", { class: "core" + (alert ? " alert" : w.running ? "" : " off"), "aria-hidden": "true" }),
             el("div", {},
-              el("h2", { text: !w.st ? "El sistema inmune no está conectado" : alert ? `Hay ${w.strong.length} aviso(s) que revisar` : w.running ? "Tu equipo está protegido" : "El sistema inmune está parado" }),
-              el("p", { class: "muted", text: sys.immuneSummary() })));
+              el("h2", { text: sys.immuneHeadline() }),
+              el("p", { text: sys.immuneSummary() })));
           // What matters (watch and above, and what the law blocked) one by one; the minor
           // notes, which a person does not need one at a time, in a single line.
           const told = (sys.live.audit || []).map((e) => ({ e, text: plain(e) })).filter((x) => x.text);

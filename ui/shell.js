@@ -30,7 +30,7 @@ function el(tag, props = {}, ...kids) {
 const LEVELS = { log: "registrar", watch: "vigilar", limit: "limitar", isolate: "aislar", blocked: "bloqueado" };
 const RANK = { log: 1, watch: 2, limit: 3, isolate: 4 };
 const COLORS = { verde: "#4fc3a1", azul: "#5aa9ff", naranja: "#f0a35e", morado: "#b48cff", rosa: "#ff8fc0", amarillo: "#e3c341", rojo: "#ff7272" };
-const WALLPAPERS = { helix: "Hélice", night: "Noche", forest: "Bosque", sand: "Arena" };
+const WALLPAPERS = { aurora: "Aurora", helix: "Hélice", night: "Noche", forest: "Bosque", sand: "Arena" };
 const HEX = /^#[0-9a-fA-F]{6}$/;
 
 let comp = null;
@@ -55,6 +55,7 @@ const sys = {
   explain: (s) => explain(s),
   watcher: () => watcher(),
   immuneSummary: () => immuneSummary(),
+  immuneHeadline: () => immuneHeadline(),
   applyDirect: (after, why) => applyDirect(after, why),
   proposeReplace: (title, why, after) => showProposal(title, why, after),
 };
@@ -120,7 +121,7 @@ function render() {
   const root = document.documentElement;
   root.dataset.mode = comp.theme?.mode === "light" ? "light" : "dark";
   root.dataset.bar = comp.bar?.position === "top" ? "top" : "bottom";
-  root.dataset.wallpaper = WALLPAPERS[comp.theme?.wallpaper] ? comp.theme.wallpaper : "helix";
+  root.dataset.wallpaper = WALLPAPERS[comp.theme?.wallpaper] ? comp.theme.wallpaper : "aurora";
   root.style.setProperty("--accent", HEX.test(comp.theme?.accent || "") ? comp.theme.accent : COLORS.verde);
   renderDesktopIcons();
   renderTaskbar();
@@ -320,13 +321,47 @@ function watcher() {
   return { state: running ? "en marcha" : "parado", running, strong, st };
 }
 
+function compact(n) {
+  return n >= 1e6 ? `${(n / 1e6).toLocaleString("es-ES", { maximumFractionDigits: 1 })} M` : n >= 1e3 ? `${Math.round(n / 1e3)} mil` : String(n);
+}
+
+/** How Hélix is, in a few words. */
+function immuneHeadline() {
+  const w = watcher();
+  if (!w.st) return "No estoy conectado";
+  if (!w.running) return "Estoy parado";
+  return w.strong.length ? "He tenido que actuar" : "Todo en calma";
+}
+
+/** What Hélix says about itself, in the first person. */
 function immuneSummary() {
   const w = watcher();
-  if (!w.st) return "El sistema inmune no está conectado a este escritorio.";
+  if (!w.st) return "No veo el sistema inmune de este equipo.";
+  if (!w.running) return "El sistema inmune no está en marcha: ahora mismo no vigilo nada.";
   const c = w.st.counters;
-  const blocks = c.policy_blocks ? `Ha bloqueado ${c.policy_blocks} intento(s) de saltarse las reglas.` : "No ha tenido que bloquear nada.";
-  const now = w.strong.length ? `Ahora hay ${w.strong.length} programa(s) frenados o congelados.` : "Ahora mismo no hay nada frenado ni congelado.";
-  return `Ha revisado ${c.syscalls.toLocaleString("es-ES")} llamadas de los programas vigilados. ${blocks} ${now}`;
+  const seen = `He revisado ${compact(c.syscalls)} llamadas`;
+  const blocks = c.policy_blocks ? ` y he bloqueado ${c.policy_blocks} intento(s) de saltarse las reglas` : "";
+  if (w.strong.length) return `${seen}${blocks}. Tengo ${w.strong.length} programa(s) frenados o congelados: míralo en Seguridad.`;
+  return `${seen}${blocks}${c.policy_blocks ? "" : " y no he tenido que intervenir"}.`;
+}
+
+function coreState() {
+  const w = watcher();
+  if (!w.running) return "off";
+  if (w.strong.length) return "alert";
+  return (w.st.escalated || []).some(([, , l]) => l === "watch") ? "watch" : "calm";
+}
+
+function renderWidgets() {
+  const now = new Date();
+  $("w-time").textContent = now.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
+  const date = now.toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long" });
+  $("w-date").textContent = date.charAt(0).toUpperCase() + date.slice(1);
+  const state = coreState();
+  for (const id of ["w-core-orb", "dock-core-orb"]) $(id).className = "core" + (id === "dock-core-orb" ? " small" : "") + (state === "calm" ? "" : " " + state);
+  $("pulse").className = "pulse" + (state === "alert" ? " alert" : state === "off" ? " off" : "");
+  $("w-core-head").textContent = immuneHeadline();
+  $("w-core-say").textContent = immuneSummary();
 }
 
 function notify({ title, text, actions = [], alert = false, quiet = false }) {
@@ -354,6 +389,7 @@ function renderTray() {
   const now = new Date();
   $("tray-time").textContent = now.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
   $("tray-date").textContent = now.toLocaleDateString("es-ES", { day: "numeric", month: "short" });
+  renderWidgets();
 }
 
 function renderCenter() {
@@ -372,7 +408,7 @@ async function poll() {
     const blocked = e.kind === "policy" && e.text.includes("BLOCKED");
     if (!blocked && !(RANK[e.level] >= RANK.watch)) continue;
     const text = plain(e) || e.text;
-    notify({ title: blocked ? "Seguridad: bloqueado" : `Seguridad: ${LEVELS[e.level]}`, text, alert: blocked || RANK[e.level] >= RANK.limit,
+    notify({ title: blocked ? "Hélix · bloqueado" : `Hélix · ${LEVELS[e.level]}`, text, alert: blocked || RANK[e.level] >= RANK.limit,
       actions: [["¿Por qué?", () => explain({ type: "entry", entry: e })], ["Ver Seguridad", () => openApp("security")]] });
   }
   renderTray();
@@ -411,17 +447,18 @@ function understand(raw) {
     const id = findApp(m[2]);
     return proposalCard(`Desanclar ${APPS[id].name}`, `desanclar ${APPS[id].name}`, withComp((c) => { c.pinned = (c.pinned || []).filter((p) => p !== id); }));
   }
-  if (/^(que pasa|estado|como va|como esta todo|hay algo raro|estoy seguro)/.test(s)) return answer(immuneSummary());
+  if (/^(que pasa|estado|como va|como esta todo|hay algo raro|estoy seguro)/.test(s)) return answer(`${immuneHeadline()}. ${immuneSummary()}`);
   if ((m = s.match(/^(que es|para que sirve|por que esta)\s+(.+)$/)) && findApp(m[2])) { closeStart(); explain({ type: "app", id: findApp(m[2]) }); return null; }
   return answer("Todavía no entiendo eso: el agente es de reglas, sin modelo. Con un modelo local entenderá lenguaje natural, y seguirá proponiéndote los cambios en vez de hacerlos. Escribe «ayuda».");
 }
 
 function openStart() {
   $("start").hidden = false;
+  document.body.classList.add("launcher");
   $("center").hidden = true;
   $("start-input").focus();
 }
-function closeStart() { $("start").hidden = true; $("start-input").value = ""; $("start-result").replaceChildren(); filterStart(""); }
+function closeStart() { document.body.classList.remove("launcher"); $("start").hidden = true; $("start-input").value = ""; $("start-result").replaceChildren(); filterStart(""); }
 
 function filterStart(q) {
   const s = norm(q);
@@ -447,7 +484,11 @@ async function main() {
   for (const o of comp.open || []) if (APPS[o.app]) openApp(o.app, o);
   $("start-button").append(icon("helix", 22, "Inicio"));
   $("start-button").addEventListener("click", () => ($("start").hidden ? openStart() : closeStart()));
-  $("search-button").prepend(icon("search", 16));
+  $("search-button").prepend(icon("sparkle", 16));
+  for (const id of ["w-core", "dock-core"]) $(id).addEventListener("click", () => openApp("security"));
+  const note = $("w-note");
+  try { note.value = localStorage.getItem("helix.quicknote") || ""; } catch { /* storage blocked: the note just isn't kept */ }
+  note.addEventListener("input", () => { try { localStorage.setItem("helix.quicknote", note.value); } catch { /* ignore */ } });
   $("search-button").addEventListener("click", openStart);
   $("tray-net").append(icon("wifiOff", 18));
   $("tray-vol").append(icon("volume", 18));

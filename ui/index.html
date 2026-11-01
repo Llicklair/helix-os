@@ -10,34 +10,48 @@
 </head>
 <body>
 <div id="desktop">
-  <div id="desktop-surface">
-    <div id="icons" aria-label="Escritorio"></div>
-    <main id="windows" aria-label="Ventanas"></main>
-  </div>
-
-  <nav id="taskbar" aria-label="Barra de tareas">
-    <button id="start-button" class="task start" type="button" aria-label="Inicio"></button>
-    <button id="search-button" class="search-pill" type="button"><span>Busca o pídeselo al sistema</span></button>
-    <div id="task-apps"></div>
+  <header id="hud">
+    <span class="brand"><span id="pulse" class="pulse" aria-hidden="true"></span>Hélix</span>
+    <button id="search-button" class="ask" type="button"><span>Pregúntale a Hélix…</span><kbd>Ctrl K</kbd></button>
     <span class="spacer"></span>
     <div class="tray">
       <button id="tray-shield" class="tray-btn" type="button" aria-label="Seguridad"></button>
       <button id="tray-net" class="tray-btn" type="button" aria-label="Red: sin conexión" title="Sin red: Hélix no se conecta a nada sin que se lo pidas"></button>
       <button id="tray-vol" class="tray-btn" type="button" aria-label="Volumen" title="Volumen (aún no conectado)"></button>
-      <button id="tray-bell" class="tray-btn bell" type="button" aria-label="Notificaciones"><span id="tray-bell-count"></span></button>
+      <button id="tray-bell" class="tray-btn" type="button" aria-label="Notificaciones"><span id="tray-bell-count"></span></button>
       <span class="clock"><span id="tray-time"></span><span id="tray-date"></span></span>
     </div>
+  </header>
+
+  <div id="desktop-surface">
+    <div id="icons" aria-label="Escritorio"></div>
+    <aside id="widgets" aria-label="Widgets">
+      <div class="widget w-clock"><div class="time" id="w-time"></div><div class="date" id="w-date"></div></div>
+      <button id="w-core" class="widget w-core" type="button">
+        <span id="w-core-orb" class="core" aria-hidden="true"></span>
+        <span><span class="label">Núcleo inmune</span><span class="head" id="w-core-head"></span><span class="say" id="w-core-say"></span></span>
+      </button>
+      <div class="widget w-note"><div class="w-title">Nota rápida</div><textarea id="w-note" aria-label="Nota rápida" placeholder="Apunta algo…"></textarea></div>
+    </aside>
+    <main id="windows" aria-label="Ventanas"></main>
+  </div>
+
+  <nav id="taskbar" aria-label="Dock">
+    <button id="start-button" class="task start" type="button" aria-label="Lanzador"></button>
+    <div id="task-apps"></div>
+    <span class="dock-sep" aria-hidden="true"></span>
+    <button id="dock-core" class="task" type="button" aria-label="Núcleo inmune" title="Núcleo inmune"><span id="dock-core-orb" class="core small" aria-hidden="true"></span></button>
   </nav>
 </div>
 
-<section id="start" class="flyout" hidden aria-label="Inicio">
-  <input id="start-input" autocomplete="off" spellcheck="false" aria-label="Busca o pídeselo al sistema" placeholder="Busca una app o pide algo: «tema claro», «abre notas», «¿qué pasa?»">
+<section id="start" hidden aria-label="Lanzador">
+  <input id="start-input" autocomplete="off" spellcheck="false" aria-label="Pregúntale a Hélix" placeholder="Pregúntale a Hélix o busca una app">
   <div id="start-result"></div>
   <h3>Ancladas</h3>
   <div id="start-pinned" class="tiles"></div>
   <h3>Todas las apps</h3>
   <div id="start-all" class="tiles"></div>
-  <p class="agent-note">El agente es local y de reglas, sin modelo todavía. Lo que cambia tu sistema te lo propone; tú lo apruebas.</p>
+  <p class="agent-note">Hélix propone, tú decides. El agente es local y de reglas, sin modelo todavía.</p>
   <footer class="start-foot">
     <span class="user"><span class="avatar" aria-hidden="true"></span><span id="start-user"></span></span>
     <span class="spacer"></span>
@@ -60,7 +74,7 @@
     <div id="lock-time"></div>
     <div id="lock-date"></div>
   </div>
-  <div class="lock-who"><span class="avatar big" aria-hidden="true"></span><span id="lock-user"></span><span class="muted">Haz clic para entrar</span></div>
+  <div class="lock-who"><span class="avatar big" aria-hidden="true"></span><span id="lock-user"></span><span class="muted">Toca para entrar</span></div>
 </div>
 
 <script type="module" src="/shell.js"></script>

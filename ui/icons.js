@@ -1,6 +1,6 @@
 // Stroke icons for the shell, drawn here (nothing is fetched): 24×24, currentColor.
 const PATHS = {
-  helix: ["M7 3c0 6 10 6 10 12s-10 6-10 6", "M17 3c0 6-10 6-10 12", "M17 15c0 3-2 4.5-4 5.4", "M8.5 7.5h7", "M8.5 16.5h7", "M10 12h4"],
+  helix: ["M7 2C7 7 17 7 17 12S7 17 7 22", "M17 2C17 7 7 7 7 12S17 17 17 22", "M8.6 4.5h6.8", "M8.6 19.5h6.8", "M10.4 8h3.2", "M10.4 16h3.2"],
   folder: ["M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"],
   file: ["M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", "M14 3v5h5", "M9 13h6", "M9 17h6"],
   note: ["M5 4h14v16H5z", "M8 8h8", "M8 12h8", "M8 16h5"],

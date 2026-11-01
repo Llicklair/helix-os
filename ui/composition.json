@@ -4,7 +4,7 @@
   "theme": {
     "mode": "dark",
     "accent": "#4fc3a1",
-    "wallpaper": "helix"
+    "wallpaper": "aurora"
   },
   "bar": {
     "position": "bottom"
@@ -13,15 +13,13 @@
     "files",
     "notes",
     "browser",
-    "settings",
-    "security"
+    "terminal",
+    "settings"
   ],
   "desktop": [
     "files",
     "notes",
-    "browser",
     "security",
-    "settings",
     "trash"
   ],
   "open": [],
