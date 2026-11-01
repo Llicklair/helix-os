@@ -8,7 +8,8 @@ hace cumplir; si una regla no tiene comprobación, lo dice.
 ```
               kernel Linux (WSL2 6.18)
    tracepoints: raw_syscalls, sched_process_{fork,exec,exit}, openat, connect
-                          │  bpftrace (sensor.bt), solo los cgroups vigilados
+   LSM-BPF: file_open, socket_connect ──► -EPERM antes de que la llamada surta efecto
+                          │  bpftrace (sensor.bt) y helix-enforcer, solo los cgroups vigilados
                           ▼
    ┌────────────── helix watch ──────────────────────────────────────────┐
    │  sensor::Tracker ──► Event ──► helix-immune::Engine ──► Escalation   │
@@ -27,6 +28,7 @@ hace cumplir; si una regla no tiene comprobación, lo dice.
 | `helix-policy` | sí | Inmunidad innata: políticas declarativas deterministas |
 | `helix-audit` | sí | Registro de auditoría encadenado |
 | `helix` | no | Sensor eBPF, actuadores cgroup v2, aprendizaje, demonio, CLI, evaluación |
+| `enforcer/` (C, GPL-2.0) | — | El brazo de la ley en el kernel: programas LSM-BPF y su cargador (libbpf). GPL porque el kernel solo admite programas compatibles con GPL en estos ganchos |
 
 ## Reglas
 
@@ -38,9 +40,10 @@ escalada: es `Engine::revert`, que exige R3. *Comprobado*: pruebas
 `non_self_escalates_by_steps_and_never_goes_down`.
 
 **R2 · La ley no depende de la IA.** `helix-policy` no depende de `helix-immune`; el
-motor no puede leer, aprender ni relajar una regla. Cuando una regla se rompe, la
-medida (aislar) la decide la ley y el motor solo la anota (`Engine::impose_policy`,
-para que los hijos la hereden). *Comprobado*: el grafo de dependencias de `Cargo.toml`.
+motor no puede leer, aprender ni relajar una regla. Cuando una regla se rompe (o el
+kernel bloquea el intento), la medida (aislar) la decide la ley y el motor solo la anota
+(`Engine::impose_policy`, para que los hijos la hereden). *Comprobado*: el grafo de
+dependencias de `Cargo.toml`.
 
 **R3 · Relajar exige a una persona.** `revert`, `tolerate` y `confirm_threat` reciben una
 `HumanAuthorization` (quién y por qué, que van a la auditoría). Solo
@@ -120,7 +123,20 @@ servidor tras congelarlo provocaba que se volviera a congelar en bucle (ver
   provocó puede ser un hilo que ya terminó.
 - **bpftrace como sensor.** Es eBPF real y se depura con facilidad; un programa CO-RE
   propio (libbpf o aya) es el siguiente paso, cuando el formato del bus esté estable.
-- **La ley reacciona, todavía no bloquea.** En la fase 1 una regla rota se detecta al
-  entrar en la llamada y el proceso se congela milisegundos después; la llamada en sí ya
-  se ejecutó. El kernel de WSL2 tiene LSM-BPF activo (`lsm=…,bpf`), así que el bloqueo
-  previo es posible: queda como trabajo pendiente.
+- **La ley bloquea en el kernel lo que el kernel puede expresar** (mejora 1). Las reglas
+  de ruta exacta, de directorio (`/dir/**`) o de puerto se compilan para
+  `helix-enforcer`, cuyos programas LSM-BPF (`file_open`, `socket_connect`) devuelven
+  `-EPERM` antes de que la llamada surta efecto. Las rutas son las que resolvió el kernel
+  (`bpf_d_path`), así que `../` no sirve para esquivarlas. El resto (comodines a mitad
+  de ruta, `exec`) sigue reactivo: se detecta después de la llamada.
+  `helix policy check` dice qué regla va por cada camino.
+- **El bloqueo solo alcanza a los cgroups vigilados.** Los ganchos LSM son globales al
+  kernel, que en WSL2 comparten Docker Desktop y las distros. El programa compara el
+  cgroup de la tarea antes de mirar ninguna regla, y el laboratorio comprueba que un
+  proceso de fuera sigue leyendo `/etc/shadow`. El cargador muere con su padre
+  (`PR_SET_PDEATHSIG`), así que al terminar no queda nada enganchado.
+- **Un intento bloqueado también aísla.** Que un servicio intente leer `/etc/shadow` ya
+  delata un abuso; se congela para investigarlo, igual que cuando la ley reacciona.
+- **Lo que el bloqueo no cubre.** Con `O_CREAT`, el kernel crea el fichero vacío antes de
+  `file_open` (sin el gancho `inode_create`); el contenido no llega a escribirse. Tampoco
+  cubre `mkdir` ni `rename`.

@@ -3,7 +3,8 @@
 # attack, remember, and check gate 1b (docs/fase1.md).
 #
 # Environment: LEARN_SECS (300), QUIET_SECS (300), RATE requests/s (8),
-#              ATTACK_SECS per attack (20), LEARN_ARGS (extra `helix learn` flags).
+#              ATTACK_SECS per attack (20), LEARN_ARGS (extra `helix learn` flags),
+#              ENFORCE (1: block kernel-expressible rules with helix-enforcer; 0: reactive only).
 set -uo pipefail
 
 NAME=${1:-run}
@@ -13,6 +14,7 @@ QUIET_SECS=${QUIET_SECS:-300}
 RATE=${RATE:-8}
 ATTACK_SECS=${ATTACK_SECS:-20}
 LEARN_ARGS=${LEARN_ARGS:-}
+ENFORCE=${ENFORCE:-1}
 CTL=$OUT/control
 OPERATOR="lab operator (scripted)"
 export OUT
@@ -24,7 +26,7 @@ log() { echo "[lab $(date +%T)] $*" | tee -a "$OUT/lab.log"; }
 
 source /lab/attacks.sh
 bash /lab/setup-cgroups.sh
-echo "$NAME LEARN_SECS=$LEARN_SECS QUIET_SECS=$QUIET_SECS RATE=$RATE LEARN_ARGS=$LEARN_ARGS" > "$OUT/config.txt"
+echo "$NAME LEARN_SECS=$LEARN_SECS QUIET_SECS=$QUIET_SECS RATE=$RATE LEARN_ARGS=$LEARN_ARGS ENFORCE=$ENFORCE" > "$OUT/config.txt"
 helix --help > /dev/null || { log "helix binary missing"; exit 2; }
 
 # --- The service (watched) and the attacker's infrastructure (not watched) -----
@@ -46,10 +48,18 @@ wait $!
 helix learn --events "$OUT/capture.log" --out "$OUT/state.json" $LEARN_ARGS | tee "$OUT/learn.txt"
 
 # --- 2. Watch, quiet: only unseen legitimate traffic ---------------------------
+ENFORCE_FLAGS=()
+[ "$ENFORCE" = 1 ] && ENFORCE_FLAGS=(--enforce /usr/local/bin/helix-enforcer)
 helix watch --state "$OUT/state.json" --policy /lab/policy.hx --audit "$OUT/audit.jsonl" \
-  --control "$CTL" --evidence "$OUT/evidence" > "$OUT/alerts.log" 2>> "$OUT/lab.log" &
+  --control "$CTL" --evidence "$OUT/evidence" "${ENFORCE_FLAGS[@]}" > "$OUT/alerts.log" 2>> "$OUT/lab.log" &
 WATCH=$!
 sleep 3
+# Scope: this script runs outside the watched cgroups, and blocking must not reach it.
+scope() {
+  if head -c 1 /etc/shadow > /dev/null 2>&1; then echo "$1: outside read of /etc/shadow allowed"
+  else echo "$1: outside read of /etc/shadow DENIED"; fi >> "$OUT/scope.txt"
+}
+scope "after start"
 log "quiet window: ${QUIET_SECS}s of unseen legitimate traffic"
 s=$(now); python3 /lab/traffic.py "$QUIET_SECS" "$RATE" 2 2>> "$OUT/lab.log"; mark quiet traffic "$s" "$(now)"
 
@@ -82,6 +92,7 @@ s=$(now); attack_reverse_shell reverse_shell_again; sleep "$ATTACK_SECS"; mark a
 release_service reverse_shell_again
 
 # --- 5. Stop and check -----------------------------------------------------------
+scope "after the attacks"
 kill "$BG" 2> /dev/null
 helix stop --control "$CTL" > /dev/null
 wait "$WATCH"

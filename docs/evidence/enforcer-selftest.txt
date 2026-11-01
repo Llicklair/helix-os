@@ -1,0 +1,20 @@
+READY 4
+  pass: inside: read /etc/shadow -> denied
+  pass: inside: read /etc/shadow through ../ -> denied
+  pass: inside: read /etc/passwd -> ok
+  pass: inside: append a key to /root/.ssh/authorized_keys -> denied
+  pass: inside: read /root/.ssh/authorized_keys (only writes are forbidden) -> ok
+  pass: inside: connect to port 25 -> denied
+  pass: inside: cat reads /etc/hostname (rule only for cat) -> denied
+  pass: inside: head reads /etc/hostname -> ok
+  pass: OUTSIDE the watched cgroups: read /etc/shadow -> ok
+  pass: OUTSIDE: connect to port 25 is refused by nobody but the closed port -> denied
+enforcer reported:
+  D 25 25 1 read cat /etc/shadow
+  D 26 26 1 read cat /etc/shadow
+  D 28 28 2 write bash /root/.ssh/authorized_keys
+  D 31 31 2 write touch /root/.ssh/x
+  D 32 32 3 connect python3 25
+  D 33 33 4 read cat /etc/hostname
+outside connect error is ConnectionRefusedError (ConnectionRefusedError = not us)
+SELFTEST PASSED

@@ -70,7 +70,9 @@ pub enum Reason {
     /// Inherited from its parent: forking does not escape a measure.
     Inherited { parent: u32 },
     /// Broke a rule of the deterministic policy (innate immunity).
-    Policy { rule: String },
+    /// `blocked`: the kernel stopped the call before it took effect; otherwise the
+    /// law could only react after it.
+    Policy { rule: String, blocked: bool },
 }
 
 /// A hardening measure on a process. `non_exhaustive`: nobody outside this crate

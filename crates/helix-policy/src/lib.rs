@@ -127,7 +127,58 @@ impl Policy {
 
     /// The first rule `fact` breaks, if any.
     pub fn check(&self, fact: &Fact<'_>) -> Option<&Rule> {
-        self.rules.iter().find(|r| applies(&r.subject, fact.program()) && forbids(&r.forbids, fact))
+        self.rules.iter().find(|r| r.breaks(fact))
+    }
+}
+
+/// A rule as the kernel can enforce it *before* the call takes effect (BPF LSM):
+/// only shapes a BPF program can match without a general glob engine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KernelRule<'a> {
+    /// Opening `path` for reading (or writing); `prefix` when the rule was
+    /// `<dir>/**`, in which case `path` is the directory with its trailing `/`.
+    Open {
+        write: bool,
+        path: &'a str,
+        prefix: bool,
+    },
+    Connect {
+        port: u16,
+    },
+}
+
+/// Longest path a kernel rule can hold (the BPF side's `RULE_PATH - 1`).
+pub const KERNEL_PATH_MAX: usize = 127;
+/// Longest program name the kernel keeps (`TASK_COMM_LEN - 1`).
+pub const KERNEL_COMM_MAX: usize = 15;
+
+impl Rule {
+    /// Does `fact` break this rule?
+    pub fn breaks(&self, fact: &Fact<'_>) -> bool {
+        applies(&self.subject, fact.program()) && forbids(&self.forbids, fact)
+    }
+
+    /// How the kernel can enforce this rule, or `None` if only the reactive layer can
+    /// (glob patterns in the middle of a path, `exec`, overlong paths or names).
+    pub fn kernel_form(&self) -> Option<KernelRule<'_>> {
+        if let Subject::Program(p) = &self.subject {
+            if p.len() > KERNEL_COMM_MAX {
+                return None;
+            }
+        }
+        let (write, pattern) = match &self.forbids {
+            Action::Connect(port) => return Some(KernelRule::Connect { port: *port }),
+            Action::Exec(_) => return None,
+            Action::Read(p) => (false, p.as_str()),
+            Action::Write(p) => (true, p.as_str()),
+        };
+        let literal = |s: &str| !s.contains(['*', '?']) && !s.contains(char::is_whitespace) && s.starts_with('/');
+        let (path, prefix) = match pattern.strip_suffix("**") {
+            Some(dir) if dir.ends_with('/') && literal(dir) => (dir, true),
+            _ if literal(pattern) => (pattern, false),
+            _ => return None,
+        };
+        (path.len() <= KERNEL_PATH_MAX).then_some(KernelRule::Open { write, path, prefix })
     }
 }
 
@@ -221,6 +272,40 @@ python3 cannot exec /usr/bin/nc*
         assert_eq!(e.line, 2);
         let e = Policy::parse("no process can connect to port 99999", "/h").unwrap_err();
         assert!(e.message.contains("port"));
+    }
+
+    #[test]
+    fn the_kernel_takes_exact_paths_directories_and_ports_and_nothing_else() {
+        let text = "\
+no process can read /etc/shadow
+no process can write /root/.ssh/**
+no process can write /etc/cron*/**
+no process can connect to port 25
+python3 cannot exec /usr/bin/nc*
+browser cannot read ~/Documents/**
+a-very-long-program-name cannot read /etc/passwd
+no process can read relative/path
+";
+        let p = Policy::parse(text, "/home/marcos").unwrap();
+        let forms: Vec<_> = p.rules().iter().map(Rule::kernel_form).collect();
+        assert_eq!(forms[0], Some(KernelRule::Open { write: false, path: "/etc/shadow", prefix: false }));
+        assert_eq!(forms[1], Some(KernelRule::Open { write: true, path: "/root/.ssh/", prefix: true }));
+        assert_eq!(forms[2], None, "a glob inside the path stays reactive");
+        assert_eq!(forms[3], Some(KernelRule::Connect { port: 25 }));
+        assert_eq!(forms[4], None, "exec stays reactive");
+        assert_eq!(forms[5], Some(KernelRule::Open { write: false, path: "/home/marcos/Documents/", prefix: true }));
+        assert_eq!(forms[6], None, "the kernel keeps only 15 characters of a name");
+        assert_eq!(forms[7], None);
+    }
+
+    #[test]
+    fn a_kernel_prefix_means_the_same_as_the_glob() {
+        // The kernel matches "starts with /root/.ssh/"; the glob /root/.ssh/** must agree.
+        for (path, expected) in [("/root/.ssh/authorized_keys", true), ("/root/.ssh/a/b", true), ("/root/.ssh", false)]
+        {
+            assert_eq!(matches("/root/.ssh/**", path), expected, "{path}");
+            assert_eq!(path.starts_with("/root/.ssh/"), expected, "{path}");
+        }
     }
 
     #[test]

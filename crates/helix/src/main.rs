@@ -5,6 +5,7 @@ mod adfa;
 mod args;
 mod auditlog;
 mod control;
+mod enforcer;
 mod eval;
 mod learn;
 mod sensor;
@@ -37,8 +38,10 @@ LIVE (Linux, root, cgroup v2 + bpftrace):
       Learns self from a capture and calibrates on set-aside traces.
   helix watch --state STATE [--policy FILE] [--audit FILE] [--control DIR]
               [--cgroups DIR] [--events FILE] [--dry-run] [--seconds N]
+              [--enforce PATH-TO-helix-enforcer]
       Runs the immune system. --events replays a capture instead of the live
-      sensor (and implies --dry-run).
+      sensor (and implies --dry-run). --enforce blocks the policy rules the kernel
+      can express before the call takes effect (BPF LSM, watched cgroups only).
 
 PEOPLE (talk to a running watch through its --control DIR):
   helix revert <pid> --why TEXT [--who NAME] [--control DIR]
@@ -183,6 +186,7 @@ fn cmd_watch(mut args: Args) -> Result<ExitCode, String> {
     let events = args.flag("--events").map(PathBuf::from);
     let evidence = PathBuf::from(args.flag("--evidence").unwrap_or_else(|| "helix-evidence".into()));
     let dry = args.switch("--dry-run") || events.is_some();
+    let enforcer = args.flag("--enforce").map(PathBuf::from);
     let duration = args
         .flag("--seconds")
         .map(|v| v.parse().map(Duration::from_secs))
@@ -198,7 +202,7 @@ fn cmd_watch(mut args: Args) -> Result<ExitCode, String> {
     if let Some(dir) = &control {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    watch::run(watch::Options { state, policy, audit, control, source, actuator, duration })?;
+    watch::run(watch::Options { state, policy, audit, control, source, actuator, duration, enforcer })?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -266,10 +270,17 @@ fn cmd_policy(mut args: Args) -> Result<ExitCode, String> {
     let file = args.next().ok_or("missing <file>")?;
     args.finish()?;
     let p = load_policy(Some(file))?;
+    let (_, kernel) = enforcer::rules_file(&p);
     for r in p.rules() {
-        println!("line {:>3}: {}", r.line, r.text);
+        let how = if kernel.contains(&r.line) { "kernel  " } else { "reactive" };
+        println!("line {:>3} [{how}] {}", r.line, r.text);
     }
-    println!("{} rules, all valid", p.rules().len());
+    println!(
+        "{} rules, all valid: {} blocked in the kernel with --enforce, {} reactive (detected after the call)",
+        p.rules().len(),
+        kernel.len(),
+        p.rules().len() - kernel.len()
+    );
     Ok(ExitCode::SUCCESS)
 }
 

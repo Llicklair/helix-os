@@ -19,6 +19,7 @@ use serde::Serialize;
 use crate::actuator::Actuator;
 use crate::auditlog::{AuditLog, now_ms};
 use crate::control::{self, Action};
+use crate::enforcer::Enforcer;
 use crate::sensor::{self, Msg, Tracker};
 use crate::state::State;
 
@@ -38,6 +39,8 @@ pub struct Options {
     pub actuator: Box<dyn Actuator>,
     /// Stop after this long (live runs in scripts).
     pub duration: Option<Duration>,
+    /// helix-enforcer, to block kernel-expressible rules before the call (live only).
+    pub enforcer: Option<PathBuf>,
 }
 
 #[derive(Default, Serialize)]
@@ -46,6 +49,7 @@ struct Counters {
     syscalls: u64,
     escalations: BTreeMap<&'static str, u64>,
     policy_breaks: u64,
+    policy_blocks: u64,
     sensor_warnings: u64,
 }
 
@@ -66,6 +70,8 @@ struct Daemon {
     audit: AuditLog,
     actuator: Box<dyn Actuator>,
     counters: Counters,
+    /// Policy lines the kernel enforces (the reactive layer leaves them alone).
+    kernel_lines: Vec<usize>,
 }
 
 impl Daemon {
@@ -111,13 +117,31 @@ impl Daemon {
                 self.act(&e);
             }
         }
+        if let sensor::Line::Denied { tid, line, kind, comm, what, .. } = line {
+            self.counters.policy_blocks += 1;
+            let rule = self.policy.rules().iter().find(|r| r.line == *line).map(|r| r.text.clone());
+            let rule = rule.unwrap_or_else(|| format!("policy line {line}"));
+            let detail = format!("`{comm}` tried to {kind} {what} — BLOCKED in the kernel by \"{rule}\"");
+            println!("{} {:>7} {detail}", now_ms(), "blocked");
+            self.record("policy", &detail);
+            if let Some(e) = self.engine.impose_policy(*tid, &rule, true) {
+                self.act(&e);
+            }
+        }
         for fact in &facts {
-            let Some(rule) = self.policy.check(&fact.as_fact()) else { continue };
+            // Rules the kernel enforces are reported by the enforcer, blocked; the
+            // reactive layer takes the rest.
+            let kernel = &self.kernel_lines;
+            let Some(rule) =
+                self.policy.rules().iter().find(|r| !kernel.contains(&r.line) && r.breaks(&fact.as_fact()))
+            else {
+                continue;
+            };
             let rule = rule.text.clone();
             self.counters.policy_breaks += 1;
             let detail = format!("{} — breaks \"{rule}\"", fact.describe());
             self.record("policy", &detail);
-            if let Some(e) = self.engine.impose_policy(fact.tid(), &rule) {
+            if let Some(e) = self.engine.impose_policy(fact.tid(), &rule, false) {
                 self.act(&e);
             }
         }
@@ -202,20 +226,30 @@ pub fn run(opts: Options) -> Result<(), String> {
         audit,
         actuator: opts.actuator,
         counters: Counters::default(),
+        kernel_lines: Vec::new(),
     };
-    let th = d.state.thresholds;
-    d.record(
-        "start",
-        &format!(
-            "watching; {} policy rules; thresholds {:?} bits/syscall with evidence {:?}; {} remembered threats",
-            d.policy.rules().len(),
-            th.score,
-            th.evidence,
-            d.engine.memory().signatures().len()
-        ),
-    );
 
     let (tx, rx) = mpsc::channel();
+    let enforcer = match (&opts.enforcer, &opts.source) {
+        (Some(exe), Source::Bpftrace(root)) => Some(Enforcer::start(exe, &d.policy, root, tx.clone())?),
+        (Some(_), Source::File(_)) => return Err("--enforce needs the live sensor, not a replay".into()),
+        (None, _) => None,
+    };
+    d.kernel_lines = enforcer.as_ref().map(|e| e.kernel_lines.clone()).unwrap_or_default();
+    let th = d.state.thresholds;
+    let rules = format!(
+        "{} policy rules ({} blocked in the kernel, the rest reactive)",
+        d.policy.rules().len(),
+        d.kernel_lines.len()
+    );
+    let engine = format!(
+        "thresholds {:?} bits/syscall with evidence {:?}; {} remembered threats",
+        th.score,
+        th.evidence,
+        d.engine.memory().signatures().len()
+    );
+    d.record("start", &format!("watching; {rules}; {engine}"));
+
     let mut child: Option<Child> = None;
     match &opts.source {
         Source::Bpftrace(root) => child = Some(sensor::spawn_bpftrace(root, tx)?),
@@ -265,6 +299,9 @@ pub fn run(opts: Options) -> Result<(), String> {
     if let Some(mut c) = child {
         let _ = c.kill();
         let _ = c.wait();
+    }
+    if let Some(e) = enforcer {
+        e.stop();
     }
     let summary = serde_json::to_string(&d.counters).unwrap_or_default();
     d.record("stop", &summary);

@@ -1,9 +1,10 @@
-# Lab base: Ubuntu with bpftrace (the eBPF sensor) plus what the scenarios use
-# (server, normal traffic and attacks). Kept apart from the helix binary so that
-# rebuilding helix does not reinstall packages.
+# Lab base: Ubuntu with bpftrace (the eBPF sensor), the toolchain for helix-enforcer
+# (clang, libbpf, bpftool) and what the scenarios use (server, traffic, attacks).
+# Kept apart from the helix binary so that rebuilding helix does not reinstall packages.
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       bpftrace python3 curl netcat-openbsd procps ca-certificates \
+      clang llvm make gcc libc6-dev libbpf-dev libelf-dev zlib1g-dev linux-tools-generic \
  && rm -rf /var/lib/apt/lists/*

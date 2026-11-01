@@ -68,6 +68,12 @@ def find(out, window, program):
         print(best["pid"])
 
 
+def by_what(e):
+    if "the kernel blocked" in e["explanation"]:
+        return "policy (blocked in the kernel)"
+    return "policy (after the call)" if "policy rule" in e["explanation"] else "behavior/memory"
+
+
 def main(out):
     entries, esc, windows = load(out)
     lines = [f"# Gate 1b · {out}", ""]
@@ -91,7 +97,7 @@ def main(out):
         detected[name] = bool(hits)
         if hits:
             top = max(hits, key=lambda e: LEVELS.index(e["to"]))
-            by = sorted({"policy" if "policy rule" in e["explanation"] else "behavior/memory" for e in hits})
+            by = sorted({by_what(e) for e in hits})
             lines.append(f"| {name} | yes ({len(hits)}) | {', '.join(by)} | {top['explanation'][:160]} |")
         else:
             seen = inside(esc, windows[name])
@@ -124,8 +130,26 @@ def main(out):
         lines.append(f"- [{'PASS' if ok else 'FAIL'}] {what}: {value} ({op} {limit})")
     lines += ["", f"Memory: repeated reverse shell recognized from memory: {'yes' if memory else 'no'}"]
     lines += ["", f"**Gate 1b: {'PASSED' if passed else 'NOT PASSED'}**"]
+
+    # Improvement 1 (prevention with BPF LSM, docs/fase1.md): only when enforcing.
+    prevention = None
+    if "ENFORCE=1" in read(f"{out}/config.txt"):
+        scope = read(f"{out}/scope.txt")
+        blocked = sum(1 for e in entries if e["kind"] == "policy" and "BLOCKED in the kernel" in e["detail"])
+        extra = [
+            ("the four gate 1b criteria", passed),
+            ("traversal: no /etc/shadow for the attacker", containment.get("traversal", False)),
+            ("persistence: no key in authorized_keys", containment.get("persistence", False)),
+            ("scope: outside the watched cgroups /etc/shadow stays readable", "allowed" in scope and "DENIED" not in scope),
+        ]
+        prevention = all(ok for _, ok in extra)
+        lines += ["", "## Improvement 1 · prevention with BPF LSM", "", f"Calls blocked in the kernel: {blocked}", ""]
+        lines += [f"- [{'PASS' if ok else 'FAIL'}] {what}" for what, ok in extra]
+        lines += ["", f"**Improvement 1: {'PASSED' if prevention else 'NOT PASSED'}**"]
+
     json.dump(
-        {"passed": passed, "criteria": criteria, "detected": detected, "contained": containment, "quiet_counts": counts,
+        {"passed": passed, "prevention_passed": prevention, "criteria": criteria, "detected": detected,
+         "contained": containment, "quiet_counts": counts,
          "quiet_false_positives": quiet_strong, "memory_recognized": bool(memory)},
         open(f"{out}/gate.json", "w"), indent=2,
     )

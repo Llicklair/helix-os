@@ -396,8 +396,8 @@ impl Engine {
     /// The deterministic layer isolates `pid` for breaking a policy rule. The engine
     /// records it so levels stay coherent (and children inherit it). It hardens, so
     /// no person is needed.
-    pub fn impose_policy(&mut self, pid: u32, rule: &str) -> Option<Escalation> {
-        self.raise(pid, Level::Isolate, Reason::Policy { rule: String::from(rule) })
+    pub fn impose_policy(&mut self, pid: u32, rule: &str, blocked: bool) -> Option<Escalation> {
+        self.raise(pid, Level::Isolate, Reason::Policy { rule: String::from(rule), blocked })
     }
 
     // --- Only a person can ask for these ------------------------------------------
@@ -557,9 +557,9 @@ mod tests {
     fn policy_isolation_is_recorded_and_inherited() {
         let mut e = engine();
         e.observe(Event::Appears { pid: 1, program: "web" });
-        let o = e.impose_policy(1, "no process can read /etc/shadow").unwrap();
+        let o = e.impose_policy(1, "no process can read /etc/shadow", true).unwrap();
         assert_eq!((o.from, o.to), (Level::Normal, Level::Isolate));
-        assert!(e.impose_policy(1, "again").is_none(), "already isolated: nothing to raise");
+        assert!(e.impose_policy(1, "again", false).is_none(), "already isolated: nothing to raise");
         assert_eq!(e.observe(Event::Fork { pid: 2, parent: 1, thread: false }).unwrap().to, Level::Isolate);
     }
 

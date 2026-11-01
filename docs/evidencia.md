@@ -5,8 +5,9 @@ Mediciones de la fase 1 contra los criterios fijados **antes de medir** en
 ficheros en bruto están en [`evidence/`](evidence/).
 
 **En una línea**: la puerta 1 no está cruzada. La 1a (ADFA-LD) falla por poco en falsos
-positivos; la 1b (laboratorio eBPF en vivo) pasa en el segundo intento, con 4 de 6
-ataques contenidos de verdad. Detalle y resumen [al final](#resumen-de-la-puerta-1).
+positivos; la 1b (laboratorio eBPF en vivo) pasa en el segundo intento. Con la mejora 1
+(la ley bloquea en el kernel con LSM-BPF), la contención sube de 4 a 6 de 6 ataques.
+Detalle y resumen [al final](#resumen-de-la-puerta-1).
 
 ## Puerta 1a · ADFA-LD — **no cruzada**
 
@@ -195,22 +196,59 @@ secuencias de una amenaza ya confirmada») en vez de esperar a acumular evidenci
   `find` recorriendo el disco). Una acción de una sola llamada (`echo >> fichero`) no da
   margen.
 
+## Mejora 1 · prevención con LSM-BPF — **cumplida**
+
+Criterios fijados antes de escribir el código, en [`fase1.md`](fase1.md). Ahora la ley
+tiene un brazo en el kernel: `helix-enforcer` (`enforcer/`, C con libbpf) engancha
+`lsm/file_open` y `lsm/socket_connect` y devuelve `-EPERM` antes de que la llamada surta
+efecto, solo para tareas de los cgroups vigilados. De las 6 reglas de `lab/policy.hx`, 5 se
+bloquean en el kernel; `/etc/cron*/**` sigue siendo reactiva porque tiene un comodín a
+mitad de ruta.
+
+**Autoprueba del enforcer solo**, sin helix
+([`enforcer-selftest.txt`](evidence/enforcer-selftest.txt)). Dentro del cgroup vigilado
+bloquea leer `/etc/shadow` (también por `/srv/../etc/../etc/shadow`), escribir en
+`/root/.ssh/` y conectar al puerto 25, y respeta las reglas por programa (`cat` sí,
+`head` no). Fuera de ese cgroup no cambia nada.
+
+**Pasada medida (`gate-1b-lsm`)**, con la misma configuración que el intento 2. Brutos en
+[`evidence/lab-gate-1b-lsm/`](evidence/lab-gate-1b-lsm/).
+
+| Criterio | Resultado |
+|---|---|
+| Los cuatro criterios de la puerta 1b | ✓ 5/5 detectados; 0 escaladas de ningún nivel en 300 s de tráfico no visto (2434 peticiones); auditoría íntegra (63 entradas); reversión correcta |
+| Traversal: el atacante no recibe `/etc/shadow` | ✓ recibe `no such note`: el `open` del servidor falló con `EPERM` |
+| Persistencia: la clave no queda en `authorized_keys` | ✓ |
+| Alcance: fuera de los cgroups vigilados, `/etc/shadow` se sigue leyendo | ✓ antes y después de los ataques |
+
+**Contención: 6 de 6** (antes, 4 de 6). Los dos ataques que antes se colaban los para ahora
+el kernel, y helix aísla el proceso que lo intentó.
+
+**Lo que no cubre** (está en `ARCHITECTURE.md`):
+
+- Con `O_CREAT`, el kernel crea el fichero vacío antes de `file_open`. Falta el gancho
+  `inode_create`, así que `authorized_keys` puede quedar creado, pero vacío.
+- `mkdir`, `rename` y `exec` no se bloquean.
+- Es una sola pasada en un laboratorio sintético.
+
 ## Resumen de la puerta 1
 
 | | Resultado |
 |---|---|
 | 1a · ADFA-LD | **no cruzada**: detecta el 100 % de los ataques, pero los falsos positivos quedan en el 1,05–1,19 % frente al ≤ 1 % pedido |
 | 1b · laboratorio eBPF | **cruzada** en el segundo intento (5/5 detectados, 0 falsos positivos), con una contención de 4 de 6 |
+| Mejora 1 · LSM-BPF | **cumplida**: contención de 6 de 6, y el bloqueo no sale de los cgroups vigilados |
 
 **La puerta 1 no está cruzada**, porque la 1a falla por poco. Según la regla del
 whitepaper («cada fase solo empieza cuando se cruza su puerta»), la fase 2 no debería
 empezar todavía. Lo que falta, por orden de impacto:
 
-1. Prevención con LSM-BPF (`file_open`, `socket_connect`, `bprm_check_security`) para que
-   la ley bloquee antes de la llamada.
-2. Bajar los falsos positivos de ADFA-LD, o reconocer que el criterio del ≤ 1 % por
+1. Bajar los falsos positivos de ADFA-LD, o reconocer que el criterio del ≤ 1 % por
    proceso es demasiado estricto para un modelo global sin programas (y fijar otro
    *antes* de medir con un conjunto nuevo, porque la mitad de prueba de ADFA-LD está
    gastada).
-3. Repetir el laboratorio con más servicios y más tiempo, y con un sensor CO-RE propio en
-   vez de bpftrace.
+2. Repetir el laboratorio con más servicios y más tiempo, y con un sensor CO-RE propio en
+   vez de bpftrace (el enforcer ya demuestra que la cadena libbpf + CO-RE funciona en
+   este kernel).
+3. Cerrar los huecos del bloqueo: `inode_create`, `path_mkdir`, `path_rename` y
+   `bprm_check_security` (`exec`).

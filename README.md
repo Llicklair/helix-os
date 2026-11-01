@@ -16,11 +16,12 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 > - Puerta 1a (ADFA-LD, ataques reales grabados): **no cruzada**. Detecta el 100 % de
 >   los ataques, pero los falsos positivos quedan en el 1,05–1,19 % frente al ≤ 1 % pedido.
 > - Puerta 1b (laboratorio eBPF en vivo): **cruzada en el segundo intento**. Detecta los 5
->   ataques reales con 0 falsos positivos en 300 s de tráfico legítimo no visto, y
->   contiene de verdad 4 de 6 (la ley llega tarde al traversal y a la persistencia).
+>   ataques reales con 0 falsos positivos en 300 s de tráfico legítimo no visto.
+> - Mejora 1 (la ley bloquea en el kernel con LSM-BPF): **cumplida**. La contención sube
+>   de 4 a **6 de 6** ataques; el traversal y la persistencia se paran antes de la
+>   llamada, y el bloqueo no sale de los cgroups vigilados.
 >
-> **La puerta 1 no está cruzada.** Siguiente paso: que la ley bloquee antes de la llamada
-> con LSM-BPF.
+> **La puerta 1 no está cruzada** porque la 1a falla por poco.
 
 ## Qué hay
 
@@ -30,6 +31,7 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 | [`crates/helix-policy`](crates/helix-policy) | La ley (`no_std`): reglas legibles como `no process can read /etc/shadow`, deterministas y nunca aprendidas. |
 | [`crates/helix-audit`](crates/helix-audit) | Registro de auditoría encadenado con SHA-256 (`no_std`): editar, borrar o reordenar una entrada rompe la cadena. |
 | [`crates/helix`](crates/helix) | El binario. Sensor eBPF (bpftrace), actuadores con cgroup v2 (limitar CPU, congelar en cuarentena guardando pruebas), `capture`/`learn`/`watch`, órdenes de personas (`revert`, `tolerate`, `confirm`) y la evaluación. |
+| [`enforcer/`](enforcer) | El brazo de la ley en el kernel (C + libbpf, GPL-2.0): programas LSM-BPF que bloquean con `-EPERM` las aperturas y conexiones prohibidas *antes* de que surtan efecto, solo en los cgroups vigilados. |
 | [`lab/`](lab) | Laboratorio en Docker: un servicio web vulnerable, tráfico legítimo y cinco ataques reales (traversal, shell inversa, minero, persistencia por SSH y reconocimiento). |
 
 La regla de oro está en los tipos: el motor solo emite `Escalation`, cuyo único
@@ -49,8 +51,9 @@ bash check.sh                              # formato, lint, pruebas, no_std, reg
 bash lab/adfa.sh                           # descarga el conjunto de datos a lab/data/
 cargo run --release -p helix -- eval adfa lab/data/adfa/ADFA-LD --half test
 
-# Puerta 1b: el sistema inmune en vivo, con eBPF, contra ataques reales (~13 min)
+# Puerta 1b: el sistema inmune en vivo, con eBPF, contra ataques reales (~14 min)
 bash lab/lab.sh mi-pasada                  # resultados en lab/out/mi-pasada/gate.md
+ENFORCE=0 bash lab/lab.sh sin-bloqueo      # la misma pasada sin LSM-BPF (la ley solo reacciona)
 ```
 
 En una máquina Linux, fuera del laboratorio:
@@ -58,17 +61,19 @@ En una máquina Linux, fuera del laboratorio:
 ```bash
 helix capture --out normal.log --seconds 600       # actividad normal
 helix learn --events normal.log --out state.json   # aprende y calibra
-helix watch --state state.json --policy policy.hx --control /run/helix
+helix policy check policy.hx                       # qué bloquea el kernel y qué es reactivo
+helix watch --state state.json --policy policy.hx --control /run/helix \
+            --enforce /usr/local/bin/helix-enforcer
 helix revert <pid> --why "falso positivo: copia de seguridad nocturna"
 ```
 
 ## Límites, dichos de frente
 
-- **La ley reacciona; todavía no bloquea.** Una regla rota se detecta al entrar en la
-  llamada y el proceso se congela milisegundos después, pero esa llamada ya se ejecutó.
-  En el laboratorio, el traversal y la persistencia se detectan y la medida llega tarde
-  (ver la contención en la evidencia). El kernel tiene LSM-BPF activo, así que se puede
-  bloquear antes: es el siguiente paso.
+- **El kernel bloquea solo lo que puede expresar.** Rutas exactas, directorios `/**` y
+  puertos se bloquean antes de la llamada. Los comodines a mitad de ruta y `exec` siguen
+  siendo reactivos: se detectan cuando la llamada ya se hizo. Con `O_CREAT`, el fichero
+  se crea vacío antes del bloqueo (falta el gancho `inode_create`), y `mkdir` y `rename`
+  no están cubiertos.
 - **Las acciones de vida muy corta escapan a la medida.** Si el proceso ya terminó cuando
   llega la decisión, solo queda la auditoría.
 - **El sensor es bpftrace**, imprimiendo una línea por llamada. Sirve para un servicio,
@@ -77,7 +82,9 @@ helix revert <pid> --why "falso positivo: copia de seguridad nocturna"
 - **ADFA-LD es de 2013 y su mitad de prueba ya está gastada**: no se puede reajustar nada
   mirándola.
 - **El laboratorio es sintético**: un servicio, tráfico generado y ataques con guion.
-- **Licencia sin decidir** (el whitepaper propone GPLv3 o MPL 2.0 para el núcleo).
+- **Licencia sin decidir** (el whitepaper propone GPLv3 o MPL 2.0 para el núcleo). La
+  excepción es `enforcer/`, que es GPL-2.0 por exigencia del kernel para los programas
+  LSM-BPF.
 
 ## Mapa
 

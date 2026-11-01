@@ -51,6 +51,16 @@ pub enum Line {
         tid: u32,
         comm: String,
     },
+    /// The kernel blocked a call (from helix-enforcer, not bpftrace): policy line
+    /// `line` forbade `kind` (read, write, connect) of `what` (a path or a port).
+    Denied {
+        tid: u32,
+        tgid: u32,
+        line: usize,
+        kind: String,
+        comm: String,
+        what: String,
+    },
 }
 
 /// Parses a sensor line. Anything else (bpftrace banners, blank lines) is `None`.
@@ -74,6 +84,17 @@ pub fn parse(line: &str) -> Option<Line> {
         }
         "C" => Line::Connect { tid: n(it.next())?, port: u16::try_from(n(it.next())?).ok()? },
         "A" => Line::Appears { tid: n(it.next())?, comm: it.next()?.trim_end().to_string() },
+        "D" => {
+            let mut d = line.splitn(7, ' ').skip(1);
+            Line::Denied {
+                tid: n(d.next())?,
+                tgid: n(d.next())?,
+                line: n(d.next())? as usize,
+                kind: d.next()?.to_string(),
+                comm: d.next()?.to_string(),
+                what: d.next()?.trim_end().to_string(),
+            }
+        }
         _ => return None,
     })
 }
@@ -88,6 +109,7 @@ pub fn format(line: &Line) -> String {
         Line::Open { tid, flags, path } => format!("O {tid} {flags} {path}"),
         Line::Connect { tid, port } => format!("C {tid} {port}"),
         Line::Appears { tid, comm } => format!("A {tid} {comm}"),
+        Line::Denied { tid, tgid, line, kind, comm, what } => format!("D {tid} {tgid} {line} {kind} {comm} {what}"),
     }
 }
 
@@ -272,6 +294,15 @@ impl Tracker {
                 self.programs.insert(*tid, comm.clone());
                 evs.push(Ev::Appears(*tid, comm.clone()));
             }
+            // The enforcer's stream is not ordered with bpftrace's: the task may not be
+            // known yet. Its process id comes with the denial.
+            Line::Denied { tid, tgid, comm, .. } => {
+                self.tgids.insert(*tid, *tgid);
+                if !self.programs.contains_key(tid) {
+                    self.programs.insert(*tid, comm.clone());
+                    evs.push(Ev::Appears(*tid, comm.clone()));
+                }
+            }
         }
         (evs, facts)
     }
@@ -367,7 +398,17 @@ mod tests {
 
     #[test]
     fn format_is_the_inverse_of_parse() {
-        for s in ["S 1 2", "F 1 2 1", "E 3 sh /bin/s h", "X 4", "O 5 577 /tmp/a b", "C 6 443", "A 7 python3"] {
+        for s in [
+            "S 1 2",
+            "F 1 2 1",
+            "E 3 sh /bin/s h",
+            "X 4",
+            "O 5 577 /tmp/a b",
+            "C 6 443",
+            "A 7 python3",
+            "D 8 7 5 read python3 /etc/my shadow",
+            "D 9 9 15 connect curl 25",
+        ] {
             assert_eq!(format(&parse(s).unwrap()), s);
         }
     }

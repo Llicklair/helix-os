@@ -110,6 +110,27 @@ cada tres *trazas*, y el hilo principal es una sola traza larga (26 406 llamadas
 entera del lado de calibración, así que el modelo de `python3` no vio nunca `accept4`. En
 las pasadas cortas de desarrollo cayó del lado del aprendizaje por azar.
 
+### Mejora 1 · prevención con LSM-BPF (fijada el 2026-11-01, antes de escribir el código)
+
+La ley de la fase 1 reacciona después de la llamada; el traversal y la persistencia se
+detectaban, pero el dato ya había salido y la clave ya estaba escrita. Con esta mejora,
+las reglas que se puedan expresar en el kernel (ruta exacta, directorio `/**` o puerto) se
+bloquean *antes* de que la llamada surta efecto, con programas LSM-BPF limitados a los
+cgroups vigilados. El resto siguen siendo reactivas.
+
+Se mide con **una** pasada del laboratorio (`gate-1b-lsm`), con la misma configuración que
+el intento 2, y estos criterios:
+
+| Criterio | Umbral |
+|---|---|
+| Los cuatro criterios de la puerta 1b | se siguen cumpliendo |
+| Traversal: el atacante no recibe `/etc/shadow` | sí |
+| Persistencia: la clave no queda en `authorized_keys` | sí |
+| Alcance: con el bloqueo activo, un proceso **fuera** de los cgroups vigilados sigue pudiendo leer `/etc/shadow` | sí |
+
+**Resultado (`gate-1b-lsm`)**: cumplida, los cuatro criterios, con una contención de 6 de 6.
+Ver `docs/evidencia.md`.
+
 ### Intento 2 (`gate-1b-2`): el último de esta sesión
 
 Cambio, uno solo: la captura se parte **en el tiempo** (se aprende de los primeros dos

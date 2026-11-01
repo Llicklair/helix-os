@@ -48,7 +48,10 @@ pub fn explain(e: &Escalation, abi: Abi) -> String {
             format!("repeats {matches} sequences of an already confirmed threat (\"{signature}\")")
         }
         Reason::Inherited { parent } => format!("inherits its parent's measure (pid {parent})"),
-        Reason::Policy { rule } => format!("breaks the policy rule \"{rule}\""),
+        Reason::Policy { rule, blocked: true } => {
+            format!("tried to break the policy rule \"{rule}\"; the kernel blocked the call")
+        }
+        Reason::Policy { rule, blocked: false } => format!("broke the policy rule \"{rule}\""),
     };
     format!("pid {} (`{}`) {} → {}: {why}. Measure: {}.", e.pid, e.program, e.from.name(), e.to.name(), measure(e.to))
 }
