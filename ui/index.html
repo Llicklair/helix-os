@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Zero telemetry, enforced by the browser: the shell may only talk to its own origin. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Hélix</title>
+<link rel="stylesheet" href="/shell.css">
+</head>
+<body>
+<div id="desktop">
+  <header id="topbar">
+    <span class="brand">Hélix</span>
+    <span id="comp-name"></span>
+    <span class="spacer"></span>
+    <button id="immune-chip" class="chip" type="button" title="Sistema inmune">inmune: …</button>
+    <span id="clock"></span>
+  </header>
+  <main id="windows" aria-label="Ventanas"></main>
+  <div id="toasts" aria-live="polite"></div>
+  <nav id="dock" aria-label="Aplicaciones">
+    <button id="agent-button" class="dock-item agent" type="button" title="Agente (Ctrl+K)">¿Qué quieres hacer?</button>
+    <span id="dock-apps"></span>
+  </nav>
+</div>
+
+<div id="agent" hidden>
+  <div class="agent-box" role="dialog" aria-label="Agente">
+    <label for="agent-input" class="agent-label">Pídeselo al sistema</label>
+    <input id="agent-input" autocomplete="off" spellcheck="false" placeholder="abre terminal · tema claro · acento azul · ¿qué pasa? · ayuda">
+    <div id="agent-result"></div>
+    <p class="agent-note">Agente local con reglas, sin modelo todavía. Lo que cambia el sistema te lo propone; tú lo apruebas.</p>
+  </div>
+</div>
+
+<div id="explain" hidden>
+  <div class="explain-box" role="dialog" aria-label="¿Qué es esto?">
+    <h2 id="explain-title"></h2>
+    <div id="explain-body"></div>
+    <button id="explain-close" type="button">Cerrar</button>
+  </div>
+</div>
+
+<script type="module" src="/shell.js"></script>
+</body>
+</html>

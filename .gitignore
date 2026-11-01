@@ -3,3 +3,7 @@
 /lab/data/
 # What the lab leaves behind when it runs (profiles, audit logs, control files)
 /lab/out/
+
+# Hélix shell prototype: local state (the composition you changed and its history)
+/ui/*.local.json
+/ui/*.local.jsonl
