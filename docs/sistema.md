@@ -241,6 +241,18 @@ sin red: la prueba demuestra que las dos barreras actúan, no que no haya otra s
 
 ## Hito E · instalar programas de Linux, Windows y macOS (fijado el 2026-11-01, antes de probarlo)
 
+**Apartado el mismo día, antes de medirlo.** Marcos decidió empezar el núcleo propio
+(`docs/nucleo.md`). Medido aquí, el hito E diría qué pueden hacer Wine y Darling sobre
+Linux, no Hélix. Su pregunta pasa a las personalidades del núcleo (hitos N3 y N5).
+
+Antes de apartarlo se probó en un contenedor si era viable. Esa prueba no es una medición
+del hito:
+
+- `rg.exe` (Windows) con Wine 9.0 dio la misma salida que el nativo.
+- El instalador de 7-Zip salió con error al primer intento.
+- Darling (paquetes para Ubuntu 24.04) no pudo montar su sistema de ficheros dentro de
+  Docker (`Cannot mount overlay`).
+
 Marcos pidió comprobar si se pueden instalar y usar programas de los tres sistemas. La
 pregunta es dónde está hoy el límite de la compatibilidad, así que **un criterio que no se
 cumpla es un resultado**, no algo que maquillar.
@@ -262,6 +274,10 @@ su SHA-256 antes de meterlos en la imagen. Las apps gráficas no entran todavía
 escritorio es una sola ventana (la shell) y no tiene dónde abrir otras.
 
 ## Hito F · el núcleo funciona bien (fijado el 2026-11-01, antes de probarlo)
+
+**Apartado el mismo día, antes de medirlo**, por la misma razón: el núcleo que importa es
+el de Hélix. Sus pruebas de salud son parte de cada hito del núcleo (N1.5 en
+`docs/nucleo.md`).
 
 Hélix Live usa el núcleo 6.8 de Ubuntu con el LSM BPF activado, programas BPF propios y
 cgroups congelados y matados por helix. Para dar por bueno el núcleo con todo eso puesto:
