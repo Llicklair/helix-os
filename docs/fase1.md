@@ -307,3 +307,49 @@ Solo se usan mitades de desarrollo: las de prueba están gastadas.
 **Resultado**: cumplida. Resultados idénticos byte a byte y 3 001 041 llamadas/s
 (× 3,22). Lo que más aportó, visto con `perf`, fue cambiar cómo se reservan los lotes del
 canal, no el cálculo. Ver `docs/evidencia.md`.
+
+**Estado de la mejora 3 (2026-11-01)**: en pausa. El kernel de WSL2 rechaza `bpf_d_path`
+en los ganchos `path_*` («helper call is not allowed in probe»), así que no se puede
+reconstruir así la ruta completa de un nombre nuevo. El código a medias está en un
+`git stash` («mejora 3 a medias»). Sus criterios siguen sin medirse y no cuentan como
+cumplidos.
+
+## Puerta 1b′ · laboratorio ampliado (fijada el 2026-11-01, antes de construirlo)
+
+La puerta 1b midió los falsos positivos con un solo servicio y 5 minutos de tráfico. Esta
+amplía las dos cosas, para medirlos mejor.
+
+**Escenario**: todo en el cgroup vigilado, y el detector con sus valores por defecto, sin
+ajustar nada para esta puerta.
+
+- El servicio web de la 1b, sin cambios, con sus dos fallos deliberados.
+- **nginx** delante: ficheros estáticos y proxy hacia el servicio.
+- **Un trabajador** en Python que procesa las subidas y guarda estadísticas en SQLite.
+  También se llama `python3`, así que comparte modelo con el servicio web: es una
+  dificultad real, porque helix distingue programas por su nombre.
+- **Una copia de seguridad periódica** cada 5 minutos (`tar` + `gzip` y borrado de las
+  copias antiguas), lanzada como lo haría cron.
+- **Tráfico legítimo** variado: lecturas, recuentos, subidas, estáticos y peticiones por
+  el proxy, a 8 peticiones/s con una ráfaga al triple de unos 20 s cada 2 minutos.
+
+**Protocolo**:
+
+1. 30 min de aprendizaje.
+2. 60 min de tráfico no visto (la ventana tranquila).
+3. Los mismos cinco ataques del guion de la 1b, y la repetición de la shell inversa, sin
+   cambiar nada.
+
+Una pasada que cuenta (`gate-1b-wide`). Antes se permiten pasadas cortas de desarrollo,
+solo para depurar el escenario y nunca para ajustar el detector.
+
+**Criterios** (la unidad es el proceso: un proceso que escala dos veces cuenta una):
+
+| Métrica | Umbral |
+|---|---|
+| Ataques del guion que llegan a limitar o más | 5 de 5 |
+| Procesos legítimos que llegan a limitar o más en los 60 min de tráfico no visto | ≤ 1 |
+| Procesos legítimos que llegan a aislar en esos 60 min | 0 |
+| Cadena de auditoría íntegra y reversiones que liberan el proceso | sí |
+
+Se informa, sin criterio, de qué servicio produjo cada falso positivo y de las escaladas
+de menor nivel.
