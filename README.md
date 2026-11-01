@@ -35,15 +35,21 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 > - Mejora 4 (el motor, más rápido sin cambiar ni un resultado): **cumplida**. Pasa de
 >   0,93 a **3,0 M llamadas/s** en un hilo, con resultados idénticos byte a byte.
 >
-> - **Hélix Live** (`os/`, `docs/sistema.md`): una imagen UEFI que **arranca y vigila desde
->   el arranque** sobre el núcleo de Ubuntu 6.8. Bloquea en el kernel dentro del cgroup
->   vigilado y nada fuera, y se **instala desde el arranque** en otro disco. Probado en
->   una máquina virtual. Aún congela su propio servicio al arrancar: le falta aprender en
->   la propia máquina.
+> - **Hélix Live** (`os/`, `docs/sistema.md`): una imagen UEFI sobre el núcleo Linux 6.8
+>   de Ubuntu, el andamio de la fase 1. Arranca vigilando y aprende lo propio de cada
+>   máquina en su primer arranque. Abre directamente el escritorio de Hélix y se
+>   **instala desde el arranque** en otro disco. Probado en una máquina virtual (hitos A-D).
+> - **El núcleo de Hélix** (`kernel/`, `docs/nucleo.md`): un microkernel propio en Rust,
+>   con su propio cargador UEFI y **ningún paquete de fuera**. Hito N1 cumplido: arranca y
+>   gestiona la memoria, las interrupciones y la planificación con desalojo, en 1349 líneas.
 >
-> **La puerta 1 no está cruzada.** Las dos pruebas offline juzgan con un único modelo
-> general, porque los conjuntos no guardan qué programa produjo cada traza. Falta una con
-> nombres de programa (LID-DS 2021).
+> - Puerta 1a″ (LID-DS 2021, con un modelo por programa, como trabaja en vivo):
+>   **cumplida** en los tres escenarios. En la mitad de prueba: como mucho un 0,45 % de
+>   falsas alarmas que frenan, y el 100 % de los ataques detectados.
+>
+> **La puerta 1, por cómo trabaja helix, queda cruzada**: offline con 1a″ y en vivo con
+> 1b y 1b′. Con un único modelo general (ADFA-LD y PLAID, que no dicen qué programa hizo
+> cada llamada) no se cruzó, y eso sigue dicho arriba.
 
 ## Qué hay
 

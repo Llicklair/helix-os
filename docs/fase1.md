@@ -429,3 +429,29 @@ mirando solo la estructura, nunca resultados.
 | Grabaciones de ataque detectadas en limitar o más | ≥ 90 % |
 
 Como en ADFA-LD y PLAID, solo se usan las llamadas, sin sus argumentos.
+
+**Resultado (2026-11-02): cumplida en los tres escenarios**, en la única evaluación de la
+mitad de prueba. Los brutos están en
+[`evidence/gate-1a2-lidds/`](evidence/gate-1a2-lidds/).
+
+- **Ventana**: se eligió en desarrollo (`select-dev.md`). 100 y 200 cumplían el 1 % y
+  detectaban el 100 %; por la regla del empate, ganó la mayor: **200**.
+
+| Escenario (prueba) | Falsas alarmas en limitar o más | En aislar | Ataques detectados en limitar o más |
+|---|---|---|---|
+| CVE-2020-23839 (440 grabaciones, 59 ataques) | 0,45 % | 0,23 % | 100 % |
+| CWE-89-SQL-injection (440, 62) | 0,45 % | 0,00 % | 100 % |
+| PHP_CWE-434 (439, 52) | 0,23 % | 0,00 % | 100 % |
+
+Lo que hay que leer junto a esto:
+
+- **Aislar en CVE-2020-23839 pasa por los pelos**: 1 grabación de 440 (0,23 % frente al
+  0,25 %).
+- **Los niveles bajos son ruidosos**: registrar salta en el 56-93 % de las grabaciones
+  normales, y vigilar en hasta el 19 %. No toman medidas, pero dicen que el motor ve mucho
+  como raro.
+- **Son 3 escenarios de 12**, elegidos por tamaño antes de abrirlos. Los otros 9 siguen
+  sin probar.
+- **No se sabe todavía qué señal detectó los ataques**: un programa nunca visto o un desvío
+  de lo propio. El JSON no guarda el motivo, y no se volvió a abrir la mitad de prueba
+  para mirarlo. Se puede estudiar en desarrollo.
