@@ -1,10 +1,10 @@
 //! `helix`: the phase 1 immune system as a command-line tool.
 
 mod actuator;
-mod adfa;
 mod args;
 mod auditlog;
 mod control;
+mod datasets;
 mod enforcer;
 mod eval;
 mod learn;
@@ -23,9 +23,9 @@ use std::time::{Duration, Instant};
 use helix_immune::Settings;
 use helix_policy::Policy;
 
-use crate::adfa::Half;
 use crate::args::Args;
 use crate::control::{Action, Command};
+use crate::datasets::Half;
 
 const USAGE: &str = "\
 helix — Hélix OS phase 1: the immune system on Linux
@@ -59,6 +59,10 @@ EVALUATION (gate 1a, docs/fase1.md):
                         [--window N] [--evidence a,b,c,d] [--json FILE]
   helix eval adfa-sweep <dir>
   helix eval adfa-explore <dir>
+
+EVALUATION (gate 1a', PLAID; export it first with lab/plaid.sh):
+  helix eval plaid-select <dir>            picks the window on the dev half (fixed rule)
+  helix eval plaid <dir> [--half dev|test] [--window N] [--json FILE]
 ";
 
 const CGROUPS: &str = "/sys/fs/cgroup/helix";
@@ -69,7 +73,9 @@ fn main() -> ExitCode {
     let first = args.next();
     let result = match first.as_deref() {
         Some("eval") => match args.next().as_deref() {
-            Some("adfa") => cmd_eval_adfa(args),
+            Some("adfa") => cmd_eval(args, Corpus::Adfa),
+            Some("plaid") => cmd_eval(args, Corpus::Plaid),
+            Some("plaid-select") => cmd_plaid_select(args),
             Some("adfa-sweep") => cmd_eval_sweep(args),
             Some("adfa-explore") => cmd_eval_explore(args),
             _ => Err(format!("unknown eval\n\n{USAGE}")),
@@ -300,23 +306,38 @@ fn settings_from(args: &mut Args) -> Result<Settings, String> {
     Ok(s)
 }
 
-fn cmd_eval_adfa(mut args: Args) -> Result<ExitCode, String> {
+#[derive(Clone, Copy)]
+enum Corpus {
+    Adfa,
+    Plaid,
+}
+
+fn load_corpus(corpus: Corpus, dir: &std::path::Path) -> Result<datasets::Dataset, String> {
+    match corpus {
+        Corpus::Adfa => datasets::adfa(dir),
+        Corpus::Plaid => datasets::plaid(dir),
+    }
+    .map_err(|e| e.to_string())
+}
+
+fn cmd_eval(mut args: Args, corpus: Corpus) -> Result<ExitCode, String> {
     let settings = settings_from(&mut args)?;
     let half = match args.flag("--half").as_deref() {
         None | Some("test") => Half::Test,
         Some("dev") => Half::Dev,
         Some(h) => return Err(format!("unknown half {h}")),
     };
-    let calibrate = match args.flag("--calibrate").as_deref() {
-        None | Some("dev") => eval::Calibrate::DevNormals,
-        Some("cv") => eval::Calibrate::TrainingCv,
-        Some(c) => return Err(format!("unknown calibration {c}")),
+    let calibrate = match (args.flag("--calibrate").as_deref(), corpus) {
+        (None, Corpus::Plaid) | (Some("separate"), _) => eval::Calibrate::Separate,
+        (None | Some("dev"), _) => eval::Calibrate::DevNormals,
+        (Some("cv"), _) => eval::Calibrate::TrainingCv,
+        (Some(c), _) => return Err(format!("unknown calibration {c}")),
     };
     let json = args.flag("--json").map(PathBuf::from);
-    let dir = PathBuf::from(args.next().ok_or("missing ADFA-LD folder")?);
+    let dir = PathBuf::from(args.next().ok_or("missing dataset folder")?);
     args.finish()?;
 
-    let data = adfa::load(&dir).map_err(|e| e.to_string())?;
+    let data = load_corpus(corpus, &dir)?;
     let engine = eval::train(&data, &settings, calibrate);
     let report = eval::evaluate(&data, &engine, &settings, calibrate, half);
     print!("{}", eval::markdown(&report));
@@ -335,10 +356,64 @@ fn cmd_eval_adfa(mut args: Args) -> Result<ExitCode, String> {
     Ok(if all_pass { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
 
+/// Gate 1a' step 3 (docs/fase1.md): the window, among {50, 100, 200}, that detects the
+/// most dev attacks at limit or above while leaving at most 1 % of dev normal traces
+/// there; ties go to the larger window. Looks at the dev half only.
+fn cmd_plaid_select(mut args: Args) -> Result<ExitCode, String> {
+    let dir = PathBuf::from(args.next().ok_or("missing PLAID folder")?);
+    args.finish()?;
+    let data = datasets::plaid(&dir).map_err(|e| e.to_string())?;
+    let cal = eval::Calibrate::Separate;
+    let reports: Vec<eval::Report> = thread::scope(|s| {
+        let hs: Vec<_> = [50usize, 100, 200]
+            .iter()
+            .map(|&window| {
+                let data = &data;
+                s.spawn(move || {
+                    let cfg = Settings { window, ..Settings::default() };
+                    eval::evaluate(data, &eval::train(data, &cfg, cal), &cfg, cal, Half::Dev)
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().expect("select worker panicked")).collect()
+    });
+    println!("| window | AUC | normal limit+ | normal isolate | attacks limit+ | eligible |");
+    println!("|---|---|---|---|---|---|");
+    let mut best: Option<(f64, usize)> = None;
+    for r in &reports {
+        let lv = |n: &str| r.levels.iter().find(|l| l.level == n).expect("level present");
+        let eligible = lv("limit").normal_rate <= 0.01;
+        println!(
+            "| {} | {:.3} | {:.2} % | {:.2} % | {:.1} % | {} |",
+            r.window,
+            r.auc,
+            lv("limit").normal_rate * 100.0,
+            lv("isolate").normal_rate * 100.0,
+            lv("limit").run_rate * 100.0,
+            if eligible { "yes" } else { "no" }
+        );
+        let key = (lv("limit").run_rate, r.window);
+        if eligible && best.is_none_or(|b| key >= b) {
+            best = Some(key);
+        }
+    }
+    match best {
+        Some((_, w)) => println!(
+            "
+chosen window: {w}"
+        ),
+        None => println!(
+            "
+no window keeps dev normal limit+ at or under 1 %: chosen window: 200 (the default)"
+        ),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn cmd_eval_explore(mut args: Args) -> Result<ExitCode, String> {
     let dir = PathBuf::from(args.next().ok_or("missing ADFA-LD folder")?);
     args.finish()?;
-    let data = adfa::load(&dir).map_err(|e| e.to_string())?;
+    let data = datasets::adfa(&dir).map_err(|e| e.to_string())?;
     let tables: Vec<String> = thread::scope(|s| {
         let hs: Vec<_> = [3, 4, 5, 6]
             .iter()
@@ -358,7 +433,7 @@ fn cmd_eval_explore(mut args: Args) -> Result<ExitCode, String> {
 fn cmd_eval_sweep(mut args: Args) -> Result<ExitCode, String> {
     let dir = PathBuf::from(args.next().ok_or("missing ADFA-LD folder")?);
     args.finish()?;
-    let data = adfa::load(&dir).map_err(|e| e.to_string())?;
+    let data = datasets::adfa(&dir).map_err(|e| e.to_string())?;
     let configs = eval::sweep_settings();
     println!(
         "| order | window | evidence | AUC | normal limit+ | normal isolate | runs limit+ | runs isolate | gate |"

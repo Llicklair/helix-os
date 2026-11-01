@@ -72,6 +72,46 @@ evidencia [1, 1, 10, 30], tasas objetivo [5 %, 2 %, 0,5 %, 0,1 %]. En prueba se
 evalúan **las dos** calibraciones (la enmendada, que es la que cuenta, y la original,
 por transparencia), una vez cada una y sin más ajustes después.
 
+## Puerta 1a′ · PLAID (datos nuevos; fijada el 2026-11-01, antes de medir)
+
+La mitad de prueba de ADFA-LD está gastada, así que la puerta 1a se repite con datos que
+helix no ha visto: **PLAID** (Ubuntu 18.04, seis exploits y técnicas de intrusión
+modernas, según una revisión sistemática de HIDS, arXiv 2201.08066). Se usa en la versión codificada que
+publica DongTing (Zenodo 10.5281/zenodo.6627050, CC-BY-4.0), que ya viene partida en
+cuatro listas. La disposición se comprobó con ADFA-LD, cuyas trazas conocemos: [0]
+entrenamiento normal (29 626), [1] validación normal (7407), [2] prueba normal (1145) y
+[3] ataques (1145). Los ficheros son pickle; se cargan con un deserializador restringido a
+las tres clases de numpy que usan.
+
+**Protocolo** (`helix eval plaid`):
+
+1. El perfil se aprende solo de [0]; los umbrales se calibran solo con [1] (apartadas,
+   nunca aprendidas).
+2. [2] y [3] se parten por índice: pares → *desarrollo*, impares → *prueba*.
+3. Un único hiperparámetro se elige en desarrollo: la ventana, entre {50, 100, 200}. Se
+   queda la que más ataques detecta en limitar o más, entre las que dejan como mucho un
+   1 % de normales de desarrollo en ese nivel; si empatan, la mayor. Todo lo demás, los
+   valores por defecto actuales (orden 6, evidencia [1, 1, 10, 30], tasas
+   [5 %, 2 %, 0,5 %, 0,1 %], suelo [0,5, 1, 2, 4]).
+4. La mitad de prueba se evalúa **una vez**.
+
+**Unidad**: la traza, en ambos lados. PLAID no agrupa los ataques en ejecuciones, así que
+cada traza de ataque cuenta como un ataque. Esto es más estricto que en la 1a.
+**Criterios (mitad de prueba)**, los mismos números que la 1a:
+
+| Métrica | Umbral |
+|---|---|
+| Trazas normales que llegan a **limitar** o más | ≤ 1 % |
+| Trazas normales que llegan a **aislar** | ≤ 0,25 % |
+| Trazas de ataque que llegan a **limitar** o más | ≥ 90 % |
+
+Igual que en ADFA-LD, la versión codificada no conserva qué programa produjo cada traza,
+así que se juzga con un único modelo general.
+
+**Resultado**: no cruzada. Ventana elegida en desarrollo: 50. En prueba, 0,35 % de
+normales en limitar o más (✓), 0 % en aislar (✓) y 21,5 % de ataques en limitar o más (✗).
+Ver `docs/evidencia.md`.
+
 ## Puerta 1b · Laboratorio en vivo con eBPF
 
 Un servidor web con una vulnerabilidad de inyección de comandos, tráfico legítimo y

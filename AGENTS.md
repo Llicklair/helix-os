@@ -17,6 +17,9 @@ cargo build --release -p helix --target x86_64-unknown-linux-musl   # binario de
 
 bash lab/adfa.sh                                # descarga ADFA-LD a lab/data/ (no versionado)
 helix eval adfa lab/data/adfa/ADFA-LD --half test --calibrate dev   # puerta 1a
+bash lab/plaid.sh                               # descarga y exporta PLAID (DongTing, Zenodo) a lab/data/plaid/
+helix eval plaid-select lab/data/plaid          # puerta 1a′: elige la ventana mirando solo desarrollo
+helix eval plaid lab/data/plaid --half test --window 50   # puerta 1a′ (su mitad de prueba ya está gastada)
 bash lab/lab.sh <nombre>                        # puerta 1b: laboratorio eBPF en Docker (~14 min)
 LEARN_SECS=60 QUIET_SECS=45 ATTACK_SECS=15 bash lab/lab.sh humo    # pasada corta
 ENFORCE=0 bash lab/lab.sh reactivo              # sin bloqueo en el kernel (la ley solo reacciona)
@@ -32,8 +35,11 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
 
 ## Cosas que no son obvias
 
-- La mitad de **prueba** de ADFA-LD ya se usó (puerta 1a): no se ajusta nada mirándola.
-  Para elegir hiperparámetros, solo `--half dev`, `adfa-sweep` y `adfa-explore`.
+- Las mitades de **prueba** de ADFA-LD y de PLAID ya se usaron (puertas 1a y 1a′): no se
+  ajusta nada mirándolas. Para elegir hiperparámetros, solo `--half dev`.
+- Los `.npz` de DongTing son pickle: nunca `np.load(allow_pickle=True)`. Usa
+  `lab/npz_export.py`, que solo admite las clases de numpy que necesitan, y en sus listas
+  el orden es [entrenamiento, validación, prueba normal, ataques], comprobado con ADFA-LD.
 - El laboratorio necesita un contenedor `--privileged --cgroupns=private` y tracefs
   montado dentro (`lab/setup-cgroups.sh` lo hace). Sin tracefs, bpftrace dice
   `tracepoint not found` aunque el kernel lo tenga.

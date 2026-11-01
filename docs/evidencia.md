@@ -4,9 +4,10 @@ Mediciones de la fase 1 contra los criterios fijados **antes de medir** en
 [`fase1.md`](fase1.md). Todo se reproduce con los comandos de cada sección; los
 ficheros en bruto están en [`evidence/`](evidence/).
 
-**En una línea**: la puerta 1 no está cruzada. La 1a (ADFA-LD) falla por poco en falsos
-positivos; la 1b (laboratorio eBPF en vivo) pasa en el segundo intento. Con la mejora 1
-(la ley bloquea en el kernel con LSM-BPF), la contención sube de 4 a 6 de 6 ataques.
+**En una línea**: la puerta 1 no está cruzada. Offline, la 1a (ADFA-LD) falla por poco en
+falsos positivos y la 1a′ (PLAID, datos nuevos) falla en detección. En vivo, la 1b
+(laboratorio eBPF) pasa en el segundo intento, y con la mejora 1 (la ley bloquea en el
+kernel con LSM-BPF) la contención sube de 4 a 6 de 6 ataques.
 Detalle y resumen [al final](#resumen-de-la-puerta-1).
 
 ## Puerta 1a · ADFA-LD — **no cruzada**
@@ -89,6 +90,58 @@ Las cifras publicadas sobre ADFA-LD (citadas de memoria, conviene verificarlas) 
 en el rango de AUC 0,8–0,95 por traza, con los modelos neuronales (LSTM) arriba. Un
 modelo de n-gramas de 6 llamadas con AUC ~0,80 es un punto de partida razonable y
 explicable, no el estado del arte.
+
+## Puerta 1a′ · PLAID (datos nuevos) — **no cruzada**
+
+Protocolo fijado antes de medir en [`fase1.md`](fase1.md). PLAID se tomó de la versión
+codificada de DongTing (Zenodo 6627050, CC-BY-4.0) y se exportó con `lab/plaid.sh`. Sus
+ficheros son pickle y se cargaron con un deserializador limitado a `numpy.dtype`,
+`numpy.ndarray` y `_reconstruct`; antes se comprobó con `pickletools`, sin ejecutar nada,
+que no importan nada más. La disposición de las cuatro listas se verificó con ADFA-LD:
+las 746 longitudes de su lista [3] coinciden una a una con las de los ataques reales, y
+eso deshizo una suposición mía equivocada.
+
+**Elección de la ventana, solo con desarrollo**
+([`plaid-dev-select.md`](evidence/plaid-dev-select.md)):
+
+| Ventana | AUC | Normales en limitar+ | Ataques en limitar+ |
+|---|---|---|---|
+| 50 | 0,911 | 0,35 % | 26,7 % ← elegida por la regla |
+| 100 | 0,883 | 0,00 % | 22,7 % |
+| 200 | 0,828 | 0,00 % | 15,2 % |
+
+**Mitad de prueba, una sola ejecución** ([`plaid-test.md`](evidence/plaid-test.md),
+[`plaid-test.json`](evidence/plaid-test.json)), con 572 normales y 572 ataques:
+
+| Criterio | Resultado | Umbral |
+|---|---|---|
+| Trazas normales en limitar o más | **0,35 %** (2) ✓ | ≤ 1 % |
+| Trazas normales en aislar | **0,00 %** ✓ | ≤ 0,25 % |
+| Trazas de ataque en limitar o más | **21,5 %** (123) ✗ | ≥ 90 % |
+
+AUC por traza 0,926. Por niveles, las trazas de ataque que llegan a registrar son el
+34 %, a vigilar el 27 %, a limitar el 22 % y a aislar el 9 %.
+
+**Lectura honesta.**
+
+- Falla al revés que ADFA-LD. Allí los ataques se detectaban (por ejecución) y los falsos
+  positivos se pasaban por poco; aquí los falsos positivos sobran de margen y la detección
+  se queda en una de cada cinco trazas.
+- La AUC alta indica que el modelo **sí ordena** bien lo raro por encima de lo normal. Lo
+  que falla es el punto de trabajo: con umbrales calibrados para muy pocos falsos
+  positivos y trazas cortas (mediana de unas 61 llamadas), la mayoría de los ataques no
+  sostiene la evidencia que pide limitar.
+- La unidad es la traza, más estricta que la ejecución de la 1a. No se sabe cuántas de las
+  1145 trazas de ataque de PLAID son el proceso malicioso en sí y cuántas son procesos
+  normales grabados durante el ataque, como pasaba en ADFA-LD.
+- Igual que en ADFA-LD, la versión codificada pierde qué programa produjo cada traza, y
+  eso obliga a usar un único modelo general. Es la limitación que más pesa: en vivo,
+  helix juzga cada programa con su propio modelo.
+
+**Qué haría falta para una prueba justa**: un conjunto con nombres de proceso. El
+candidato es **LID-DS 2021** (servicios reales, con hilo y programa en cada llamada). Solo
+se distribuye por Proton Drive, que no se puede descargar por script: hay que bajarlo a
+mano desde el navegador.
 
 ## Puerta 1b · Laboratorio en vivo con eBPF
 
@@ -238,15 +291,15 @@ el kernel, y helix aísla el proceso que lo intentó.
 | 1a · ADFA-LD | **no cruzada**: detecta el 100 % de los ataques, pero los falsos positivos quedan en el 1,05–1,19 % frente al ≤ 1 % pedido |
 | 1b · laboratorio eBPF | **cruzada** en el segundo intento (5/5 detectados, 0 falsos positivos), con una contención de 4 de 6 |
 | Mejora 1 · LSM-BPF | **cumplida**: contención de 6 de 6, y el bloqueo no sale de los cgroups vigilados |
+| 1a′ · PLAID (datos nuevos) | **no cruzada**: 0,35 % de falsos positivos (✓), pero solo el 21,5 % de las trazas de ataque llega a limitar (✗); AUC 0,926 |
 
-**La puerta 1 no está cruzada**, porque la 1a falla por poco. Según la regla del
-whitepaper («cada fase solo empieza cuando se cruza su puerta»), la fase 2 no debería
-empezar todavía. Lo que falta, por orden de impacto:
+**La puerta 1 no está cruzada**: las dos pruebas offline fallan, cada una por un lado.
+Según la regla del whitepaper («cada fase solo empieza cuando se cruza su puerta»), la
+fase 2 no debería empezar todavía. Lo que falta, por orden de impacto:
 
-1. Bajar los falsos positivos de ADFA-LD, o reconocer que el criterio del ≤ 1 % por
-   proceso es demasiado estricto para un modelo global sin programas (y fijar otro
-   *antes* de medir con un conjunto nuevo, porque la mitad de prueba de ADFA-LD está
-   gastada).
+1. Una prueba offline con nombres de programa (LID-DS 2021, que hay que bajar a mano).
+   Con un único modelo general, helix falla en ADFA-LD y en PLAID por lados opuestos, y
+   ninguno de los dos conjuntos permite juzgarlo como trabaja en vivo.
 2. Repetir el laboratorio con más servicios y más tiempo, y con un sensor CO-RE propio en
    vez de bpftrace (el enforcer ya demuestra que la cadena libbpf + CO-RE funciona en
    este kernel).

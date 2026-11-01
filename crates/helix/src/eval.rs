@@ -7,11 +7,11 @@ use std::collections::BTreeMap;
 use std::thread;
 
 use helix_immune::{
-    Abi, Engine, Event, Level, Memory, Scorer, Settings, Thresholds, calibrate_held_out, train_and_calibrate,
+    Engine, Event, Level, Memory, Scorer, Settings, Thresholds, calibrate_held_out, train_and_calibrate,
 };
 use serde::Serialize;
 
-use crate::adfa::{Adfa, Half, PROGRAM};
+use crate::datasets::{Dataset, Half, PROGRAM};
 
 /// What happened to one trace.
 #[derive(Clone, Copy, Debug)]
@@ -83,6 +83,7 @@ pub struct LevelReport {
 
 #[derive(Debug, Serialize)]
 pub struct Report {
+    pub dataset: &'static str,
     pub half: &'static str,
     pub calibration: Calibrate,
     pub order: usize,
@@ -130,12 +131,14 @@ pub enum Calibrate {
     /// Amendment 1 (docs/fase1.md): the dev half of the normal validation traces,
     /// set aside and never learned.
     DevNormals,
+    /// The dataset's own calibration set (PLAID's validation list), never learned.
+    Separate,
 }
 
 /// Learns self from the training traces only and calibrates the thresholds.
-pub fn train(data: &Adfa, settings: &Settings, calibrate: Calibrate) -> Engine {
+pub fn train(data: &Dataset, settings: &Settings, calibrate: Calibrate) -> Engine {
     let traces: Vec<(&str, &[u16])> = data.training.iter().map(|t| (PROGRAM, t.as_slice())).collect();
-    let (profile, cv) = train_and_calibrate(Abi::I386, settings, &traces, &[]);
+    let (profile, cv) = train_and_calibrate(data.abi, settings, &traces, &[]);
     let thresholds = match calibrate {
         Calibrate::TrainingCv => cv.thresholds,
         Calibrate::DevNormals => {
@@ -143,12 +146,16 @@ pub fn train(data: &Adfa, settings: &Settings, calibrate: Calibrate) -> Engine {
                 data.validation.iter().filter(|(h, _)| *h == Half::Dev).map(|(_, t)| (PROGRAM, t.as_slice())).collect();
             calibrate_held_out(&profile, settings, &dev).thresholds
         }
+        Calibrate::Separate => {
+            let set: Vec<(&str, &[u16])> = data.calibration.iter().map(|t| (PROGRAM, t.as_slice())).collect();
+            calibrate_held_out(&profile, settings, &set).thresholds
+        }
     };
     Engine::new(profile, thresholds, Memory::default(), settings.window)
 }
 
 /// Evaluates one half with an already trained engine.
-pub fn evaluate(data: &Adfa, engine: &Engine, settings: &Settings, calibration: Calibrate, half: Half) -> Report {
+pub fn evaluate(data: &Dataset, engine: &Engine, settings: &Settings, calibration: Calibrate, half: Half) -> Report {
     let normals: Vec<&[u16]> = data.validation.iter().filter(|(h, _)| *h == half).map(|(_, t)| t.as_slice()).collect();
     let runs: Vec<_> = data.attacks.iter().filter(|a| a.half == half).collect();
     let attack_traces: Vec<&[u16]> = runs.iter().flat_map(|r| r.traces.iter().map(Vec::as_slice)).collect();
@@ -204,6 +211,7 @@ pub fn evaluate(data: &Adfa, engine: &Engine, settings: &Settings, calibration: 
     let ns: Vec<f32> = normal_out.iter().map(|o| o.max_score).collect();
     let as_: Vec<f32> = attack_out.iter().map(|o| o.max_score).collect();
     Report {
+        dataset: data.name,
         half: half.name(),
         calibration,
         order: settings.order,
@@ -263,7 +271,8 @@ pub fn gate_1a(r: &Report) -> Vec<Criterion> {
 pub fn markdown(r: &Report) -> String {
     let mut s = String::new();
     s += &format!(
-        "**Half `{}`** · calibration {:?} · order {} · window {} · evidence {:?} · thresholds {:?} bits/syscall\n\n",
+        "**{} · half `{}`** · calibration {:?} · order {} · window {} · evidence {:?} · thresholds {:?} bits/syscall\n\n",
+        r.dataset,
         r.half,
         r.calibration,
         r.order,
@@ -301,7 +310,7 @@ pub fn markdown(r: &Report) -> String {
 /// Dev-half exploration: how well do different per-trace statistics separate
 /// attack processes from normal ones? Prints AUC and the attack-run detection rate
 /// when the threshold lets through 1 % of normal processes.
-pub fn explore(data: &Adfa, order: usize) -> String {
+pub fn explore(data: &Dataset, order: usize) -> String {
     use helix_immune::profile::History;
 
     let settings = Settings { order, ..Settings::default() };
