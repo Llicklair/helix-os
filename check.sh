@@ -18,6 +18,21 @@ cargo test --workspace -q > /dev/null 2>&1
 step "no_std: the engine, the law and the audit log build for bare metal (phase 3 target)"
 cargo build -q -p helix-immune -p helix-policy -p helix-audit --target x86_64-unknown-none
 
+step "the Hélix kernel and its UEFI loader build, with no package from outside the repository (docs/nucleo.md, N1.6)"
+(
+  cd kernel
+  cargo fmt --all --check
+  cargo build -q --release -p helix-kernel --target x86_64-unknown-none
+  HELIX_KERNEL_ELF="$(pwd -W 2> /dev/null || pwd)/target/x86_64-unknown-none/release/helix-kernel" \
+    cargo build -q --release -p helix-boot --target x86_64-unknown-uefi
+)
+if grep -q '^source = ' kernel/Cargo.lock; then
+  echo "  kernel/Cargo.lock has packages from outside the repository:"
+  grep -B2 '^source = ' kernel/Cargo.lock | grep '^name' | sed 's/^/    /'
+  exit 1
+fi
+echo "  ok"
+
 step "rule R3: only the control channel creates a HumanAuthorization (tests excepted)"
 bad=0
 while IFS=: read -r file line _; do

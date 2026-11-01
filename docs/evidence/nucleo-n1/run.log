@@ -1,0 +1,56 @@
+[kernel] build
+[kernel] kernel 68752 bytes, loader with it inside 80896 bytes
+  HELIX-BOOT: helix-boot: kernel of 68752 bytes inside
+  HELIX-BOOT: helix-boot: 4 kernel segments loaded, entry 0xffffffff80003440
+  HELIX-BOOT: helix-boot: physical memory mapped up to 4 GiB; leaving the firmware
+  HELIX-KERNEL: Hélix kernel 0.1.0 starting
+  HELIX-KERNEL: N1.1 boot: PASS (own UEFI loader, out of the firmware, serial; kernel at 0xffffffff80000000, 4 segments)
+  HELIX-KERNEL: N1.2 memory: PASS (1017 MiB in 260467 frames, 256352 free; own page tables at 0x9000, physical memory mapped up to 4 GiB; frames ok, pages ok, heap ok)
+  HELIX-KERNEL: N1.3 interrupts: PASS (breakpoint handled and returned: 1; timer ticks 0 -> 101)
+  HELIX-KERNEL: N1.4 preemption: PASS (thread 1: 53372 -> 89911 spins, thread 2: 51615 -> 90121; 122 switches)
+  HELIX-KERNEL: health: 0 of 100000 allocations, tick 227
+  HELIX-KERNEL: health: 20000 of 100000 allocations, tick 476
+  HELIX-KERNEL: health: 40000 of 100000 allocations, tick 725
+  HELIX-KERNEL: health: 60000 of 100000 allocations, tick 983
+  HELIX-KERNEL: health: 80000 of 100000 allocations, tick 1205
+  HELIX-KERNEL: health: allocations done at tick 1433, 1206 switches so far
+  HELIX-KERNEL: N1.5 health: PASS (100000 verified allocations and frees: ok; 10002 context switches; free frames 256349 -> 256349, free heap 16711584 -> 16711584 bytes; no unexpected exception)
+  HELIX-KERNEL: PASS
+[kernel] boot 1: QEMU exit 33
+  HELIX-BOOT: helix-boot: kernel of 68752 bytes inside
+  HELIX-BOOT: helix-boot: 4 kernel segments loaded, entry 0xffffffff80003440
+  HELIX-BOOT: helix-boot: physical memory mapped up to 4 GiB; leaving the firmware
+  HELIX-KERNEL: Hélix kernel 0.1.0 starting
+  HELIX-KERNEL: N1.1 boot: PASS (own UEFI loader, out of the firmware, serial; kernel at 0xffffffff80000000, 4 segments)
+  HELIX-KERNEL: N1.2 memory: PASS (1017 MiB in 260467 frames, 256352 free; own page tables at 0x9000, physical memory mapped up to 4 GiB; frames ok, pages ok, heap ok)
+  HELIX-KERNEL: N1.3 interrupts: PASS (breakpoint handled and returned: 1; timer ticks 0 -> 101)
+  HELIX-KERNEL: N1.4 preemption: PASS (thread 1: 52729 -> 105364 spins, thread 2: 52983 -> 106437; 120 switches)
+  HELIX-KERNEL: health: 0 of 100000 allocations, tick 226
+  HELIX-KERNEL: health: 20000 of 100000 allocations, tick 499
+  HELIX-KERNEL: health: 40000 of 100000 allocations, tick 727
+  HELIX-KERNEL: health: 60000 of 100000 allocations, tick 949
+  HELIX-KERNEL: health: 80000 of 100000 allocations, tick 1174
+  HELIX-KERNEL: health: allocations done at tick 1402, 1176 switches so far
+  HELIX-KERNEL: N1.5 health: PASS (100000 verified allocations and frees: ok; 10002 context switches; free frames 256349 -> 256349, free heap 16711584 -> 16711584 bytes; no unexpected exception)
+  HELIX-KERNEL: PASS
+[kernel] boot 2: QEMU exit 33
+  HELIX-BOOT: helix-boot: kernel of 68752 bytes inside
+  HELIX-BOOT: helix-boot: 4 kernel segments loaded, entry 0xffffffff80003440
+  HELIX-BOOT: helix-boot: physical memory mapped up to 4 GiB; leaving the firmware
+  HELIX-KERNEL: Hélix kernel 0.1.0 starting
+  HELIX-KERNEL: N1.1 boot: PASS (own UEFI loader, out of the firmware, serial; kernel at 0xffffffff80000000, 4 segments)
+  HELIX-KERNEL: N1.2 memory: PASS (1017 MiB in 260467 frames, 256352 free; own page tables at 0x9000, physical memory mapped up to 4 GiB; frames ok, pages ok, heap ok)
+  HELIX-KERNEL: N1.3 interrupts: PASS (breakpoint handled and returned: 1; timer ticks 0 -> 101)
+  HELIX-KERNEL: N1.4 preemption: PASS (thread 1: 55254 -> 105740 spins, thread 2: 57007 -> 115443; 122 switches)
+  HELIX-KERNEL: health: 0 of 100000 allocations, tick 227
+  HELIX-KERNEL: health: 20000 of 100000 allocations, tick 461
+  HELIX-KERNEL: health: 40000 of 100000 allocations, tick 698
+  HELIX-KERNEL: health: 60000 of 100000 allocations, tick 932
+  HELIX-KERNEL: health: 80000 of 100000 allocations, tick 1160
+  HELIX-KERNEL: health: allocations done at tick 1388, 1161 switches so far
+  HELIX-KERNEL: N1.5 health: PASS (100000 verified allocations and frees: ok; 10002 context switches; free frames 256349 -> 256349, free heap 16711584 -> 16711584 bytes; no unexpected exception)
+  HELIX-KERNEL: PASS
+[kernel] boot 3: QEMU exit 33
+[kernel] 3 of 3 boots passed
+[kernel] lines of Rust: kernel 1349, boot info 69, loader 357
+[kernel] packages in the build: 3 (helix-boot helix-bootinfo helix-kernel )

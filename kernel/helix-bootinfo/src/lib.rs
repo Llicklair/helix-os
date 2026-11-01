@@ -1,0 +1,69 @@
+//! What helix-boot hands to helix-kernel: where memory is, where the kernel landed and
+//! where the screen is. Both sides use this one definition (`repr(C)`, physical addresses
+//! only, nothing that points into the loader).
+#![no_std]
+
+/// "HELIXBOO": the kernel refuses anything else.
+pub const MAGIC: u64 = 0x4845_4c49_5842_4f4f;
+/// All physical memory is mapped here, in the loader's page tables and in the kernel's own.
+pub const PHYSICAL_OFFSET: u64 = 0xffff_8000_0000_0000;
+/// Where the kernel image lives (kernel/helix-kernel/linker.ld).
+pub const KERNEL_BASE: u64 = 0xffff_ffff_8000_0000;
+pub const MAX_SEGMENTS: usize = 8;
+
+/// UEFI memory types the loader gives what it leaves to the kernel (UEFI reserves
+/// 0x8000_0000 and up for operating system loaders).
+pub const MEMORY_KERNEL: u32 = 0x8000_0000;
+/// The loader's page tables, the first kernel stack and this boot information.
+pub const MEMORY_BOOT: u32 = 0x8000_0001;
+
+/// UEFI memory types the kernel may take once the firmware is gone.
+pub const MEMORY_BOOT_SERVICES_CODE: u32 = 3;
+pub const MEMORY_BOOT_SERVICES_DATA: u32 = 4;
+pub const MEMORY_CONVENTIONAL: u32 = 7;
+
+/// A piece of the kernel image: `pages` pages at `virt`, backed by `phys`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Segment {
+    pub virt: u64,
+    pub phys: u64,
+    pub pages: u64,
+}
+
+/// The firmware's framebuffer (UEFI GOP). `format` 0: RGB, 1: BGR, anything else: unknown.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct Framebuffer {
+    pub base: u64,
+    pub size: u64,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub format: u32,
+}
+
+#[repr(C)]
+pub struct BootInfo {
+    pub magic: u64,
+    /// The firmware's memory map as UEFI gives it: `memory_map_count` descriptors,
+    /// `memory_desc_size` bytes apart (wider than `MemoryDescriptor` on some firmware).
+    pub memory_map: u64,
+    pub memory_map_count: u64,
+    pub memory_desc_size: u64,
+    pub segments: [Segment; MAX_SEGMENTS],
+    pub segment_count: u64,
+    pub framebuffer: Framebuffer,
+}
+
+/// One UEFI memory descriptor.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MemoryDescriptor {
+    pub kind: u32,
+    pub _pad: u32,
+    pub phys_start: u64,
+    pub virt_start: u64,
+    pub pages: u64,
+    pub attribute: u64,
+}

@@ -1,0 +1,357 @@
+//! helix-boot: the UEFI application that starts the Hélix kernel (docs/nucleo.md).
+//!
+//! It carries the kernel ELF inside, loads its segments into fresh pages, builds page
+//! tables (physical memory mapped twice: at its own address, so this code keeps running,
+//! and at PHYSICAL_OFFSET for the kernel; the kernel at KERNEL_BASE), records the memory
+//! map, leaves the firmware (ExitBootServices) and jumps to the kernel. Only the few
+//! firmware calls it needs are declared here, from the UEFI specification: no crates.
+#![no_std]
+#![no_main]
+
+use core::ffi::c_void;
+use core::fmt::Write;
+use core::ptr;
+
+use helix_bootinfo::{self as bi, BootInfo, Framebuffer, MemoryDescriptor, Segment};
+
+static KERNEL: &[u8] = include_bytes!(env!("HELIX_KERNEL_ELF"));
+
+type Handle = *mut c_void;
+type Status = usize;
+const SUCCESS: Status = 0;
+const BUFFER_TOO_SMALL: Status = (1 << 63) | 5;
+const ALLOCATE_ANY_PAGES: u32 = 0;
+const LOADER_DATA: u32 = 2;
+const PAGE: u64 = 4096;
+
+#[repr(C)]
+struct Guid(u32, u16, u16, [u8; 8]);
+const GRAPHICS_OUTPUT: Guid = Guid(0x9042_a9de, 0x23dc, 0x4a38, [0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a]);
+
+#[repr(C)]
+struct TableHeader {
+    signature: u64,
+    revision: u32,
+    header_size: u32,
+    crc32: u32,
+    reserved: u32,
+}
+
+#[repr(C)]
+struct SystemTable {
+    hdr: TableHeader,
+    firmware_vendor: *const u16,
+    firmware_revision: u32,
+    console_in_handle: Handle,
+    con_in: *mut c_void,
+    console_out_handle: Handle,
+    con_out: *mut c_void,
+    standard_error_handle: Handle,
+    std_err: *mut c_void,
+    runtime_services: *mut c_void,
+    boot_services: *const BootServices,
+}
+
+/// EFI_BOOT_SERVICES, in the specification's order. The entries helix-boot does not call
+/// are placeholders of the right size.
+#[repr(C)]
+struct BootServices {
+    hdr: TableHeader,
+    _tpl: [usize; 2],
+    allocate_pages: unsafe extern "efiapi" fn(u32, u32, usize, *mut u64) -> Status,
+    _free_pages: usize,
+    get_memory_map: unsafe extern "efiapi" fn(*mut usize, *mut u8, *mut usize, *mut usize, *mut u32) -> Status,
+    allocate_pool: unsafe extern "efiapi" fn(u32, usize, *mut *mut u8) -> Status,
+    _free_pool: usize,
+    _events: [usize; 6],
+    _protocols: [usize; 9],
+    _images: [usize; 4],
+    exit_boot_services: unsafe extern "efiapi" fn(Handle, usize) -> Status,
+    _monotonic_count: usize,
+    _stall: usize,
+    set_watchdog_timer: unsafe extern "efiapi" fn(usize, u64, usize, *const u16) -> Status,
+    _drivers: [usize; 2],
+    _open_protocol: [usize; 3],
+    _library: [usize; 2],
+    locate_protocol: unsafe extern "efiapi" fn(*const Guid, *mut c_void, *mut *mut c_void) -> Status,
+}
+
+#[repr(C)]
+struct GraphicsOutput {
+    _query_mode: usize,
+    _set_mode: usize,
+    _blt: usize,
+    mode: *const GraphicsMode,
+}
+
+#[repr(C)]
+struct GraphicsMode {
+    max_mode: u32,
+    mode: u32,
+    info: *const GraphicsModeInfo,
+    size_of_info: usize,
+    frame_buffer_base: u64,
+    frame_buffer_size: usize,
+}
+
+#[repr(C)]
+struct GraphicsModeInfo {
+    version: u32,
+    width: u32,
+    height: u32,
+    pixel_format: u32,
+    _pixel_masks: [u32; 4],
+    stride: u32,
+}
+
+// --- The serial port, written directly: the test reads it, and it works after the firmware leaves.
+fn outb(port: u16, value: u8) {
+    unsafe { core::arch::asm!("out dx, al", in("dx") port, in("al") value, options(nomem, nostack, preserves_flags)) }
+}
+fn inb(port: u16) -> u8 {
+    let value: u8;
+    unsafe { core::arch::asm!("in al, dx", in("dx") port, out("al") value, options(nomem, nostack, preserves_flags)) }
+    value
+}
+struct Serial;
+impl Write for Serial {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        for b in s.bytes() {
+            if b == b'\n' {
+                self.write_str("\r")?;
+            }
+            while inb(0x3f8 + 5) & 0x20 == 0 {}
+            outb(0x3f8, b);
+        }
+        Ok(())
+    }
+}
+macro_rules! say {
+    ($($t:tt)*) => { let _ = writeln!(Serial, "HELIX-BOOT: {}", format_args!($($t)*)); };
+}
+
+fn fail(why: &str) -> ! {
+    say!("FAIL: {why}");
+    loop {
+        unsafe { core::arch::asm!("hlt") }
+    }
+}
+
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    say!("FAIL: panic: {info}");
+    loop {
+        unsafe { core::arch::asm!("hlt") }
+    }
+}
+
+fn u16_at(b: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([b[at], b[at + 1]])
+}
+fn u32_at(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
+}
+fn u64_at(b: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
+}
+
+struct Loader {
+    bs: &'static BootServices,
+}
+
+impl Loader {
+    /// `pages` zeroed pages of memory type `kind`, at their physical address (the firmware
+    /// maps memory one to one).
+    fn pages(&self, pages: u64, kind: u32) -> u64 {
+        let mut at = 0u64;
+        if unsafe { (self.bs.allocate_pages)(ALLOCATE_ANY_PAGES, kind, pages as usize, &mut at) } != SUCCESS {
+            fail("out of memory");
+        }
+        unsafe { ptr::write_bytes(at as *mut u8, 0, (pages * PAGE) as usize) };
+        at
+    }
+
+    /// The table that `table[index]` points to, made if it is not there yet.
+    fn next(&self, table: u64, index: u64) -> u64 {
+        let entry = unsafe { &mut *(table as *mut u64).add(index as usize) };
+        if *entry & PRESENT == 0 {
+            *entry = self.pages(1, bi::MEMORY_BOOT) | PRESENT | WRITABLE;
+        }
+        *entry & ADDRESS
+    }
+
+    fn map_4k(&self, root: u64, virt: u64, phys: u64) {
+        let pdpt = self.next(root, (virt >> 39) & 511);
+        let pd = self.next(pdpt, (virt >> 30) & 511);
+        let pt = self.next(pd, (virt >> 21) & 511);
+        unsafe { *(pt as *mut u64).add(((virt >> 12) & 511) as usize) = phys | PRESENT | WRITABLE };
+    }
+
+    fn map_2m(&self, root: u64, virt: u64, phys: u64, flags: u64) {
+        let pdpt = self.next(root, (virt >> 39) & 511);
+        let pd = self.next(pdpt, (virt >> 30) & 511);
+        unsafe { *(pd as *mut u64).add(((virt >> 21) & 511) as usize) = phys | PRESENT | WRITABLE | HUGE | flags };
+    }
+}
+
+const PRESENT: u64 = 1;
+const WRITABLE: u64 = 1 << 1;
+const UNCACHED: u64 = (1 << 3) | (1 << 4); // write-through and cache-disable: device memory
+const HUGE: u64 = 1 << 7;
+const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
+const GIB: u64 = 1 << 30;
+
+/// The end of the highest memory that is RAM (not device memory), rounded up to 1 GiB and
+/// at least 4 GiB, so that the local APIC and the framebuffer are covered too.
+fn memory_end(map: *const u8, count: usize, desc_size: usize) -> u64 {
+    let mut end = 4 * GIB;
+    for i in 0..count {
+        let d = unsafe { &*(map.add(i * desc_size) as *const MemoryDescriptor) };
+        // Loader, boot services and runtime code and data, free memory, and ACPI.
+        if (1..=bi::MEMORY_CONVENTIONAL).contains(&d.kind) || d.kind == 9 || d.kind == 10 {
+            end = end.max(d.phys_start + d.pages * PAGE);
+        }
+    }
+    end.div_ceil(GIB) * GIB
+}
+
+#[unsafe(no_mangle)]
+extern "efiapi" fn efi_main(image: Handle, system: *const SystemTable) -> Status {
+    let bs = unsafe { &*(*system).boot_services };
+    let boot = Loader { bs };
+    // The firmware's watchdog resets the machine after 5 minutes in a boot application.
+    unsafe { (bs.set_watchdog_timer)(0, 0, 0, ptr::null()) };
+    say!("helix-boot: kernel of {} bytes inside", KERNEL.len());
+
+    // --- The kernel's segments (an ELF64 executable for x86_64 at fixed addresses).
+    let elf = KERNEL;
+    if elf.len() < 64 || elf[0..4] != *b"\x7fELF" || elf[4] != 2 || u16_at(elf, 16) != 2 || u16_at(elf, 18) != 0x3e {
+        fail("the kernel is not an x86_64 ELF64 executable");
+    }
+    let entry = u64_at(elf, 24);
+    let (phoff, phentsize, phnum) = (u64_at(elf, 32) as usize, u16_at(elf, 54) as usize, u16_at(elf, 56) as usize);
+    let root = boot.pages(1, bi::MEMORY_BOOT);
+    let mut segments = [Segment::default(); bi::MAX_SEGMENTS];
+    let mut count = 0;
+    let mut last_end = 0u64;
+    for i in 0..phnum {
+        let ph = &elf[phoff + i * phentsize..phoff + (i + 1) * phentsize];
+        if u32_at(ph, 0) != 1 {
+            continue; // not PT_LOAD
+        }
+        let (offset, vaddr, filesz, memsz) = (u64_at(ph, 8), u64_at(ph, 16), u64_at(ph, 32), u64_at(ph, 40));
+        let start = vaddr & !(PAGE - 1);
+        let end = (vaddr + memsz).div_ceil(PAGE) * PAGE;
+        if start < last_end || count == bi::MAX_SEGMENTS || start < bi::KERNEL_BASE {
+            fail("kernel segments overlap a page, are too many or are not in the kernel's half");
+        }
+        last_end = end;
+        let pages = (end - start) / PAGE;
+        let phys = boot.pages(pages, bi::MEMORY_KERNEL);
+        unsafe {
+            ptr::copy_nonoverlapping(
+                elf.as_ptr().add(offset as usize),
+                (phys + vaddr - start) as *mut u8,
+                filesz as usize,
+            )
+        };
+        for p in 0..pages {
+            boot.map_4k(root, start + p * PAGE, phys + p * PAGE);
+        }
+        segments[count] = Segment { virt: start, phys, pages };
+        count += 1;
+    }
+    say!("helix-boot: {count} kernel segments loaded, entry {entry:#x}");
+
+    // --- The screen, if the firmware has one.
+    let mut framebuffer = Framebuffer::default();
+    let mut gop: *mut c_void = ptr::null_mut();
+    if unsafe { (bs.locate_protocol)(&GRAPHICS_OUTPUT, ptr::null_mut(), &mut gop) } == SUCCESS {
+        let mode = unsafe { &*(*(gop as *const GraphicsOutput)).mode };
+        let info = unsafe { &*mode.info };
+        framebuffer = Framebuffer {
+            base: mode.frame_buffer_base,
+            size: mode.frame_buffer_size as u64,
+            width: info.width,
+            height: info.height,
+            stride: info.stride,
+            format: info.pixel_format,
+        };
+    }
+
+    // --- The first kernel stack and the boot information, then the memory map.
+    let stack_pages = 16;
+    let stack = boot.pages(stack_pages, bi::MEMORY_BOOT);
+    let info_phys = boot.pages(1, bi::MEMORY_BOOT);
+    let (mut size, mut key, mut desc_size, mut version) = (0usize, 0usize, 0usize, 0u32);
+    unsafe { (bs.get_memory_map)(&mut size, ptr::null_mut(), &mut key, &mut desc_size, &mut version) };
+    // Room for the descriptors that allocating the map itself (and the page tables of the
+    // direct map, made below) adds.
+    let capacity = size + 64 * desc_size;
+    let mut map: *mut u8 = ptr::null_mut();
+    if unsafe { (bs.allocate_pool)(LOADER_DATA, capacity, &mut map) } != SUCCESS {
+        fail("no memory for the memory map");
+    }
+    size = capacity;
+    if unsafe { (bs.get_memory_map)(&mut size, map, &mut key, &mut desc_size, &mut version) } != SUCCESS {
+        fail("cannot read the memory map");
+    }
+    // Physical memory twice: one to one (this code runs there until the jump) and at
+    // PHYSICAL_OFFSET (the kernel's view). The top gigabyte below 4 GiB is devices.
+    let end = memory_end(map, size / desc_size, desc_size);
+    for phys in (0..end).step_by(2 << 20) {
+        let flags = if (3 * GIB..4 * GIB).contains(&phys) { UNCACHED } else { 0 };
+        boot.map_2m(root, phys, phys, flags);
+        boot.map_2m(root, bi::PHYSICAL_OFFSET + phys, phys, flags);
+    }
+    say!("helix-boot: physical memory mapped up to {} GiB; leaving the firmware", end / GIB);
+
+    // The page tables just made changed the map: read it again, then leave. If it changed
+    // once more in between, the firmware refuses, and it is read again (and nothing is
+    // allocated from here on).
+    let mut left = false;
+    for _ in 0..4 {
+        size = capacity;
+        let status = unsafe { (bs.get_memory_map)(&mut size, map, &mut key, &mut desc_size, &mut version) };
+        if status == BUFFER_TOO_SMALL {
+            fail("the memory map outgrew its buffer");
+        }
+        if status == SUCCESS && unsafe { (bs.exit_boot_services)(image, key) } == SUCCESS {
+            left = true;
+            break;
+        }
+    }
+    if !left {
+        fail("the firmware would not let go");
+    }
+
+    // --- No firmware from here: only the serial port, memory and the CPU.
+    let info = unsafe { &mut *(info_phys as *mut BootInfo) };
+    *info = BootInfo {
+        magic: bi::MAGIC,
+        memory_map: map as u64,
+        memory_map_count: (size / desc_size) as u64,
+        memory_desc_size: desc_size as u64,
+        segments,
+        segment_count: count as u64,
+        framebuffer,
+    };
+    // The kernel's view of the stack and of this information: through PHYSICAL_OFFSET. A
+    // function expects its stack 8 bytes off a 16-byte boundary (a return address on it).
+    let stack_top = bi::PHYSICAL_OFFSET + stack + stack_pages * PAGE - 8;
+    let info_virt = bi::PHYSICAL_OFFSET + info_phys;
+    unsafe {
+        core::arch::asm!(
+            "cli",
+            "mov cr3, {root}",
+            "mov rsp, {stack}",
+            "xor ebp, ebp",
+            "jmp {entry}",
+            root = in(reg) root,
+            stack = in(reg) stack_top,
+            entry = in(reg) entry,
+            in("rdi") info_virt,
+            options(noreturn)
+        )
+    }
+}

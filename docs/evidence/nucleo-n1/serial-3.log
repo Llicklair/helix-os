@@ -1,0 +1,18 @@
+[=3h[=3h[=3hBdsDxe: loading Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+BdsDxe: starting Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+HELIX-BOOT: helix-boot: kernel of 68752 bytes inside
+HELIX-BOOT: helix-boot: 4 kernel segments loaded, entry 0xffffffff80003440
+HELIX-BOOT: helix-boot: physical memory mapped up to 4 GiB; leaving the firmware
+HELIX-KERNEL: Hélix kernel 0.1.0 starting
+HELIX-KERNEL: N1.1 boot: PASS (own UEFI loader, out of the firmware, serial; kernel at 0xffffffff80000000, 4 segments)
+HELIX-KERNEL: N1.2 memory: PASS (1017 MiB in 260467 frames, 256352 free; own page tables at 0x9000, physical memory mapped up to 4 GiB; frames ok, pages ok, heap ok)
+HELIX-KERNEL: N1.3 interrupts: PASS (breakpoint handled and returned: 1; timer ticks 0 -> 101)
+HELIX-KERNEL: N1.4 preemption: PASS (thread 1: 55254 -> 105740 spins, thread 2: 57007 -> 115443; 122 switches)
+HELIX-KERNEL: health: 0 of 100000 allocations, tick 227
+HELIX-KERNEL: health: 20000 of 100000 allocations, tick 461
+HELIX-KERNEL: health: 40000 of 100000 allocations, tick 698
+HELIX-KERNEL: health: 60000 of 100000 allocations, tick 932
+HELIX-KERNEL: health: 80000 of 100000 allocations, tick 1160
+HELIX-KERNEL: health: allocations done at tick 1388, 1161 switches so far
+HELIX-KERNEL: N1.5 health: PASS (100000 verified allocations and frees: ok; 10002 context switches; free frames 256349 -> 256349, free heap 16711584 -> 16711584 bytes; no unexpected exception)
+HELIX-KERNEL: PASS

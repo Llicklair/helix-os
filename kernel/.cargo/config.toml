@@ -1,0 +1,4 @@
+# The kernel runs in the top 2 GiB of the address space at fixed addresses (linker.ld):
+# no position-independent code, and the code model that allows it.
+[target.x86_64-unknown-none]
+rustflags = ["-C", "code-model=kernel", "-C", "relocation-model=static"]

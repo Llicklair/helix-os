@@ -36,7 +36,7 @@ diseños incompatibles. Se toman sus ideas y se ejecutan sus programas.
 
 | Hito | Qué | Estado |
 |---|---|---|
-| N1 | Arranca y se gobierna solo: memoria, interrupciones, temporizador, planificación | criterios abajo |
+| N1 | Arranca y se gobierna solo: memoria, interrupciones, temporizador, planificación | **cumplido** (2026-11-02) |
 | N2 | Tareas de usuario aisladas, llamadas al sistema, mensajes con capacidades y el sistema inmune dentro | se fija antes de empezarlo |
 | N3 | Personalidad Linux: un binario estático de Linux, sin modificar, se ejecuta | — |
 | N4 | Drivers fuera del núcleo (virtio), disco y sistema de ficheros | — |
@@ -55,3 +55,37 @@ línea `HELIX-KERNEL:`.
 | N1.4 | **Planificación con desalojo**: dos hilos del núcleo que nunca ceden el paso avanzan los dos, solo porque el temporizador los alterna |
 | N1.5 | **Salud**: una pasada de estrés de 100 000 reservas y liberaciones verificadas y 10 000 cambios de contexto, sin ninguna excepción inesperada y sin perder memoria (los marcos libres al final son los del principio), en 3 arranques seguidos |
 | N1.6 | **Pequeño y propio**: ninguna dependencia fuera del repositorio, y se publica cuántas líneas tiene (el cargador aparte) |
+
+**Resultado (2026-11-02): cumplido**, los seis criterios en **3 de 3 arranques**. Lo
+comprueba `bash kernel/run.sh`, y los brutos están en
+[`evidence/nucleo-n1/`](evidence/nucleo-n1/).
+
+| # | Resultado |
+|---|---|
+| N1.1 | ✓ OVMF arranca `helix-boot`, que carga el núcleo (4 segmentos en `0xffffffff80000000`), sale del firmware y salta. El núcleo escribe en el puerto serie |
+| N1.2 | ✓ 1017 MiB en 260 467 marcos. Tablas de páginas propias (las del cargador dejan de usarse) y memoria física mapeada hasta 4 GiB. Pasan las pruebas de marcos (20 000, únicos y sin pisarse), de páginas y del montón (1000 bloques disjuntos e intactos) |
+| N1.3 | ✓ El breakpoint vuelve; el temporizador pasa de 0 a 101 tics |
+| N1.4 | ✓ Dos hilos que nunca ceden avanzan los dos (unas 53 000 → 105 000 vueltas cada uno) |
+| N1.5 | ✓ 100 000 reservas y liberaciones verificadas y 10 002 cambios de contexto. Marcos libres 256 349 → 256 349; montón libre 16 711 584 → 16 711 584 bytes; ninguna excepción inesperada |
+| N1.6 | ✓ **1349 líneas** de Rust en el núcleo, 69 en lo que comparte con el cargador y 357 en el cargador. **3 paquetes, los tres de este repositorio**. `check.sh` comprueba que siga así |
+
+Como referencia, no como competición todavía: Linux pasa de los 30 millones de líneas,
+y seL4, el microkernel verificado, ronda las 10 000 de C.
+
+**Lo que destapó**:
+
+1. **Un fallo de compilador, no de la máquina.** El primer arranque se quedaba esperando
+   para siempre en N1.5.
+   - `hlt`, `cli` y `sti` estaban declarados como instrucciones que no tocan memoria
+     (`nomem`).
+   - Con eso, el compilador podía sacar del bucle de espera la lectura del contador de
+     cambios de contexto, y no la volvía a hacer nunca.
+   - Arreglo: esas instrucciones son barreras para el compilador, y lo que el temporizador
+     cambia es atómico.
+2. **El enlazador dejaba la `.got` del `core` precompilado de Rust en una página compartida
+   con `.rodata`.** El cargador lo rechazó, porque cada segmento tiene que tener sus propias
+   páginas. Ahora va con los datos.
+3. Una prueba mal escrita: medía el montón con una copia aún viva.
+
+**Lo que N1 aún no tiene** (para N2): permisos por segmento (hoy todo el núcleo se puede
+escribir), páginas de guarda en las pilas, y que el código de usuario pueda pedir algo.

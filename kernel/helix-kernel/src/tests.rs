@@ -1,0 +1,264 @@
+//! The boot test of hito N1 (docs/nucleo.md): each check says PASS or FAIL on the serial
+//! port as `HELIX-KERNEL: N1.x ...`, and the last line is the verdict. Any unexpected
+//! exception stops the kernel on the spot (trap.rs), so getting to the end is part of it.
+
+use alloc::alloc::{Layout, alloc, dealloc};
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use helix_bootinfo::BootInfo;
+
+use crate::arch::{self, EXIT_FAIL, EXIT_PASS};
+use crate::memory::{self, PAGE, WRITABLE};
+use crate::{heap, sched, screen, trap};
+
+const STRESS_ALLOCATIONS: u64 = 100_000;
+const STRESS_SWITCHES: u64 = 10_000;
+
+struct Report {
+    failed: bool,
+}
+
+impl Report {
+    fn check(&mut self, n: u32, name: &str, ok: bool, detail: core::fmt::Arguments) {
+        kprintln!("HELIX-KERNEL: N1.{n} {name}: {} ({detail})", if ok { "PASS" } else { "FAIL" });
+        if ok {
+            screen::passed(n - 1)
+        } else {
+            screen::failed(n - 1)
+        }
+        self.failed |= !ok;
+    }
+}
+
+/// A small, fixed sequence of pseudo-random numbers (xorshift): every boot does the same.
+struct Random(u64);
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+}
+
+static SPINS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// A thread that never gives the CPU up: only the timer can take it away.
+extern "sysv64" fn spinner(i: u64) -> ! {
+    loop {
+        SPINS[i as usize].fetch_add(1, Ordering::Relaxed);
+        core::hint::spin_loop();
+    }
+}
+
+fn wait_ticks(n: u64) {
+    let until = trap::TICKS.load(Ordering::Relaxed) + n;
+    while trap::TICKS.load(Ordering::Relaxed) < until {
+        arch::halt();
+    }
+}
+
+pub fn run(info: &BootInfo) -> ! {
+    let mut r = Report { failed: false };
+    let (free, total) = memory::frame_counts();
+    r.check(
+        1,
+        "boot",
+        true,
+        format_args!(
+            "own UEFI loader, out of the firmware, serial; kernel at {:#x}, {} segments",
+            info.segments[0].virt, info.segment_count
+        ),
+    );
+
+    // --- N1.2 memory
+    let frames_ok = frames(&mut Random(0x9e37_79b9_7f4a_7c15));
+    let pages_ok = pages();
+    let heap_ok = heap_blocks(&mut Random(0xdead_beef_cafe_f00d));
+    r.check(2, "memory", frames_ok && pages_ok && heap_ok, format_args!(
+        "{} MiB in {total} frames, {free} free; own page tables at {:#x}, physical memory mapped up to {} GiB; frames {}, pages {}, heap {}",
+        total * PAGE / (1 << 20), memory::root(), memory::direct_end() >> 30,
+        ok(frames_ok), ok(pages_ok), ok(heap_ok)));
+
+    // --- N1.3 interrupts: a breakpoint comes back, and the timer beats.
+    arch::breakpoint();
+    let breakpoints = trap::BREAKPOINTS.load(Ordering::Relaxed);
+    arch::enable_interrupts();
+    let t0 = trap::TICKS.load(Ordering::Relaxed);
+    wait_ticks(100);
+    let t1 = trap::TICKS.load(Ordering::Relaxed);
+    r.check(
+        3,
+        "interrupts",
+        breakpoints == 1 && t1 >= t0 + 100,
+        format_args!("breakpoint handled and returned: {breakpoints}; timer ticks {t0} -> {t1}"),
+    );
+
+    // --- N1.4 preemption: two threads that never yield both move.
+    sched::spawn(spinner, 0);
+    sched::spawn(spinner, 1);
+    wait_ticks(60);
+    let a = [SPINS[0].load(Ordering::Relaxed), SPINS[1].load(Ordering::Relaxed)];
+    wait_ticks(60);
+    let b = [SPINS[0].load(Ordering::Relaxed), SPINS[1].load(Ordering::Relaxed)];
+    let moving = a[0] > 0 && a[1] > 0 && b[0] > a[0] && b[1] > a[1];
+    r.check(
+        4,
+        "preemption",
+        moving,
+        format_args!(
+            "thread 1: {} -> {} spins, thread 2: {} -> {}; {} switches",
+            a[0],
+            b[0],
+            a[1],
+            b[1],
+            sched::switches()
+        ),
+    );
+
+    // --- N1.5 health: allocations and frees under preemption, many switches, nothing lost.
+    let (frames_before, _) = memory::frame_counts();
+    let heap_before = heap::free_bytes();
+    let switches_before = sched::switches();
+    let verified = stress(&mut Random(0x0123_4567_89ab_cdef));
+    kprintln!(
+        "HELIX-KERNEL: health: allocations done at tick {}, {} switches so far",
+        trap::TICKS.load(Ordering::Relaxed),
+        sched::switches() - switches_before
+    );
+    while sched::switches() < switches_before + STRESS_SWITCHES {
+        arch::halt();
+    }
+    let (frames_after, _) = memory::frame_counts();
+    let heap_after = heap::free_bytes();
+    let switched = sched::switches() - switches_before;
+    r.check(5, "health", verified && frames_after == frames_before && heap_after == heap_before, format_args!(
+        "{STRESS_ALLOCATIONS} verified allocations and frees: {}; {switched} context switches; free frames {frames_before} -> {frames_after}, free heap {heap_before} -> {heap_after} bytes; no unexpected exception",
+        ok(verified)));
+
+    // --- N1.6 is counted outside (kernel/run.sh): lines of code, and no dependencies.
+    screen::passed(5);
+    if r.failed {
+        kprintln!("HELIX-KERNEL: FAIL");
+        arch::exit(EXIT_FAIL);
+    }
+    kprintln!("HELIX-KERNEL: PASS");
+    arch::exit(EXIT_PASS)
+}
+
+fn ok(b: bool) -> &'static str {
+    if b { "ok" } else { "FAILED" }
+}
+
+/// Every frame handed out once: tag each with its own address, check that no tag was
+/// overwritten and that no address came twice, then give them all back.
+fn frames(rng: &mut Random) -> bool {
+    let (before, _) = memory::frame_counts();
+    let n = (before / 4).min(20_000) as usize;
+    let mut got: Vec<u64> = Vec::with_capacity(n);
+    for _ in 0..n {
+        let Some(f) = memory::alloc_frame() else { return false };
+        let tag = f ^ rng.next();
+        unsafe {
+            (memory::virt(f) as *mut u64).write(f);
+            (memory::virt(f + PAGE - 8) as *mut u64).write(tag);
+        }
+        got.push(f);
+        got.push(tag);
+    }
+    let intact = got.chunks(2).all(|p| unsafe {
+        (memory::virt(p[0]) as *const u64).read() == p[0]
+            && (memory::virt(p[0] + PAGE - 8) as *const u64).read() == p[1]
+    });
+    let mut addrs: Vec<u64> = got.chunks(2).map(|p| p[0]).collect();
+    addrs.sort_unstable();
+    let unique = addrs.windows(2).all(|w| w[0] != w[1]);
+    for f in addrs {
+        memory::free_frame(f);
+    }
+    intact && unique && memory::frame_counts().0 == before
+}
+
+/// Map a fresh frame at an unused address, see it through both mappings, unmap it.
+fn pages() -> bool {
+    let root = memory::root();
+    let at = 0xffff_d000_0000_0000;
+    let Some(f) = memory::alloc_frame() else { return false };
+    memory::map(root, at, f, WRITABLE);
+    unsafe { (at as *mut u64).write_volatile(0x4845_4c49_5850_4147) };
+    let seen = unsafe { (memory::virt(f) as *const u64).read_volatile() } == 0x4845_4c49_5850_4147;
+    let translated = memory::translate(root, at + 0x123) == Some(f + 0x123);
+    let unmapped = memory::unmap(root, at) == Some(f) && memory::translate(root, at).is_none();
+    memory::free_frame(f);
+    seen && translated && unmapped
+}
+
+/// Blocks that do not overlap: allocate many of random sizes, fill each with its own
+/// pattern, check that they are disjoint and intact, free them, and the heap is whole again.
+fn heap_blocks(rng: &mut Random) -> bool {
+    let before = heap::free_bytes();
+    let mut blocks: Vec<(usize, usize)> = Vec::with_capacity(1000);
+    for i in 0..1000 {
+        let size = 1 + (rng.next() % 4096) as usize;
+        let p = unsafe { alloc(Layout::from_size_align(size, 16).unwrap()) };
+        if p.is_null() {
+            return false;
+        }
+        unsafe { core::ptr::write_bytes(p, i as u8, size) };
+        blocks.push((p as usize, size));
+    }
+    let intact = blocks
+        .iter()
+        .enumerate()
+        .all(|(i, &(p, size))| (0..size).all(|k| unsafe { *((p + k) as *const u8) } == i as u8));
+    let mut sorted = blocks.clone();
+    sorted.sort_unstable();
+    let disjoint = sorted.windows(2).all(|w| w[0].0 + w[0].1 <= w[1].0);
+    drop(sorted); // the heap has to be whole again below
+    for (p, size) in blocks {
+        unsafe { dealloc(p as *mut u8, Layout::from_size_align(size, 16).unwrap()) };
+    }
+    intact && disjoint && heap::free_bytes() == before
+}
+
+/// Random allocations and frees, up to 256 alive at once, each filled with a word of its
+/// own (its number) and checked whole when freed, while the timer keeps switching threads.
+fn stress(rng: &mut Random) -> bool {
+    const LIVE: usize = 256;
+    let mut live: [(usize, usize, u64); LIVE] = [(0, 0, 0); LIVE];
+    let mut good = true;
+    let layout = |words: usize| Layout::from_size_align(words * 8, 16).unwrap();
+    let intact = |p: usize, words: usize, tag: u64| (0..words).all(|k| unsafe { *(p as *const u64).add(k) } == tag);
+    for n in 0..STRESS_ALLOCATIONS {
+        if n % 20_000 == 0 {
+            kprintln!(
+                "HELIX-KERNEL: health: {n} of {STRESS_ALLOCATIONS} allocations, tick {}",
+                trap::TICKS.load(Ordering::Relaxed)
+            );
+        }
+        let slot = (rng.next() % LIVE as u64) as usize;
+        let (p, words, tag) = live[slot];
+        if p != 0 {
+            good &= intact(p, words, tag);
+            unsafe { dealloc(p as *mut u8, layout(words)) };
+        }
+        let words = 1 + (rng.next() % 128) as usize; // 8 bytes to 1 KiB
+        let tag = n ^ 0x4845_4c49_5800_0000;
+        let q = unsafe { alloc(layout(words)) };
+        if q.is_null() {
+            return false;
+        }
+        for k in 0..words {
+            unsafe { (q as *mut u64).add(k).write(tag) };
+        }
+        live[slot] = (q as usize, words, tag);
+    }
+    for (p, words, tag) in live {
+        if p != 0 {
+            good &= intact(p, words, tag);
+            unsafe { dealloc(p as *mut u8, layout(words)) };
+        }
+    }
+    good
+}

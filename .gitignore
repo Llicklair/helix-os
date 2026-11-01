@@ -11,3 +11,7 @@
 # Hélix Live builds
 /os/out/
 /os-build.log
+
+# The Hélix kernel (kernel/run.sh)
+/kernel/target/
+/kernel/out/
