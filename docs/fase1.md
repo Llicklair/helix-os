@@ -178,3 +178,49 @@ tercios y se calibra con el último). Los procesos de vida larga se cortan en la
 quedan a ambos lados, igual que al desplegar, donde se aprende de su pasado y se juzga su
 futuro. El resto de la configuración no cambia. Se informa el resultado sea cual sea, y no
 habrá un intento 3 sin cambiar antes este documento.
+
+## Mejora 2 · sensor CO-RE propio (fijada el 2026-11-01, antes de escribir el código)
+
+El sensor de la fase 1 es bpftrace, que tiene tres problemas:
+
+- **Rendimiento**: imprime una línea por llamada, con búfer de línea, desde búferes por
+  CPU. Basta para un servicio a unas 700 llamadas/s (el laboratorio), pero no se ha
+  medido hasta dónde llega.
+- **Orden**: con búferes por CPU, la primera llamada de un hijo puede leerse antes que la
+  bifurcación que lo creó.
+- **Seguridad** (visto leyendo el código; falta comprobarlo): escribe las rutas y los
+  nombres de programa tal cual, así que una ruta con un salto de línea mete líneas falsas
+  en la entrada de helix (por ejemplo `X <tid>`, que le hace olvidar un proceso). Además,
+  helix lee esa entrada como UTF-8 estricto y deja de leer al primer byte inválido: abrir
+  un fichero cuyo nombre no es UTF-8 dejaría ciego al vigilante.
+
+**Qué se construye**: `sensor/` (C + libbpf, CO-RE, GPL-2.0). Registros binarios en un
+único búfer en anillo para todas las CPU, con lo que el orden es global. Las rutas salen
+de las copias del kernel y no de la memoria del proceso. El cargador escribe el mismo
+formato de líneas con búfer completo, sustituye los caracteres de control y cuenta lo que
+no cabe. En helix, la lectura deja de depender de que la entrada sea UTF-8 válido, y cada
+flujo solo admite sus propias etiquetas (el sensor no puede producir `A` ni `D`).
+bpftrace sigue disponible con `--sensor bpftrace` para comparar.
+
+**Criterios**:
+
+| # | Criterio | Umbral |
+|---|---|---|
+| C1 | Fidelidad (`lab/sensor-selftest.sh`). Un programa de prueba en el cgroup vigilado hace llamadas conocidas, y helix-sensor debe informarlas exactas: 1000 `getppid` del hilo principal, 7 de un hijo y 5 de un hilo; la apertura y su modo de acceso; el puerto de un `connect`; las bifurcaciones de proceso y de hilo con su tgid, antes de la primera llamada del nuevo; el exec y las salidas. Ninguna línea de un proceso de fuera del cgroup | todo exacto |
+| C2 | Inyección: una ruta y un nombre de programa con saltos de línea, y una ruta que no es UTF-8 | 0 líneas falsas, y el sensor sigue informando después |
+| C3 | Capacidad del sensor solo (salida a fichero), con un generador de 4 hilos a ritmo fijo: 10 k, 30 k, 100 k, 300 k y 1 M llamadas/s durante 10 s cada uno | 0 perdidas hasta 1 M/s |
+| C4 | Capacidad de la cadena completa (`helix capture` con helix-sensor) | 0 perdidas a 100 k/s |
+| C5 | Nunca en silencio: en cada paso de C3 y C4, si falta alguna llamada, el sensor lo ha dicho | siempre |
+| C6 | Laboratorio: una pasada `gate-1b-core` con la configuración de `gate-1b-lsm` | los cuatro criterios de la 1b y los cuatro de la mejora 1 |
+
+Una pérdida es una llamada `getppid` que el generador hizo y que no aparece en la salida.
+
+Como referencia, sin criterio:
+
+- bpftrace se mide con el mismo banco y la misma autoprueba;
+- el paso de 3 M/s;
+- cuánto frena cada sensor al proceso vigilado (generador sin freno);
+- cuántas llamadas por segundo puntúa el motor (repitiendo una captura).
+
+Si se cumplen C1–C6, helix-sensor pasa a ser el sensor por defecto. Si no, se informa y
+el defecto no cambia.
