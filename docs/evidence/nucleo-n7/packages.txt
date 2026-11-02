@@ -1,0 +1,13 @@
+c20a2dc8917c755f02b94049356320fe1f62ac7d9f8994731f807d9df39302da usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 /lib64/ld-linux-x86-64.so.2
+3a15d66867d83762c7f2f1e37359cb8f6c5743edb369c65285cb0b1c4f7498bf usr/lib/x86_64-linux-gnu/libc.so.6 /lib/x86_64-linux-gnu/libc.so.6
+0d5c6788b9e87eb2f6672ae7dd1fb1fc9e4d13b930d988f28e4c040ff5b79c19 usr/bin/cat /usr/bin/cat
+5c63567e30e1e9c99aabecc1b87a3780b3c134e3854de88c4ed48bedab736bf7 usr/bin/echo /usr/bin/echo
+9005273a966c875547a4317288bdd92e7b2aa49ad86bc9978121242106405e6b usr/bin/wc /usr/bin/wc
+2f990e7472d0c4dc6826c4afd827c61288d8a7f5e12debe8b116a99eeab7b83e usr/bin/head /usr/bin/head
+1382e6983a5e69b202a5941483b5208157eda15aace592c7ee75497cb7123ee1 usr/bin/seq /usr/bin/seq
+35ee22fe3bc5387017902f243d19f5d967e74d9f682b10d1c25fe0bce2b03733 usr/bin/tr /usr/bin/tr
+fc455c57afe3afb1772c097c6be408725ece261be9182840a490bbe1545992c8 usr/bin/basename /usr/bin/basename
+8a63c98320173f79e263115e10cefc170155e47d1fd4b5a70e4429d2699cae28 usr/bin/true /usr/bin/true
+8ac215ec4c1ce4a9c23a10cd3e5898d60419bdfab1ac7444d6bdd1690701de24 usr/bin/sleep /usr/bin/sleep
+f7bee5c97e510592cc16f088ecfb6a2af84d61ad5821abfb2628b43850e9551e usr/bin/yes /usr/bin/yes
+e51fc98d1215569a555c03c991835c234d6f05ded01a23ae99a33b8854270e86 usr/bin/false /usr/bin/false

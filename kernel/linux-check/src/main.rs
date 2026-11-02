@@ -11,7 +11,11 @@
 //! - `bench`: what getppid costs, in cycles;
 //! - `files`: opens, reads and closes a file of the disk 1000 times (hito N5.5);
 //! - `map`: maps files of the disk with mmap (hito N6.3);
-//! - `cow`: writes a page of a file mapped to read, after mprotect (mejora 6, C3).
+//! - `cow`: writes a page of a file mapped to read, after mprotect (mejora 6, C3);
+//! - `fork`: a child that writes its copy of the memory, and its parent's wait4 (hito N7.1);
+//! - `signal`: a handler that interrupts a loop with the 16 XMM registers full, and a signal
+//!   that waits while it is blocked (hito N7.3);
+//! - `kill <pid>...`: signals to Hélix's own tasks, which must not be there for it (N7.4).
 
 use std::arch::asm;
 use std::collections::BTreeMap;
@@ -50,6 +54,9 @@ fn main() {
         Some("files") => files(),
         Some("map") => map(),
         Some("cow") => cow(),
+        Some("fork") => fork(),
+        Some("signal") => signal(),
+        Some("kill") => kill(&args[2..]),
         _ => plain(&args),
     }
 }
@@ -276,4 +283,202 @@ fn cow() -> ! {
         if wrong == 0 { "yes" } else { "no" }
     );
     std::process::exit(wrong)
+}
+
+const FORK: u64 = 57;
+const WAIT4: u64 = 61;
+const KILL: u64 = 62;
+const GETPID: u64 = 39;
+const GETPPID: u64 = 110;
+const EXIT: u64 = 60;
+const ECHILD: i64 = -10;
+const ESRCH: i64 = -3;
+
+/// The heap word the child writes: the parent's copy must stay as it was.
+static mut WORD: u64 = 1;
+
+/// fork: the child writes its copy of the parent's memory (a static and the heap) and exits
+/// with 42 if its parent is who forked it; the parent waits for it, sees 42, and its own
+/// memory as it was. Exits with 0, or a bit for each that went wrong.
+fn fork() -> ! {
+    let mut heap = Box::new(7u64);
+    let parent = unsafe { syscall(GETPID, 0, 0, 0, 0, 0, 0) };
+    let child = unsafe { syscall(FORK, 0, 0, 0, 0, 0, 0) };
+    if child == 0 {
+        unsafe {
+            std::ptr::write_volatile(&raw mut WORD, 2);
+            std::ptr::write_volatile(&mut *heap, 8);
+            let ppid = syscall(GETPPID, 0, 0, 0, 0, 0, 0);
+            syscall(EXIT, if ppid == parent { 42 } else { 43 }, 0, 0, 0, 0, 0);
+        }
+    }
+    let mut wrong = 0;
+    if child < 0 {
+        wrong |= 1;
+    }
+    let mut status = 0i32;
+    let reaped = unsafe { syscall(WAIT4, child as u64, &mut status as *mut i32 as u64, 0, 0, 0, 0) };
+    if reaped != child {
+        wrong |= 2;
+    }
+    if status != 42 << 8 {
+        wrong |= 4;
+    }
+    let (word, kept) = unsafe { (std::ptr::read_volatile(&raw const WORD), std::ptr::read_volatile(&*heap)) };
+    if word != 1 || kept != 7 {
+        wrong |= 8;
+    }
+    let none = unsafe { syscall(WAIT4, u64::MAX, &mut status as *mut i32 as u64, 0, 0, 0, 0) };
+    if none != ECHILD {
+        wrong |= 16;
+    }
+    println!(
+        "fork: the child wrote its copy of the memory and the parent's stayed ({}); wait4 gave the child's exit {} ({}); the child's getppid was its parent ({}); then no child left, ECHILD ({})",
+        yes(wrong & 8 == 0),
+        (status >> 8) & 0xff,
+        yes(wrong & 6 == 0),
+        yes(status != 43 << 8),
+        yes(wrong & 16 == 0)
+    );
+    std::process::exit(wrong)
+}
+
+fn yes(b: bool) -> &'static str {
+    if b { "yes" } else { "no" }
+}
+
+const RT_SIGACTION: u64 = 13;
+const RT_SIGPROCMASK: u64 = 14;
+const RT_SIGPENDING: u64 = 127;
+const NANOSLEEP: u64 = 35;
+const SIGUSR1: u64 = 10;
+const SIGUSR2: u64 = 12;
+const SA_SIGINFO: u64 = 4;
+const SA_RESTORER: u64 = 0x0400_0000;
+
+// Where a handler returns: rt_sigreturn, as a C library's restorer.
+std::arch::global_asm!(".globl helix_restorer", "helix_restorer:", "mov eax, 15", "syscall", "ud2");
+unsafe extern "C" {
+    fn helix_restorer();
+}
+
+/// Set by the handlers: the signal, and who sent it (si_pid).
+static HANDLED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SENDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A handler that makes a mess of the floating point registers and the ones a call may
+/// change, and says it ran.
+extern "C" fn handler(sig: i32, info: *const u8, _context: *const u8) {
+    unsafe {
+        asm!(
+            "pcmpeqd xmm0, xmm0", "pcmpeqd xmm1, xmm1", "pcmpeqd xmm7, xmm7", "pcmpeqd xmm15, xmm15",
+            "mov rcx, -1", "mov r11, -1",
+            out("xmm0") _, out("xmm1") _, out("xmm7") _, out("xmm15") _, out("rcx") _, out("r11") _,
+        );
+        SENDER.store(*(info.add(16) as *const u32) as u64, std::sync::atomic::Ordering::SeqCst);
+    }
+    HANDLED.store(sig as u64, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn set_handler(sig: u64) -> i64 {
+    let action = [handler as *const () as u64, SA_SIGINFO | SA_RESTORER, helix_restorer as *const () as u64, 0];
+    unsafe { syscall(RT_SIGACTION, sig, action.as_ptr() as u64, 0, 8, 0, 0) }
+}
+
+/// Signals: (a) a child sends SIGUSR1 while the parent runs a loop of its own code with the
+/// 16 XMM registers, rcx and r11 full; the handler runs (and changes them), and once it
+/// returns the loop goes on with every one as it was. (b) SIGUSR2, blocked, sent to itself,
+/// waits (pending) and runs once it is unblocked. Exits with 0, or a bit for each that went
+/// wrong.
+fn signal() -> ! {
+    let mut wrong = 0;
+    if set_handler(SIGUSR1) != 0 || set_handler(SIGUSR2) != 0 {
+        wrong |= 1;
+    }
+    let parent = unsafe { syscall(GETPID, 0, 0, 0, 0, 0, 0) };
+    let child = unsafe { syscall(FORK, 0, 0, 0, 0, 0, 0) };
+    if child == 0 {
+        let pause = [0u64, 20_000_000]; // 20 ms
+        unsafe {
+            syscall(NANOSLEEP, pause.as_ptr() as u64, 0, 0, 0, 0, 0);
+            syscall(KILL, parent as u64, SIGUSR1, 0, 0, 0, 0);
+            syscall(EXIT, 0, 0, 0, 0, 0, 0);
+        }
+    }
+    let values: [u64; 32] = std::array::from_fn(|i| 0x4845_4c49_5800_0000 + i as u64 * 0x1_0001);
+    let mut seen = [0u64; 32];
+    let (mut rcx, mut r11): (u64, u64);
+    unsafe {
+        asm!(
+            "movdqu xmm0, [{v}]", "movdqu xmm1, [{v} + 16]", "movdqu xmm2, [{v} + 32]", "movdqu xmm3, [{v} + 48]",
+            "movdqu xmm4, [{v} + 64]", "movdqu xmm5, [{v} + 80]", "movdqu xmm6, [{v} + 96]", "movdqu xmm7, [{v} + 112]",
+            "movdqu xmm8, [{v} + 128]", "movdqu xmm9, [{v} + 144]", "movdqu xmm10, [{v} + 160]", "movdqu xmm11, [{v} + 176]",
+            "movdqu xmm12, [{v} + 192]", "movdqu xmm13, [{v} + 208]", "movdqu xmm14, [{v} + 224]", "movdqu xmm15, [{v} + 240]",
+            "mov rcx, 0x1111111111111111", "mov r11, 0x2222222222222222",
+            "2:",
+            "cmp qword ptr [{flag}], 0",
+            "je 2b",
+            "movdqu [{s}], xmm0", "movdqu [{s} + 16], xmm1", "movdqu [{s} + 32], xmm2", "movdqu [{s} + 48], xmm3",
+            "movdqu [{s} + 64], xmm4", "movdqu [{s} + 80], xmm5", "movdqu [{s} + 96], xmm6", "movdqu [{s} + 112], xmm7",
+            "movdqu [{s} + 128], xmm8", "movdqu [{s} + 144], xmm9", "movdqu [{s} + 160], xmm10", "movdqu [{s} + 176], xmm11",
+            "movdqu [{s} + 192], xmm12", "movdqu [{s} + 208], xmm13", "movdqu [{s} + 224], xmm14", "movdqu [{s} + 240], xmm15",
+            v = in(reg) values.as_ptr(),
+            s = in(reg) seen.as_mut_ptr(),
+            flag = in(reg) HANDLED.as_ptr(),
+            out("rcx") rcx, out("r11") r11,
+            out("xmm0") _, out("xmm1") _, out("xmm2") _, out("xmm3") _, out("xmm4") _, out("xmm5") _, out("xmm6") _,
+            out("xmm7") _, out("xmm8") _, out("xmm9") _, out("xmm10") _, out("xmm11") _, out("xmm12") _,
+            out("xmm13") _, out("xmm14") _, out("xmm15") _,
+        );
+    }
+    let first = HANDLED.swap(0, std::sync::atomic::Ordering::SeqCst);
+    let intact = seen == values && rcx == 0x1111_1111_1111_1111 && r11 == 0x2222_2222_2222_2222;
+    if first != SIGUSR1 || SENDER.load(std::sync::atomic::Ordering::SeqCst) != child as u64 {
+        wrong |= 2;
+    }
+    if !intact {
+        wrong |= 4;
+    }
+    let mut status = 0i32;
+    unsafe { syscall(WAIT4, child as u64, &mut status as *mut i32 as u64, 0, 0, 0, 0) };
+    // (b) blocked, it waits.
+    let usr2 = 1u64 << (SIGUSR2 - 1);
+    let mut pending = 0u64;
+    unsafe {
+        syscall(RT_SIGPROCMASK, 0, &usr2 as *const u64 as u64, 0, 8, 0, 0); // SIG_BLOCK
+        syscall(KILL, parent as u64, SIGUSR2, 0, 0, 0, 0);
+        syscall(RT_SIGPENDING, &mut pending as *mut u64 as u64, 8, 0, 0, 0, 0);
+    }
+    let waited = HANDLED.load(std::sync::atomic::Ordering::SeqCst) == 0 && pending == usr2;
+    unsafe { syscall(RT_SIGPROCMASK, 1, &usr2 as *const u64 as u64, 0, 8, 0, 0) }; // SIG_UNBLOCK
+    let then = HANDLED.load(std::sync::atomic::Ordering::SeqCst) == SIGUSR2;
+    if !waited || !then {
+        wrong |= 8;
+    }
+    println!(
+        "signal: SIGUSR1 from the child ran its handler ({}), and after it the 16 XMM registers, rcx and r11 were as before ({}); SIGUSR2 blocked waited, pending ({}), and ran once unblocked ({})",
+        yes(wrong & 2 == 0),
+        yes(intact),
+        yes(waited),
+        yes(then)
+    );
+    std::process::exit(wrong)
+}
+
+/// kill to each of `pids` (the kernel's file server and driver): ESRCH, with a signal and
+/// with 0. Exits with how many were not.
+fn kill(pids: &[String]) -> ! {
+    let mut wrong = 0;
+    for pid in pids {
+        let pid: u64 = pid.parse().unwrap_or(0);
+        for sig in [15, 9, 0] {
+            let r = unsafe { syscall(KILL, pid, sig, 0, 0, 0, 0) };
+            if r != ESRCH {
+                println!("kill({pid}, {sig}): {r}");
+                wrong += 1;
+            }
+        }
+    }
+    println!("kill: {} of {} answered ESRCH", pids.len() * 3 - wrong, pids.len() * 3);
+    std::process::exit(wrong as i32)
 }

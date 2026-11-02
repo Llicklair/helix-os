@@ -8,6 +8,8 @@
 //! initramfs, at /disk), and what reading 8 MiB of the same raw disk costs Linux's own driver
 //! (/dev/vda, without its cache). And hito N6's: the cases of dynamic-cases.rs, Ubuntu's
 //! coreutils from /usr/bin with Ubuntu's glibc, and what a dynamic program's whole life costs.
+//! And hito N7's: the cases of sh-cases.rs, BusyBox's sh running pipelines of those programs,
+//! and what fork, execve and wait4 cost from sh, and 8 MiB through a pipe.
 //! Says it all on the console and powers off.
 
 use std::arch::asm;
@@ -27,6 +29,10 @@ mod disk_cases {
 
 mod dynamic_cases {
     include!("../../dynamic-cases.rs");
+}
+
+mod sh_cases {
+    include!("../../sh-cases.rs");
 }
 
 const CALLS: u64 = 100_000;
@@ -264,6 +270,29 @@ fn main() {
         println!(
             "HELIX-LINUX: Linux {release}: fork, execve and wait4 of /usr/bin/true (dynamic, Ubuntu's glibc) {} cycles (average of 100)",
             life_of(c"/usr/bin/true", &[c"true".as_ptr(), std::ptr::null()])
+        );
+    }
+    // Hito N7: BusyBox's sh, its pipelines and its signals; and what its processes cost.
+    if std::path::Path::new("/usr/bin/sleep").exists() && std::path::Path::new("/busybox").exists() {
+        assert_eq!(sh_cases::ENV, cases::ENV);
+        let sh = |script: &str| run_at("/busybox", &[b"sh", b"-c", script.as_bytes()], b"");
+        for (n, script) in sh_cases::SCRIPTS.iter().enumerate() {
+            let (code, stdout, stderr) = sh(script);
+            let mut line = String::new();
+            let _ = sh_cases::line(n + 1, code, &stdout, &stderr, &mut line);
+            println!("{line}");
+        }
+        let t0 = cycles();
+        let (code, _, _) = sh(sh_cases::LOOP);
+        let per = if code == 0 { (cycles() - t0) / sh_cases::LOOPS } else { 0 };
+        let t0 = cycles();
+        let (_, out, _) = sh(sh_cases::SCRIPTS[11]);
+        let piped = cycles() - t0;
+        println!(
+            "HELIX-LINUX: Linux {release}: fork, execve and wait4 of /usr/bin/true from sh ({}) {per} cycles a round (the whole sh, / {}); case 12, 8 MiB through a pipe to wc, {piped} cycles ({})",
+            sh_cases::LOOP,
+            sh_cases::LOOPS,
+            String::from_utf8_lossy(&out).trim()
         );
     }
     // reboot(LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2, LINUX_REBOOT_CMD_POWER_OFF)

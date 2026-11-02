@@ -21,6 +21,10 @@
 //!   shared; writable ones copy them.
 //!
 //! The kernel itself only asks `fs` from a kernel thread (`call`, `read_file`).
+//!
+//! Hito N7: every handle the server gives is the kernel's (`HOLDER`): a Linux file a process
+//! opened is shared by the processes `fork` makes, and closed when the last of them closes
+//! it (`close_handle`), not when the one that opened it ends.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -28,7 +32,6 @@ use core::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 
 use crate::arch::{Global, without_interrupts};
 use crate::ipc::{self, Cap, DEVICE, MESSAGE, Message, RECEIVE, SEND};
-use crate::linux::Process;
 use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, SHARED, USER, WRITABLE};
 use crate::sched::{self, Ending};
 use crate::{pci, programs, task};
@@ -112,6 +115,14 @@ static KEPT: Global<BTreeMap<(u64, u64), Kept>> = Global::new(BTreeMap::new());
 fn kept_pages() -> &'static mut BTreeMap<(u64, u64), Kept> {
     unsafe { &mut *KEPT.get() }
 }
+
+/// Who the server sees asking, for every request: the kernel. It holds every handle, and
+/// decides who may use each.
+const HOLDER: u64 = 0;
+
+/// Handles to close that did not fit in the server's queue: sent with the next request or
+/// answer. No more than the server has (64): a fixed table, never the heap.
+static TO_CLOSE: Global<([u64; 64], usize)> = Global::new(([0; 64], 0));
 
 static DISK: Global<Option<Disk>> = Global::new(None);
 /// The channel the kernel takes the server's answers from (u16::MAX before it starts):
@@ -301,6 +312,7 @@ pub fn listens(channel: u16) -> bool {
 pub fn answer(m: &Message) {
     let Some(a) = Answer::decode(&m.data[..m.len]) else { return };
     let Some(d) = disk() else { return };
+    flush_closes(d);
     let s = a.slot as usize;
     let Some(slot) = d.slots.get_mut(s) else { return };
     let ours = matches!(*slot, Slot::Waiting { tag, .. } | Slot::Abandoned { tag } if tag == a.tag);
@@ -448,6 +460,7 @@ fn send(owner: u64, mut request: Request, path: Option<&[u8]>, lend: &[u64]) -> 
         if !sched::running(d.fs) {
             return Err(NotSent::Down);
         }
+        flush_closes(d);
         let s = d.slots.iter().position(|s| *s == Slot::Free).ok_or(NotSent::Busy)?;
         if ipc::queued(d.to_fs) == ipc::QUEUE {
             return Err(NotSent::Busy);
@@ -477,14 +490,48 @@ fn send(owner: u64, mut request: Request, path: Option<&[u8]>, lend: &[u64]) -> 
             d.loans[s] = lend.to_vec();
             request.length = request.length.min(lend.len() as u64 * PAGE);
         }
-        let data = request.encode();
-        let mut message = Message { len: data.len(), data: [0; MESSAGE], from: owner, cap: None, grant: None };
-        message.data[..data.len()].copy_from_slice(&data);
-        ipc::push(d.to_fs, message);
+        ipc::push(d.to_fs, message_of(&request));
         d.slots[s] = Slot::Waiting { owner, tag };
         sched::wake(d.to_fs);
         Ok(s as u8)
     })
+}
+
+fn message_of(request: &Request) -> Message {
+    let data = request.encode();
+    let mut message = Message { len: data.len(), data: [0; MESSAGE], from: HOLDER, cap: None, grant: None };
+    message.data[..data.len()].copy_from_slice(&data);
+    message
+}
+
+/// Closes server handle `handle` without waiting for the answer (nobody waits for it): the
+/// last of the processes that shared a file let it go (hito N7).
+pub fn close_handle(handle: u64) {
+    without_interrupts(|| {
+        let (handles, count) = unsafe { &mut *TO_CLOSE.get() };
+        if *count < handles.len() {
+            handles[*count] = handle;
+            *count += 1;
+        }
+        if let Some(d) = disk() {
+            flush_closes(d);
+        }
+    })
+}
+
+/// Sends the closes that wait, while the server's queue has room.
+fn flush_closes(d: &mut Disk) {
+    let (handles, count) = unsafe { &mut *TO_CLOSE.get() };
+    while *count > 0 {
+        if ipc::queued(d.to_fs) == ipc::QUEUE {
+            return;
+        }
+        let handle = handles[*count - 1];
+        let close = Request { op: op::CLOSE, slot: NO_SLOT, tag: 0, handle, position: 0, length: 0, path: 0 };
+        ipc::push(d.to_fs, message_of(&close));
+        sched::wake(d.to_fs);
+        *count -= 1;
+    }
 }
 
 /// The result in `slot`, once its answer has come (the slot stays the caller's until
@@ -552,18 +599,25 @@ fn request(op: u8, handle: u64, position: u64, length: u64) -> Request {
     Request { op, slot: 0, tag: 0, handle, position, length, path: 0 }
 }
 
+/// Why a file could not be read whole: Linux's error number (as execve gives it), and why.
+pub type FileError = (i64, &'static str);
+
+const EIO: i64 = 5;
+const EACCES: i64 = 13;
+
 /// A whole file of the disk, from a kernel thread (hito N6: a program to load): its kept
 /// frames (filled by the server first if they were not kept yet), held for the caller, and
 /// its attributes. Give the frames back with `drop_file`.
-pub fn read_file(path: &[u8]) -> Result<(Vec<u64>, Attributes), &'static str> {
-    let (handle, slot) = call(request(op::OPEN, 0, 0, 0), Some(path))?;
+pub fn read_file(path: &[u8]) -> Result<(Vec<u64>, Attributes), FileError> {
+    let down = |_| (EIO, "the file server is not running");
+    let (handle, slot) = call(request(op::OPEN, 0, 0, 0), Some(path)).map_err(down)?;
     let attributes = attributes(slot);
     free(slot);
     if handle < 0 {
         return Err(if handle == protocol::error::NOT_FOUND {
-            "no such file on the disk"
+            (-handle, "no such file on the disk")
         } else {
-            "it cannot be opened"
+            (-handle, "it cannot be opened")
         });
     }
     let close = || {
@@ -573,7 +627,7 @@ pub fn read_file(path: &[u8]) -> Result<(Vec<u64>, Attributes), &'static str> {
     };
     if attributes.is_directory() {
         close();
-        return Err("it is a folder");
+        return Err((EACCES, "it is a folder"));
     }
     let pages = attributes.size.div_ceil(PAGE);
     let me = sched::current_task().0;
@@ -588,7 +642,7 @@ pub fn read_file(path: &[u8]) -> Result<(Vec<u64>, Attributes), &'static str> {
                         Err(NotSent::Busy) => sched::sleep(1),
                         Err(NotSent::Down) => {
                             close();
-                            return Err("the file server is not running");
+                            return Err((EIO, "the file server is not running"));
                         }
                     }
                 };
@@ -601,7 +655,7 @@ pub fn read_file(path: &[u8]) -> Result<(Vec<u64>, Attributes), &'static str> {
                 free(slot);
                 if result < 0 {
                     close();
-                    return Err("it could not be read");
+                    return Err((EIO, "it could not be read"));
                 }
             }
         }
@@ -610,7 +664,7 @@ pub fn read_file(path: &[u8]) -> Result<(Vec<u64>, Attributes), &'static str> {
     let frames: Vec<u64> = (0..pages).filter_map(|page| take_page(attributes.inode, page)).collect();
     if frames.len() as u64 != pages {
         drop_file(frames);
-        return Err("it could not be read whole");
+        return Err((EIO, "it could not be read whole"));
     }
     Ok((frames, attributes))
 }
@@ -622,8 +676,8 @@ pub fn drop_file(frames: Vec<u64>) {
     }
 }
 
-/// A Linux task was freed: its slots are let go, and its handles closed.
-pub fn ended(id: u64, p: &Process) {
+/// A Linux task was freed: its slots are let go (its files were closed when it ended).
+pub fn ended(id: u64) {
     let Some(d) = disk() else { return };
     without_interrupts(|| {
         for slot in d.slots.iter_mut() {
@@ -634,16 +688,4 @@ pub fn ended(id: u64, p: &Process) {
             }
         }
     });
-    if p.used_disk() {
-        let request =
-            Request { op: protocol::op::CLOSE_ALL, slot: NO_SLOT, tag: 0, handle: id, position: 0, length: 0, path: 0 };
-        let data = request.encode();
-        let mut message = Message { len: data.len(), data: [0; MESSAGE], from: 0, cap: None, grant: None };
-        message.data[..data.len()].copy_from_slice(&data);
-        if ipc::push(d.to_fs, message) {
-            sched::wake(d.to_fs);
-        } else {
-            kprintln!("HELIX-KERNEL: disk: could not tell the file server that task {id} ended");
-        }
-    }
 }

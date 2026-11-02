@@ -27,6 +27,7 @@ impl Ran {
         match self.ending {
             Some(Ending::Exited(code)) => code,
             Some(Ending::Stopped { vector, .. }) => 256 + vector,
+            Some(Ending::Signaled(sig)) => 256 + sig as u64,
             Some(Ending::Ended) => 300,
             None => 999,
         }

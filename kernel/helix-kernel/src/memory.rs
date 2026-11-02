@@ -430,6 +430,51 @@ pub fn destroy_address_space(root: u64) {
     })
 }
 
+/// A copy of a task's address space, for a process `fork` makes (hito N7): its own pages are
+/// copied whole (not copy on write yet), borrowed ones are borrowed again, and shared ones
+/// get one more holder. `None` if memory runs out (nothing of the copy is left then).
+pub fn fork_space(parent: u64) -> Option<u64> {
+    let child = new_address_space()?;
+    let entries = |table: u64| unsafe { core::slice::from_raw_parts(virt(table) as *const u64, 512) };
+    for (i4, &e4) in entries(parent)[..256].iter().enumerate() {
+        if e4 & PRESENT == 0 {
+            continue;
+        }
+        for (i3, &e3) in entries(e4 & ADDRESS).iter().enumerate() {
+            if e3 & PRESENT == 0 {
+                continue;
+            }
+            for (i2, &e2) in entries(e3 & ADDRESS).iter().enumerate() {
+                if e2 & PRESENT == 0 {
+                    continue;
+                }
+                for (i1, &e1) in entries(e2 & ADDRESS).iter().enumerate() {
+                    if e1 & PRESENT == 0 {
+                        continue;
+                    }
+                    let at = (i4 as u64) << 39 | (i3 as u64) << 30 | (i2 as u64) << 21 | (i1 as u64) << 12;
+                    let (frame, flags) = (e1 & ADDRESS, e1 & !ADDRESS & !PRESENT);
+                    let mapped = if e1 & SHARED != 0 {
+                        hold(frame);
+                        frame
+                    } else if e1 & BORROWED != 0 {
+                        frame
+                    } else {
+                        let Some(copy) = alloc_frame() else {
+                            destroy_address_space(child);
+                            return None;
+                        };
+                        unsafe { core::ptr::copy_nonoverlapping(virt(frame), virt(copy), PAGE as usize) };
+                        copy
+                    };
+                    map(child, at, mapped, flags);
+                }
+            }
+        }
+    }
+    Some(child)
+}
+
 /// A kernel stack: its slot and the address of its top. The page below it is never
 /// mapped, so running off its end is a fault and not someone else's memory.
 pub fn alloc_kernel_stack() -> Option<(usize, u64)> {

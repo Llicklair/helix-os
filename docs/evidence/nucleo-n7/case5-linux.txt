@@ -1,0 +1,18 @@
+# Case 5 of hito N7 on Linux 6.8 (the same emulated machine, the same BusyBox and tree), each boot of 2026-11-02
+# (kernel/run.sh compares Hélix with one boot of Linux each time; linux-repeat.sh boots Linux alone).
+run.sh (n7-try1): HELIX-SH 5 sh -c "/usr/bin/sleep 5 & kill $!; wait $!; echo $?": exit 0; stdout "143\x0a"; stderr "Terminated\x0a"
+run.sh (n7-try2): HELIX-SH 5 sh -c "/usr/bin/sleep 5 & kill $!; wait $!; echo $?": exit 0; stdout "143\x0a"; stderr ""
+run.sh (n7-try3): HELIX-SH 5 sh -c "/usr/bin/sleep 5 & kill $!; wait $!; echo $?": exit 0; stdout "143\x0a"; stderr "Terminated\x0a"
+run.sh (n7-final1): HELIX-SH 5 sh -c "/usr/bin/sleep 5 & kill $!; wait $!; echo $?": exit 0; stdout "143\x0a"; stderr ""
+run.sh (n7-try4): HELIX-SH 5 sh -c "/usr/bin/sleep 5 & kill $!; wait $!; echo $?": exit 0; stdout "143\x0a"; stderr ""
+run.sh (n7-final2): HELIX-SH 5 sh -c "/usr/bin/sleep 5 & kill $!; wait $!; echo $?": exit 0; stdout "143\x0a"; stderr ""
+run.sh (n7-debug): HELIX-SH 5 sh -c "/usr/bin/sleep 5 & kill $!; wait $!; echo $?": exit 0; stdout "143\x0a"; stderr "Terminated\x0a"
+run.sh (n7-try5): HELIX-SH 5 sh -c "/usr/bin/sleep 5 & kill $!; wait $!; echo $?": exit 0; stdout "143\x0a"; stderr ""
+run.sh (n7-debug2): HELIX-SH 5 sh -c "/usr/bin/sleep 5 & kill $!; wait $!; echo $?": exit 0; stdout "143\x0a"; stderr ""
+linux-repeat.sh (1): HELIX-SH 5 sh -c "/usr/bin/sleep 5 & kill $!; wait $!; echo $?": exit 0; stdout "143\x0a"; stderr ""
+linux-repeat.sh (2): HELIX-SH 5 sh -c "/usr/bin/sleep 5 & kill $!; wait $!; echo $?": exit 0; stdout "143\x0a"; stderr ""
+linux-repeat.sh (3): HELIX-SH 5 sh -c "/usr/bin/sleep 5 & kill $!; wait $!; echo $?": exit 0; stdout "143\x0a"; stderr ""
+linux-repeat.sh (4): HELIX-SH 5 sh -c "/usr/bin/sleep 5 & kill $!; wait $!; echo $?": exit 0; stdout "143\x0a"; stderr ""
+linux-repeat.sh (5): HELIX-SH 5 sh -c "/usr/bin/sleep 5 & kill $!; wait $!; echo $?": exit 0; stdout "143\x0a"; stderr ""
+linux-repeat.sh (6): HELIX-SH 5 sh -c "/usr/bin/sleep 5 & kill $!; wait $!; echo $?": exit 0; stdout "143\x0a"; stderr ""
+run.sh (final, this evidence): HELIX-SH 5 sh -c "/usr/bin/sleep 5 & kill $!; wait $!; echo $?": exit 0; stdout "143\x0a"; stderr ""

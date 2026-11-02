@@ -9,9 +9,11 @@
 //! A Linux program can also come from the disk (hito N6, `spawn_from_disk`), read through
 //! the file server, and be dynamic: then the kernel loads its interpreter too (Ubuntu's
 //! `ld-linux-x86-64.so.2`, from the disk) and starts there; the interpreter loads the rest.
+//! Hito N7: the same image is what execve gives a process (`load_from_disk`).
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::Global;
 use crate::ipc::Cap;
@@ -282,13 +284,23 @@ mod at {
     pub const EXECFN: u64 = 31;
 }
 
+/// A Linux program loaded and ready to start (hito N7): its address space, where it starts
+/// and with which stack pointer, where it ends (its break starts there), the lowest page of
+/// its stack, and its name.
+pub struct Program {
+    pub root: u64,
+    pub start: u64,
+    pub sp: u64,
+    pub end: u64,
+    pub stack_low: u64,
+    pub name: &'static str,
+}
+
 /// Starts a Linux program as a task named `name`, with the arguments `argv`, the
 /// environment `envp` and `stdin` as all of its standard input. The boot file it came from,
 /// if it did, is `file` (its physical address). A dynamic one needs `interp`, the
 /// interpreter it asks for (hito N6): it is loaded at INTERP_BASE, and the task starts
-/// there. The stack is what the System V ABI says a process starts with: the argument
-/// count, the arguments, the environment and the auxiliary vector, with the strings they
-/// point to above them.
+/// there.
 pub fn spawn_linux(
     name: &'static str,
     elf: &[u8],
@@ -298,6 +310,28 @@ pub fn spawn_linux(
     envp: &[&[u8]],
     stdin: Vec<u8>,
 ) -> Result<u64, &'static str> {
+    let execfn = argv.first().copied().unwrap_or(name.as_bytes());
+    let image = build_linux(name, elf, file, interp, argv, envp, execfn)?;
+    let process = Box::new(Process::new(stdin, image.end, image.stack_low));
+    let id = sched::spawn_user(name, image.root, image.start, image.sp, 0, &[], Personality::Linux, Some(process))
+        .ok_or("no free thread slot or kernel stack")?;
+    immune::appears(id, name, Personality::Linux);
+    Ok(id)
+}
+
+/// A Linux program's image, as `spawn_linux` says, in an address space of its own. The stack
+/// is what the System V ABI says a process starts with: the argument count, the arguments,
+/// the environment and the auxiliary vector, with the strings they point to above them
+/// (AT_EXECFN is `execfn`).
+fn build_linux(
+    name: &'static str,
+    elf: &[u8],
+    file: Option<u64>,
+    interp: Option<&[u8]>,
+    argv: &[&[u8]],
+    envp: &[&[u8]],
+    execfn: &[u8],
+) -> Result<Program, &'static str> {
     let Loaded { root, image: loaded } = load(elf, LINUX_PIE_BASE, LINUX_PROGRAM_END, file)?;
     // Where it starts: its own entry, or its interpreter's, which finds the program by the
     // auxiliary vector (AT_PHDR, AT_ENTRY) and itself by AT_BASE.
@@ -334,7 +368,6 @@ pub fn spawn_linux(
         strings.extend_from_slice(&arch::random().to_le_bytes());
     }
     strings.extend_from_slice(b"x86_64\0");
-    let execfn = argv.first().copied().unwrap_or(name.as_bytes());
     strings.extend_from_slice(execfn);
     strings.push(0);
     let mut offsets = Vec::new();
@@ -372,11 +405,7 @@ pub fn spawn_linux(
     write_into(root, strings_at, &strings);
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     write_into(root, sp, &bytes);
-    let process = Box::new(Process::new(stdin, loaded.end, stack_low));
-    let id = sched::spawn_user(name, root, start, sp, 0, &[], Personality::Linux, Some(process))
-        .ok_or("no free thread slot or kernel stack")?;
-    immune::appears(id, name, Personality::Linux);
-    Ok(id)
+    Ok(Program { root, start, sp, end: loaded.end, stack_low, name })
 }
 
 /// Where the kernel sees the files it loads from the disk, whole: two windows (a program and
@@ -418,29 +447,72 @@ fn program_name(path: &[u8]) -> &'static str {
 }
 
 /// Starts the Linux program at `path` on the disk (hito N6), read through the file server,
-/// with its interpreter from the disk too if it is dynamic. From one kernel thread at a
-/// time: it waits for the server. The task is named after the file.
+/// with its interpreter from the disk too if it is dynamic. From a kernel thread: it waits
+/// for the server. The task is named after the file.
 pub fn spawn_from_disk(path: &[u8], argv: &[&[u8]], envp: &[&[u8]], stdin: Vec<u8>) -> Result<u64, &'static str> {
+    let image = load_from_disk(path, argv, envp).map_err(|(_, why)| why)?;
+    let process = Box::new(Process::new(stdin, image.end, image.stack_low));
+    let id =
+        sched::spawn_user(image.name, image.root, image.start, image.sp, 0, &[], Personality::Linux, Some(process))
+            .ok_or("no free thread slot or kernel stack")?;
+    immune::appears(id, image.name, Personality::Linux);
+    Ok(id)
+}
+
+/// The windows are one pair: one kernel thread loads at a time (the boot test, or the Linux
+/// personality's keeper, processes.rs).
+static LOADING: AtomicBool = AtomicBool::new(false);
+
+const ENOEXEC: i64 = 8;
+const ENOMEM: i64 = 12;
+const EACCES: i64 = 13;
+const E2BIG: i64 = 7;
+
+/// Linux's error number for why a program could not be loaded.
+fn errno(why: &'static str) -> storage::FileError {
+    let n = match why {
+        "out of memory" | "no free thread slot or kernel stack" => ENOMEM,
+        "its arguments and environment do not fit in its first stack pages" => E2BIG,
+        _ => ENOEXEC,
+    };
+    (n, why)
+}
+
+/// The image of the Linux program at `path` on the disk, with its interpreter if it is
+/// dynamic, to start with `argv` and `envp` (hito N7: execve). From a kernel thread. The
+/// error is Linux's number, as execve gives it, and why.
+pub fn load_from_disk(path: &[u8], argv: &[&[u8]], envp: &[&[u8]]) -> Result<Program, storage::FileError> {
+    while LOADING.swap(true, Ordering::Acquire) {
+        sched::sleep(1);
+    }
+    let result = load_locked(path, argv, envp);
+    LOADING.store(false, Ordering::Release);
+    result
+}
+
+fn load_locked(path: &[u8], argv: &[&[u8]], envp: &[&[u8]]) -> Result<Program, storage::FileError> {
     let (frames, attributes) = storage::read_file(path)?;
     if attributes.mode & 0o100 == 0 || attributes.uid as u64 != linux::UID {
         storage::drop_file(frames);
-        return Err("its owner may not run it");
+        return Err((EACCES, "its owner may not run it"));
     }
-    let started = window(0, &frames, attributes.size).and_then(|elf| {
-        let wanted = interpreter(elf)?;
+    let name = program_name(path);
+    let loaded = window(0, &frames, attributes.size).map_err(errno).and_then(|elf| {
+        let wanted = interpreter(elf).map_err(errno)?;
         let Some(interp_path) = wanted else {
-            return spawn_linux(program_name(path), elf, None, None, argv, envp, stdin);
+            return build_linux(name, elf, None, None, argv, envp, path).map_err(errno);
         };
         let (interp_frames, interp_attributes) = storage::read_file(interp_path)?;
         let result = window(1, &interp_frames, interp_attributes.size)
-            .and_then(|interp| spawn_linux(program_name(path), elf, None, Some(interp), argv, envp, stdin));
+            .and_then(|interp| build_linux(name, elf, None, Some(interp), argv, envp, path))
+            .map_err(errno);
         close_window(1, interp_frames.len());
         storage::drop_file(interp_frames);
         result
     });
     close_window(0, frames.len());
     storage::drop_file(frames);
-    started
+    loaded
 }
 
 /// The interpreter an ELF asks for (PT_INTERP), if any.

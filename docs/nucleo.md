@@ -97,7 +97,7 @@ derecho.
 | N4 | Personalidad Linux: programas estáticos de Linux que no son nuestros, sin modificar, dan la misma salida que en Linux | **cumplido** (2026-11-02) |
 | N5 | El disco y los ficheros, fuera del núcleo: el driver virtio y el sistema de ficheros como procesos, y los programas de Linux leen ficheros | **cumplido** (2026-11-02) |
 | N6 | Programas de Linux dinámicos, desde el disco: el cargador y la glibc de Ubuntu, sin tocar | **cumplido** (2026-11-02) |
-| N7 | Procesos de Linux: `fork`, `execve`, `wait`, tuberías y señales; el `sh` de BusyBox ejecuta tuberías de programas del disco | — |
+| N7 | Procesos de Linux: `fork`, `execve`, `wait`, tuberías y señales; el `sh` de BusyBox ejecuta tuberías de programas del disco | **cumplido** (2026-11-02) |
 | N8 | Hilos y sockets locales de Linux: `clone` de hilos, `futex`, sockets `AF_UNIX` | — |
 | N9 | Personalidad Windows: programas PE de consola (Wine sobre la personalidad Linux) | — |
 | N10 | Personalidad macOS: programas Mach-O de consola | — |
@@ -1054,3 +1054,102 @@ N1.6 sigue: en el anillo 0 no entra código de fuera ni código de disco o de fi
 - Copia en escritura: `fork` copia lo propio entero.
 - Terminales, grupos de procesos y control de trabajos (`fg`, `bg`, Ctrl+Z).
 - Escribir en el disco: las redirecciones a ficheros siguen sin poder crear nada.
+
+**Resultado (2026-11-02): cumplido**, los seis criterios en **3 de 3 arranques**, y N1 a N6 (y la
+mejora 6) se siguen cumpliendo en los tres. Lo comprueba `bash kernel/run.sh`. Los brutos están en
+[`evidence/nucleo-n7/`](evidence/nucleo-n7/). Las 12 líneas de Linux están en `sh-linux.txt`,
+idénticas byte a byte a las de cada arranque de Hélix. `case5-linux.txt` recoge lo que dio Linux
+en el caso 5 en cada arranque del día (abajo), y `same-day.txt`, el camino de las llamadas del
+núcleo de `main` y de una pasada anterior, el mismo día.
+
+| # | Resultado |
+|---|---|
+| N7.1 | ✓ `linux-check fork`: el hijo escribe en su copia de la memoria (una variable y el montón), y la del padre sigue como estaba. `wait4` da al padre el código del hijo, 42. El `getppid` del hijo es el padre, y después `wait4` da `ECHILD` |
+| N7.2 | ✓ **Los 12 casos dan en Hélix lo mismo que en Linux 6.8, byte a byte, en los 3 arranques.** Tuberías de dos y tres programas, `$(…)`, `&`, `kill` y `wait`, `trap`, `exec`, `2>&1`, `\|\|` y `&&`, un `for` y los 8 MiB de `random.bin` por una tubería |
+| N7.3 | ✓ (a) En el caso 4, `SIGPIPE` termina `yes` (una vez) y la tubería da `y`, `y`, `y`. En el 5, `SIGTERM` termina `sleep` y `sh` dice 143. En el 6, el manejador se ejecuta y vuelve: «atrapada», «después». (b) `linux-check signal`: el hijo manda `SIGUSR1` al padre, que da vueltas a un bucle con los 16 registros XMM, `rcx` y `r11` llenos. El manejador se ejecuta (y los cambia), y tras `rt_sigreturn` el bucle sigue con todos como estaban. `SIGUSR2` bloqueada espera pendiente, y se ejecuta al desbloquearla |
+| N7.4 | ✓ `kill` de una tarea de Linux a `fs` y al driver, con `SIGTERM`, `SIGKILL` y 0: `ESRCH` las 6 veces. Los dos siguen, y el driver no vuelve a arrancar. En el caso 9, `sh` dice «sh: /disk/etc/os-release: Permission denied» y `$?` es 126 |
+| N7.5 | ✓ 100 ejecuciones del caso 1 dan lo mismo. Marcos libres 251 995 → 251 995 (251 986 → 251 986 en los otros dos arranques), montón 16 566 752 → 16 566 752 bytes (16 566 368 → 16 566 368). Ninguna tarea de Linux viva ni sin recoger |
+| N7.6 | ✓ `fork`, `execve` y `wait4` de `/usr/bin/true` desde `sh`: **94,98-97,55 millones de ciclos por vuelta en Hélix y 93,43 millones en Linux.** Los 8 MiB del caso 12 por una tubería, `sh` entero: **505,7-549,7 millones en Hélix y 647,3 millones en Linux** |
+
+El núcleo tiene ya **9091 líneas** de Rust, 1516 de ellas pruebas de arranque (7099 en la mejora
+6). Lo nuevo:
+- `processes.rs`: `fork`, `execve` y `wait4`, y el guardián de la personalidad, un hilo del
+  núcleo que carga del disco los programas de `execve` y recoge a los huérfanos.
+- `signals.rs`: las señales y el marco de Linux.
+- `pipes.rs`: las tuberías.
+
+En el anillo 0 siguen solo los 4 paquetes del repositorio.
+
+**Cómo hay que leer N7.6**:
+
+- **Lanzar un programa desde `sh` cuesta casi lo mismo que en Linux** (un 2-4 % más). Casi
+  todo es arrancar un programa dinámico, que ya costaba lo mismo (N6.6: 91-94 millones).
+- **`fork` copia entera la memoria propia del proceso**, sin copia en escritura. Aquí se nota
+  poco, porque `sh` es pequeño. Con un proceso grande se notará.
+- **Los 8 MiB por la tubería cuestan menos que en Linux**, aunque Hélix lee el fichero del disco,
+  a través de `fs` y del driver, y Linux de la memoria (el initramfs). No se ha mirado por qué.
+
+**Lo que destapó**:
+
+1. **El caso 5 no da siempre lo mismo ni en Linux.** El `sh` de BusyBox recoge sin decir nada al
+   hijo que ya terminó cuando vuelve una orden suya: tras cada orden interna llama a
+   `waitforjob(NULL)` (`shell/ash.c` de BusyBox 1.36.1). A uno que termina después lo recoge el
+   `wait`, que lo anuncia con «Terminated» en el error. Con una CPU, Linux casi siempre le da la CPU
+   al hijo al que despierta la señal, y el hijo termina antes de que vuelva el `kill`. **De 16
+   arranques de Linux en la misma máquina, 13 dieron el error vacío y 3 «Terminated».** Hélix pasó
+   por varios intentos antes de dar siempre lo mismo que Linux casi siempre:
+
+   | Intento | Hélix | Linux en esa pasada |
+   |---|---|---|
+   | La señal mata en el acto | vacío | «Terminated» |
+   | Mata cuando el hijo toma la CPU | «Terminated» | vacío |
+   | Además, `kill` da la CPU al hijo | vacío | «Terminated» |
+   | Lo mismo, 3 arranques | «Terminated» en los 3: el hijo esperaba el programa de su `execve`, y esa espera no la cortaba la señal | vacío |
+   | Una señal que mata corta también las esperas que las demás no cortan (el disco y `execve`), como las esperas «killable» de Linux | vacío | vacío |
+   | Lo mismo, 3 arranques | «Terminated» en 1 de 3 | vacío |
+   | Diagnóstico: el caso 5, 200 veces en un arranque | 3 «Terminated» y 1 «can't open '/dev/null'» | — |
+   | La señal mata en el acto otra vez, y `/dev/null` | 200 de 200 vacío | vacío |
+   | La pasada final, 3 arranques | vacío en los 3 | vacío |
+
+   Los dos fallos del diagnóstico eran de Hélix:
+   - **Un tic del reloj.** Si llegaba justo al darle la CPU al hijo, la ronda se la devolvía a
+     `sh` antes de que el hijo hiciera nada. Linux habría seguido con el hijo.
+   - **No había `/dev/null`.** `sh` se lo da como entrada a lo que corre en segundo plano, y un
+     hijo que llegaba a ejecutarse antes del `kill` no lo encontraba.
+
+   Ahora una señal que mata termina a otra tarea en el acto (salvo a una que el sistema inmune
+   congeló, que guarda la evidencia), y `/dev/null` es de la personalidad. **Como Linux da
+   «Terminated» en uno de cada cinco arranques, una pasada de `kernel/run.sh` puede no coincidir
+   en el caso 5 por Linux**, y se diría.
+2. **`rt_sigreturn` no puede volver por `sysretq`**, que pierde `rcx` y `r11`. El código que la
+   señal interrumpió sí los tenía (`linux-check signal` lo comprueba). Vuelve por `iretq`.
+3. **Los handles de `fs` eran de la tarea que abría**, y se cerraban cuando terminaba. Con `fork`,
+   un hijo que comparte el fichero lo perdería. Ahora todos son del núcleo, y uno se cierra al
+   soltarlo el último descriptor de cualquier proceso, sin esperar la respuesta.
+4. **Lo que piden `sh` y los programas y falta, nada nuevo**: `prctl`, `setuid` y `setgid` (BusyBox,
+   desde N4), `rseq` (la glibc) y `fadvise64` (coreutils). Todos dan `ENOSYS`, y cada programa sigue.
+5. **El camino de las llamadas no cambió**, dentro del ruido de esta máquina. El núcleo de `main`
+   (la mejora 6), arrancado tres veces el mismo día y en la misma máquina, da:
+
+   | | N7, pasada final | N7, una pasada anterior del día | `main` |
+   |---|---|---|---|
+   | Llamada vacía (N2.6) | 598-620 | 556-572 | 587-591 |
+   | Ida y vuelta de un mensaje (N3.6) | 88 052-93 526 | 90 984-91 627 | 85 151-89 022 |
+   | `getppid` (N4.6) | 732-741 | 722-757 | 724-738 |
+   | Vida de `busybox true` (N4.6) | 2,71-2,89 M | 2,56-2,61 M | 2,54-2,57 M |
+
+   La pasada anterior tenía casi el mismo código: le faltaban los dos arreglos del caso 5, que no
+   tocan esos caminos. La vida de `busybox true` sube en la pasada final, y en la anterior no.
+
+**Lo que N7 aún no tiene**:
+
+- **Hilos**: `clone` con `CLONE_VM` da `ENOSYS`. Con `futex` y los sockets locales, es N8.
+- **Copia en escritura** para `fork` (arriba). `vfork` es un `fork` que copia.
+- **Grupos de procesos y control de trabajos**: un `kill` a 0 o a un grupo da `ESRCH`, y las
+  señales de parar (`SIGSTOP`, `SIGTSTP`…) no paran.
+- **Pila alternativa para las señales** (`sigaltstack`): el manejador va siempre en la pila del
+  programa.
+- **Los fallos de la CPU no son señales para el programa**: un acceso indebido no ejecuta su
+  manejador de `SIGSEGV`. El núcleo para la tarea, como antes, y `wait4` dice `SIGSEGV`.
+- **`poll` que espera**: responde al momento.
+- **Escribir en el disco**: las redirecciones a ficheros no pueden crear nada.

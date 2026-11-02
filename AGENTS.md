@@ -44,7 +44,7 @@ INSTALL=1 bash os/os.sh                         # además, instala en un segundo
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" -v "$(pwd -W)/os/out:/out" ubuntu:24.04 bash /src/os/kiosk-try.sh
 
 python ui/test/desktop_test.py [OUT]           # el escritorio usado como una persona, en Edge sin pantalla (hito H)
-bash kernel/run.sh                              # el núcleo de Hélix (docs/nucleo.md): 3 arranques en QEMU, hitos N1 a N6, y Linux en la misma máquina
+bash kernel/run.sh                              # el núcleo de Hélix (docs/nucleo.md): 3 arranques en QEMU, hitos N1 a N7, y Linux en la misma máquina
 RUNS=1 bash kernel/run.sh                       # un solo arranque
 MSYS_NO_PATHCONV=1 python kernel/helixfs.py disk.img --tree out/   # la imagen helixfs (docs/helixfs.md) y su árbol; con --file DESTINO=ORIGEN, programas (N6)
 
@@ -124,7 +124,8 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
   - Los casos de N4 (`kernel/linux-cases.rs`) los incluyen a la vez el núcleo y
     `linux-bench`: están fijados por los criterios y no se tocan. BusyBox se baja del
     paquete de Ubuntu con sus dos SHA-256 fijados en `kernel/run.sh` (caché en
-    `kernel/out/busybox/`). Los casos de N5 (`kernel/disk-cases.rs`), igual.
+    `kernel/out/busybox/`). Los casos de N5 (`kernel/disk-cases.rs`), N6
+    (`kernel/dynamic-cases.rs`) y N7 (`kernel/sh-cases.rs`), igual.
   - El disco (N5) no tiene código en el anillo 0. `storage.rs` arranca dos tareas,
     `virtio-blk` (el driver) y `fs` (el servidor de ficheros), y pasa mensajes. Lo que se
     dicen va en `kernel/fs-protocol.rs` (núcleo y `fs`) y `kernel/block-protocol.rs`
@@ -163,8 +164,36 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `SHARED | BORROWED`, y por eso `mprotect` a escribible hace antes una copia. Las páginas
     que caen enteras después del final del fichero no se guardan: son páginas nuevas a cero.
     Las pruebas de salud (N6.5) miden con lo guardado ya lleno.
-  - `task::spawn_from_disk` usa dos ventanas fijas del núcleo para ver los ficheros que
-    carga: un solo hilo del núcleo a la vez.
+  - `task::spawn_from_disk` y `load_from_disk` usan dos ventanas fijas del núcleo para ver
+    los ficheros que cargan: un solo hilo del núcleo a la vez (`task::LOADING`).
+  - N7: un descriptor de Linux es un `linux::Open` compartido (`Rc`) por `dup` y `fork`, y
+    se cierra al soltarlo el último (`Drop`): un fichero del disco devuelve su handle a `fs`
+    sin esperar (`storage::close_handle`). Todos los handles de `fs` son del núcleo
+    (`storage::HOLDER`), no de la tarea que abrió. Al terminar un proceso, sus descriptores
+    se cierran en el acto (`processes::ended`), no al recogerlo: si no, el otro extremo de
+    una tubería no lo ve nunca.
+  - Una llamada que espera y se repite (`restarting`) no recibe señales a la mitad: las toma
+    al terminar (`signals::done`), o la corta una señal solo si es de las que esperan una
+    tubería, un hijo o un rato (`signals::block`). El planificador entrega una señal al dar
+    la CPU a una tarea solo si no está a mitad de una llamada (`sched::switch`).
+  - Una señal que mata, mandada a otra tarea, la termina en el acto (`sched::signal_end`),
+    salvo si el sistema inmune la congeló. Así lo hace Linux con una CPU: el destinatario se
+    queda con la CPU y termina antes de que vuelva el `kill` (en 7 de 10 arranques de Linux).
+    El `sh` de BusyBox lo nota: a un hijo que ya terminó al volver su `kill` lo recoge sin
+    decir nada, y a uno que termina después lo anuncia con «Terminated» (caso 5 de N7). No
+    lo cambies sin repetir ese caso 200 veces. Las esperas que una señal no corta (el disco,
+    `execve`) sí las corta una que mata (`signals::wait`).
+  - Con un manejador, `kill` le da la CPU al destinatario (`sched::yield_to`), pero un tic
+    del reloj justo entonces se la devuelve al siguiente de la ronda: no te fíes de ese
+    orden.
+  - `/dev/null` es de la personalidad (`What::Null`), no del disco, y existe desde que
+    arranca el disco. El `sh` de BusyBox se lo da como entrada a lo que corre en segundo
+    plano.
+  - `rt_sigreturn` vuelve por `iretq` (`frame.vector = 0`): `sysretq` perdería `rcx` y
+    `r11`, que el código interrumpido sí tenía.
+  - `execve` lo carga el hilo `linux keeper` (`processes.rs`): el proceso espera y repite la
+    llamada, y el programa viejo sigue hasta que el nuevo está listo, para poder devolver el
+    error.
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).

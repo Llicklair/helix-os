@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the Hélix kernel and its UEFI loader, and boots them RUNS times (3 by default) in
-# QEMU with OVMF, in the Hélix Live builder container (docs/nucleo.md, hitos N1 to N6).
+# QEMU with OVMF, in the Hélix Live builder container (docs/nucleo.md, hitos N1 to N7).
 # Each boot has to end with "HELIX-KERNEL: PASS". The Linux programs of hito N4 go on the
 # boot partition, in \HELIX\PROGRAMS: BusyBox from Ubuntu's package (both SHA-256 checked)
 # and linux-check. Then Linux runs in the same emulated machine: its measurements (N2.6,
@@ -10,7 +10,8 @@
 # disk.manifest); both machines get the image as their virtio-blk disk, and Linux the same
 # tree in its initramfs. Hito N6: Ubuntu's glibc loader, glibc and coreutils go on the disk,
 # out of their packages, with every SHA-256 checked. The N5 and N6 cases are compared as
-# N4's. Last, the lines of code (N1.6).
+# N4's, and so are hito N7's (BusyBox's sh, with sleep, yes and false on the disk too). Last,
+# the lines of code (N1.6).
 #   bash kernel/run.sh        RUNS=1 bash kernel/run.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -61,6 +62,9 @@ c20a2dc8917c755f02b94049356320fe1f62ac7d9f8994731f807d9df39302da usr/lib/x86_64-
 35ee22fe3bc5387017902f243d19f5d967e74d9f682b10d1c25fe0bce2b03733 usr/bin/tr /usr/bin/tr
 fc455c57afe3afb1772c097c6be408725ece261be9182840a490bbe1545992c8 usr/bin/basename /usr/bin/basename
 8a63c98320173f79e263115e10cefc170155e47d1fd4b5a70e4429d2699cae28 usr/bin/true /usr/bin/true
+8ac215ec4c1ce4a9c23a10cd3e5898d60419bdfab1ac7444d6bdd1690701de24 usr/bin/sleep /usr/bin/sleep
+f7bee5c97e510592cc16f088ecfb6a2af84d61ad5821abfb2628b43850e9551e usr/bin/yes /usr/bin/yes
+e51fc98d1215569a555c03c991835c234d6f05ded01a23ae99a33b8854270e86 usr/bin/false /usr/bin/false
 EOF
 cp target/x86_64-unknown-uefi/release/helix-boot.efi out/esp/EFI/BOOT/BOOTX64.EFI
 echo "[kernel] kernel $(wc -c < target/x86_64-unknown-none/release/helix-kernel) bytes, loader with it inside $(wc -c < out/esp/EFI/BOOT/BOOTX64.EFI) bytes"
@@ -126,7 +130,8 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BUSYBOX_DEB="$BUSYBOX_DEB"
   same_as_linux HELIX-CASE 17 N4.1/N4.2; n4=$?
   same_as_linux HELIX-DISK 10 N5.3; n5=$?
   same_as_linux HELIX-DYN 12 N6.2; n6=$?
-  [ "$pass" = "$RUNS" ] && [ "$n4" = 0 ] && [ "$n5" = 0 ] && [ "$n6" = 0 ]' || status=$?
+  same_as_linux HELIX-SH 12 N7.2; n7=$?
+  [ "$pass" = "$RUNS" ] && [ "$n4" = 0 ] && [ "$n5" = 0 ] && [ "$n6" = 0 ] && [ "$n7" = 0 ]' || status=$?
 
 # N1.6: everything that runs in ring 0 is in this folder, and none of it comes from outside.
 echo "[kernel] lines of Rust: kernel $(cat helix-kernel/src/*.rs | wc -l) (its boot tests $(cat helix-kernel/src/tests*.rs | wc -l)), boot info $(cat helix-bootinfo/src/*.rs | wc -l), loader $(cat helix-boot/src/*.rs | wc -l), user programs $(cat helix-user/src/*.rs helix-user/src/bin/*.rs | wc -l) (the disk's driver $(wc -l < helix-user/src/bin/virtio-blk.rs), its file server $(wc -l < helix-user/src/bin/fs.rs)), shared protocols $(cat fs-protocol.rs block-protocol.rs | wc -l)"

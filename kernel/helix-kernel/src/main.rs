@@ -2,7 +2,8 @@
 //! the boot tests of hitos N1 (memory, interrupts, the timer, preemptive scheduling), N2
 //! (user tasks in ring 3, isolation, system calls, W^X), N3 (capability messages, the law
 //! and the immune engine inside the kernel), N4 (the Linux personality), N5 (the disk and
-//! its files, outside the kernel) and N6 (dynamic Linux programs, from the disk).
+//! its files, outside the kernel), N6 (dynamic Linux programs, from the disk) and N7 (Linux
+//! processes: fork, execve, wait, pipes and signals).
 #![no_std]
 #![no_main]
 
@@ -20,9 +21,12 @@ mod ipc;
 mod linux;
 mod memory;
 mod pci;
+mod pipes;
+mod processes;
 mod programs;
 mod sched;
 mod screen;
+mod signals;
 mod storage;
 mod syscall;
 mod task;
@@ -32,6 +36,7 @@ mod tests3;
 mod tests4;
 mod tests5;
 mod tests6;
+mod tests7;
 mod trap;
 
 use helix_bootinfo::{BootInfo, MAGIC};

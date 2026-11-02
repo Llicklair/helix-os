@@ -422,6 +422,16 @@ impl Server {
             }
             return 0;
         }
+        // A close needs no slot: the kernel may send it without waiting (hito N7).
+        if r.op == op::CLOSE {
+            return self.handle(r.handle, from).map_or_else(
+                |e| e,
+                |h| {
+                    h.used = false;
+                    0
+                },
+            );
+        }
         if r.slot as usize >= SLOTS {
             return error::INVALID;
         }
@@ -491,10 +501,6 @@ impl Server {
                 }
                 let room = (r.length as usize).min(SLOT_DATA);
                 self.entries(r.handle as usize, &mut data[..room]).map(|n| n as i64)
-            }),
-            op::CLOSE => self.handle(r.handle, from).map(|h| {
-                h.used = false;
-                0
             }),
             op::VERIFY => self.verify(data).map(|n| n as i64),
             _ => Err(error::INVALID),

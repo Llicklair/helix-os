@@ -50,8 +50,11 @@ pub mod op {
     pub const LOOK_UP: u8 = 6;
     /// The folder's next entries that fit in `length` bytes, as `Entry` records.
     pub const ENTRIES: u8 = 7;
+    /// With NO_SLOT for its slot, nobody waits for its answer (hito N7: the kernel closes a
+    /// handle when the last process that shared it lets it go).
     pub const CLOSE: u8 = 8;
-    /// Closes every handle task `handle` had: it ended.
+    /// Closes every handle task `handle` had: it ended. (Since hito N7 every handle is the
+    /// kernel's, and the kernel no longer sends it.)
     pub const CLOSE_ALL: u8 = 9;
     /// Reads every file and folder, checks each against the SHA-256 its inode keeps, and
     /// writes a line per file in the slot: "<sha256> <path> ok|BAD".

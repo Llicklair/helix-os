@@ -50,6 +50,8 @@ pub enum Ending {
     /// The kernel stopped it: the CPU said `vector` (with its error code) at `rip`, about
     /// `address` for a page fault. A stack overflow is a page fault in a guard page.
     Stopped { vector: u64, error: u64, rip: u64, address: u64, overflow: bool },
+    /// A Linux signal ended it (hito N7), with this number.
+    Signaled(u8),
 }
 
 struct Thread {
@@ -91,6 +93,8 @@ struct Thread {
     received_at: u64,
     /// A thread to wake when this one ends (its keeper, storage.rs).
     keeper: u64,
+    /// A Linux task with a signal to take when it next gets the CPU (signals.rs).
+    signal_ready: bool,
 }
 
 /// Pages shared with a task are mapped from here up, never twice at the same place.
@@ -122,6 +126,7 @@ impl Thread {
             linux: None,
             received_at: RECEIVED_BASE,
             keeper: 0,
+            signal_ready: false,
         }
     }
 }
@@ -198,6 +203,57 @@ pub fn fpu_first_use() -> bool {
     true
 }
 
+/// The MXCSR bits this CPU has (fxrstor faults on any other): from `fxsave`, at boot.
+static MXCSR_MASK: Global<u32> = Global::new(0xffbf);
+
+/// The running task's floating point and SSE registers, as `fxsave` leaves them (for a
+/// signal's frame, hito N7).
+pub fn fpu_state(out: &mut [u8; 512]) {
+    let s = sched();
+    let i = s.current;
+    let Some(t) = s.slots[i].as_ref() else { return };
+    if !t.fpu_user {
+        out.copy_from_slice(unsafe { &(*FPU_CLEAN.get()).0 });
+        return;
+    }
+    let areas = unsafe { &mut *FPU.get() };
+    if unsafe { *FPU_OWNER.get() } == i {
+        fpu_traps(false);
+        unsafe { arch::fxsave(areas[i].0.as_mut_ptr()) };
+    }
+    out.copy_from_slice(&areas[i].0);
+}
+
+/// The running task's floating point and SSE registers become `state` (with only the MXCSR
+/// bits the CPU has), or clean with `None`, at once.
+pub fn set_fpu_state(state: Option<&[u8; 512]>) {
+    let s = sched();
+    let i = s.current;
+    let Some(t) = s.slots[i].as_mut() else { return };
+    if state.is_none() && !t.fpu_user {
+        return; // clean already
+    }
+    let area = unsafe { &mut (*FPU.get())[i].0 };
+    match state {
+        Some(state) => {
+            area.copy_from_slice(state);
+            let mxcsr = u32::from_le_bytes(area[24..28].try_into().unwrap()) & unsafe { *MXCSR_MASK.get() };
+            area[24..28].copy_from_slice(&mxcsr.to_le_bytes());
+        }
+        None => reset_area(area),
+    }
+    t.fpu_user = true;
+    let owner = unsafe { &mut *FPU_OWNER.get() };
+    fpu_traps(false);
+    unsafe {
+        if *owner != i && *owner != NOBODY {
+            arch::fxsave((*FPU.get())[*owner].0.as_mut_ptr());
+        }
+        arch::fxrstor(area.as_ptr());
+    }
+    *owner = i;
+}
+
 struct Scheduler {
     slots: Vec<Option<Thread>>,
     current: usize,
@@ -232,6 +288,14 @@ pub fn init() {
         slots[0] = Some(Thread::new("boot", core::ptr::null_mut(), memory::root(), None));
         unsafe { *SCHED.get() = Some(Scheduler { slots, current: 0, next_id: 1 }) };
         reset_area(unsafe { &mut (*FPU_CLEAN.get()).0 });
+        // What MXCSR may hold here: the mask fxsave writes (0 means the old default).
+        let mut probe = FpuArea([0; 512]);
+        let traps = unsafe { *FPU_TRAPS.get() };
+        fpu_traps(false);
+        unsafe { arch::fxsave(probe.0.as_mut_ptr()) };
+        fpu_traps(traps);
+        let mask = u32::from_le_bytes(probe.0[28..32].try_into().unwrap());
+        unsafe { *MXCSR_MASK.get() = if mask == 0 { 0xffbf } else { mask } };
     });
     new_kernel_thread("idle", idle, 0, false, true).expect("no kernel stack for the idle thread");
 }
@@ -243,7 +307,12 @@ extern "sysv64" fn idle(_: u64) -> ! {
     }
 }
 
-fn insert(mut thread: Thread) -> Option<u64> {
+fn insert(thread: Thread) -> Option<u64> {
+    insert_at(thread).map(|(id, _)| id)
+}
+
+/// As `insert`, and which slot it went to.
+fn insert_at(mut thread: Thread) -> Option<(u64, usize)> {
     without_interrupts(|| {
         let s = sched();
         let free = s.slots.iter().position(|t| t.is_none())?;
@@ -252,7 +321,7 @@ fn insert(mut thread: Thread) -> Option<u64> {
         s.next_id += 1;
         let id = thread.id;
         s.slots[free] = Some(thread);
-        Some(id)
+        Some((id, free))
     })
 }
 
@@ -333,11 +402,78 @@ pub fn spawn_user(
     id
 }
 
+/// A copy of the running Linux task (fork, hito N7): in the address space `root` (a copy of
+/// its own, memory::fork_space), with `linux`, its registers as in `frame` but rax 0, its
+/// floating point registers and its thread pointer. It is limited if the running one is:
+/// making a child never escapes a measure. The new thread owns `root`.
+pub fn fork_current(frame: &TrapFrame, root: u64, linux: Box<Process>) -> Option<u64> {
+    let (name, fs_base, limited) = current().map(|t| (t.name, t.fs_base, t.limited))?;
+    let mut registers = [0u8; 512];
+    fpu_state(&mut registers);
+    let Some((slot, top)) = memory::alloc_kernel_stack() else {
+        memory::destroy_address_space(root);
+        return None;
+    };
+    let at = ((top - 8 - size_of::<TrapFrame>() as u64) & !0xf) as *mut TrapFrame;
+    unsafe { at.write(TrapFrame { rax: 0, ..*frame }) };
+    let mut thread = Thread::new(name, at, root, Some((slot, top)));
+    thread.user = true;
+    thread.personality = Personality::Linux;
+    thread.linux = Some(linux);
+    thread.fs_base = fs_base;
+    thread.limited = limited;
+    thread.fpu_user = current().is_some_and(|t| t.fpu_user);
+    let Some((id, i)) = insert_at(thread) else {
+        memory::free_kernel_stack(slot);
+        memory::destroy_address_space(root);
+        return None;
+    };
+    unsafe { (*FPU.get())[i].0.copy_from_slice(&registers) };
+    Some(id)
+}
+
+/// The running task runs another program from now on (execve, hito N7): the address space
+/// `root` instead of its own, which goes; its name, `name`; no thread pointer, and clean
+/// floating point registers.
+pub fn replace_image(root: u64, name: &'static str) {
+    let s = sched();
+    let i = s.current;
+    let t = s.slots[i].as_mut().expect("a task runs another program");
+    let old = t.root;
+    t.root = root;
+    t.name = name;
+    t.fs_base = 0;
+    unsafe { arch::set_cr3(root) };
+    memory::destroy_address_space(old);
+    arch::wrmsr(arch::FS_BASE, 0);
+    unsafe { *FS_NOW.get() = 0 };
+    t.fpu_user = false;
+    fpu_hand_over(NOBODY);
+    fpu_reset(i);
+    fpu_traps(true);
+}
+
 /// Gives the CPU to the next thread that can run (not ended, asleep, waiting on a channel
 /// or frozen; a limited one only on its turn), or to the idle thread if none can, and
 /// says which frame to resume.
 #[unsafe(link_section = ".text.hot")]
 fn switch() -> *mut TrapFrame {
+    loop {
+        let frame = switch_once();
+        // A Linux task with a signal to take, not in the middle of a call it makes again: it
+        // takes it now (signals.rs). If that ended it, the next one runs instead.
+        let t = current().expect("a thread was chosen");
+        if !t.signal_ready || t.restarting {
+            return frame;
+        }
+        if crate::signals::on_resume(frame) {
+            return frame;
+        }
+    }
+}
+
+#[inline(always)]
+fn switch_once() -> *mut TrapFrame {
     let s = sched();
     let from = s.current;
     let now = TICKS.load(Ordering::Relaxed);
@@ -422,12 +558,16 @@ pub fn yield_now(frame: *mut TrapFrame) -> *mut TrapFrame {
     tick(frame)
 }
 
-/// The running task sleeps for `ticks` timer ticks (a system call): its frame is kept, and
-/// the next thread runs.
-pub fn sleep_current(ticks: u64, frame: *mut TrapFrame) -> *mut TrapFrame {
+/// The running task gives the CPU to task `id`, which runs next if it can (one a signal woke,
+/// signals.rs); the running one goes on at its next turn, from `frame`.
+pub fn yield_to(id: u64, frame: *mut TrapFrame) -> *mut TrapFrame {
     if let Some(t) = current() {
-        t.wake_at = TICKS.load(Ordering::Relaxed) + ticks;
         t.frame = frame;
+    }
+    let s = sched();
+    if let Some(i) = s.slots.iter().position(|t| t.as_ref().is_some_and(|t| t.id == id)) {
+        // The round goes on from the one before it.
+        s.current = (i + MAX_THREADS - 1) % MAX_THREADS;
     }
     switch()
 }
@@ -473,6 +613,76 @@ pub fn retry_later(frame: *mut TrapFrame) -> *mut TrapFrame {
         t.restarting = true;
     }
     tick(frame)
+}
+
+/// The running task sleeps until tick `until`, then makes the same system call again (a
+/// Linux sleep that a signal can cut short, hito N7).
+pub fn sleep_restart(until: u64, frame: *mut TrapFrame) -> *mut TrapFrame {
+    unsafe { (*frame).rip -= 2 };
+    if let Some(t) = current() {
+        t.wake_at = until;
+        t.restarting = true;
+        t.frame = frame;
+    }
+    switch()
+}
+
+/// The running kernel thread sleeps for `ticks`, unless `busy` says it has work: checked
+/// with interrupts off, so that a `wake_thread` in between is never lost.
+pub fn nap(ticks: u64, busy: impl FnOnce() -> bool) {
+    let sleeps = without_interrupts(|| {
+        if busy() {
+            return false;
+        }
+        if let Some(t) = current() {
+            t.wake_at = TICKS.load(Ordering::Relaxed) + ticks;
+        }
+        true
+    });
+    if sleeps {
+        unsafe { core::arch::asm!("int 0x81") };
+    }
+}
+
+/// Kernel thread `id` stops sleeping.
+pub fn wake_thread(id: u64) {
+    without_interrupts(|| {
+        if let Some(t) = find(id) {
+            t.wake_at = 0;
+        }
+    })
+}
+
+/// Linux task `id` has a signal to take: it runs, whatever it waited for (it finds the same
+/// wait again if the signal does not cut it short).
+pub fn interrupt(id: u64) {
+    if let Some(t) = find(id) {
+        t.signal_ready = true;
+        t.blocked_on = None;
+        t.wake_at = 0;
+    }
+}
+
+/// Whether the running task has a signal to take when it next gets the CPU.
+pub fn set_signal_ready(ready: bool) {
+    if let Some(t) = current() {
+        t.signal_ready = ready;
+    }
+}
+
+/// What Linux task `id` has as a Linux program, while it is not freed (also once it ended).
+pub fn linux_of(id: u64) -> Option<&'static mut Process> {
+    find(id)?.linux.as_deref_mut()
+}
+
+/// Each Linux task that is not freed: its id, whether it ended, and what it has.
+pub fn each_linux(mut f: impl FnMut(u64, bool, &mut Process)) {
+    for t in sched().slots.iter_mut().flatten() {
+        let ended = t.ending.is_some();
+        if let Some(p) = t.linux.as_deref_mut() {
+            f(t.id, ended, p);
+        }
+    }
 }
 
 /// Where `pages` pages shared with the running task go.
@@ -586,22 +796,54 @@ pub fn frozen(id: u64) -> bool {
 #[unsafe(link_section = ".data.hot")]
 static WAITED: AtomicU64 = AtomicU64::new(0);
 
+/// Thread `t` has ended: whoever waits for it runs, and if it is a Linux task, the
+/// personality closes what it had open and tells its parent (processes.rs).
+fn mark_ended(t: &mut Thread, ending: Ending) {
+    t.ending = Some(ending);
+    let id = t.id;
+    if id == WAITED.load(Ordering::Relaxed)
+        && let Some(boot) = sched().slots[0].as_mut()
+    {
+        boot.wake_at = 0;
+    }
+    let keeper = t.keeper;
+    if keeper != 0
+        && let Some(k) = find(keeper)
+    {
+        k.wake_at = 0;
+    }
+    if t.linux.is_some() {
+        crate::processes::ended(id, ending);
+    }
+}
+
 fn end_current(ending: Ending) -> *mut TrapFrame {
     if let Some(t) = current() {
-        t.ending = Some(ending);
-        if t.id == WAITED.load(Ordering::Relaxed)
-            && let Some(boot) = sched().slots[0].as_mut()
-        {
-            boot.wake_at = 0;
-        }
-        let keeper = t.keeper;
-        if keeper != 0
-            && let Some(k) = find(keeper)
-        {
-            k.wake_at = 0;
-        }
+        mark_ended(t, ending);
     }
     switch()
+}
+
+/// The running Linux task ends, as a signal does it (hito N7).
+pub fn signaled_current(signal: u8) -> *mut TrapFrame {
+    end_current(Ending::Signaled(signal))
+}
+
+/// Linux task `id`, which is not the one running, ends as a signal does it.
+pub fn signal_end(id: u64, signal: u8) {
+    without_interrupts(|| {
+        if let Some(t) = find(id).filter(|t| t.ending.is_none()) {
+            mark_ended(t, Ending::Signaled(signal));
+        }
+    })
+}
+
+/// The running task ends, as a signal does it, from where it is about to run (switch): the
+/// next thread is chosen by whoever called.
+pub fn signaled_now(signal: u8) {
+    if let Some(t) = current() {
+        mark_ended(t, Ending::Signaled(signal));
+    }
 }
 
 /// The running thread called exit.
@@ -647,7 +889,7 @@ pub fn end(id: u64) {
     without_interrupts(|| {
         assert!(current_task().0 != id, "a thread cannot end itself this way");
         if let Some(t) = find(id).filter(|t| t.ending.is_none()) {
-            t.ending = Some(Ending::Ended);
+            mark_ended(t, Ending::Ended);
         }
     })
 }
@@ -664,9 +906,18 @@ pub fn wait_full(id: u64) -> Option<(Ending, Option<Box<Process>>)> {
 }
 
 /// Frees thread `id` if it has ended, and says how; `None` if it is still running or there
-/// is no such thread. From any kernel thread: it never waits.
+/// is no such thread. From any kernel thread, or a system call: it never waits.
 pub fn reap(id: u64) -> Option<Ending> {
     reap_or_wait(id, false).map(|(ending, _)| ending)
+}
+
+/// Linux tasks not freed yet: (running, ended).
+pub fn linux_tasks() -> (usize, usize) {
+    without_interrupts(|| {
+        let (mut running, mut ended) = (0, 0);
+        each_linux(|_, done, _| if done { ended += 1 } else { running += 1 });
+        (running, ended)
+    })
 }
 
 fn reap_or_wait(id: u64, wait: bool) -> Option<(Ending, Option<Box<Process>>)> {
@@ -705,10 +956,11 @@ fn reap_or_wait(id: u64, wait: bool) -> Option<(Ending, Option<Box<Process>>)> {
             Some(Some((ending, t.personality, t.linux)))
         });
         match done {
-            Some(Some((ending, personality, linux))) => {
+            Some(Some((ending, personality, mut linux))) => {
                 crate::immune::ended(id, personality);
-                if let Some(p) = &linux {
-                    crate::storage::ended(id, p);
+                if let Some(p) = linux.as_deref_mut() {
+                    crate::storage::ended(id);
+                    crate::processes::reaped(id, p);
                 }
                 return Some((ending, linux));
             }
