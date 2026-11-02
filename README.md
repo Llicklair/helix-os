@@ -40,14 +40,17 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >   máquina en su primer arranque. Abre directamente el escritorio de Hélix y se
 >   **instala desde el arranque** en otro disco. Probado en una máquina virtual (hitos A-D).
 > - **El núcleo de Hélix** (`kernel/`, `docs/nucleo.md`): un microkernel propio en Rust,
->   con su propio cargador UEFI y **ningún paquete de fuera**. Hitos N1 a N4 cumplidos:
+>   con su propio cargador UEFI y **ningún paquete de fuera**. Hitos N1 a N5 cumplidos:
 >   - memoria, interrupciones y planificación con desalojo;
 >   - tareas aisladas en el anillo 3, con llamadas al sistema;
 >   - mensajes con capacidades, y la ley y el sistema inmune dentro del núcleo;
 >   - **la personalidad Linux**: el BusyBox de Ubuntu, sin tocar, da en el núcleo de Hélix
->     la misma salida, byte a byte, que en Linux 6.8.
+>     la misma salida, byte a byte, que en Linux 6.8;
+>   - **el disco y los ficheros, fuera del núcleo**: el driver virtio y el servidor de
+>     ficheros son tareas del anillo 3. El disco usa un formato propio, helixfs, que guarda el
+>     SHA-256 de cada fichero, y BusyBox lee de él lo mismo que Linux.
 >
->   En 4670 líneas. Su objetivo es **la unificación de Linux, Windows y macOS**: sus
+>   En 6308 líneas. Su objetivo es **la unificación de Linux, Windows y macOS**: sus
 >   programas y sus drivers sobre un solo núcleo y un solo modelo de seguridad (hitos N4 a
 >   N11).
 >
@@ -138,5 +141,7 @@ helix revert <pid> --why "falso positivo: copia de seguridad nocturna"
 - [`docs/evidencia.md`](docs/evidencia.md): lo medido, incluido lo que no salió.
 - [`docs/despliegue.md`](docs/despliegue.md): por qué helix aún no sirve fuera del laboratorio (systemd) y cómo llevarlo a una máquina real.
 - [`docs/sistema.md`](docs/sistema.md): todo lo que un sistema operativo tiene que resolver (arranque, instalador, discos, actualizaciones…) y los hitos de Hélix Live.
+- [`docs/nucleo.md`](docs/nucleo.md): el núcleo propio, la unificación y sus hitos, cada uno con sus criterios fijados antes de construirlo.
+- [`docs/helixfs.md`](docs/helixfs.md): el formato de disco de Hélix.
 - [`ARCHITECTURE.md`](ARCHITECTURE.md): reglas R1–R11 y decisiones.
 - [`AGENTS.md`](AGENTS.md): comandos y trampas, para quien (o lo que) trabaje aquí.

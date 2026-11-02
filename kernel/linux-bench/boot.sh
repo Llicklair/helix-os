@@ -3,13 +3,16 @@
 # uses (Ubuntu's 6.8, from the helix-os-work volume) in the same emulated machine as the
 # Hélix kernel, with linux-bench as its init, and prints what a system call costs there
 # (docs/nucleo.md, hito N2.6). With BusyBox and linux-check, they go in too, at /busybox
-# and /linux-check, for the cases of hito N4.
-#   boot.sh <linux-bench binary> <out dir> [<busybox> <linux-check>]
+# and /linux-check, for the cases of hito N4. With the disk of hito N5 (its image and the same
+# tree as a cpio archive), the tree goes in at /disk and the image is its virtio-blk disk.
+#   boot.sh <linux-bench binary> <out dir> [<busybox> <linux-check> [<disk image> <disk cpio>]]
 set -uo pipefail
 BENCH=$1
 OUT=$2
 BUSYBOX=${3:-}
 CHECK=${4:-}
+DISK=${5:-}
+DISK_CPIO=${6:-}
 KERNEL=$(ls /work/root/boot/vmlinuz-* 2> /dev/null | sort -V | tail -1)
 if [ -z "$KERNEL" ]; then
   echo "[linux] no Linux kernel in the helix-os-work volume (bash os/os.sh makes one): not measured"
@@ -37,7 +40,13 @@ for name, path in (("busybox", sys.argv[3]), ("linux-check", sys.argv[4])):
 entry("TRAILER!!!", 0)
 open(sys.argv[2], "wb").write(out)
 EOF
+# Linux reads concatenated cpio archives one after another: the disk's tree goes after.
+DRIVE=()
+if [ -n "$DISK" ]; then
+  cat "$DISK_CPIO" >> /tmp/bench.cpio
+  DRIVE=(-drive "if=none,id=disk,format=raw,readonly=on,file=$DISK" -device virtio-blk-pci,drive=disk,disable-legacy=on)
+fi
 timeout 600 qemu-system-x86_64 -machine q35 -cpu max -m 1024 -no-reboot \
   -kernel "$KERNEL" -initrd /tmp/bench.cpio -append "console=ttyS0 quiet loglevel=1 panic=-1" \
-  -display none -vga none -serial file:"$OUT/linux.log" -monitor none
+  "${DRIVE[@]}" -display none -vga none -serial file:"$OUT/linux.log" -monitor none
 grep -a "HELIX-LINUX" "$OUT/linux.log" | sed 's/\r//' || echo "[linux] the measurement did not come out: see $OUT/linux.log"

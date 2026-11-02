@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Builds the Hélix kernel and its UEFI loader, and boots them RUNS times (3 by default) in
-# QEMU with OVMF, in the Hélix Live builder container (docs/nucleo.md, hitos N1 to N4).
+# QEMU with OVMF, in the Hélix Live builder container (docs/nucleo.md, hitos N1 to N5).
 # Each boot has to end with "HELIX-KERNEL: PASS". The Linux programs of hito N4 go on the
 # boot partition, in \HELIX\PROGRAMS: BusyBox from Ubuntu's package (both SHA-256 checked)
 # and linux-check. Then Linux runs in the same emulated machine: its measurements (N2.6,
 # N3.6, N4.6) and the cases of N4, whose lines have to be the same, byte for byte, as in
-# every boot of Hélix. Last, the lines of code (N1.6).
+# every boot of Hélix. Hito N5: the disk is made in helixfs by kernel/helixfs.py, and the
+# host's SHA-256 of the image and of each file go on the boot partition (disk.sha256,
+# disk.manifest); both machines get the image as their virtio-blk disk, and Linux the same
+# tree in its initramfs. The N5 cases are compared as N4's. Last, the lines of code (N1.6).
 #   bash kernel/run.sh        RUNS=1 bash kernel/run.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -43,6 +46,11 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BUSYBOX_DEB="$BUSYBOX_DEB"
   set -o pipefail
   dpkg-deb --fsys-tarfile "/out/busybox/$BUSYBOX_DEB" | tar -xO ./usr/bin/busybox > /out/esp/HELIX/PROGRAMS/busybox
   echo "$BUSYBOX_SHA256  /out/esp/HELIX/PROGRAMS/busybox" | sha256sum -c --quiet - || exit 1
+  # Hito N5: the disk, and what the host says of it, with its own tools.
+  rm -rf /tmp/tree && python3 /k/helixfs.py /out/disk.img --cpio /out/disk.cpio --tree /tmp/tree || exit 1
+  sha256sum /out/disk.img | cut -d" " -f1 > /out/esp/HELIX/PROGRAMS/disk.sha256
+  (cd /tmp/tree && find . -type f | LC_ALL=C sort | xargs sha256sum) > /out/esp/HELIX/PROGRAMS/disk.manifest
+  sed "s/^/  [host] /" /out/esp/HELIX/PROGRAMS/disk.manifest
   pass=0
   for i in $(seq "$RUNS"); do
     cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/vars.fd
@@ -51,6 +59,8 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BUSYBOX_DEB="$BUSYBOX_DEB"
       -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
       -drive if=pflash,format=raw,file=/tmp/vars.fd \
       -drive format=raw,file=fat:rw:/out/esp \
+      -drive if=none,id=disk,format=raw,readonly=on,file=/out/disk.img \
+      -device virtio-blk-pci,drive=disk,disable-legacy=on \
       -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
       -display none -vga std -serial file:/out/serial-$i.log -monitor none
     code=$?
@@ -59,7 +69,8 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BUSYBOX_DEB="$BUSYBOX_DEB"
     [ "$code" = 33 ] && grep -aq "HELIX-KERNEL: PASS" /out/serial-$i.log && pass=$((pass + 1))
   done
   echo "[kernel] $pass of $RUNS boots passed"
-  bash /k/linux-bench/boot.sh /out/linux-bench /out /out/esp/HELIX/PROGRAMS/busybox /out/esp/HELIX/PROGRAMS/linux-check
+  bash /k/linux-bench/boot.sh /out/linux-bench /out /out/esp/HELIX/PROGRAMS/busybox /out/esp/HELIX/PROGRAMS/linux-check \
+    /out/disk.img /out/disk.cpio
   # N4.1 and N4.2: every case, the same line on Linux and in every boot of Hélix.
   grep -a "^HELIX-CASE" /out/linux.log | tr -d "\r" > /tmp/linux-cases
   same=0
@@ -73,9 +84,22 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BUSYBOX_DEB="$BUSYBOX_DEB"
     fi
   done
   echo "[kernel] N4.1/N4.2: the 17 cases identical to Linux in $same of $RUNS boots ($(wc -l < /tmp/linux-cases) lines from Linux)"
-  [ "$pass" = "$RUNS" ] && [ "$same" = "$RUNS" ]' || status=$?
+  # N5.3: the disk cases, the same way.
+  grep -a "^HELIX-DISK" /out/linux.log | tr -d "\r" > /tmp/linux-disk
+  same_disk=0
+  for i in $(seq "$RUNS"); do
+    grep -a "^HELIX-DISK" /out/serial-$i.log | tr -d "\r" > /tmp/helix-disk
+    if [ "$(wc -l < /tmp/linux-disk)" = 10 ] && diff /tmp/linux-disk /tmp/helix-disk > /tmp/diff; then
+      same_disk=$((same_disk + 1))
+    else
+      echo "[kernel] boot $i: the disk cases differ from Linux:"
+      sed "s/^/  /" /tmp/diff
+    fi
+  done
+  echo "[kernel] N5.3: the 10 disk cases identical to Linux in $same_disk of $RUNS boots ($(wc -l < /tmp/linux-disk) lines from Linux)"
+  [ "$pass" = "$RUNS" ] && [ "$same" = "$RUNS" ] && [ "$same_disk" = "$RUNS" ]' || status=$?
 
 # N1.6: everything that runs in ring 0 is in this folder, and none of it comes from outside.
-echo "[kernel] lines of Rust: kernel $(cat helix-kernel/src/*.rs | wc -l) (its boot tests $(cat helix-kernel/src/tests*.rs | wc -l)), boot info $(cat helix-bootinfo/src/*.rs | wc -l), loader $(cat helix-boot/src/*.rs | wc -l), user test programs $(cat helix-user/src/*.rs helix-user/src/bin/*.rs | wc -l)"
+echo "[kernel] lines of Rust: kernel $(cat helix-kernel/src/*.rs | wc -l) (its boot tests $(cat helix-kernel/src/tests*.rs | wc -l)), boot info $(cat helix-bootinfo/src/*.rs | wc -l), loader $(cat helix-boot/src/*.rs | wc -l), user programs $(cat helix-user/src/*.rs helix-user/src/bin/*.rs | wc -l) (the disk's driver $(wc -l < helix-user/src/bin/virtio-blk.rs), its file server $(wc -l < helix-user/src/bin/fs.rs)), shared protocols $(cat fs-protocol.rs block-protocol.rs | wc -l)"
 echo "[kernel] packages in the build: $(grep -c '^name = ' Cargo.lock) ($(grep '^name = ' Cargo.lock | cut -d'"' -f2 | tr '\n' ' '))"
 exit $status

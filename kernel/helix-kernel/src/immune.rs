@@ -32,6 +32,7 @@ enum Mode {
 }
 
 /// One engine per personality (`Personality as usize`).
+#[unsafe(link_section = ".data.hot")]
 static MODES: Global<[Mode; 2]> = Global::new([Mode::Off, Mode::Off]);
 static LAW: Global<Option<Policy>> = Global::new(None);
 /// The highest level the engine took each task to.

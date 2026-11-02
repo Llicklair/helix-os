@@ -95,7 +95,7 @@ derecho.
 | N2 | Tareas de usuario aisladas y llamadas al sistema; el núcleo, protegido contra sí mismo | **cumplido** (2026-11-02) |
 | N3 | Mensajes con capacidades entre tareas, y el sistema inmune dentro del núcleo | **cumplido** (2026-11-02) |
 | N4 | Personalidad Linux: programas estáticos de Linux que no son nuestros, sin modificar, dan la misma salida que en Linux | **cumplido** (2026-11-02) |
-| N5 | El disco y los ficheros, fuera del núcleo: el driver virtio y el sistema de ficheros como procesos, y los programas de Linux leen ficheros | — |
+| N5 | El disco y los ficheros, fuera del núcleo: el driver virtio y el sistema de ficheros como procesos, y los programas de Linux leen ficheros | **cumplido** (2026-11-02) |
 | N6 | Programas de Linux dinámicos: el cargador y la glibc de Ubuntu, sin tocar | — |
 | N7 | Personalidad Windows: programas PE de consola (Wine sobre la personalidad Linux) | — |
 | N8 | Personalidad macOS: programas Mach-O de consola | — |
@@ -595,3 +595,121 @@ helixfs ni su herramienta usan nada de Linux.
 **Lo que N5 no cubre, y se dice**: sin IOMMU, un driver con DMA puede escribir en cualquier
 memoria física por medio del dispositivo. Su aislamiento es el del procesador, no el del
 bus. El IOMMU de QEMU (intel-iommu) queda para un hito posterior.
+
+**Cómo se construyó**:
+
+- **En el núcleo** no hay código de disco ni de ficheros: nada de virtio, de sectores ni de
+  helixfs.
+  - `pci.rs` enumera el bus, mide las BAR de cada dispositivo y las mapea, sin caché, en el
+    espacio del driver. También le da páginas para DMA y le dice sus direcciones físicas.
+    Todo es lo que define el estándar PCI.
+  - El dispositivo llega al driver como una capacidad más (`ipc::DEVICE`), que no se puede
+    ceder.
+  - `storage.rs` arranca el driver y `fs`, y un guardián que vuelve a arrancar el driver si
+    termina. Además pasa a `fs` las llamadas de ficheros de las tareas de Linux.
+- **La memoria compartida** es una llamada nueva, `share`: un mensaje que lleva páginas
+  propias de quien lo manda.
+  - Quien lo recibe las encuentra mapeadas en un sitio nuevo de su mitad. Las tiene de solo
+    lectura salvo que se cedieran para escribir, nunca ejecutables y marcadas como recibidas:
+    no puede cederlas a otro.
+  - Un marco con varios dueños se cuenta (`memory::hold`, `let_go`), y lo libera el último.
+- **El driver**, `virtio-blk`, sigue la especificación virtio 1.0 de OASIS.
+  - Lee del espacio de configuración dónde está cada estructura. Resetea el dispositivo y
+    solo acepta `VIRTIO_F_VERSION_1`.
+  - Monta una cola de 64 descriptores en una página de DMA. Lee hasta 128 KiB por petición en
+    su ventana, 32 páginas que cede a `fs` para leer, y sondea la cola cediendo el turno.
+- **El servidor**, `fs`, lee el superbloque y la tabla de inodos, y comprueba la tabla con el
+  SHA-256 del superbloque.
+  - Lleva sus propios manejadores, con la posición de cada fichero y de cada carpeta.
+  - Sus errores son los números de POSIX.
+  - No sabe nada de Linux: el núcleo traduce sus atributos a `struct stat`, y sus entradas
+    ya tienen la forma de `linux_dirent64`, la de los directorios de Unix.
+- **Una tarea de Linux que pide un fichero espera** (`sched::wait_for_answer`).
+  - Cuando llega la respuesta, repite la misma llamada y la encuentra en su ranura de
+    transferencia: cuatro ranuras de 17 páginas del núcleo, mapeadas en `fs`.
+  - Al terminar la tarea, `fs` cierra todo lo que tenía abierto.
+  - Las rutas se resuelven en el núcleo, `.` y `..` incluidos, antes de mirar la ley.
+- **El SHA-256 del driver y de `fs`** está escrito aquí (`helix-user/src/sha256.rs`). En el
+  anillo 3 tampoco entra nada de fuera.
+
+**Resultado (2026-11-02): cumplido**, los seis criterios en **3 de 3 arranques**, y N1 a
+N4 se siguen cumpliendo en los tres. Lo comprueba `bash kernel/run.sh`. Los brutos están en
+[`evidence/nucleo-n5/`](evidence/nucleo-n5/): las 10 líneas de Linux en `disk-linux.txt`,
+idénticas byte a byte a las de cada arranque de Hélix, y lo que dice el host del disco en
+`disk.manifest` y `disk.sha256`.
+
+| # | Resultado |
+|---|---|
+| N5.1 | ✓ El núcleo enumera PCI y da al driver el virtio-blk moderno (`1af4:1042`) por una capacidad. Le mapea sus registros, una BAR de 16 KiB que OVMF pone en `0xc000000000`, por encima de 4 GiB, y le da 34 páginas para DMA. **El driver, en el anillo 3, lee la imagen entera**, 8 429 568 bytes: su SHA-256 es `8181e23d…7a93`, el mismo que calcula el host. Un `virtio-blk` que lee el byte de después de sus registros (`0x5004004000`) se para ahí con fallo de página, y el núcleo sigue |
+| N5.2 | ✓ Al montar el disco, `fs` comprueba la tabla de inodos contra el SHA-256 del superbloque. En la verificación lee los 9 inodos, 4 ficheros y 5 carpetas, y todos coinciden con el SHA-256 que guarda su inodo. Los 4 ficheros coinciden además con el que calcula el host con `sha256sum` |
+| N5.3 | ✓ **Los 10 casos dan en Hélix la misma salida, el mismo error y el mismo código que en Linux 6.8, byte a byte, en los 3 arranques.** Entre ellos: `ls -R` con un nombre en UTF-8, `stat` con dueño, permisos y enlaces, `sha256sum` de los 8 MiB y «No such file or directory» con código 1. Con «busybox cannot read /disk/etc/os-release», la ley responde en el núcleo antes de llegar a `fs`, y BusyBox dice «Permission denied» |
+| N5.4 | ✓ A `lender` se le rechaza ceder memoria de nadie, memoria del núcleo, su código para escribir y cero páginas. Después cede una página para leer y otra para escribir. `borrower` lee la primera y escribe la segunda, y `lender` ve lo escrito. A `borrower` se le rechaza ceder la página recibida, y al escribir en la de solo lectura se para (fallo de página `0x7`, en `0x400000000000`). Los marcos libres quedan como estaban |
+| N5.5 | ✓ `linux-check files` abre, lee y cierra `/disk/etc/os-release` 1000 veces, y las 1000 dan los mismos 400 bytes. Los marcos y el montón quedan como al principio. El driver, parado a mitad de su 20.ª lectura con el dispositivo ya avisado (fallo de página `0x4`), lo vuelve a arrancar el guardián del núcleo. `fs` toma la ventana nueva y repite la petición, y `sha256sum` de los 8 MiB da lo mismo que antes. Los marcos libres, iguales antes y después |
+| N5.6 | ✓ Leer 8 MiB del disco en crudo, en lecturas de 128 KiB: **142-148 millones de ciclos el driver de Hélix en el anillo 3, y 244 millones el de Linux** (`/dev/vda` con `O_DIRECT`). `busybox sha256sum` del fichero de 8 MiB: 685-700 millones de ciclos en Hélix, desde su disco, y 441 millones en Linux, desde memoria |
+
+El núcleo tiene ya **6308 líneas** de Rust, 1125 de ellas pruebas de arranque (4670 en N4). En el
+anillo 3 están el driver (350 líneas) y `fs` (512), y los protocolos que comparten con el
+núcleo ocupan 318. En el anillo 0 siguen solo los 4 paquetes del repositorio.
+
+**Cómo hay que leer N5.6**:
+
+- **La máquina es emulada**, como en N2 a N4. QEMU hace la lectura de verdad en un hilo
+  suyo, igual para los dos.
+- **El driver de Hélix lee más deprisa porque hace menos.** Sondea su cola sin
+  interrupciones, una petición cada vez. Linux pasa por su capa de bloques y por una
+  interrupción en cada petición, que bajo emulación cuesta.
+- **`sha256sum` no compara lo mismo, y se dice.** En Hélix, cada lectura de BusyBox hace el
+  viaje completo: núcleo, `fs`, driver y dispositivo, y vuelta. `fs` aún no tiene caché, así
+  que cada lectura va al disco. En Linux el fichero está en memoria, en el initramfs. La
+  diferencia es lo que cuesta ese viaje.
+
+**Lo que destapó**:
+
+1. **Una regresión en N2.6, N3.6 y N4.6, por capas, encontrada y arreglada antes de dar N5
+   por bueno.** Para comparar, el núcleo de `main` se arrancó el mismo día en la misma
+   máquina, siete veces: 583-716 ciclos la llamada vacía, 82 179-89 491 la ida y vuelta de un
+   mensaje, y 727-745 `getppid` desde Linux (los brutos, en `baseline-main.txt`). En un solo
+   arranque, esta máquina varía hasta un 20 %; por eso se compara con varios.
+   - **Primera capa: el compilador.** La primera versión que pasaba daba 93 547 ciclos por ida
+     y vuelta. Había sacado de línea `ipc::peek` (y con ella `without_interrupts`) y la nueva
+     `deliver`, y había metido en `dispatch` las llamadas nuevas, que son frías. `dispatch`
+     pasó de 2722 a 5977 bytes. Ahora `peek`, `deliver` y `without_interrupts` van siempre en
+     línea, y las llamadas nuevas y el reparto de páginas recibidas siempre fuera
+     (`#[inline(never)]`). `dispatch` vuelve a 2960 bytes.
+   - **Segunda capa: dónde cae `trap_common`.** Con `dispatch` más corto, `trap_common` (130
+     bytes, el camino de toda interrupción y toda llamada) quedó a caballo entre dos páginas.
+     Bajo emulación, QEMU no encadena directamente un bloque con otro de otra página. La
+     llamada vacía subió a 715-751 ciclos en una pasada de 3 arranques. Ahora `trap_common`
+     se alinea a 256 bytes, y así no puede cruzar nunca una página.
+   - **Tercera capa, que no era: el tamaño de `linux::dispatch`.** Con las llamadas de
+     ficheros en línea había crecido de 2127 a 3471 bytes, y `getppid` daba 967-1049 ciclos.
+     Ahora entran todas por una sola función fuera de línea (`files`), y `linux::dispatch`
+     ocupa 1857 bytes, menos que en N4. Pero `getppid` siguió en 950-974.
+   - **Cuarta capa, la que era: los datos.** Las tablas nuevas (`GRANT_TABLE`, `DISK`)
+     separaron los estáticos que toca toda llamada (`SCHED`, `MODES`, las pilas de las
+     llamadas), que quedaron en tres páginas. En `main`, los dos primeros compartían página.
+     Ahora van todos juntos en `.data.hot`, al principio de `.data` y en una sola página, como
+     el código caliente en `.text.hot`. `storage::listens`, que mira cada `send`, lee un número
+     en esa página y no la estructura del disco entera.
+   - **Con todo**, la pasada final da 592-609 ciclos la llamada vacía, 85 425-87 674 la ida y
+     vuelta (171 911-177 177 con el sistema inmune) y 725-759 `getppid`: lo mismo que `main`
+     ese día. La vida de `busybox true` (2,52-2,62 millones) no cambió en ningún momento.
+2. **Un fallo de mi prueba, no del núcleo.** En el primer arranque, N5.5 dio 80 bytes de
+   montón de menos. Eran la línea que escribe `linux-check`, todavía viva en la prueba al
+   medir. Ahora se copia a la pila antes de medir.
+3. **La BAR del disco está por encima de 4 GiB.** Queda fuera del mapa directo de la memoria
+   física del núcleo. El driver la recibe mapeada en su espacio, que es lo que pide el
+   diseño, y el núcleo no la toca nunca.
+
+**Lo que N5 aún no tiene**:
+
+- **Escritura.** helixfs 0 es de solo lectura, y abrir para escribir en `/disk` da `EROFS`.
+- **Caché de bloques en `fs`.** Cada lectura va al disco.
+- **Interrupciones en el driver**, y más de una petición a la vez.
+- **IOMMU.** El dispositivo puede escribir en cualquier memoria (arriba).
+- **Volver a arrancar `fs`.** El guardián solo vigila al driver.
+- **Algunas llamadas.** `mmap` de un fichero da `ENODEV`, y no hay `sendfile`: BusyBox lo pide
+  y, con `ENOSYS`, lee como siempre.
+- **Rutas con `..` que pasan por carpetas que no existen.** `..` se resuelve sobre el texto,
+  y en Linux esas rutas fallan.
+- **Cargar programas del disco y programas dinámicos.** Es N6.

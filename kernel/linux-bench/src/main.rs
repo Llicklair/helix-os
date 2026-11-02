@@ -4,7 +4,9 @@
 //! costs through pipes, as helix-user's client measures one through channels (hitos N2.6
 //! and N3.6). Then Linux's side of hito N4: the cases of linux-cases.rs, one line each, as
 //! the Hélix kernel writes them, and what getppid and a program's whole life cost here.
-//! Says it all on the console and powers off.
+//! And Linux's side of hito N5: the cases of disk-cases.rs on the same tree (in the
+//! initramfs, at /disk), and what reading 8 MiB of the same raw disk costs Linux's own driver
+//! (/dev/vda, without its cache). Says it all on the console and powers off.
 
 use std::arch::asm;
 use std::ffi::OsStr;
@@ -15,6 +17,10 @@ use std::process::{Command, Stdio};
 
 mod cases {
     include!("../../linux-cases.rs");
+}
+
+mod disk_cases {
+    include!("../../disk-cases.rs");
 }
 
 const CALLS: u64 = 100_000;
@@ -99,7 +105,8 @@ fn pipe_round_trip() -> u64 {
 }
 
 /// Runs `argv` (its program at /<argv[0]>) with linux-cases.rs's environment and `stdin`:
-/// its exit code (256 and the signal if one ended it), its output and its error.
+/// its exit code (256 and the signal if one ended it), its output and its error. The
+/// environment of disk-cases.rs is the same.
 fn run(argv: &[&[u8]], stdin: &[u8]) -> (u64, Vec<u8>, Vec<u8>) {
     let program = format!("/{}", String::from_utf8_lossy(argv[0]));
     let mut command = Command::new(program);
@@ -144,6 +151,32 @@ fn life() -> u64 {
     if wrong > 0 { 0 } else { (cycles() - start) / 100 }
 }
 
+/// Cycles to read the first 8 MiB of /dev/vda without the page cache (O_DIRECT), in reads
+/// of 128 KiB, as Hélix's driver reads its window; 0 if it cannot.
+fn raw_disk() -> u64 {
+    // devtmpfs, for /dev/vda.
+    unsafe { syscall(165, c"devtmpfs".as_ptr() as u64, c"/dev".as_ptr() as u64, c"devtmpfs".as_ptr() as u64, 0, 0) };
+    const CHUNK: usize = 128 << 10;
+    let layout = std::alloc::Layout::from_size_align(CHUNK, 4096).unwrap();
+    let buffer = unsafe { std::alloc::alloc(layout) };
+    let fd = unsafe { syscall(2, c"/dev/vda".as_ptr() as u64, 0o40000, 0, 0, 0) }; // open, O_DIRECT
+    if fd < 0 || buffer.is_null() {
+        return 0;
+    }
+    let t0 = cycles();
+    let mut total = 0;
+    while total < 8 << 20 {
+        let n = unsafe { syscall(0, fd as u64, buffer as u64, CHUNK as u64, 0, 0) };
+        if n <= 0 {
+            return 0;
+        }
+        total += n as usize;
+    }
+    let spent = cycles() - t0;
+    unsafe { syscall(3, fd as u64, 0, 0, 0, 0) };
+    spent
+}
+
 fn read(path: &str) -> String {
     std::fs::read_to_string(path).map(|s| s.trim().to_string()).unwrap_or_else(|_| "?".into())
 }
@@ -178,6 +211,27 @@ fn main() {
         println!(
             "HELIX-LINUX: Linux {release}: getppid costs {getppid} cycles in linux-check (the same file as on Hélix); fork, execve and wait4 of `busybox true` {} cycles (average of 100)",
             life()
+        );
+    }
+    // Hito N5: the disk's cases, and the raw disk.
+    if std::path::Path::new("/disk").exists() && std::path::Path::new("/busybox").exists() {
+        assert_eq!(disk_cases::ENV, cases::ENV);
+        for (n, argv) in disk_cases::CASES.iter().enumerate() {
+            let (code, stdout, stderr) = run(argv, b"");
+            let mut line = String::new();
+            let _ = disk_cases::line(n + 1, code, &stdout, &stderr, &mut line);
+            println!("{line}");
+        }
+        let sha = disk_cases::CASES[2];
+        for _ in 0..2 {
+            run(sha, b"");
+        }
+        let t0 = cycles();
+        run(sha, b"");
+        let sha_cycles = cycles() - t0;
+        println!(
+            "HELIX-LINUX: Linux {release}: reading 8 MiB of the raw disk (/dev/vda, O_DIRECT, reads of 128 KiB) costs {} cycles; `busybox sha256sum` of the 8 MiB file from memory (the initramfs) {sha_cycles} cycles (fork, execve and wait4 included)",
+            raw_disk()
         );
     }
     // reboot(LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2, LINUX_REBOOT_CMD_POWER_OFF)

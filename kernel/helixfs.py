@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Makes the disk of hito N5 (docs/nucleo.md) in helixfs, Hélix's own disk format
+(docs/helixfs.md), from a fixed tree: the same owner, modes and date for everything, so
+that the same image comes out every time, anywhere.
+
+    helixfs.py IMAGE [--cpio FILE] [--tree DIR]
+
+--cpio writes the same tree under disk/ as a newc cpio archive, for Linux's initramfs:
+Linux cannot read helixfs, and it is the yardstick (it gets the same files, with the same
+owner, modes and dates). --tree writes the files to a folder, for the host to hash them
+with its own tools. Nothing here uses anything of Linux.
+"""
+import argparse
+import hashlib
+import os
+import struct
+
+BLOCK = 4096
+INODE = 128
+MAGIC = b"HELIXFS\0"
+VERSION = 0
+FILE, DIRECTORY = 1, 2
+OWNER = 1000
+# 2026-11-02 00:00:00 UTC.
+MTIME = 1793577600
+
+# Ubuntu 24.04's /usr/lib/os-release, byte for byte (its SHA-256 is checked below).
+OS_RELEASE = (
+    b'PRETTY_NAME="Ubuntu 24.04.5 LTS"\n'
+    b'NAME="Ubuntu"\n'
+    b'VERSION_ID="24.04"\n'
+    b'VERSION="24.04.5 LTS (Noble Numbat)"\n'
+    b"VERSION_CODENAME=noble\n"
+    b"ID=ubuntu\n"
+    b"ID_LIKE=debian\n"
+    b'HOME_URL="https://www.ubuntu.com/"\n'
+    b'SUPPORT_URL="https://help.ubuntu.com/"\n'
+    b'BUG_REPORT_URL="https://bugs.launchpad.net/ubuntu/"\n'
+    b'PRIVACY_POLICY_URL="https://www.ubuntu.com/legal/terms-and-policies/privacy-policy"\n'
+    b"UBUNTU_CODENAME=noble\n"
+    b"LOGO=ubuntu-logo\n"
+)
+OS_RELEASE_SHA256 = "87458b3b1f1ca0e5c693ade771de7007c3783bdc692fa6b39eb6414bf2af2763"
+
+
+def random_bytes(size, seed=b"helixfs random.bin"):
+    """`size` pseudo-random bytes from a fixed seed: SHA-256 of the seed and a counter."""
+    out = bytearray()
+    counter = 0
+    while len(out) < size:
+        out += hashlib.sha256(seed + struct.pack("<Q", counter)).digest()
+        counter += 1
+    return bytes(out[:size])
+
+
+def tree():
+    """The fixed tree: {name: bytes} for a file, {name: dict} for a folder."""
+    assert hashlib.sha256(OS_RELEASE).hexdigest() == OS_RELEASE_SHA256
+    return {
+        "etc": {"os-release": OS_RELEASE},
+        "data": {"random.bin": random_bytes(8 << 20)},
+        "dir": {
+            "a.txt": "primera línea\nsegunda línea\ntercera línea\n".encode(),
+            "sub": {"señal.txt": "La señal: este disco es de Hélix.\n".encode()},
+        },
+    }
+
+
+class Node:
+    def __init__(self, path, content):
+        self.path = path
+        self.content = content  # bytes for a file, dict for a folder
+        self.number = 0
+        self.data = b""
+
+
+def walk(root):
+    """Every node, breadth first, each folder's entries in name order (as bytes): the
+    order inodes get their numbers, starting with the root at 1."""
+    nodes = [Node("/", root)]
+    i = 0
+    while i < len(nodes):
+        node = nodes[i]
+        if isinstance(node.content, dict):
+            for name in sorted(node.content, key=lambda n: n.encode()):
+                prefix = node.path if node.path.endswith("/") else node.path + "/"
+                nodes.append(Node(prefix + name, node.content[name]))
+        i += 1
+    for n, node in enumerate(nodes, start=1):
+        node.number = n
+    return nodes
+
+
+def folder_data(node, by_path):
+    """A folder's content: its entries in name order, each the inode (u64), the kind (u8),
+    the name's length (u8) and the name in UTF-8, padded to 8 bytes."""
+    out = bytearray()
+    prefix = node.path if node.path.endswith("/") else node.path + "/"
+    for name in sorted(node.content, key=lambda n: n.encode()):
+        child = by_path[prefix + name]
+        raw = name.encode()
+        assert 0 < len(raw) <= 255
+        kind = DIRECTORY if isinstance(child.content, dict) else FILE
+        entry = struct.pack("<QBB", child.number, kind, len(raw)) + raw
+        out += entry + b"\0" * (-len(entry) % 8)
+    return bytes(out)
+
+
+def build(root):
+    nodes = walk(root)
+    by_path = {n.path: n for n in nodes}
+    for node in nodes:
+        node.data = folder_data(node, by_path) if isinstance(node.content, dict) else node.content
+    table_blocks = -(-len(nodes) * INODE // BLOCK)
+    next_block = 1 + table_blocks
+    table = bytearray()
+    for node in nodes:
+        is_dir = isinstance(node.content, dict)
+        blocks = -(-len(node.data) // BLOCK)
+        first = next_block if blocks else 0
+        next_block += blocks
+        node.first = first
+        links = 2 + sum(isinstance(c, dict) for c in node.content.values()) if is_dir else 1
+        inode = struct.pack(
+            "<HHIIIQqIIQQ32s",
+            DIRECTORY if is_dir else FILE,
+            0o755 if is_dir else 0o644,
+            OWNER,
+            OWNER,
+            links,
+            len(node.data),
+            MTIME,
+            0,
+            0,
+            first,
+            blocks,
+            hashlib.sha256(node.data).digest(),
+        )
+        table += inode + b"\0" * (INODE - len(inode))
+    image = bytearray(next_block * BLOCK)
+    superblock = struct.pack(
+        "<8sIIQQQQQ32s",
+        MAGIC,
+        VERSION,
+        BLOCK,
+        next_block,
+        len(nodes),
+        1,
+        table_blocks,
+        1,
+        hashlib.sha256(table).digest(),
+    )
+    image[: len(superblock)] = superblock
+    image[BLOCK : BLOCK + len(table)] = table
+    for node in nodes:
+        if node.data:
+            image[node.first * BLOCK : node.first * BLOCK + len(node.data)] = node.data
+    return bytes(image), nodes
+
+
+def cpio(nodes):
+    """The tree under disk/, as newc entries with the same owner, modes and date."""
+    out = bytearray()
+
+    def entry(name, mode, nlink, data, ino):
+        nonlocal out
+        raw = name.encode()
+        fields = [ino, mode, OWNER, OWNER, nlink, MTIME, len(data), 0, 0, 0, 0, len(raw) + 1, 0]
+        out += ("070701" + "".join(f"{x:08x}" for x in fields)).encode() + raw + b"\0"
+        out += b"\0" * (-len(out) % 4)
+        out += data + b"\0" * (-len(data) % 4)
+
+    for node in nodes:
+        is_dir = isinstance(node.content, dict)
+        name = "disk" + ("" if node.path == "/" else node.path)
+        links = 2 + sum(isinstance(c, dict) for c in node.content.values()) if is_dir else 1
+        mode = (0o040755 if is_dir else 0o100644)
+        entry(name, mode, links, b"" if is_dir else node.data, 100000 + node.number)
+    entry("TRAILER!!!", 0, 1, b"", 0)
+    return bytes(out)
+
+
+def write_tree(nodes, folder):
+    for node in nodes:
+        path = os.path.join(folder, node.path.lstrip("/"))
+        if isinstance(node.content, dict):
+            os.makedirs(path, exist_ok=True)
+        else:
+            with open(path, "wb") as f:
+                f.write(node.data)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("image")
+    ap.add_argument("--cpio")
+    ap.add_argument("--tree")
+    args = ap.parse_args()
+    image, nodes = build(tree())
+    with open(args.image, "wb") as f:
+        f.write(image)
+    if args.cpio:
+        with open(args.cpio, "wb") as f:
+            f.write(cpio(nodes))
+    if args.tree:
+        write_tree(nodes, args.tree)
+    files = sum(not isinstance(n.content, dict) for n in nodes)
+    print(f"helixfs: {args.image}: {len(image) // BLOCK} blocks of {BLOCK} bytes, {len(nodes)} inodes ({files} files)")
+
+
+if __name__ == "__main__":
+    main()

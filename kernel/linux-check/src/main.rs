@@ -8,7 +8,8 @@
 //! - `kernel`: reads the kernel's memory; `cli`: turns interrupts off (both must stop it);
 //! - `wx`: memory writable and executable at once, by mmap and by mprotect;
 //! - `astray`: keeps making calls a program like BusyBox never makes;
-//! - `bench`: what getppid costs, in cycles.
+//! - `bench`: what getppid costs, in cycles;
+//! - `files`: opens, reads and closes a file of the disk 1000 times (hito N5.5).
 
 use std::arch::asm;
 use std::collections::BTreeMap;
@@ -44,6 +45,7 @@ fn main() {
         Some("wx") => wx(),
         Some("astray") => astray(),
         Some("bench") => bench(),
+        Some("files") => files(),
         _ => plain(&args),
     }
 }
@@ -154,4 +156,18 @@ fn bench() {
         unsafe { syscall(110, 0, 0, 0, 0, 0, 0) };
     }
     println!("{}", (cycles() - start) / 100_000);
+}
+
+/// 1000 opens, reads and closes of the same file of the disk, through the standard library:
+/// exits with 0 if each one read the whole file, the same bytes each time.
+fn files() -> ! {
+    let first = std::fs::read("/disk/etc/os-release").unwrap_or_default();
+    let mut same = 0;
+    for _ in 0..1000 {
+        if std::fs::read("/disk/etc/os-release").is_ok_and(|bytes| bytes == first && !first.is_empty()) {
+            same += 1;
+        }
+    }
+    println!("files: {same} of 1000 reads of /disk/etc/os-release ({} bytes) the same", first.len());
+    std::process::exit(if same == 1000 { 0 } else { 1 })
 }

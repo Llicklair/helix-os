@@ -30,6 +30,12 @@ pub fn outl(port: u16, value: u32) {
     unsafe { asm!("out dx, eax", in("dx") port, in("eax") value, options(nomem, nostack, preserves_flags)) }
 }
 
+pub fn inl(port: u16) -> u32 {
+    let value: u32;
+    unsafe { asm!("in eax, dx", in("dx") port, out("eax") value, options(nomem, nostack, preserves_flags)) }
+    value
+}
+
 pub fn rdmsr(msr: u32) -> u64 {
     let (lo, hi): (u32, u32);
     unsafe { asm!("rdmsr", in("ecx") msr, out("eax") lo, out("edx") hi, options(nomem, nostack, preserves_flags)) }
@@ -160,7 +166,9 @@ pub fn disable_interrupts() {
     unsafe { asm!("cli", options(nostack)) }
 }
 
-/// Runs `f` with interrupts off, and puts them back as they were.
+/// Runs `f` with interrupts off, and puts them back as they were. Always in line: it is on
+/// the hot path (ipc::peek), where a call out costs a lookup under emulation.
+#[inline(always)]
 pub fn without_interrupts<R>(f: impl FnOnce() -> R) -> R {
     let was = interrupts_enabled();
     disable_interrupts();

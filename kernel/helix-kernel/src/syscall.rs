@@ -4,13 +4,14 @@
 //! Every call also goes to the immune system (immune.rs), before it is carried out. A
 //! Linux task's calls are Linux's, and go to linux.rs.
 
+use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
-use crate::ipc::{self, Cap, GRANT, MESSAGE, Message, RECEIVE, SEND};
-use crate::memory::{self, PAGE, USER_END};
+use crate::ipc::{self, Cap, DEVICE, GRANT, GRANT_PAGES, Grant, MESSAGE, Message, RECEIVE, SEND};
+use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, RECEIVED, SHARED, USER, USER_END, WRITABLE};
 use crate::sched::{self, Personality};
 use crate::trap::{TICKS, TrapFrame};
-use crate::{immune, linux};
+use crate::{immune, linux, pci, storage};
 
 const WRITE: u64 = 0;
 const YIELD: u64 = 1;
@@ -20,6 +21,12 @@ const NOTHING: u64 = 4;
 const CHANNEL: u64 = 5;
 const SEND_CALL: u64 = 6;
 const RECEIVE_CALL: u64 = 7;
+// Hito N5: drivers, and pages shared by message.
+const DEVICE_CONFIG: u64 = 8;
+const MAP_DEVICE: u64 = 9;
+const DMA: u64 = 10;
+const SHARE: u64 = 11;
+const UNMAP: u64 = 12;
 
 const NO_RIGHT: i64 = -1;
 const BAD_CAP: i64 = -9;
@@ -62,6 +69,11 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             Ok(result) => result,
             Err(()) => return sched::block_on(sched::cap(f.rdi).map_or(0, |c| c.channel), frame),
         },
+        DEVICE_CONFIG => device_config(f.rdi, f.rsi),
+        MAP_DEVICE => map_device(f.rdi, f.rsi, f.rdx),
+        DMA => dma(f.rdi, f.rsi, f.rdx, f.r10),
+        SHARE => share(f),
+        UNMAP => unmap(f.rdi, f.rsi),
         _ => NO_CALL,
     };
     f.rax = result as u64;
@@ -140,7 +152,7 @@ fn send(f: &TrapFrame) -> i64 {
         return INVALID;
     }
     let (id, name) = sched::current_task();
-    let mut message = Message { len: f.rdx as usize, data: [0; MESSAGE], from: id, cap: None };
+    let mut message = Message { len: f.rdx as usize, data: [0; MESSAGE], from: id, cap: None, grant: None };
     if !copy_from_user(f.rsi, &mut message.data[..message.len]) {
         return FAULT;
     }
@@ -156,15 +168,27 @@ fn send(f: &TrapFrame) -> i64 {
     if !immune::law_allows(id, name, cap.channel) {
         return FORBIDDEN;
     }
-    if !ipc::push(cap.channel, message) {
+    deliver(cap.channel, message)
+}
+
+/// Puts `message` on `channel`, or hands it to the kernel if the kernel is who listens there
+/// (the file server's answers, storage.rs). In line: it is on the way of every send.
+#[inline(always)]
+fn deliver(channel: u16, message: Message) -> i64 {
+    if storage::listens(channel) {
+        storage::answer(&message);
+        return 0;
+    }
+    if !ipc::push(channel, message) {
         return AGAIN;
     }
-    sched::wake(cap.channel);
+    sched::wake(channel);
     0
 }
 
 /// receive(slot, buffer, its length): the message's length, with the slot of the
-/// capability that came with it in rdx (NONE if none) and the sender in r10. With no
+/// capability that came with it in rdx (NONE if none), the sender in r10, and where the
+/// pages shared with it were mapped in r8 and how many in r9 (0 and 0 if none). With no
 /// message waiting, `Err`: the task waits on the channel.
 fn receive(f: &mut TrapFrame) -> Result<i64, ()> {
     let Some(cap) = sched::cap(f.rdi) else { return Ok(BAD_CAP) };
@@ -187,5 +211,131 @@ fn receive(f: &mut TrapFrame) -> Result<i64, ()> {
         None => NONE,
     };
     f.r10 = message.from;
+    (f.r8, f.r9) = match message.grant {
+        Some(i) => map_grant(i),
+        None => (0, 0),
+    };
     Ok(message.len as i64)
+}
+
+/// The pages of grant `i` in the receiving task: (where, how many). They go to a place of
+/// its half that nothing has used, read-only unless they were shared to be written, never
+/// executable, and never its own. Out of line, as every call that is not a message's: the
+/// way of a message has to stay small (`.text.hot`).
+#[inline(never)]
+fn map_grant(i: u8) -> (u64, u64) {
+    let grant = ipc::take_grant(i);
+    let root = sched::current_root();
+    let at = sched::received_room(grant.count as u64);
+    let flags = USER | NO_EXECUTE | SHARED | RECEIVED | if grant.writable { WRITABLE } else { 0 };
+    for (p, &frame) in grant.frames[..grant.count].iter().enumerate() {
+        memory::map(root, at + p as u64 * PAGE, frame, flags);
+    }
+    (at, grant.count as u64)
+}
+
+/// The device capability in `slot`: its device's number.
+fn device(slot: u64) -> Option<u16> {
+    sched::cap(slot).filter(|c| c.rights & DEVICE != 0).map(|c| c.channel)
+}
+
+/// device_config(slot, buffer): the device's configuration space, 256 bytes.
+#[inline(never)]
+fn device_config(slot: u64, at: u64) -> i64 {
+    let Some(n) = device(slot) else { return BAD_CAP };
+    let mut space = [0u8; 256];
+    if !pci::config(n, &mut space) {
+        return BAD_CAP;
+    }
+    if copy_to_user(at, &space) { 256 } else { FAULT }
+}
+
+/// map_device(slot, bar, at): the device's registers in that BAR, mapped at `at`; their size.
+#[inline(never)]
+fn map_device(slot: u64, bar: u64, at: u64) -> i64 {
+    let Some(n) = device(slot) else { return BAD_CAP };
+    match pci::map_bar(n, bar, sched::current_root(), at) {
+        Some(size) => size as i64,
+        None => INVALID,
+    }
+}
+
+/// dma(slot, at, pages, addresses): fresh pages for the device's DMA at `at`, and their
+/// physical addresses written to `addresses` (8 bytes each).
+#[inline(never)]
+fn dma(slot: u64, at: u64, pages: u64, out: u64) -> i64 {
+    let Some(n) = device(slot) else { return BAD_CAP };
+    if pages == 0 || pages > pci::MAX_DMA_PAGES || !copy_user(out, pages * 8, true, |_, _, _| {}) {
+        return INVALID;
+    }
+    let mut phys = Vec::with_capacity(pages as usize);
+    if !pci::dma(n, sched::current_task().0, sched::current_root(), at, pages, &mut phys) {
+        return NO_ROOM;
+    }
+    let bytes: Vec<u8> = phys.iter().flat_map(|p| p.to_le_bytes()).collect();
+    copy_to_user(out, &bytes);
+    pages as i64
+}
+
+/// share(slot, data, length, at, pages, writable): a message, as `send`, that brings
+/// `pages` pages of the task's own from `at`, to be read (and written, if `writable` and
+/// they are writable) by whoever receives it. Only the task's own pages: not borrowed, not
+/// a device's, not shared with it by someone else.
+#[inline(never)]
+fn share(f: &TrapFrame) -> i64 {
+    let Some(cap) = sched::cap(f.rdi) else { return BAD_CAP };
+    if cap.rights & SEND == 0 {
+        return NO_RIGHT;
+    }
+    let (at, count, writable) = (f.r10, f.r8, f.r9 != 0);
+    if f.rdx > MESSAGE as u64 || count == 0 || count > GRANT_PAGES as u64 || at % PAGE != 0 || f.r9 > 1 {
+        return INVALID;
+    }
+    let root = sched::current_root();
+    let mut grant = Grant { frames: [0; GRANT_PAGES], count: count as usize, writable };
+    for p in 0..count {
+        let Some(page) = at.checked_add(p * PAGE).filter(|&a| a < USER_END) else { return FAULT };
+        let Some((frame, flags)) = memory::page(root, page) else { return FAULT };
+        if flags & USER == 0 || flags & (BORROWED | RECEIVED) != 0 || (writable && flags & WRITABLE == 0) {
+            return NO_RIGHT;
+        }
+        grant.frames[p as usize] = frame;
+    }
+    let (id, name) = sched::current_task();
+    let mut message = Message { len: f.rdx as usize, data: [0; MESSAGE], from: id, cap: None, grant: None };
+    if !copy_from_user(f.rsi, &mut message.data[..message.len]) {
+        return FAULT;
+    }
+    if !immune::law_allows(id, name, cap.channel) {
+        return FORBIDDEN;
+    }
+    if storage::listens(cap.channel) {
+        return NO_RIGHT; // the kernel takes no pages
+    }
+    let Some(i) = ipc::keep_grant(grant) else { return AGAIN };
+    message.grant = Some(i);
+    if ipc::queued(cap.channel) == ipc::QUEUE {
+        ipc::take_grant(i);
+        return AGAIN;
+    }
+    // The frames are held for the receiver from now on; the sender's pages become shared.
+    for p in 0..count {
+        let page = at + p * PAGE;
+        let (frame, flags) = memory::page(root, page).expect("checked above");
+        if flags & SHARED == 0 {
+            memory::remap(root, page, frame, flags | SHARED);
+        }
+        memory::hold(frame);
+    }
+    deliver(cap.channel, message)
+}
+
+/// unmap(at, pages): the task lets go of its pages there; how many were mapped.
+#[inline(never)]
+fn unmap(at: u64, pages: u64) -> i64 {
+    if at % PAGE != 0 || pages > 1 << 20 || at.checked_add(pages * PAGE).is_none_or(|e| e > USER_END) {
+        return INVALID;
+    }
+    let root = sched::current_root();
+    (0..pages).filter(|p| memory::release(root, at + p * PAGE)).count() as i64
 }

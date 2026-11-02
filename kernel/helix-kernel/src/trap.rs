@@ -44,8 +44,13 @@ pub struct TrapFrame {
     pub ss: u64,
 }
 
+// trap_common is ~130 bytes: aligned to 256, it never straddles two pages. Under emulation
+// QEMU cannot chain straight from one page of code to another, so a straddling trap_common
+// made every interrupt and system call dearer (hito N5: the empty call went from ~590 to
+// ~730 cycles when the code before it shrank).
 core::arch::global_asm!(
     ".pushsection .text.hot, \"ax\"",
+    ".balign 256",
     ".global trap_common",
     "trap_common:",
     "push rax",
@@ -229,6 +234,7 @@ pub fn init() {
 }
 
 pub static BREAKPOINTS: AtomicU64 = AtomicU64::new(0);
+#[unsafe(link_section = ".data.hot")]
 pub static TICKS: AtomicU64 = AtomicU64::new(0);
 
 // --- System calls ------------------------------------------------------------------------------
@@ -238,7 +244,9 @@ pub const SYSCALL: u64 = 0x80;
 
 /// The top of the running task's kernel stack, where a system call lands (sched.rs keeps it
 /// up to date), and the task's own stack pointer while the entry swaps them.
+#[unsafe(link_section = ".data.hot")]
 pub static SYSCALL_KERNEL_RSP: AtomicU64 = AtomicU64::new(0);
+#[unsafe(link_section = ".data.hot")]
 static SYSCALL_USER_RSP: AtomicU64 = AtomicU64::new(0);
 
 // `syscall` comes from ring 3 on the task's own stack, with interrupts off (FMASK): onto the
@@ -246,6 +254,7 @@ static SYSCALL_USER_RSP: AtomicU64 = AtomicU64::new(0);
 // the way back (iretq) and switching tasks are the same as for interrupts.
 core::arch::global_asm!(
     ".pushsection .text.hot, \"ax\"",
+    ".balign 64", // it is ~40 bytes: within one page, as trap_common
     ".global syscall_entry",
     "syscall_entry:",
     "mov [rip + {user_rsp}], rsp",

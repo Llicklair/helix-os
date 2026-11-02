@@ -6,15 +6,21 @@
 //!
 //! What a static program's C library needs is here: memory (brk, mmap, munmap, mprotect),
 //! its thread pointer (arch_prctl), standard input, output and error, the time, exit.
-//! There is no file system yet (N5): opening any file is ENOENT, unless the law forbids it,
-//! which is EACCES. Signals are not delivered yet: handlers are accepted, never called.
-//! Any other call is ENOSYS, told the first time each program asks for it.
+//! Signals are not delivered yet: handlers are accepted, never called. Any other call is
+//! ENOSYS, told the first time each program asks for it.
+//!
+//! Files (hito N5): the files under /disk are the disk's, and the file server's (storage.rs).
+//! openat, read, pread64, lseek, fstat, newfstatat, getdents64 and close on them go to the
+//! server as requests, and the task waits for the answer: it makes the same call again when
+//! woken, and finds the answer there. The disk is read-only. Opening anything else is ENOENT.
+//! Either way, the law is looked at first, here, and what it forbids is EACCES.
 //!
 //! Coming from Linux gives a program nothing a Hélix task does not have: its memory is
 //! never writable and executable at once (W^X), and the law and the immune system see it
 //! as any other task.
 
 use alloc::collections::BTreeSet;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
@@ -25,6 +31,8 @@ use crate::arch::Global;
 use crate::immune;
 use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, USER, USER_END, WRITABLE};
 use crate::sched::{self, Personality};
+use crate::storage::protocol::{Attributes, Request, SLOT_DATA, op};
+use crate::storage::{self, NotSent};
 use crate::syscall::{copy_from_user, copy_to_user, copy_user};
 use crate::task::STACK_TOP;
 use crate::trap::{TICKS, TrapFrame};
@@ -45,6 +53,19 @@ const OUTPUT_MAX: usize = 1 << 20;
 /// Nanoseconds a timer tick lasts (apic.rs: 0x8000 · 16 counts of QEMU's 1 GHz clock).
 const NS_PER_TICK: u64 = 524_288;
 
+/// What a file descriptor of a Linux task is.
+enum Fd {
+    Stdin,
+    Stdout,
+    Stderr,
+    /// A file or folder of the disk: the file server's handle, and its path (from /disk).
+    Disk {
+        handle: u64,
+        path: Vec<u8>,
+        directory: bool,
+    },
+}
+
 /// What a Linux task has besides what every task has.
 pub struct Process {
     pub stdin: Vec<u8>,
@@ -59,8 +80,11 @@ pub struct Process {
     mmap_next: u64,
     /// The lowest page of its stack mapped so far.
     stack_low: u64,
-    /// Standard input, output and error, closed.
-    closed: [bool; 3],
+    /// Its file descriptors, by number; `None` is a closed one.
+    fds: Vec<Option<Fd>>,
+    /// The transfer slot of the file request it waits for (storage.rs).
+    waiting: Option<u8>,
+    used_disk: bool,
 }
 
 impl Process {
@@ -76,12 +100,31 @@ impl Process {
             regions: Vec::new(),
             mmap_next: MMAP_TOP,
             stack_low,
-            closed: [false; 3],
+            fds: vec![Some(Fd::Stdin), Some(Fd::Stdout), Some(Fd::Stderr)],
+            waiting: None,
+            used_disk: false,
         }
     }
 
+    fn fd(&self, fd: u64) -> Option<&Fd> {
+        self.fds.get(fd as usize)?.as_ref()
+    }
+
     fn open(&self, fd: u64) -> bool {
-        fd < 3 && !self.closed[fd as usize]
+        self.fd(fd).is_some()
+    }
+
+    /// The disk handle of `fd`, if it is a file or folder of the disk.
+    fn disk(&self, fd: u64) -> Option<(u64, bool)> {
+        match self.fd(fd)? {
+            Fd::Disk { handle, directory, .. } => Some((*handle, *directory)),
+            _ => None,
+        }
+    }
+
+    /// Whether it ever opened something of the disk (its handles are closed when it ends).
+    pub fn used_disk(&self) -> bool {
+        self.used_disk
     }
 }
 
@@ -102,6 +145,7 @@ const BRK: u64 = 12;
 const RT_SIGACTION: u64 = 13;
 const RT_SIGPROCMASK: u64 = 14;
 const IOCTL: u64 = 16;
+const PREAD64: u64 = 17;
 const READV: u64 = 19;
 const WRITEV: u64 = 20;
 const ACCESS: u64 = 21;
@@ -125,6 +169,7 @@ const SIGALTSTACK: u64 = 131;
 const ARCH_PRCTL: u64 = 158;
 const GETTID: u64 = 186;
 const TIME: u64 = 201;
+const GETDENTS64: u64 = 217;
 const SET_TID_ADDRESS: u64 = 218;
 const CLOCK_GETTIME: u64 = 228;
 const CLOCK_GETRES: u64 = 229;
@@ -157,6 +202,7 @@ pub const IMPLEMENTED: &[u64] = &[
     RT_SIGACTION,
     RT_SIGPROCMASK,
     IOCTL,
+    PREAD64,
     READV,
     WRITEV,
     ACCESS,
@@ -180,6 +226,7 @@ pub const IMPLEMENTED: &[u64] = &[
     ARCH_PRCTL,
     GETTID,
     TIME,
+    GETDENTS64,
     SET_TID_ADDRESS,
     CLOCK_GETTIME,
     CLOCK_GETRES,
@@ -198,18 +245,28 @@ pub const IMPLEMENTED: &[u64] = &[
 // Linux's error numbers, returned negated.
 const ENOENT: i64 = 2;
 const ESRCH: i64 = 3;
+const EIO: i64 = 5;
 const EBADF: i64 = 9;
 const ENOMEM: i64 = 12;
 const EACCES: i64 = 13;
 const EFAULT: i64 = 14;
 const EEXIST: i64 = 17;
 const ENODEV: i64 = 19;
+const ENOTDIR: i64 = 20;
 const EINVAL: i64 = 22;
+const EMFILE: i64 = 24;
 const ENOTTY: i64 = 25;
 const ESPIPE: i64 = 29;
+const EROFS: i64 = 30;
 const ERANGE: i64 = 34;
 const ENAMETOOLONG: i64 = 36;
 const ENOSYS: i64 = 38;
+
+/// The directory a path is taken from when it does not start with `/` and names no folder:
+/// the task's own, `/`.
+const AT_FDCWD: i32 = -100;
+const AT_EMPTY_PATH: u64 = 0x1000;
+const O_DIRECTORY: u64 = 0o200000;
 
 /// Calls asked for that are not here: (program, number), each told once.
 static MISSING: Global<BTreeSet<(&'static str, u64)>> = Global::new(BTreeSet::new());
@@ -248,42 +305,20 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     let Some(p) = sched::linux_process() else { return sched::exit_current(255) };
     let (a, b, c, d) = (f.rdi, f.rsi, f.rdx, f.r10);
     let result = match nr {
-        READ => read(p, a, &[(b, c)]),
-        WRITE => write(p, a, &[(b, c)]),
-        READV => match iovecs(b, c) {
-            Ok(v) => read(p, a, &v),
-            Err(e) => e,
+        // A call that may ask the file server: done, or the task waits for the answer (and
+        // makes this same call again), or tries again later (every transfer slot is in use).
+        READ | PREAD64 | READV | OPEN | OPENAT | CLOSE | STAT | LSTAT | NEWFSTATAT | FSTAT | ACCESS | FACCESSAT
+        | FACCESSAT2 | READLINK | READLINKAT | GETDENTS64 | LSEEK => match files(p, id, name, nr, f) {
+            Step::Done(result) => result,
+            Step::Wait => return sched::wait_for_answer(frame),
+            Step::Retry => return sched::retry_later(frame),
         },
+        WRITE => write(p, a, &[(b, c)]),
         WRITEV => match iovecs(b, c) {
             Ok(v) => write(p, a, &v),
             Err(e) => e,
         },
-        OPEN => open(id, name, a, b),
-        OPENAT => open(id, name, b, c),
-        CLOSE => {
-            if p.open(a) {
-                p.closed[a as usize] = true;
-                0
-            } else {
-                -EBADF
-            }
-        }
-        STAT | LSTAT | ACCESS | READLINK => path_absent(a),
-        FACCESSAT | FACCESSAT2 | READLINKAT => path_absent(b),
-        FSTAT => fstat(p, a, b),
-        NEWFSTATAT => match path(b) {
-            Ok(path) if path.is_empty() && d & 0x1000 != 0 => fstat(p, a, c), // AT_EMPTY_PATH
-            Ok(_) => -ENOENT,
-            Err(e) => e,
-        },
         POLL => poll(p, a, b),
-        LSEEK => {
-            if p.open(a) {
-                -ESPIPE
-            } else {
-                -EBADF
-            }
-        }
         IOCTL => {
             if p.open(a) {
                 -ENOTTY
@@ -387,6 +422,42 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     frame
 }
 
+/// The calls on files: standard input and output, or the disk's, through the file server.
+#[inline(never)]
+fn files(p: &mut Process, id: u64, name: &'static str, nr: u64, f: &TrapFrame) -> Step {
+    let (a, b, c, d) = (f.rdi, f.rsi, f.rdx, f.r10);
+    match nr {
+        READ => read(p, id, a, &[(b, c)], None),
+        PREAD64 if (d as i64) < 0 => Step::Done(-EINVAL),
+        PREAD64 => read(p, id, a, &[(b, c)], Some(d)),
+        READV => match iovecs(b, c) {
+            Ok(v) => read(p, id, a, &v, None),
+            Err(e) => Step::Done(e),
+        },
+        OPEN => open(p, id, name, AT_FDCWD as u64, a, b),
+        OPENAT => open(p, id, name, a, b, c),
+        CLOSE => close(p, id, a),
+        STAT | LSTAT => stat_path(p, id, AT_FDCWD as u64, a, b),
+        NEWFSTATAT => match path(b) {
+            Ok(path) if path.is_empty() && d & AT_EMPTY_PATH != 0 => fstat(p, id, a, c),
+            Ok(_) => stat_path(p, id, a, b, c),
+            Err(e) => Step::Done(e),
+        },
+        FSTAT => fstat(p, id, a, b),
+        ACCESS => access(p, id, AT_FDCWD as u64, a, b),
+        FACCESSAT | FACCESSAT2 => access(p, id, a, b, c),
+        READLINK => readlink(p, id, AT_FDCWD as u64, a),
+        READLINKAT => readlink(p, id, a, b),
+        GETDENTS64 => entries(p, id, a, b, c),
+        LSEEK => match p.disk(a) {
+            Some((handle, _)) => seek(p, id, handle, b, c),
+            None if p.open(a) => Step::Done(-ESPIPE),
+            None => Step::Done(-EBADF),
+        },
+        _ => Step::Done(-ENOSYS),
+    }
+}
+
 /// (address, length) pairs of an iovec array.
 fn iovecs(at: u64, count: u64) -> Result<Vec<(u64, u64)>, i64> {
     if count > 1024 {
@@ -403,24 +474,29 @@ fn iovecs(at: u64, count: u64) -> Result<Vec<(u64, u64)>, i64> {
     Ok(v)
 }
 
-fn read(p: &mut Process, fd: u64, buffers: &[(u64, u64)]) -> i64 {
-    if fd != 0 || !p.open(0) {
-        return -EBADF;
+/// read, readv and pread64 (from `at`): standard input, or a file of the disk.
+#[inline(never)]
+fn read(p: &mut Process, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>) -> Step {
+    match p.fd(fd) {
+        Some(Fd::Stdin) if at.is_none() => {}
+        Some(Fd::Stdin) => return Step::Done(-ESPIPE),
+        Some(Fd::Disk { handle, .. }) => return read_disk(p, id, *handle, buffers, at),
+        _ => return Step::Done(-EBADF),
     }
     let mut total = 0;
     for &(at, len) in buffers {
         let n = (len as usize).min(p.stdin.len() - p.stdin_at);
         if !copy_to_user(at, &p.stdin[p.stdin_at..p.stdin_at + n]) {
-            return if total > 0 { total } else { -EFAULT };
+            return Step::Done(if total > 0 { total } else { -EFAULT });
         }
         p.stdin_at += n;
         total += n as i64;
     }
-    total
+    Step::Done(total)
 }
 
 fn write(p: &mut Process, fd: u64, buffers: &[(u64, u64)]) -> i64 {
-    if !(fd == 1 || fd == 2) || !p.open(fd) {
+    if !matches!(p.fd(fd), Some(Fd::Stdout | Fd::Stderr)) {
         return -EBADF;
     }
     let out = if fd == 1 { &mut p.stdout } else { &mut p.stderr };
@@ -456,41 +532,304 @@ fn path(at: u64) -> Result<Vec<u8>, i64> {
     }
 }
 
-/// There are no files yet: anything named is not there.
-fn path_absent(at: u64) -> i64 {
-    match path(at) {
-        Ok(_) => -ENOENT,
-        Err(e) => e,
+// --- Files ---------------------------------------------------------------------------------------
+//
+// Every call here is out of line (#[inline(never)]), and `dispatch` reaches them through one
+// function (`files`): the way of every Linux call goes through `dispatch`, which has to stay
+// small (as syscall.rs's).
+
+/// A step of a call that asks the file server.
+enum Step {
+    Done(i64),
+    Wait,
+    Retry,
+}
+
+/// The file server's answer to this very call, if the task asked it before and the answer
+/// has come; otherwise the request goes now, and the task waits. Gives (result, slot): the
+/// caller frees the slot.
+fn ask(p: &mut Process, id: u64, request: Request, path: Option<&[u8]>) -> Result<(i64, u8), Step> {
+    if let Some(slot) = p.waiting {
+        return match storage::collect(slot) {
+            Some(result) => {
+                p.waiting = None;
+                Ok((result, slot))
+            }
+            None => Err(Step::Wait),
+        };
+    }
+    p.used_disk = true;
+    match storage::ask(id, request, path) {
+        Ok(slot) => {
+            p.waiting = Some(slot);
+            Err(Step::Wait)
+        }
+        Err(NotSent::Busy) => Err(Step::Retry),
+        Err(NotSent::Down) => Err(Step::Done(-EIO)),
     }
 }
 
-/// open and openat: the law first (it reads it as reading or writing that path, from `/`,
-/// where every Linux task is), then there is nothing to open.
-fn open(id: u64, program: &'static str, at: u64, flags: u64) -> i64 {
+fn request(op: u8, handle: u64, position: u64, length: u64) -> Request {
+    Request { op, slot: 0, tag: 0, handle, position, length, path: 0 }
+}
+
+/// The server's errors are the POSIX numbers, the same as Linux's.
+fn errno(result: i64) -> i64 {
+    result
+}
+
+/// `name` as an absolute path, from the folder `dirfd` (or `/`, where every Linux task is,
+/// for AT_FDCWD), with `.`, `..` and repeated `/` taken out; and whether it has to be a
+/// folder (it ended in `/`).
+fn absolute(p: &Process, dirfd: u64, name: &[u8]) -> Result<(Vec<u8>, bool), i64> {
+    if name.is_empty() {
+        return Err(-ENOENT);
+    }
+    let mut full: Vec<u8> = Vec::with_capacity(name.len() + 8);
+    if name[0] != b'/' && dirfd as i32 != AT_FDCWD {
+        match p.fd(dirfd) {
+            Some(Fd::Disk { path, directory: true, .. }) => {
+                full.extend_from_slice(b"/disk");
+                full.extend_from_slice(path);
+            }
+            Some(_) => return Err(-ENOTDIR),
+            None => return Err(-EBADF),
+        }
+    }
+    full.push(b'/');
+    full.extend_from_slice(name);
+    let mut parts: Vec<&[u8]> = Vec::new();
+    for part in full.split(|&c| c == b'/') {
+        match part {
+            b"" | b"." => {}
+            b".." => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    let mut out = Vec::with_capacity(full.len());
+    for part in &parts {
+        out.push(b'/');
+        out.extend_from_slice(part);
+    }
+    if out.is_empty() {
+        out.push(b'/');
+    }
+    Ok((out, name.last() == Some(&b'/')))
+}
+
+/// The path on the disk, if `path` (absolute) is under /disk.
+fn on_disk(path: &[u8]) -> Option<&[u8]> {
+    match path.strip_prefix(b"/disk")? {
+        b"" => Some(b"/"),
+        rest if rest[0] == b'/' => Some(rest),
+        _ => None,
+    }
+}
+
+/// open and openat: the law first (it reads it as reading or writing that path); then, under
+/// /disk, the file server opens it; anything else is not there.
+#[inline(never)]
+fn open(p: &mut Process, id: u64, program: &'static str, dirfd: u64, at: u64, flags: u64) -> Step {
     let name = match path(at) {
         Ok(name) => name,
-        Err(e) => return e,
+        Err(e) => return Step::Done(e),
     };
-    let mut full = Vec::with_capacity(name.len() + 1);
-    if name.first() != Some(&b'/') {
-        full.push(b'/');
-    }
-    full.extend_from_slice(&name);
+    let (full, folder) = match absolute(p, dirfd, &name) {
+        Ok(f) => f,
+        Err(e) => return Step::Done(e),
+    };
     // Writing: opened to write, or to create or empty it.
     let writes = flags & 3 != 0 || flags & (0x40 | 0x200) != 0;
     if let Ok(path) = core::str::from_utf8(&full)
+        && p.waiting.is_none()
         && !immune::law_allows_file(id, program, path, writes)
     {
-        return -EACCES;
+        return Step::Done(-EACCES);
     }
-    -ENOENT
+    let Some(disk_path) = on_disk(&full) else { return Step::Done(-ENOENT) };
+    if writes {
+        return Step::Done(-EROFS); // the disk is read-only (helixfs, version 0)
+    }
+    let Some(fd) = (0..1024).find(|&n| !p.open(n)) else { return Step::Done(-EMFILE) };
+    let must_be_folder = (flags & O_DIRECTORY != 0 || folder) as u64;
+    let (handle, slot) = match ask(p, id, request(op::OPEN, 0, 0, must_be_folder), Some(disk_path)) {
+        Ok(answer) => answer,
+        Err(step) => return step,
+    };
+    let directory = storage::attributes(slot).is_directory();
+    storage::free(slot);
+    if handle < 0 {
+        return Step::Done(errno(handle));
+    }
+    let entry = Some(Fd::Disk { handle: handle as u64, path: disk_path.to_vec(), directory });
+    if fd as usize >= p.fds.len() {
+        p.fds.resize_with(fd as usize + 1, || None);
+    }
+    p.fds[fd as usize] = entry;
+    Step::Done(fd as i64)
+}
+
+#[inline(never)]
+fn close(p: &mut Process, id: u64, fd: u64) -> Step {
+    let handle = match p.fd(fd) {
+        None => return Step::Done(-EBADF),
+        Some(Fd::Disk { handle, .. }) => *handle,
+        Some(_) => {
+            p.fds[fd as usize] = None;
+            return Step::Done(0);
+        }
+    };
+    let (result, slot) = match ask(p, id, request(op::CLOSE, handle, 0, 0), None) {
+        Ok(answer) => answer,
+        Err(step) => return step,
+    };
+    storage::free(slot);
+    p.fds[fd as usize] = None;
+    Step::Done(if result < 0 { errno(result) } else { 0 })
+}
+
+#[inline(never)]
+fn read_disk(p: &mut Process, id: u64, handle: u64, buffers: &[(u64, u64)], at: Option<u64>) -> Step {
+    // The buffers first: a read the task cannot take is not asked for.
+    if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
+        return Step::Done(-EFAULT);
+    }
+    let wanted = buffers.iter().map(|&(_, len)| len).sum::<u64>().min(SLOT_DATA as u64);
+    if wanted == 0 {
+        return Step::Done(0);
+    }
+    let asked = match at {
+        Some(position) => request(op::READ_AT, handle, position, wanted),
+        None => request(op::READ, handle, 0, wanted),
+    };
+    let (n, slot) = match ask(p, id, asked, None) {
+        Ok(answer) => answer,
+        Err(step) => return step,
+    };
+    if n > 0 {
+        let mut data = vec![0u8; n as usize];
+        storage::data(slot, 0, &mut data);
+        let mut done = 0;
+        for &(ptr, len) in buffers {
+            let k = (len as usize).min(data.len() - done);
+            copy_to_user(ptr, &data[done..done + k]);
+            done += k;
+        }
+    }
+    storage::free(slot);
+    Step::Done(if n < 0 { errno(n) } else { n })
+}
+
+#[inline(never)]
+fn seek(p: &mut Process, id: u64, handle: u64, offset: u64, whence: u64) -> Step {
+    if whence > 2 {
+        return Step::Done(-EINVAL);
+    }
+    let (result, slot) = match ask(p, id, request(op::SEEK, handle, offset, whence), None) {
+        Ok(answer) => answer,
+        Err(step) => return step,
+    };
+    storage::free(slot);
+    Step::Done(errno(result))
+}
+
+/// getdents64: the folder's next entries, in the server's records (the same layout).
+#[inline(never)]
+fn entries(p: &mut Process, id: u64, fd: u64, at: u64, count: u64) -> Step {
+    let handle = match p.disk(fd) {
+        Some((handle, true)) => handle,
+        Some((_, false)) => return Step::Done(-ENOTDIR),
+        None if p.open(fd) => return Step::Done(-ENOTDIR),
+        None => return Step::Done(-EBADF),
+    };
+    if !copy_user(at, count, true, |_, _, _| {}) {
+        return Step::Done(-EFAULT);
+    }
+    let (n, slot) = match ask(p, id, request(op::ENTRIES, handle, 0, count.min(SLOT_DATA as u64)), None) {
+        Ok(answer) => answer,
+        Err(step) => return step,
+    };
+    if n > 0 {
+        let mut data = vec![0u8; n as usize];
+        storage::data(slot, 0, &mut data);
+        copy_to_user(at, &data);
+    }
+    storage::free(slot);
+    Step::Done(if n < 0 { errno(n) } else { n })
+}
+
+/// Linux's struct stat for a file of the disk.
+fn stat_of(a: &Attributes) -> [u8; 144] {
+    let mut st = [0u8; 144];
+    let mut put = |at: usize, v: u64| st[at..at + 8].copy_from_slice(&v.to_le_bytes());
+    put(0, DISK_DEVICE); // st_dev
+    put(8, a.inode);
+    put(16, a.links as u64);
+    put(40, 0); // st_rdev
+    put(48, a.size);
+    put(56, PAGE); // st_blksize
+    put(64, a.size.div_ceil(PAGE) * (PAGE / 512)); // st_blocks
+    for at in [72, 88, 104] {
+        put(at, a.mtime as u64); // access, change and change of status: the same date
+        put(at + 8, a.mtime_ns as u64);
+    }
+    st[24..28].copy_from_slice(&a.mode.to_le_bytes());
+    st[28..32].copy_from_slice(&a.uid.to_le_bytes());
+    st[32..36].copy_from_slice(&a.gid.to_le_bytes());
+    st
+}
+
+/// The device number Linux programs see for the disk.
+const DISK_DEVICE: u64 = 0x4801;
+
+/// The attributes of the path at `at` (from `dirfd`), from the server; for the caller to
+/// use while the slot is held.
+fn look_up(p: &mut Process, id: u64, dirfd: u64, at: u64) -> Result<Attributes, Step> {
+    let name = path(at).map_err(Step::Done)?;
+    let (full, folder) = absolute(p, dirfd, &name).map_err(Step::Done)?;
+    let Some(disk_path) = on_disk(&full) else { return Err(Step::Done(-ENOENT)) };
+    let (result, slot) = ask(p, id, request(op::LOOK_UP, 0, 0, 0), Some(disk_path))?;
+    let attributes = storage::attributes(slot);
+    storage::free(slot);
+    if result < 0 {
+        return Err(Step::Done(errno(result)));
+    }
+    if folder && !attributes.is_directory() {
+        return Err(Step::Done(-ENOTDIR));
+    }
+    Ok(attributes)
+}
+
+/// stat, lstat and newfstatat: what the server says of the path. There are no links on the
+/// disk, so lstat is stat.
+#[inline(never)]
+fn stat_path(p: &mut Process, id: u64, dirfd: u64, at: u64, out: u64) -> Step {
+    match look_up(p, id, dirfd, at) {
+        Ok(a) => Step::Done(if copy_to_user(out, &stat_of(&a)) { 0 } else { -EFAULT }),
+        Err(step) => step,
+    }
 }
 
 /// Standard input, output and error look like pipes, as they are on Linux when a program's
-/// output is taken.
-fn fstat(p: &Process, fd: u64, at: u64) -> i64 {
+/// output is taken; a file of the disk is what the server says.
+#[inline(never)]
+fn fstat(p: &mut Process, id: u64, fd: u64, at: u64) -> Step {
+    if let Some((handle, _)) = p.disk(fd) {
+        let (result, slot) = match ask(p, id, request(op::ATTRIBUTES, handle, 0, 0), None) {
+            Ok(answer) => answer,
+            Err(step) => return step,
+        };
+        let attributes = storage::attributes(slot);
+        storage::free(slot);
+        if result < 0 {
+            return Step::Done(errno(result));
+        }
+        return Step::Done(if copy_to_user(at, &stat_of(&attributes)) { 0 } else { -EFAULT });
+    }
     if !p.open(fd) {
-        return -EBADF;
+        return Step::Done(-EBADF);
     }
     let mut st = [0u8; 144];
     st[8..16].copy_from_slice(&(fd + 1).to_le_bytes()); // st_ino
@@ -499,7 +838,34 @@ fn fstat(p: &Process, fd: u64, at: u64) -> i64 {
     st[28..32].copy_from_slice(&(UID as u32).to_le_bytes());
     st[32..36].copy_from_slice(&(UID as u32).to_le_bytes());
     st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
-    if copy_to_user(at, &st) { 0 } else { -EFAULT }
+    Step::Done(if copy_to_user(at, &st) { 0 } else { -EFAULT })
+}
+
+/// access and faccessat: whether the task may read (4), write (2) or run (1) the path, by
+/// its owner's bits (every Linux task is its owner, 1000). Nothing on the disk can be
+/// written.
+#[inline(never)]
+fn access(p: &mut Process, id: u64, dirfd: u64, at: u64, mode: u64) -> Step {
+    if mode > 7 {
+        return Step::Done(-EINVAL);
+    }
+    match look_up(p, id, dirfd, at) {
+        Ok(_) if mode & 2 != 0 => Step::Done(-EROFS),
+        Ok(a) => {
+            let own = if a.uid as u64 == UID { (a.mode >> 6) & 7 } else { a.mode & 7 } as u64;
+            Step::Done(if own & mode == mode { 0 } else { -EACCES })
+        }
+        Err(step) => step,
+    }
+}
+
+/// readlink and readlinkat: there are no links on the disk.
+#[inline(never)]
+fn readlink(p: &mut Process, id: u64, dirfd: u64, at: u64) -> Step {
+    match look_up(p, id, dirfd, at) {
+        Ok(_) => Step::Done(-EINVAL),
+        Err(step) => step,
+    }
 }
 
 fn poll(p: &Process, at: u64, count: u64) -> i64 {
@@ -520,6 +886,8 @@ fn poll(p: &Process, at: u64, count: u64) -> i64 {
             0x20 // POLLNVAL
         } else if fd == 0 {
             events & 1 // POLLIN: what is left, or its end, is always there
+        } else if p.disk(fd as u64).is_some() {
+            events & 5 // a file is always ready, as on Linux
         } else {
             events & 4 // POLLOUT
         };
@@ -538,13 +906,13 @@ fn fcntl(p: &Process, fd: u64, cmd: u64) -> i64 {
     }
     match cmd {
         1 | 2 | 4 => 0, // F_GETFD, F_SETFD, F_SETFL
-        3 => {
-            if fd == 0 {
-                0
-            } else {
-                1
-            }
-        } // F_GETFL: O_RDONLY, O_WRONLY
+        // F_GETFL: O_RDONLY for standard input, O_WRONLY for output and error, and
+        // O_RDONLY | O_LARGEFILE for a file of the disk.
+        3 => match p.fd(fd) {
+            Some(Fd::Stdin) => 0,
+            Some(Fd::Disk { .. }) => 0o100000,
+            _ => 1,
+        },
         _ => -EINVAL,
     }
 }
@@ -657,11 +1025,7 @@ fn fresh(root: u64, at: u64, flags: u64) -> bool {
 }
 
 fn release(root: u64, at: u64) {
-    if let Some((frame, borrowed)) = memory::unmap_page(root, at)
-        && !borrowed
-    {
-        memory::free_frame(frame);
-    }
+    memory::release(root, at);
 }
 
 fn in_regions(p: &Process, at: u64) -> bool {

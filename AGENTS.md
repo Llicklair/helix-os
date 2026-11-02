@@ -44,8 +44,9 @@ INSTALL=1 bash os/os.sh                         # además, instala en un segundo
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" -v "$(pwd -W)/os/out:/out" ubuntu:24.04 bash /src/os/kiosk-try.sh
 
 python ui/test/desktop_test.py [OUT]           # el escritorio usado como una persona, en Edge sin pantalla (hito H)
-bash kernel/run.sh                              # el núcleo de Hélix (docs/nucleo.md): 3 arranques en QEMU, hitos N1 a N4, y Linux en la misma máquina
+bash kernel/run.sh                              # el núcleo de Hélix (docs/nucleo.md): 3 arranques en QEMU, hitos N1 a N5, y Linux en la misma máquina
 RUNS=1 bash kernel/run.sh                       # un solo arranque
+python kernel/helixfs.py disk.img --tree out/   # la imagen helixfs de N5 (docs/helixfs.md) y su árbol
 
 # helix-sensor (sensor/) y helix-enforcer (enforcer/), C + libbpf, se compilan en Linux
 # contra el BTF del kernel (lab/lab.sh ya lo hace):
@@ -103,7 +104,14 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     eso los ayudantes pequeños de ese camino llevan `#[inline(always)]`, y el camino va
     junto en `.text.hot` (`linker.ld`). Si algo de ahí cambia, compara N2.6 y N3.6 antes y
     después: en N4, dejar `count_syscall` fuera de línea subió la llamada vacía de ~580 a
-    ~1060 ciclos.
+    ~1060 ciclos. Las llamadas frías van `#[inline(never)]`, para que `dispatch` no crezca.
+    `trap_common` va alineado a 256 bytes: si cruza una página, cada interrupción y cada
+    llamada cuesta más (N5: ~590 → ~730 ciclos). Lo mismo con los datos: los estáticos que
+    toca toda llamada van en `.data.hot` (`#[unsafe(link_section = ".data.hot")]`), juntos en
+    una página; repartidos en tres, `getppid` costó un 30 % más. Para ver dónde cae cada cosa:
+    `llvm-nm -C -S -n` sobre `target/x86_64-unknown-none/release/helix-kernel` en el
+    contenedor `helix-lab-base`, y compara con el núcleo anterior arrancado en la misma
+    máquina el mismo día.
   - La personalidad Linux (N4) está en `helix-kernel/src/linux.rs`. Los programas de Linux
     llegan como ficheros de la partición de arranque (`\HELIX\PROGRAMS`, `files.rs`), no
     dentro del núcleo. Sus páginas de solo lectura son las del fichero, prestadas
@@ -116,7 +124,27 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
   - Los casos de N4 (`kernel/linux-cases.rs`) los incluyen a la vez el núcleo y
     `linux-bench`: están fijados por los criterios y no se tocan. BusyBox se baja del
     paquete de Ubuntu con sus dos SHA-256 fijados en `kernel/run.sh` (caché en
-    `kernel/out/busybox/`).
+    `kernel/out/busybox/`). Los casos de N5 (`kernel/disk-cases.rs`), igual.
+  - El disco (N5) no tiene código en el anillo 0. `storage.rs` arranca dos tareas,
+    `virtio-blk` (el driver) y `fs` (el servidor de ficheros), y pasa mensajes. Lo que se
+    dicen va en `kernel/fs-protocol.rs` (núcleo y `fs`) y `kernel/block-protocol.rs`
+    (`fs`, el driver y el núcleo), incluidos a la vez por los dos lados. Un cambio de
+    protocolo toca los dos.
+  - Una llamada de ficheros de una tarea de Linux sobre `/disk` manda la petición a `fs` y
+    deja a la tarea esperando (`sched::wait_for_answer`). Al despertar repite la misma
+    llamada, y `linux::ask` encuentra la respuesta en su ranura. Todo lo que hay antes de
+    `ask` en esa llamada se ejecuta dos veces: tiene que dar lo mismo (y la ley solo se mira
+    la primera, `p.waiting`).
+  - Un marco puede tener varios dueños (`memory::SHARED`, `hold`, `let_go`): páginas
+    cedidas por mensaje (`share`) y las de DMA, que también sujeta el dispositivo. El
+    último que lo suelta lo libera. `memory::release` es la forma de quitar una página de
+    una tarea: no liberes a mano un marco que puede estar compartido.
+  - Las páginas de DMA de un driver que termina no se liberan con él: el dispositivo podía
+    seguir escribiendo en ellas. Se sueltan cuando el siguiente dueño del dispositivo pide
+    las suyas (`pci::dma`), y por eso el driver resetea el dispositivo antes de pedirlas.
+  - La BAR de virtio-blk que usa el driver está por encima de 4 GiB (OVMF la pone en
+    `0xc000000000`): fuera del mapa directo de la memoria física. Se mapea en el espacio del
+    driver (`pci::map_bar`), sin caché, nunca a través de `memory::virt`.
 - El escritorio (`ui/`):
   - El servidor de la shell (`ui/serve.py`) no ejecuta programas, y no debe poder hacerlo:
     la prueba del hito H lo comprueba buscando en su código.

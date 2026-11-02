@@ -11,6 +11,12 @@
 //!
 //! The upper half is the very same tables in every address space: they are all made at
 //! boot, so that a task made later sees all of the kernel, and none of it as its own.
+//!
+//! A frame can have more than one holder (hito N5): a task that shared a page of its own
+//! with another, the tasks it shared it with, a device that was given it for DMA. Such a
+//! frame is counted (`hold`, `let_go`) and freed when the last holder lets it go.
+
+use alloc::collections::BTreeMap;
 
 use helix_bootinfo::{self as bi, BootInfo, MemoryDescriptor, PHYSICAL_OFFSET};
 
@@ -22,12 +28,17 @@ const GIB: u64 = 1 << 30;
 pub const PRESENT: u64 = 1;
 pub const WRITABLE: u64 = 1 << 1;
 pub const USER: u64 = 1 << 2;
-const UNCACHED: u64 = (1 << 3) | (1 << 4);
+pub const UNCACHED: u64 = (1 << 3) | (1 << 4);
 const HUGE: u64 = 1 << 7;
 /// A page of a task backed by a frame it does not own (a boot file's, shared by every task
-/// that runs the program, read-only): never freed with the task. A bit the CPU leaves to
-/// the system.
+/// that runs the program, read-only; a device's registers; the kernel's own): never freed
+/// with the task. A bit the CPU leaves to the system.
 pub const BORROWED: u64 = 1 << 9;
+/// A page whose frame has more than one holder: counted, and freed by the last (another bit
+/// left to the system).
+pub const SHARED: u64 = 1 << 10;
+/// A page another task shared with this one: not its own, so it cannot share it on.
+pub const RECEIVED: u64 = 1 << 11;
 pub const NO_EXECUTE: u64 = 1 << 63;
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 /// Where the lower half, a task's own, ends.
@@ -56,6 +67,8 @@ struct Frames {
 
 static FRAMES: Global<Frames> =
     Global::new(Frames { bitmap: core::ptr::null_mut(), words: 0, free: 0, total: 0, hint: 0 });
+/// How many hold each frame that has more than one holder.
+static HOLDERS: Global<BTreeMap<u64, u32>> = Global::new(BTreeMap::new());
 static ROOT: Global<u64> = Global::new(0);
 static DIRECT_END: Global<u64> = Global::new(0);
 static STACK_USED: Global<[bool; MAX_STACKS]> = Global::new([false; MAX_STACKS]);
@@ -181,6 +194,34 @@ pub fn free_frame(phys: u64) {
     })
 }
 
+/// One more holder of `frame` (the first is whoever had it alone).
+pub fn hold(frame: u64) {
+    without_interrupts(|| *unsafe { &mut *HOLDERS.get() }.entry(frame).or_insert(1) += 1)
+}
+
+/// One holder of `frame` lets it go: the last one frees it.
+pub fn let_go(frame: u64) {
+    without_interrupts(|| {
+        let holders = unsafe { &mut *HOLDERS.get() };
+        let count = holders.get_mut(&frame).expect("a shared frame nobody holds");
+        *count -= 1;
+        if *count == 0 {
+            holders.remove(&frame);
+            free_frame(frame);
+        }
+    })
+}
+
+/// What happens to the frame of a page entry that goes: it is let go if shared, freed if it
+/// is the task's own, and left alone if borrowed.
+fn drop_entry(entry: u64) {
+    if entry & SHARED != 0 {
+        let_go(entry & ADDRESS);
+    } else if entry & BORROWED == 0 {
+        free_frame(entry & ADDRESS);
+    }
+}
+
 /// (free frames, frames the kernel could ever hand out).
 pub fn frame_counts() -> (u64, u64) {
     without_interrupts(|| unsafe { ((*FRAMES.get()).free, (*FRAMES.get()).total) })
@@ -267,6 +308,22 @@ pub fn unmap(root: u64, virt_addr: u64) -> Option<u64> {
     unmap_page(root, virt_addr).map(|(phys, _)| phys)
 }
 
+/// Unmaps a task's page at `virt_addr`, and its frame goes as `drop_entry` says. False if
+/// nothing was mapped there.
+pub fn release(root: u64, virt_addr: u64) -> bool {
+    without_interrupts(|| {
+        let Some(entry) = leaf(root, virt_addr) else { return false };
+        let old = *entry;
+        if old & PRESENT == 0 {
+            return false;
+        }
+        *entry = 0;
+        arch::invlpg(virt_addr);
+        drop_entry(old);
+        true
+    })
+}
+
 /// The page at `virt_addr` as mapped: its frame and its flags (the entry's own bits).
 pub fn page(root: u64, virt_addr: u64) -> Option<(u64, u64)> {
     without_interrupts(|| {
@@ -338,8 +395,9 @@ pub fn new_address_space() -> Option<u64> {
     Some(root)
 }
 
-/// Frees everything a task's address space has in its lower half (but borrowed frames),
-/// its tables and the address space itself. The upper half is the kernel's, and stays.
+/// Frees everything a task's address space has in its lower half (but borrowed frames, and
+/// shared ones others still hold), its tables and the address space itself. The upper half
+/// is the kernel's, and stays.
 pub fn destroy_address_space(root: u64) {
     fn free_tree(table: u64, level: u32) {
         for i in 0..512 {
@@ -350,8 +408,8 @@ pub fn destroy_address_space(root: u64) {
             if level > 0 {
                 assert!(entry & HUGE == 0, "a task has a huge page");
                 free_tree(entry & ADDRESS, level - 1);
-            } else if entry & BORROWED == 0 {
-                free_frame(entry & ADDRESS);
+            } else {
+                drop_entry(entry);
             }
         }
         free_frame(table);

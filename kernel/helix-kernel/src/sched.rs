@@ -87,7 +87,14 @@ struct Thread {
     fpu_user: bool,
     /// What a Linux task has besides (linux.rs).
     linux: Option<Box<Process>>,
+    /// Where the next pages shared with it go (syscall.rs, receive).
+    received_at: u64,
+    /// A thread to wake when this one ends (its keeper, storage.rs).
+    keeper: u64,
 }
+
+/// Pages shared with a task are mapped from here up, never twice at the same place.
+const RECEIVED_BASE: u64 = 0x0000_4000_0000_0000;
 
 impl Thread {
     fn new(name: &'static str, frame: *mut TrapFrame, root: u64, stack: Option<(usize, u64)>) -> Self {
@@ -113,6 +120,8 @@ impl Thread {
             fs_base: 0,
             fpu_user: false,
             linux: None,
+            received_at: RECEIVED_BASE,
+            keeper: 0,
         }
     }
 }
@@ -124,11 +133,14 @@ static FPU: Global<[FpuArea; MAX_THREADS]> = Global::new([const { FpuArea([0; 51
 /// Registers as at reset: all zero, the x87 control word and MXCSR as the CPU starts them.
 static FPU_CLEAN: Global<FpuArea> = Global::new(FpuArea([0; 512]));
 /// The slot whose registers are the ones in the CPU now; NOBODY when they are clean.
+#[unsafe(link_section = ".data.hot")]
 static FPU_OWNER: Global<usize> = Global::new(NOBODY);
 const NOBODY: usize = usize::MAX;
 /// CR0.TS as the kernel last set it.
+#[unsafe(link_section = ".data.hot")]
 static FPU_TRAPS: Global<bool> = Global::new(false);
 /// The FS base last written (sched::switch writes it only when it has to change).
+#[unsafe(link_section = ".data.hot")]
 static FS_NOW: Global<u64> = Global::new(0);
 
 fn reset_area(area: &mut [u8; 512]) {
@@ -192,8 +204,10 @@ struct Scheduler {
     next_id: u64,
 }
 
+#[unsafe(link_section = ".data.hot")]
 static SCHED: Global<Option<Scheduler>> = Global::new(None);
 /// Read while the timer changes it: atomic.
+#[unsafe(link_section = ".data.hot")]
 static SWITCHES: AtomicU64 = AtomicU64::new(0);
 
 #[inline(always)]
@@ -439,6 +453,45 @@ pub fn wake(channel: u16) {
     }
 }
 
+/// The running task waits for an answer only it is given (`wake_task`), then makes the same
+/// system call again, as after `block_on`.
+pub fn wait_for_answer(frame: *mut TrapFrame) -> *mut TrapFrame {
+    block_on(u16::MAX, frame)
+}
+
+/// Task `id`'s answer came: it runs again.
+pub fn wake_task(id: u64) {
+    if let Some(t) = find(id) {
+        t.blocked_on = None;
+    }
+}
+
+/// The running task makes the same system call again later: it gives its turn up now.
+pub fn retry_later(frame: *mut TrapFrame) -> *mut TrapFrame {
+    unsafe { (*frame).rip -= 2 };
+    if let Some(t) = current() {
+        t.restarting = true;
+    }
+    tick(frame)
+}
+
+/// Where `pages` pages shared with the running task go.
+pub fn received_room(pages: u64) -> u64 {
+    let t = current().expect("a task receives");
+    let at = t.received_at;
+    t.received_at += pages * memory::PAGE;
+    at
+}
+
+/// When thread `id` ends, thread `keeper` is woken.
+pub fn keep(id: u64, keeper: u64) {
+    without_interrupts(|| {
+        if let Some(t) = find(id) {
+            t.keeper = keeper;
+        }
+    })
+}
+
 /// Counts a system call of the running thread; false if it is a receive made again after
 /// waiting (not a new call).
 #[inline(always)]
@@ -530,6 +583,7 @@ pub fn frozen(id: u64) -> bool {
 
 /// The thread the boot thread waits for (`wait`): when it ends, the boot thread runs again
 /// at once, not at its next tick.
+#[unsafe(link_section = ".data.hot")]
 static WAITED: AtomicU64 = AtomicU64::new(0);
 
 fn end_current(ending: Ending) -> *mut TrapFrame {
@@ -539,6 +593,12 @@ fn end_current(ending: Ending) -> *mut TrapFrame {
             && let Some(boot) = sched().slots[0].as_mut()
         {
             boot.wake_at = 0;
+        }
+        let keeper = t.keeper;
+        if keeper != 0
+            && let Some(k) = find(keeper)
+        {
+            k.wake_at = 0;
         }
     }
     switch()
@@ -600,6 +660,16 @@ pub fn wait(id: u64) -> Option<Ending> {
 
 /// As `wait`, and gives back what the task had as a Linux program (its output).
 pub fn wait_full(id: u64) -> Option<(Ending, Option<Box<Process>>)> {
+    reap_or_wait(id, true)
+}
+
+/// Frees thread `id` if it has ended, and says how; `None` if it is still running or there
+/// is no such thread. From any kernel thread: it never waits.
+pub fn reap(id: u64) -> Option<Ending> {
+    reap_or_wait(id, false).map(|(ending, _)| ending)
+}
+
+fn reap_or_wait(id: u64, wait: bool) -> Option<(Ending, Option<Box<Process>>)> {
     loop {
         let done = without_interrupts(|| {
             let s = sched();
@@ -607,6 +677,9 @@ pub fn wait_full(id: u64) -> Option<(Ending, Option<Box<Process>>)> {
                 return Some(None);
             };
             let Some(ending) = s.slots[i].as_ref().and_then(|t| t.ending) else {
+                if !wait {
+                    return Some(None);
+                }
                 // Not yet: sleep until it ends (end_current wakes this thread), or a while.
                 WAITED.store(id, Ordering::Relaxed);
                 if let Some(t) = current() {
@@ -634,6 +707,9 @@ pub fn wait_full(id: u64) -> Option<(Ending, Option<Box<Process>>)> {
         match done {
             Some(Some((ending, personality, linux))) => {
                 crate::immune::ended(id, personality);
+                if let Some(p) = &linux {
+                    crate::storage::ended(id, p);
+                }
                 return Some((ending, linux));
             }
             Some(None) => return None,

@@ -1,0 +1,19 @@
+The kernel of main (bc867b8, mejora 5), booted on 2026-11-02 in the same emulated machine as
+N5's passes, to compare what N5 must not have made dearer (cycles, rdtsc as in each test).
+Its EFI loader and boot files as kernel/run.sh left them for that commit.
+
+boot  N2.6 empty call  N3.6 round trip  N3.6 with the immune system  N4.6 getppid  N4.6 busybox true
+1     600              86016            174792                       -             -
+2     591              83262            169503                       -             -
+3     583              84514            204190                       -             -
+4     716              89491            175707                       -             -
+5     585              82179            165726                       -             -
+6     585              83394            167076                       745           2578891
+7     599              83286            168491                       727           2596326
+
+Boots 1-5 were read without N4.6 (the pattern missed it); 6 and 7 kept their serial logs.
+
+N5's final pass (serial-1.log to serial-3.log here):
+1     592              85425            177177                       732           2531267
+2     609              87120            172070                       725           2516366
+3     592              87674            171911                       759           2622424

@@ -5,6 +5,10 @@
 //! plus rights (send, receive, grant). A task gets one by creating a channel, or in a
 //! message from someone who holds it with the right to grant it, with the same rights or
 //! fewer. Nothing else hands out capabilities, so a task can reach only what it was given.
+//!
+//! A message can also bring pages (hito N5): the sender's own, shared with whoever receives
+//! it, with the sender's rights or fewer (syscall.rs, `share`). The frames travel in a grant
+//! beside the message, held for the receiver from the moment they are sent.
 
 use crate::arch::{Global, without_interrupts};
 
@@ -12,6 +16,10 @@ pub const SEND: u8 = 1;
 pub const RECEIVE: u8 = 2;
 pub const GRANT: u8 = 4;
 pub const ALL: u8 = SEND | RECEIVE | GRANT;
+/// The capability names a device (its number in pci.rs), not a channel: its holder, the
+/// device's driver, may map the device's registers and get memory for its DMA. Only the
+/// kernel hands these out, and they cannot be granted on.
+pub const DEVICE: u8 = 8;
 
 /// Slots in each task's capability table.
 pub const SLOTS: usize = 16;
@@ -35,9 +43,40 @@ pub struct Message {
     pub from: u64,
     /// A capability granted with it.
     pub cap: Option<Cap>,
+    /// Pages shared with it: their grant (`take_grant`).
+    pub grant: Option<u8>,
 }
 
-const EMPTY: Message = Message { len: 0, data: [0; MESSAGE], from: 0, cap: None };
+const EMPTY: Message = Message { len: 0, data: [0; MESSAGE], from: 0, cap: None, grant: None };
+
+/// The most pages one message brings.
+pub const GRANT_PAGES: usize = 32;
+const GRANTS: usize = 16;
+
+/// Pages on their way: their frames (held for the receiver) and whether it may write them.
+#[derive(Clone, Copy)]
+pub struct Grant {
+    pub frames: [u64; GRANT_PAGES],
+    pub count: usize,
+    pub writable: bool,
+}
+
+static GRANT_TABLE: Global<[Option<Grant>; GRANTS]> = Global::new([None; GRANTS]);
+
+/// Keeps `grant` until its message is received; `None` when too many are on their way.
+pub fn keep_grant(grant: Grant) -> Option<u8> {
+    without_interrupts(|| {
+        let table = unsafe { &mut *GRANT_TABLE.get() };
+        let i = table.iter().position(|g| g.is_none())?;
+        table[i] = Some(grant);
+        Some(i as u8)
+    })
+}
+
+/// The grant kept as `i`, given to its receiver.
+pub fn take_grant(i: u8) -> Grant {
+    without_interrupts(|| unsafe { (*GRANT_TABLE.get())[i as usize].take().expect("a grant taken twice") })
+}
 
 struct Channel {
     queue: [Message; QUEUE],
@@ -72,7 +111,9 @@ pub fn push(channel: u16, message: Message) -> bool {
     })
 }
 
-/// The oldest message on `channel`, left on it.
+/// The oldest message on `channel`, left on it. In line: it is on the way of every receive
+/// (out of line, a message round trip cost 10 000 cycles more under emulation, hito N5).
+#[inline(always)]
 pub fn peek(channel: u16) -> Option<Message> {
     without_interrupts(|| {
         let c = (unsafe { &*TABLE.get() }).get(channel as usize)?.as_ref()?;

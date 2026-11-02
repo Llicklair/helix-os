@@ -11,6 +11,18 @@
 
 use core::arch::asm;
 
+pub mod sha256;
+
+/// How a block driver and whoever it serves talk (hito N5).
+pub mod block {
+    include!("../../block-protocol.rs");
+}
+
+/// How the kernel and the file server talk (hito N5).
+pub mod files {
+    include!("../../fs-protocol.rs");
+}
+
 pub mod call {
     pub const WRITE: u64 = 0;
     pub const YIELD: u64 = 1;
@@ -20,6 +32,11 @@ pub mod call {
     pub const CHANNEL: u64 = 5;
     pub const SEND: u64 = 6;
     pub const RECEIVE: u64 = 7;
+    pub const DEVICE_CONFIG: u64 = 8;
+    pub const MAP_DEVICE: u64 = 9;
+    pub const DMA: u64 = 10;
+    pub const SHARE: u64 = 11;
+    pub const UNMAP: u64 = 12;
 }
 
 /// What a capability lets its holder do with the channel.
@@ -27,6 +44,8 @@ pub mod rights {
     pub const SEND: u64 = 1;
     pub const RECEIVE: u64 = 2;
     pub const GRANT: u64 = 4;
+    /// It names a device, for its driver: its registers and memory for its DMA.
+    pub const DEVICE: u64 = 8;
 }
 
 /// No capability (sending without granting one; receiving a message that brought none).
@@ -111,17 +130,62 @@ pub struct Received {
     pub cap: Option<u64>,
     /// Who sent it.
     pub from: u64,
+    /// Pages shared with it: where they were mapped, and how many.
+    pub pages: Option<(u64, u64)>,
 }
 
 /// Waits for a message on the channel in `slot` and puts it in `buffer`.
 pub fn receive(slot: u64, buffer: &mut [u8]) -> Received {
-    let (len, cap, from): (i64, u64, u64);
+    let (len, cap, from, at, count): (i64, u64, u64, u64, u64);
     unsafe {
         asm!("syscall", inlateout("rax") call::RECEIVE as i64 => len, in("rdi") slot, in("rsi") buffer.as_mut_ptr(),
-             inlateout("rdx") buffer.len() => cap, inlateout("r10") 0u64 => from, out("rcx") _, out("r11") _,
+             inlateout("rdx") buffer.len() => cap, inlateout("r10") 0u64 => from, lateout("r8") at, lateout("r9") count,
+             out("rcx") _, out("r11") _, options(nostack));
+    }
+    Received {
+        len,
+        cap: (len >= 0 && cap != NONE).then_some(cap),
+        from,
+        pages: (len >= 0 && count > 0).then_some((at, count)),
+    }
+}
+
+/// The configuration space of the device in `slot` (256 bytes); its length or an error.
+pub fn device_config(slot: u64, out: &mut [u8; 256]) -> i64 {
+    unsafe { syscall(call::DEVICE_CONFIG, slot, out.as_mut_ptr() as u64, 0) }
+}
+
+/// Maps the registers of BAR `bar` of the device in `slot` at `at`; their size or an error.
+pub fn map_device(slot: u64, bar: u64, at: u64) -> i64 {
+    unsafe { syscall(call::MAP_DEVICE, slot, bar, at) }
+}
+
+/// `phys.len()` fresh pages at `at` for the DMA of the device in `slot`, with their physical
+/// addresses in `phys`; how many, or an error.
+pub fn dma(slot: u64, at: u64, phys: &mut [u64]) -> i64 {
+    let r: i64;
+    unsafe {
+        asm!("syscall", inlateout("rax") call::DMA as i64 => r, in("rdi") slot, in("rsi") at, in("rdx") phys.len(),
+             in("r10") phys.as_mut_ptr(), out("rcx") _, out("r11") _, options(nostack));
+    }
+    r
+}
+
+/// Sends `data` on the channel in `slot`, sharing `pages` of the program's own pages from
+/// `at` with whoever receives it, to read, and to write too if `writable`.
+pub fn share(slot: u64, data: &[u8], at: u64, pages: u64, writable: bool) -> i64 {
+    let r: i64;
+    unsafe {
+        asm!("syscall", inlateout("rax") call::SHARE as i64 => r, in("rdi") slot, in("rsi") data.as_ptr(),
+             in("rdx") data.len(), in("r10") at, in("r8") pages, in("r9") writable as u64, out("rcx") _, out("r11") _,
              options(nostack));
     }
-    Received { len, cap: (len >= 0 && cap != NONE).then_some(cap), from }
+    r
+}
+
+/// Lets go of `pages` pages at `at`; how many were mapped.
+pub fn unmap(at: u64, pages: u64) -> i64 {
+    unsafe { syscall(call::UNMAP, at, pages, 0) }
 }
 
 pub fn exit(code: u64) -> ! {

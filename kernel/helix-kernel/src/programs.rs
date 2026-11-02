@@ -23,3 +23,8 @@ program!(TAKER, "taker");
 program!(SENDER, "sender");
 program!(ROGUE, "rogue");
 program!(FPU, "fpu");
+// Hito N5: the disk's driver and file server, and two tasks that share pages.
+program!(VIRTIO_BLK, "virtio-blk");
+program!(FS, "fs");
+program!(LENDER, "lender");
+program!(BORROWER, "borrower");

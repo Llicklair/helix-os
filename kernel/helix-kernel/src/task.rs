@@ -154,7 +154,27 @@ fn load(elf: &[u8], pie_base: u64, limit: u64, file: Option<u64>) -> Result<Load
 /// first slots of its capability table. With `owner`, it also gets OWNER_PAGE, filled with
 /// the pattern `owner` checks.
 pub fn spawn(name: &'static str, elf: &[u8], arg: u64, owner: bool, caps: &[Cap]) -> Result<u64, &'static str> {
+    spawn_with(name, elf, arg, owner, caps, &[])
+}
+
+/// As `spawn`, with `pages` (virtual address, frame, flags) mapped in its address space
+/// besides, before it starts.
+pub fn spawn_with(
+    name: &'static str,
+    elf: &[u8],
+    arg: u64,
+    owner: bool,
+    caps: &[Cap],
+    pages: &[(u64, u64, u64)],
+) -> Result<u64, &'static str> {
     let Loaded { root, entry, .. } = load(elf, 0, OWNER_PAGE, None)?;
+    for &(virt, frame, flags) in pages {
+        if virt < OWNER_PAGE || virt >= STACK_GUARD || memory::page(root, virt).is_some() {
+            memory::destroy_address_space(root);
+            return Err("a page given to it is out of its place");
+        }
+        memory::map(root, virt, frame, flags);
+    }
     let stack_flags = USER | WRITABLE | NO_EXECUTE;
     for page in (STACK_BOTTOM..STACK_TOP).step_by(PAGE as usize) {
         if fresh_page(root, page, stack_flags).is_none() {
