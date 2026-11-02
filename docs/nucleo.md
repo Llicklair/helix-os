@@ -97,18 +97,22 @@ derecho.
 | N4 | Personalidad Linux: programas estáticos de Linux que no son nuestros, sin modificar, dan la misma salida que en Linux | **cumplido** (2026-11-02) |
 | N5 | El disco y los ficheros, fuera del núcleo: el driver virtio y el sistema de ficheros como procesos, y los programas de Linux leen ficheros | **cumplido** (2026-11-02) |
 | N6 | Programas de Linux dinámicos, desde el disco: el cargador y la glibc de Ubuntu, sin tocar | **cumplido** (2026-11-02) |
-| N7 | Personalidad Windows: programas PE de consola (Wine sobre la personalidad Linux) | — |
-| N8 | Personalidad macOS: programas Mach-O de consola | — |
-| N9 | Pantalla, teclado, ratón y red: el escritorio de Hélix sobre el núcleo propio. **Se retira el andamio**: Hélix Live deja de necesitar Linux | — |
-| N10 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
-| N11 | **La unificación**: un programa de Linux, uno de Windows y uno de macOS, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, y medidos frente a cada sistema original | — |
+| N7 | Procesos de Linux: `fork`, `execve`, `wait`, tuberías y señales; el `sh` de BusyBox ejecuta tuberías de programas del disco | — |
+| N8 | Hilos y sockets locales de Linux: `clone` de hilos, `futex`, sockets `AF_UNIX` | — |
+| N9 | Personalidad Windows: programas PE de consola (Wine sobre la personalidad Linux) | — |
+| N10 | Personalidad macOS: programas Mach-O de consola | — |
+| N11 | Pantalla, teclado, ratón y red: el escritorio de Hélix sobre el núcleo propio. **Se retira el andamio**: Hélix Live deja de necesitar Linux | — |
+| N12 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
+| N13 | **La unificación**: un programa de Linux, uno de Windows y uno de macOS, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, y medidos frente a cada sistema original | — |
 
 El 2026-11-02, antes de empezarlo, el antiguo N2 se partió en dos (N2 y N3): era
 demasiado para un solo paso, y cada mitad se puede comprobar sola. Ese mismo día, con N3
 cumplido, la hoja de ruta se rehízo con la unificación como objetivo: N4 a N10 sustituyen a
 los antiguos N4 a N6. El orden de N5 a N9 puede cambiar; los criterios de cada hito se fijan
 antes de empezarlo. Con N4 cumplido, antes de empezar N5, este se partió en dos (N5 y N6), y
-los siguientes corrieron un número: la unificación es N11.
+los siguientes corrieron un número: la unificación es N11. Con N6 cumplido, antes de empezar
+Windows, entraron dos hitos delante: Wine necesita lanzar procesos, hilos, señales y sockets
+locales, que la personalidad Linux aún no tiene (N7 y N8). La unificación es N13.
 
 ## Hito N1 · el núcleo arranca y se gobierna solo (fijado el 2026-11-01, antes de construirlo)
 
@@ -967,3 +971,86 @@ siete veces el mismo día, dio 82 179-89 491 en la ida y vuelta).
   memoria. Con un disco mayor que la memoria, o con escritura, hará falta soltar páginas.
 - **El primer arranque de cada programa sigue leyendo del disco**: solo una vez por arranque
   de la máquina.
+
+## Hito N7 · procesos de Linux: fork, execve, wait, tuberías y señales (fijado el 2026-11-02, antes de construirlo)
+
+Hasta N6, cada programa de Linux lo arranca el núcleo, y ninguno puede lanzar otro. Un sistema
+de verdad se apoya en lo contrario: un shell que crea procesos, los une con tuberías, espera a
+que terminen y se comunica con ellos por señales. Wine también lo necesita, para lanzar su
+`wineserver`. En N7, el `sh` de BusyBox ejecuta tuberías de programas dinámicos del disco y da
+lo mismo que en Linux. Los hilos y los sockets locales son N8.
+
+Antes de fijar esto se trazó el `sh` de BusyBox en Linux con los casos de abajo. Usa `clone`
+(como `fork`), `execve`, `wait4`, `pipe2`, `dup2`, `kill`, `rt_sigprocmask` y `rt_sigsuspend`,
+y recibe señales con manejador (`SIGCHLD`, también en una tubería simple) que vuelven con
+`rt_sigreturn`.
+
+**Diseño**:
+
+- **Procesos.** `fork`, `vfork` y `clone` sin `CLONE_VM` crean un proceso hijo con una copia
+  del espacio de direcciones del padre.
+  - Lo propio se copia entero (copia en escritura, más adelante).
+  - Lo prestado (los ficheros de arranque) y lo guardado (las páginas de ficheros de la
+    mejora 6) se comparte.
+  - El hijo hereda los descriptores. Padre e hijo comparten cada fichero abierto, con su
+    posición, como en Linux.
+- **`execve`** cambia el programa del proceso por uno del disco, con su intérprete si es
+  dinámico, y conserva su número y sus descriptores (menos los `O_CLOEXEC`). Sin permiso de
+  ejecución, `EACCES`.
+- **`wait4`**: el padre recoge a sus hijos y su estado (código o señal). `getppid` da el padre
+  de verdad. A los huérfanos los recoge el núcleo.
+- **Tuberías** (`pipe`, `pipe2`) de 64 KiB, que bloquean al leer vacías y al escribir llenas.
+  Escribir sin lectores da `EPIPE` y `SIGPIPE`. Y `dup`, `dup2`, `dup3` y `fcntl`
+  (`F_DUPFD`, `F_GETFD`, `F_SETFD`).
+- **Señales.**
+  - `kill`, `rt_sigaction` (los manejadores, que se ejecutan de verdad), `rt_sigprocmask`,
+    `rt_sigsuspend` y `rt_sigreturn`.
+  - Las acciones por defecto: terminar, o ignorar (`SIGCHLD`).
+  - El marco de la señal es el de Linux x86_64, con los registros y la coma flotante de la
+    tarea, que vuelven intactos.
+  - Una llamada bloqueada (leer una tubería, `wait4`, dormir) que recibe una señal con
+    manejador devuelve `EINTR`, o vuelve a empezar con `SA_RESTART`.
+  - `SIGCHLD` llega al padre cuando un hijo termina.
+- **Ningún permiso de más**: `kill` solo llega a tareas de Linux, nunca a las de Hélix (`fs`,
+  el driver).
+- **El disco** añade `sleep`, `yes` y `false` del mismo paquete de coreutils, con sus
+  SHA-256: `8ac215ec4c1ce4a9c23a10cd3e5898d60419bdfab1ac7444d6bdd1690701de24`,
+  `f7bee5c97e510592cc16f088ecfb6a2af84d61ad5821abfb2628b43850e9551e` y
+  `e51fc98d1215569a555c03c991835c234d6f05ded01a23ae99a33b8854270e86`.
+
+**Los casos**, fijados ahora: `sh -c GUION`, con el BusyBox de N4 (en Linux, `/busybox`),
+`argv[0]` igual a `sh`, el entorno de N4 y sin entrada estándar.
+
+| Caso | Guion |
+|---|---|
+| 1 | `echo hola \| /usr/bin/tr a-z A-Z` |
+| 2 | `/usr/bin/cat /disk/etc/os-release \| /usr/bin/head -n 2 \| /usr/bin/tr a-z A-Z` |
+| 3 | `x=$(/usr/bin/echo dentro); echo "fuera: $x"` |
+| 4 | `/usr/bin/yes \| /usr/bin/head -n 3` |
+| 5 | `/usr/bin/sleep 5 & kill $!; wait $!; echo $?` |
+| 6 | `trap "echo atrapada" USR1; kill -USR1 $$; echo después` |
+| 7 | `exec /usr/bin/echo reemplazado` |
+| 8 | `/usr/bin/cat /disk/no/such/file 2>&1 \| /usr/bin/tr a-z A-Z` |
+| 9 | `/disk/etc/os-release; echo $?` |
+| 10 | `/usr/bin/false \|\| echo no; /usr/bin/true && echo sí` |
+| 11 | `for i in 1 2 3; do /usr/bin/seq -s , 1 $i; done` |
+| 12 | `/usr/bin/cat /disk/data/random.bin \| /usr/bin/wc -c` |
+
+En QEMU con OVMF, **en 3 arranques seguidos**, y N1 a N6 (y la mejora 6) se siguen cumpliendo:
+
+| # | Criterio |
+|---|---|
+| N7.1 | **Procesos** (`linux-check fork`, estático). Lo que escribe el hijo en su memoria no lo ve el padre. `wait4` da al padre el código del hijo, y el `getppid` del hijo es el padre |
+| N7.2 | **Lo mismo que Linux.** En los 12 casos, la misma salida estándar, el mismo error y el mismo código, byte a byte, que en Linux 6.8 con el mismo árbol |
+| N7.3 | **Señales.** (a) En los casos: `SIGPIPE` termina `yes` (4), `SIGTERM` termina `sleep` con 143 (5) y un manejador se ejecuta y vuelve (6). (b) `linux-check signal`: un manejador interrumpe un bucle con los 16 registros XMM llenos, y tras `rt_sigreturn` el bucle sigue con ellos intactos; una señal bloqueada espera hasta que se desbloquea |
+| N7.4 | **Ningún permiso de más.** Una tarea de Linux que manda una señal a `fs` o al driver recibe `ESRCH`, y ellos siguen. `execve` de un fichero sin permiso de ejecución da `EACCES` (caso 9) |
+| N7.5 | **Salud.** 100 ejecuciones seguidas del caso 1 (dos `fork`, un `execve` y una tubería cada una) dejan los marcos y el montón libres como al principio, y ninguna tarea de Linux viva ni sin recoger |
+| N7.6 | **Medido**, en la misma máquina emulada: `fork`, `execve` y `wait4` de `/usr/bin/true` desde `sh` (un bucle de 100), por vuelta, en Hélix y en Linux. Y los 8 MiB del caso 12 por una tubería |
+
+N1.6 sigue: en el anillo 0 no entra código de fuera ni código de disco o de ficheros.
+
+**Lo que N7 no cubre, y se dice**:
+- Hilos (`clone` con `CLONE_VM`), `futex` y sockets locales: N8.
+- Copia en escritura: `fork` copia lo propio entero.
+- Terminales, grupos de procesos y control de trabajos (`fg`, `bg`, Ctrl+Z).
+- Escribir en el disco: las redirecciones a ficheros siguen sin poder crear nada.
