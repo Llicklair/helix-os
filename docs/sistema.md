@@ -243,7 +243,7 @@ sin red: la prueba demuestra que las dos barreras actúan, no que no haya otra s
 
 **Apartado el mismo día, antes de medirlo.** Marcos decidió empezar el núcleo propio
 (`docs/nucleo.md`). Medido aquí, el hito E diría qué pueden hacer Wine y Darling sobre
-Linux, no Hélix. Su pregunta pasa a las personalidades del núcleo (hitos N3 y N5).
+Linux, no Hélix. Su pregunta pasa a las personalidades del núcleo (hitos N4, N6 y N7).
 
 Antes de apartarlo se probó en un contenedor si era viable. Esa prueba no es una medición
 del hito:

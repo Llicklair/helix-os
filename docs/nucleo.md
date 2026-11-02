@@ -16,10 +16,65 @@ andamio, la vía que el whitepaper da para la fase 1. A partir de aquí:
 | Unos pocos miles de líneas, para poder verificarlo | Se cuenta en cada hito. **Ninguna dependencia de fuera del repositorio**: todo lo que se ejecuta en el anillo 0 está aquí y se puede leer |
 | Capacidades no falsificables; no hay root | Cada tarea solo puede usar lo que su tabla de capacidades le da (hito N3) |
 | La capa inmune observa los eventos del núcleo | El motor (`helix-immune`, ya `no_std`) ve las llamadas al sistema directamente, sin eBPF (hito N3) |
-| Unificación: lo mejor de Linux, macOS y Windows; sus programas con capas aisladas | Un núcleo y varias **personalidades**: Linux traduciendo sus llamadas al sistema (como WSL1), Windows con Wine sobre esa capa y, por petición de Marcos, macOS (como Darling). Ninguna capa da más permisos por venir de donde viene |
+| Unificación: lo mejor de Linux, macOS y Windows; sus programas con capas aisladas | **El objetivo del proyecto** (sección siguiente): un núcleo propio que cumple los contratos de los tres con sus programas y usa sus drivers, cada uno aislado. Ninguna capa da más permisos por venir de donde viene |
 
-No se fusionan los núcleos de Linux, Windows y macOS: son decenas de millones de líneas con
-diseños incompatibles. Se toman sus ideas y se ejecutan sus programas.
+## La unificación (decidido el 2026-11-02)
+
+Para Marcos, unificar Linux, Windows y macOS es el propósito de Hélix: un antes y un
+después. No se descarta por grande: el tamaño es trabajo. Lo que impide fusionar el código
+de los tres núcleos tal cual son tres muros de otra clase:
+
+1. **El código de Windows no es público.** El filtrado no se usa nunca: contaminaría el
+   proyecto entero. ReactOS, que reimplementa Windows desde los 90, no acepta código de
+   quien lo haya visto.
+2. **Sus diseños se contradicen.** Linux es monolítico, XNU es Mach con BSD encima y NT
+   gira alrededor de su gestor de objetos. Juntar su código daría uno de los tres con trozos
+   de los otros pegados, y millones de líneas en el anillo 0 que nadie puede auditar, justo
+   lo que el whitepaper quiere dejar atrás.
+3. **Las licencias.** GPLv2 (Linux) y APSL 2.0 (XNU) no pueden ir en el mismo binario que
+   se distribuya.
+
+Lo que se unifica:
+
+- **Los contratos con los programas.** Para un programa, un núcleo es un contrato: sus
+  llamadas al sistema, su formato de ejecutable y sus bibliotecas. Hélix cumple los tres
+  como **personalidades**: Linux, traduciendo sus llamadas (como WSL1); Windows, con el
+  formato PE y Win32; macOS, con Mach-O (como Darling). En Windows el contrato está en sus
+  bibliotecas (`ntdll`, `kernel32`), no en las llamadas al sistema, cuyos números cambian
+  de una versión a otra: por eso esa personalidad empieza como Wine, sobre la de Linux. El
+  propio NT nació así: su primera versión (1993) traía personalidades Win32, OS/2 y POSIX.
+- **Sus drivers.** Aquí entran de verdad los millones de líneas. Drivers de Linux a través
+  de una capa de traducción (como la LinuxKPI, con la que FreeBSD usa los drivers gráficos
+  de Linux) y de Windows (como hacía ndiswrapper con los de red), cada uno como proceso
+  aislado fuera del núcleo, bajo la ley y el sistema inmune.
+- **Un solo modelo de seguridad.** Ningún programa ni driver recibe más permisos por venir
+  de donde viene, y el sistema inmune aprende cada uno, sea del sistema que sea.
+
+Piezas sueltas ya hay: Linux con Wine y Darling ejecuta algunos programas de los tres. Lo
+que no existe es un núcleo propio con las tres personalidades nativas, los drivers de los
+tres y un solo modelo de seguridad. El último hito (N10) lo demuestra.
+
+### Cómo se conoce lo cerrado
+
+Linux es abierto, y el núcleo de macOS también: se leen. Lo cerrado es Windows entero y,
+en macOS, sus bibliotecas (AppKit, Metal y demás). Para eso, ingeniería inversa, por este
+orden:
+
+1. **Lo publicado**: la documentación de Win32 y del formato PE, las cabeceras de los SDK,
+   las especificaciones abiertas de Microsoft, y el código abierto de Apple (XNU, dyld,
+   partes de libSystem).
+2. **Caja negra**: pruebas que se ejecutan en el sistema de verdad y en Hélix, y tienen que
+   dar lo mismo, como hace la batería de pruebas de Wine. Es el método de N4 con Linux: la
+   misma salida, byte a byte, que en un Linux de verdad.
+3. **Desensamblar o descompilar**, solo para la interoperabilidad y solo lo necesario. La
+   directiva europea 2009/24/CE (arts. 5.3 y 6; en España, el art. 100 de la Ley de
+   Propiedad Intelectual) lo permite a quien usa legítimamente el programa, para que otro
+   creado de forma independiente funcione con él, cuando esa información no está publicada.
+   Lo aprendido se escribe como especificación, y el código se escribe desde la
+   especificación (sala limpia), nunca copiando.
+
+Nunca código filtrado. Antes de publicar el repositorio, esto lo revisa alguien que sepa de
+derecho.
 
 ## Diseño de partida
 
@@ -39,12 +94,19 @@ diseños incompatibles. Se toman sus ideas y se ejecutan sus programas.
 | N1 | Arranca y se gobierna solo: memoria, interrupciones, temporizador, planificación | **cumplido** (2026-11-02) |
 | N2 | Tareas de usuario aisladas y llamadas al sistema; el núcleo, protegido contra sí mismo | **cumplido** (2026-11-02) |
 | N3 | Mensajes con capacidades entre tareas, y el sistema inmune dentro del núcleo | **cumplido** (2026-11-02) |
-| N4 | Personalidad Linux: un binario estático de Linux, sin modificar, se ejecuta | — |
-| N5 | Drivers fuera del núcleo (virtio), disco y sistema de ficheros | — |
-| N6 | Windows sobre la personalidad Linux (Wine); macOS (cargador Mach-O, como Darling) | — |
+| N4 | Personalidad Linux: programas estáticos de Linux que no son nuestros, sin modificar, dan la misma salida que en Linux | — |
+| N5 | Drivers como procesos (virtio), disco y sistema de ficheros; programas de Linux dinámicos | — |
+| N6 | Personalidad Windows: programas PE de consola (Wine sobre la personalidad Linux) | — |
+| N7 | Personalidad macOS: programas Mach-O de consola | — |
+| N8 | Pantalla, teclado, ratón y red: el escritorio de Hélix sobre el núcleo propio. **Se retira el andamio**: Hélix Live deja de necesitar Linux | — |
+| N9 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
+| N10 | **La unificación**: un programa de Linux, uno de Windows y uno de macOS, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, y medidos frente a cada sistema original | — |
 
 El 2026-11-02, antes de empezarlo, el antiguo N2 se partió en dos (N2 y N3): era
-demasiado para un solo paso, y cada mitad se puede comprobar sola.
+demasiado para un solo paso, y cada mitad se puede comprobar sola. Ese mismo día, con N3
+cumplido, la hoja de ruta se rehízo con la unificación como objetivo: N4 a N10 sustituyen a
+los antiguos N4 a N6. El orden de N5 a N9 puede cambiar; los criterios de cada hito se fijan
+antes de empezarlo.
 
 ## Hito N1 · el núcleo arranca y se gobierna solo (fijado el 2026-11-01, antes de construirlo)
 
@@ -245,3 +307,104 @@ suman el motor inmune y la ley, que son los mismos crates del host.
 - No hay memoria compartida para datos grandes. El whitepaper la pide («copia cero»).
 - El sistema inmune aprende en el arranque y pierde lo aprendido al apagar.
 - La coma flotante del motor, emulada.
+
+## Hito N4 · personalidad Linux (fijado el 2026-11-02, antes de construirlo)
+
+El primer paso de la unificación: programas de Linux que no son nuestros, sin tocarlos, se
+ejecutan en el núcleo de Hélix y hacen exactamente lo mismo que en Linux.
+
+**Diseño**:
+
+- **Una personalidad por tarea.** El núcleo arranca cada programa como tarea de Hélix o
+  como tarea de Linux. Las dos entran por la misma instrucción `syscall`. Para una tarea de
+  Linux, el número es el de Linux x86_64, y el núcleo lo atiende con lo suyo.
+- **El arranque de un programa de Linux.** El núcleo carga un ELF estático, a dirección
+  fija o independiente de la posición (los de Rust con musl lo son). Le prepara la pila que
+  espera su biblioteca de C: argumentos, entorno y vector auxiliar.
+- **Lo que necesita su biblioteca de C**:
+  - memoria (`brk`, `mmap`, `munmap`, `mprotect`);
+  - el registro del almacenamiento local de hilo (`arch_prctl`);
+  - entrada, salida y error estándar;
+  - la hora y salir.
+
+  La pila crece sola hasta 8 MiB, como en Linux.
+- **La coma flotante y SSE de cada tarea pasan a ser suyas.** El núcleo las guarda y las
+  repone en cada cambio de tarea. El propio núcleo sigue sin usarlas.
+- **Sin disco todavía (N5).**
+  - Los programas llegan como ficheros de la partición de arranque: `helix-boot` carga los
+    de `\HELIX\PROGRAMS` y se los pasa al núcleo. No van dentro del núcleo.
+  - Abrir cualquier fichero da `ENOENT`, salvo lo que la ley prohíba, que da `EACCES`.
+- **Señales, todavía no.** `rt_sigaction` se acepta, pero no se entrega ninguna señal. Un
+  fallo termina la tarea, como a una nativa.
+- **Nada de lo cerrado.** Linux es abierto, y la personalidad se escribe desde lo publicado
+  (las páginas de manual, el ABI de System V para x86_64) y por caja negra: comparando con
+  Linux.
+
+**Los programas**, fijados antes de empezar:
+
+- **BusyBox 1.36.1 de Ubuntu 24.04.** Es el binario `usr/bin/busybox` del paquete
+  `busybox-static_1.36.1-6ubuntu3.1_amd64.deb`, tal cual.
+  - SHA-256 del paquete:
+    `944b2728f53ceb3916cec2c962873c9951e612408099601751db2a0a5d81e0ed`.
+  - SHA-256 del binario:
+    `dbac288c29ba568459550a2da9e7ae0ded6b1fc728ee9fad3044c44e62d6ac14`.
+  - Es estático, con glibc 2.39, a dirección fija. No es nuestro: lo compiló Ubuntu.
+- **`linux-check`**, un programa Rust para `x86_64-unknown-linux-musl`: musl, independiente
+  de la posición, compilado con la cadena de siempre y sin nada de Hélix.
+  - Escribe sus argumentos y `HOME`.
+  - Lee la entrada estándar entera y cuenta sus palabras en un `BTreeMap`.
+  - Suma 1/k² hasta 100 000 y escribe la suma y √(6·suma).
+  - Escribe un seno y una exponencial (la `libm` de musl).
+  - Llena un bloque de 4 MiB y escribe su suma de comprobación.
+  - Intenta abrir `/etc/hostname` y escribe qué error le da.
+  - Sale con código 3.
+  - Tiene además modos de prueba, que solo se ejecutan en Hélix: `astray`, `kernel`,
+    `cli`, `wx`, `odd` y `bench`.
+
+**Los casos**: programa, argumentos y entrada estándar. Son los mismos en Hélix y en Linux,
+con el entorno `HOME=/` y `PATH=/bin`, y `argv[0]` igual al nombre del programa.
+
+| Caso | Programa y argumentos | Entrada estándar |
+|---|---|---|
+| 1 | `busybox echo hola, Hélix` | — |
+| 2 | `busybox printf '%s %d %x %5.2f\n' texto 42 255 3.14159` | — |
+| 3 | `busybox seq 1 3 30` | — |
+| 4 | `busybox expr 6 '*' 7` | — |
+| 5 | `busybox expr 2 + 2 = 5` (escribe 0 y sale con 1) | — |
+| 6 | `busybox false` | — |
+| 7 | `busybox sha256sum` | `abc` |
+| 8 | `busybox sort` | `pera`, `manzana`, `uva`, `higo`, una por línea |
+| 9 | `busybox wc` | `uno dos tres` y `cuatro`, una por línea |
+| 10 | `busybox tr a-z A-Z` | `helix` y salto de línea |
+| 11 | `busybox sed s/o/0/g` | `foo boo` y salto de línea |
+| 12 | `busybox awk 'BEGIN { print 2^10, sqrt(2), 1/3 }'` | — |
+| 13 | `busybox factor 1234567890` | — |
+| 14 | `busybox basename /usr/lib/helix/start.sh .sh` | — |
+| 15 | `busybox nada` (no existe: error y código 127) | — |
+| 16 | `busybox cat` | 200 líneas, de `línea 1` a `línea 200` |
+| 17 | `linux-check uno dos` | `a b a c b a` y salto de línea |
+
+En QEMU con OVMF, **en 3 arranques seguidos**, y N1, N2 y N3 se siguen cumpliendo:
+
+| # | Criterio |
+|---|---|
+| N4.1 | **Un programa que no es nuestro.** En los casos 1 a 16, BusyBox (el binario de Ubuntu, con su SHA-256) da en Hélix la misma salida estándar, el mismo error estándar y el mismo código de salida, byte a byte, que en Linux 6.8 en la misma máquina emulada |
+| N4.2 | **Las dos bibliotecas de C de Linux.** En el caso 17, `linux-check` (musl) da en Hélix lo mismo, byte a byte, que en Linux, con el mismo fichero |
+| N4.3 | **Lo que falta, dicho.** Una llamada de Linux que Hélix no tiene devuelve `-ENOSYS` y queda anotada con su nombre la primera vez que cada programa la pide. Nunca cuelga ni tumba el núcleo (`linux-check odd` pide todos los números de 335 a 511 y uno absurdo). Se publican las llamadas implementadas y las que se pidieron y faltan |
+| N4.4 | **Ningún permiso de más por venir de Linux.** (a) Una tarea de Linux que lee la memoria del núcleo (`kernel`) o ejecuta una instrucción privilegiada (`cli`) se para con su causa, y las demás siguen. (b) W^X: pedir memoria escribible y ejecutable a la vez se rechaza con `EACCES`, por `mmap` y por `mprotect` (`wx`); escribible y luego ejecutable, por separado, sí. (c) La ley: con `busybox cannot read /etc/shadow`, `busybox cat /etc/shadow` recibe «Permission denied» y el bloqueo queda anotado; `busybox cat /etc/hostname` recibe «No such file or directory». (d) El sistema inmune aprende BusyBox con los casos 1 a 16, tres veces. Con la misma carga no llega a limitar. Una variante con el mismo nombre que se sale de lo propio (`linux-check astray`, arrancado como `busybox`) llega a aislar y se congela, con la explicación, mientras una tarea nativa de al lado sigue |
+| N4.5 | **Salud.** (a) La coma flotante de cada tarea es suya: dos tareas con patrones distintos en los 16 registros XMM se ceden el turno 10 000 veces cada una y nunca ven los de la otra. (b) 1000 ejecuciones seguidas de `busybox true` dejan los marcos y el montón libres como al principio |
+| N4.6 | **Medido**, en la misma máquina emulada: una llamada de Linux (`getppid`, con `linux-check bench`, el mismo fichero en los dos) en Hélix y en Linux. Y lo que cuesta arrancar y terminar un programa (`busybox true`, media de 100): en Hélix, cargarlo, ejecutarlo y recogerlo; en Linux, `fork`, `execve` y `wait4` |
+
+N1.6 sigue: en el anillo 0 no entra código de fuera. BusyBox y `linux-check` se ejecutan en
+el anillo 3 y llegan como ficheros.
+
+**Cómo se comprueba.** `bash kernel/run.sh` hace todo esto:
+
+1. Baja el paquete de Ubuntu y comprueba sus dos SHA-256.
+2. Arranca Hélix tres veces.
+3. Ejecuta los mismos casos en Linux 6.8, en la misma máquina emulada.
+4. Compara las líneas de cada caso: en Linux y en cada arranque de Hélix tienen que ser
+   idénticas.
+
+Cada caso se escribe en una línea con su código de salida, su salida y su error. Los bytes
+que no son ASCII imprimible van como `\xNN`, igual en los dos lados.
