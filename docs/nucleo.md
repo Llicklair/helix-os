@@ -96,7 +96,7 @@ derecho.
 | N3 | Mensajes con capacidades entre tareas, y el sistema inmune dentro del núcleo | **cumplido** (2026-11-02) |
 | N4 | Personalidad Linux: programas estáticos de Linux que no son nuestros, sin modificar, dan la misma salida que en Linux | **cumplido** (2026-11-02) |
 | N5 | El disco y los ficheros, fuera del núcleo: el driver virtio y el sistema de ficheros como procesos, y los programas de Linux leen ficheros | **cumplido** (2026-11-02) |
-| N6 | Programas de Linux dinámicos: el cargador y la glibc de Ubuntu, sin tocar | — |
+| N6 | Programas de Linux dinámicos, desde el disco: el cargador y la glibc de Ubuntu, sin tocar | — |
 | N7 | Personalidad Windows: programas PE de consola (Wine sobre la personalidad Linux) | — |
 | N8 | Personalidad macOS: programas Mach-O de consola | — |
 | N9 | Pantalla, teclado, ratón y red: el escritorio de Hélix sobre el núcleo propio. **Se retira el andamio**: Hélix Live deja de necesitar Linux | — |
@@ -713,3 +713,90 @@ núcleo ocupan 318. En el anillo 0 siguen solo los 4 paquetes del repositorio.
 - **Rutas con `..` que pasan por carpetas que no existen.** `..` se resuelve sobre el texto,
   y en Linux esas rutas fallan.
 - **Cargar programas del disco y programas dinámicos.** Es N6.
+
+## Hito N6 · programas de Linux dinámicos, desde el disco (fijado el 2026-11-02, antes de construirlo)
+
+Casi ningún programa de Linux es estático. Se enlazan con la glibc al arrancar, y lo hace el
+cargador de la propia glibc, `ld-linux-x86-64.so.2`: un programa de Linux más, que el núcleo
+no escribe. En N6, el núcleo arranca programas dinámicos de Ubuntu que están en su disco, con
+el cargador y la glibc de Ubuntu sin tocar, y dan lo mismo que en Linux.
+
+**Cambia antes de construir: el disco es la raíz.**
+- En N5, el disco aparecía en `/disk`. El cargador busca la glibc por rutas absolutas
+  (`/lib64`, `/lib/x86_64-linux-gnu`), así que desde N6 la raíz de las tareas de Linux es el
+  disco.
+- El árbol de N5 pasa a `/disk` dentro de la imagen. Sus casos y sus rutas no cambian.
+- Antes de que arranque el disco (N1 a N4), abrir cualquier cosa sigue dando `ENOENT`.
+
+**Diseño**:
+
+- **Programas desde el disco.** El núcleo arranca un programa de Linux por su ruta en el
+  disco: le pide el fichero a `fs` y lo carga como en N4. Hace falta el permiso de ejecución
+  del dueño. Ningún programa de N6 viaja en la partición de arranque. Los arranca el núcleo,
+  porque aún no hay `execve`.
+- **El cargador de la glibc, sin tocar.** Si el programa pide intérprete (`PT_INTERP`), el
+  núcleo carga también ese fichero del disco, en otra dirección, y empieza por él.
+  - Le da el vector auxiliar que espera: dónde está el programa (`AT_PHDR`, `AT_ENTRY`) y
+    dónde está él (`AT_BASE`).
+  - El cargador hace el resto solo: abre la glibc, la lee, la mapea y la enlaza.
+- **`mmap` de ficheros.** Es lo nuevo que pide el cargador.
+  - **Una copia privada** (`MAP_PRIVATE`). El núcleo reserva páginas nuevas y se las presta
+    a `fs`, con la memoria compartida por capacidades de N5. `fs` escribe en ellas los bytes
+    del fichero, de una vez. Después del final del fichero, ceros.
+  - **El disco es de solo lectura.** `MAP_SHARED` con escritura da `EACCES`. `MAP_SHARED` de
+    solo lectura es una copia más, porque nada puede cambiar el fichero.
+  - **W^X sigue**: nunca escribible y ejecutable a la vez.
+  - **Sin caché todavía**: cada `mmap` lee del disco.
+- **Los ficheros**, de dos paquetes de Ubuntu 24.04, con sus SHA-256 fijados:
+  - `libc6_2.39-0ubuntu8.9_amd64.deb`
+    (`ff5557d99b51f761c4b7c92368b9cc45565eda17df9bf9eb4b134d09825008be`):
+    - `ld-linux-x86-64.so.2`
+      (`c20a2dc8917c755f02b94049356320fe1f62ac7d9f8994731f807d9df39302da`), en
+      `/lib64/ld-linux-x86-64.so.2`. En Ubuntu esa ruta es un enlace; helixfs no tiene
+      enlaces, así que es el mismo fichero.
+    - `libc.so.6` (`3a15d66867d83762c7f2f1e37359cb8f6c5743edb369c65285cb0b1c4f7498bf`), en
+      `/lib/x86_64-linux-gnu/libc.so.6`.
+  - `coreutils_9.4-3ubuntu6.3_amd64.deb`
+    (`e1e9a17892be0cc83b7cea747edf331ffeb6d6c010b4db296e60d888e8e9274c`): `cat`, `echo`,
+    `wc`, `head`, `seq`, `tr`, `basename` y `true`, en `/usr/bin`. Son los suyos que solo
+    necesitan la glibc. Sus SHA-256 los comprueba `kernel/run.sh`.
+  - Sin `/etc/ld.so.cache`: el cargador busca la glibc en sus directorios de siempre.
+  - Los ficheros, con permisos `0755`, y el resto como en N5: dueño 1000 y la misma fecha.
+- **Linux, como vara de medir**, recibe el mismo árbol en su initramfs, en la raíz.
+
+**Los casos**, fijados ahora, los mismos en Hélix y en Linux. Cada programa se arranca desde
+`/usr/bin`, con `argv[0]` igual a su nombre y el entorno de N4.
+
+| Caso | Programa y argumentos | Entrada estándar |
+|---|---|---|
+| 1 | `echo hola, Hélix` | — |
+| 2 | `cat /disk/etc/os-release` | — |
+| 3 | `cat /disk/dir/a.txt /disk/dir/sub/señal.txt` | — |
+| 4 | `cat` | 200 líneas, de `línea 1` a `línea 200`, como en N4 |
+| 5 | `wc /disk/etc/os-release /disk/dir/a.txt` | — |
+| 6 | `wc -c /disk/data/random.bin` | — |
+| 7 | `head -n 3 /disk/etc/os-release` | — |
+| 8 | `seq -s , 1 3 30` | — |
+| 9 | `tr a-z A-Z` | `helix` y salto de línea |
+| 10 | `basename /usr/lib/helix/start.sh .sh` | — |
+| 11 | `cat /disk/no/such/file` (error y código 1) | — |
+| 12 | `true` | — |
+
+En QEMU con OVMF, **en 3 arranques seguidos**, y N1 a N5 se siguen cumpliendo:
+
+| # | Criterio |
+|---|---|
+| N6.1 | **Programas del disco, que no son nuestros.** El núcleo arranca los 8 programas desde `/usr/bin` del disco, leídos por `fs`, sin nada en la partición de arranque. El cargador de Ubuntu, sin tocar, carga la glibc de Ubuntu desde el disco |
+| N6.2 | **Lo mismo que Linux.** En los 12 casos, la misma salida estándar, el mismo error y el mismo código, byte a byte, que en Linux 6.8 con el mismo árbol |
+| N6.3 | **`mmap` de ficheros** (`linux-check map`, estático). (a) Los 8 MiB de `/disk/data/random.bin`, mapeados, dan el mismo SHA-256 que leídos. (b) Escribir en la copia privada no cambia el fichero. (c) Escribible y ejecutable a la vez da `EACCES`, y `MAP_SHARED` con escritura también. (d) Pasado el final del fichero, ceros hasta el final de la página |
+| N6.4 | **La ley mira lo que abre el cargador.** Con «cat cannot read /lib/x86_64-linux-gnu/libc.so.6», `cat /disk/etc/os-release` no llega a arrancar. El propio cargador dice que no puede cargar `libc.so.6` y sale con código 127, y el bloqueo queda anotado. Sin la regla, vuelve a funcionar |
+| N6.5 | **Salud.** 100 ejecuciones seguidas de `/usr/bin/true` dejan los marcos y el montón libres como al principio |
+| N6.6 | **Medido**, en la misma máquina emulada: arrancar y terminar `/usr/bin/true`. En Hélix, leerlo del disco, cargarlo, que el cargador cargue la glibc, ejecutarlo y recogerlo (media de 20). En Linux, `fork`, `execve` y `wait4` (media de 100). Y cuánto lee del disco cada arranque |
+
+N1.6 sigue: en el anillo 0 no entra código de fuera ni código de disco o de ficheros. El
+cargador, la glibc y los programas se ejecutan en el anillo 3.
+
+**Lo que N6 no cubre, y se dice**:
+- Que un programa de Linux lance otro: sigue sin haber `fork`, `execve` ni `clone`.
+- Otras bibliotecas (`sha256sum`, `sort` y `ls` de Ubuntu piden `libcrypto` o `libselinux`).
+- Compartir entre programas las páginas de la glibc: cada arranque la lee y la copia entera.
