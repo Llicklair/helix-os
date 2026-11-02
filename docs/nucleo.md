@@ -883,3 +883,43 @@ glibc y los programas de Ubuntu se ejecutan en el anillo 3.
   `libselinux`, que no están en el disco.
 - **vDSO** (`AT_SYSINFO_EHDR`): la glibc hace llamadas al sistema para la hora.
 - **`/etc/ld.so.cache`**: el cargador busca la glibc directorio por directorio.
+
+## Mejora 6 · las páginas de los ficheros, en la memoria y compartidas (fijada el 2026-11-02, antes de escribir el código)
+
+En N6, arrancar `/usr/bin/true` cuesta unos 267 millones de ciclos, frente a unos 90 en
+Linux, porque cada arranque lee del disco y copia 4,35 MB: la glibc dos veces, el cargador y
+el programa. Linux los tiene en memoria y comparte las páginas de solo lectura entre todos los
+procesos.
+
+**Qué se construye**:
+
+- **Las páginas de los ficheros, guardadas en el núcleo**, como los objetos de memoria de
+  Zircon. `fs` las llena una vez (`READ_INTO`) y el núcleo las guarda por fichero (el número
+  de inodo que da `fs`) y por página. El núcleo no sabe nada del formato del disco: solo
+  guarda páginas que `fs` llenó.
+  - El disco es de solo lectura, así que una página guardada nunca deja de valer.
+  - Como mucho, se guarda una vez cada página del disco: lo que ocupa tiene como techo el
+    tamaño del disco. Vaciarla cuando falte memoria queda para cuando haga falta.
+- **`mmap` de solo lectura de un fichero**: las páginas guardadas, mapeadas tal cual,
+  compartidas entre todos los procesos y sin copia.
+- **`mmap` escribible** (privado): una copia de las páginas guardadas, de la tarea.
+- **`mprotect` a escribible sobre una página compartida**: primero, una copia de la tarea.
+  Nadie escribe nunca en una página guardada.
+- **Los programas que el núcleo carga del disco** también salen de lo guardado.
+
+**Línea base**, de la pasada final de N6 (hoy): arrancar y terminar `/usr/bin/true` cuesta
+265 971 072, 267 525 639 y 267 614 064 ciclos, y lee 4 350 864 bytes del disco en cada
+arranque. En Linux, 87-93 millones.
+
+**Criterios**, en QEMU con OVMF y en 3 arranques seguidos:
+
+| # | Criterio | Umbral |
+|---|---|---|
+| C1 | **Del disco, una vez**: con lo guardado ya lleno (después de los casos de N6), un arranque de `/usr/bin/true` no lee nada del disco | 0 bytes |
+| C2 | **Compartidas**: de las páginas de ficheros que mapea un arranque de `/usr/bin/true`, se mapean compartidas y sin copia al menos el 90 % (solo se copian las escribibles) | ≥ 90 % |
+| C3 | **Nadie escribe en lo compartido** (`linux-check cow`): una página de un fichero mapeada para leer, pasada a escribible con `mprotect` y escrita, no cambia ni el fichero ni lo que ve otro `mmap` del mismo fichero. N6.3 se sigue cumpliendo | sí |
+| C4 | **Lo mismo que antes**: N1 a N6, en 3 de 3 arranques, con los casos de N4, N5 y N6 idénticos a Linux | 3 de 3 |
+| C5 | **Más barato**: arrancar y terminar `/usr/bin/true` (N6.6) cuesta como mucho la mitad que la línea base | ≤ 133 millones de ciclos |
+| C6 | **Salud**: 100 ejecuciones de `/usr/bin/true` dejan los marcos y el montón libres como al principio (N6.5), y lo guardado no pasa del tamaño del disco | sí |
+
+Se dice además cuánto ocupa lo guardado al final de cada arranque.
