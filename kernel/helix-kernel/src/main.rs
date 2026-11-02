@@ -1,6 +1,7 @@
 //! The Hélix kernel (docs/nucleo.md). For now it boots, takes the machine over and runs
-//! the boot tests of hitos N1 (memory, interrupts, the timer, preemptive scheduling) and
-//! N2 (user tasks in ring 3, isolation, system calls, W^X).
+//! the boot tests of hitos N1 (memory, interrupts, the timer, preemptive scheduling), N2
+//! (user tasks in ring 3, isolation, system calls, W^X) and N3 (capability messages, the
+//! law and the immune engine inside the kernel).
 #![no_std]
 #![no_main]
 
@@ -12,6 +13,8 @@ mod apic;
 mod arch;
 mod gdt;
 mod heap;
+mod immune;
+mod ipc;
 mod memory;
 mod programs;
 mod sched;
@@ -20,6 +23,7 @@ mod syscall;
 mod task;
 mod tests;
 mod tests2;
+mod tests3;
 mod trap;
 
 use helix_bootinfo::{BootInfo, MAGIC};

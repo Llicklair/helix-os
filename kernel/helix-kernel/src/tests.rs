@@ -24,7 +24,11 @@ impl Report {
     /// Check `n` of hito `hito` ("N1", "N2"): a line on the serial port and a bar on screen.
     pub fn check(&mut self, hito: &str, n: u32, name: &str, ok: bool, detail: core::fmt::Arguments) {
         kprintln!("HELIX-KERNEL: {hito}.{n} {name}: {} ({detail})", if ok { "PASS" } else { "FAIL" });
-        let bar = if hito == "N1" { n - 1 } else { 6 + n - 1 };
+        let bar = match hito {
+            "N1" => n - 1,
+            "N2" => 6 + n - 1,
+            _ => 12 + n - 1,
+        };
         if ok {
             screen::passed(bar)
         } else {
@@ -154,6 +158,7 @@ pub fn run(info: &BootInfo) -> ! {
 
     SPIN.store(false, Ordering::Relaxed);
     crate::tests2::run(&mut r);
+    crate::tests3::run(&mut r);
     if r.failed {
         kprintln!("HELIX-KERNEL: FAIL");
         arch::exit(EXIT_FAIL);

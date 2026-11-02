@@ -9,10 +9,12 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 /// A process's response level. Variant order is severity order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum Level {
     Normal,
     /// Written to the audit log. No effect on the process.
@@ -46,7 +48,8 @@ impl Level {
 }
 
 /// Why a process goes up a level. This is what the user is told.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum Reason {
     /// Its behavior strays from self.
     Behavior {
@@ -77,7 +80,8 @@ pub enum Reason {
 
 /// A hardening measure on a process. `non_exhaustive`: nobody outside this crate
 /// can build one, so every escalation passes through [`Escalation::new`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[non_exhaustive]
 pub struct Escalation {
     pub pid: u32,
@@ -104,7 +108,8 @@ impl Escalation {
 }
 
 /// Thresholds for each escalated level ([`Level::ESCALATED`]).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Thresholds {
     /// Mean surprise over the window (bits per syscall) that counts as evidence.
     pub score: [f32; 4],

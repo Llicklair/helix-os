@@ -2,8 +2,9 @@
 //! its own, with a stack, and started in ring 3. Its code is mapped read-only and its
 //! data not executable, as the ELF says; nothing else of the machine is in its half.
 
+use crate::ipc::Cap;
 use crate::memory::{self, NO_EXECUTE, PAGE, USER, USER_END, WRITABLE};
-use crate::sched;
+use crate::{immune, sched};
 
 /// The task's stack: `STACK_PAGES` pages below `STACK_TOP`. The page below them is never
 /// mapped, so running out of stack is a fault there (sched.rs calls it an overflow).
@@ -87,9 +88,10 @@ fn load(elf: &[u8]) -> Result<(u64, u64), &'static str> {
     Ok((root, entry))
 }
 
-/// Starts `elf` as a task named `name` with `arg` in its first register. With `owner`, it
-/// also gets OWNER_PAGE, filled with the pattern `owner` checks.
-pub fn spawn(name: &'static str, elf: &[u8], arg: u64, owner: bool) -> Result<u64, &'static str> {
+/// Starts `elf` as a task named `name` with `arg` in its first register and `caps` in the
+/// first slots of its capability table. With `owner`, it also gets OWNER_PAGE, filled with
+/// the pattern `owner` checks.
+pub fn spawn(name: &'static str, elf: &[u8], arg: u64, owner: bool, caps: &[Cap]) -> Result<u64, &'static str> {
     let (root, entry) = load(elf)?;
     let stack_flags = USER | WRITABLE | NO_EXECUTE;
     for page in (STACK_BOTTOM..STACK_TOP).step_by(PAGE as usize) {
@@ -108,5 +110,8 @@ pub fn spawn(name: &'static str, elf: &[u8], arg: u64, owner: bool) -> Result<u6
         }
     }
     // As if called: 8 bytes off a 16-byte boundary.
-    sched::spawn_user(name, root, entry, STACK_TOP - 8, arg).ok_or("no free thread slot or kernel stack")
+    let id =
+        sched::spawn_user(name, root, entry, STACK_TOP - 8, arg, caps).ok_or("no free thread slot or kernel stack")?;
+    immune::appears(id, name);
+    Ok(id)
 }

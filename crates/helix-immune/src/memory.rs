@@ -8,12 +8,14 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
+#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 /// Sequences kept per signature at most (the first ones of the attack).
 pub const GRAMS_PER_SIGNATURE: usize = 64;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Signature {
     pub name: String,
     /// Full-length n-grams, packed as in [`crate::profile`].
@@ -35,11 +37,12 @@ impl Signature {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Memory {
     signatures: Vec<Signature>,
     /// Index n-gram -> signatures containing it. Rebuilt on load.
-    #[serde(skip)]
+    #[cfg_attr(feature = "serde", serde(skip))]
     index: BTreeMap<u64, Vec<usize>>,
 }
 

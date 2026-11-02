@@ -6,9 +6,15 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+# On by default; the Hélix kernel builds the engine without them (docs/nucleo.md, N3).
+[features]
+default = ["serde", "libm"]
+serde = ["dep:serde"]
+libm = ["dep:libm"]
+
 [dependencies]
-serde.workspace = true
-libm.workspace = true
+serde = { workspace = true, optional = true }
+libm = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true

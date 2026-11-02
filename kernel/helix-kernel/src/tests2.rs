@@ -11,7 +11,7 @@ use crate::{arch, heap, programs, task, trap};
 const TASKS: u64 = 1000;
 
 fn spawn(name: &'static str, elf: &[u8], arg: u64, owner: bool) -> u64 {
-    task::spawn(name, elf, arg, owner).unwrap_or_else(|why| panic!("cannot start `{name}`: {why}"))
+    task::spawn(name, elf, arg, owner, &[]).unwrap_or_else(|why| panic!("cannot start `{name}`: {why}"))
 }
 
 /// Ended by a page fault with exactly these error bits (present, write, user) at `address`?

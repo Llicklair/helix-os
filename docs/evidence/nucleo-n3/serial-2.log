@@ -1,0 +1,49 @@
+[=3h[=3h[=3hBdsDxe: loading Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+BdsDxe: starting Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+HELIX-BOOT: helix-boot: kernel of 556680 bytes inside
+HELIX-BOOT: helix-boot: 4 kernel segments loaded, entry 0xffffffff8000c910
+HELIX-BOOT: helix-boot: physical memory mapped up to 4 GiB; leaving the firmware
+HELIX-KERNEL: Hélix kernel 0.1.0 starting
+HELIX-KERNEL: N1.1 boot: PASS (own UEFI loader, out of the firmware, serial; kernel at 0xffffffff80000000, 4 segments)
+HELIX-KERNEL: N1.2 memory: PASS (1016 MiB in 260247 frames, 255873 free; own page tables at 0x9000, physical memory mapped up to 4 GiB; frames ok, pages ok, heap ok)
+HELIX-KERNEL: N1.3 interrupts: PASS (breakpoint handled and returned: 1; timer ticks 0 -> 102)
+HELIX-KERNEL: N1.4 preemption: PASS (thread 1: 87058 -> 170544 spins, thread 2: 87386 -> 172047; 126 switches)
+HELIX-KERNEL: health: 0 of 100000 allocations, tick 228
+HELIX-KERNEL: health: 20000 of 100000 allocations, tick 444
+HELIX-KERNEL: health: 40000 of 100000 allocations, tick 678
+HELIX-KERNEL: health: 60000 of 100000 allocations, tick 888
+HELIX-KERNEL: health: 80000 of 100000 allocations, tick 1098
+HELIX-KERNEL: health: allocations done at tick 1317, 1089 switches so far
+HELIX-KERNEL: N1.5 health: PASS (100000 verified allocations and frees: ok; 10002 context switches; free frames 255863 -> 255863, free heap 16762368 -> 16762368 bytes; no unexpected exception)
+HELIX-TASK worker 1: worker: started
+HELIX-TASK worker 2: worker: started
+HELIX-KERNEL: N2.1 user tasks: PASS (two workers in ring 3 that never yield, address spaces 0x608a000 and 0x609f000: 14 -> 27 and 14 -> 27 system calls)
+HELIX-TASK owner: owner: started
+HELIX-KERNEL: task `kread` stopped: page fault (error 0x5) at 0x400000, address 0xffffffff80000000
+HELIX-KERNEL: task `otherwrite` stopped: page fault (error 0x6) at 0x40000a, address 0x1000000000
+HELIX-KERNEL: task `cli` stopped: general protection (vector 13, error 0x0) at 0x40000f
+HELIX-KERNEL: task `hlt` stopped: general protection (vector 13, error 0x0) at 0x40000c
+HELIX-KERNEL: task `out` stopped: general protection (vector 13, error 0x0) at 0x400018
+HELIX-KERNEL: N2.2 isolation: PASS (reading the kernel, writing where `owner` keeps its page, cli, hlt and out: all stopped there with their cause (ok); owner (its page intact) and both workers kept going (ok))
+HELIX-KERNEL: N2.3 system calls: PASS (write, yield, time and exit work; a call that does not exist, the kernel's memory, memory nobody has, a wrapping address and a length past the limit each came back as an error: Some(Exited(0)))
+HELIX-KERNEL: task `overflow` stopped: stack overflow (error 0x6) at 0x40000b, address 0x7ffffffe7e60
+HELIX-KERNEL: kernel thread `overflow` stopped: stack overflow, address 0xffffe00000030e08 in its guard page
+HELIX-KERNEL: N2.4 the kernel protected: PASS (W^X with NX (ok); writing the kernel's code faulted and changed nothing (ok); running its data faulted (ok); a task's stack overflow stopped at its guard page (ok); a kernel thread's too (ok))
+HELIX-KERNEL: N2.5 health: PASS (1000 of 1000 tasks made, run and ended with their own exit code; free frames 255797 -> 255797, free heap 16762368 -> 16762368 bytes)
+HELIX-KERNEL: N2.6 measured: PASS (an empty system call costs 693 cycles, round trip from ring 3 (rdtsc in the task, 100 000 calls, with no other task running; this emulated machine, 1698115 cycles per timer tick))
+HELIX-KERNEL: N3.1 messages: PASS (10000 requests and their answers through two channels; answers out of order, lost or repeated: Some(Exited(0)) (0 wanted); the server ended Some(Exited(0)))
+HELIX-KERNEL: N3.2 capabilities: PASS (an empty slot, a slot out of range, receiving with send only, granting without the right to grant and granting more rights than held: all refused (Some(Exited(0))); the capability granted to send only reached `taker`, which sent with it and could not pass it on (Some(Exited(0))); on its channel, one message from `taker` (ok); nothing else anywhere (ok))
+HELIX-KERNEL: law: `lawbreaker` sending to channel 5 BLOCKED in the kernel by "lawbreaker cannot connect to port 5"
+HELIX-KERNEL: law: `lawbreaker` sending to channel 5 BLOCKED in the kernel by "lawbreaker cannot connect to port 5"
+HELIX-KERNEL: law: `lawbreaker` sending to channel 5 BLOCKED in the kernel by "lawbreaker cannot connect to port 5"
+HELIX-KERNEL: law: `lawbreaker` sending to channel 5 BLOCKED in the kernel by "lawbreaker cannot connect to port 5"
+HELIX-KERNEL: law: `lawbreaker` sending to channel 5 BLOCKED in the kernel by "lawbreaker cannot connect to port 5"
+HELIX-KERNEL: N3.3 the law: PASS (with "lawbreaker cannot connect to port 5" (1 rule): `lawbreaker` 5 messages refused before reaching the channel (Some(Exited(21474836480)): refused times 2^32), `lawful` 5 delivered (Some(Exited(5))); on the channel 5 from `lawful`, 0 from `lawbreaker`; 5 blocks told)
+HELIX-KERNEL: immune: pid 1038 (`service`) normal → log: strays from self: 0.6 bits of surprise per syscall over its recent syscalls (threshold 0.5, judged by its own `service` profile), sustained for 1 syscalls. Last thing it did: send → receive → send → receive → send → receive → send → receive → send → time → nothing → yield. Measure: written to the audit log.
+HELIX-KERNEL: immune: pid 1038 (`service`) log → watch: strays from self: 1.0 bits of surprise per syscall over its recent syscalls (threshold 1.0, judged by its own `service` profile), sustained for 1 syscalls. Last thing it did: send → receive → send → receive → send → time → nothing → yield → time → nothing → time → nothing. Measure: watched, its trace kept as evidence.
+HELIX-KERNEL: immune: pid 1038 (`service`) watch → limit: strays from self: 3.0 bits of surprise per syscall over its recent syscalls (threshold 2.0, judged by its own `service` profile), sustained for 10 syscalls. Last thing it did: nothing → time → nothing → yield → time → nothing → time → nothing → yield → time → nothing → time. Measure: CPU limited.
+HELIX-KERNEL: immune: pid 1038 (`service`) limit → isolate: strays from self: 7.2 bits of surprise per syscall over its recent syscalls (threshold 4.0, judged by its own `service` profile), sustained for 30 syscalls. Last thing it did: time → nothing → time → nothing → yield → time → nothing → time → nothing → yield → time → nothing. Measure: frozen in quarantine, evidence preserved.
+HELIX-KERNEL: N3.4 the immune system inside: PASS (learned from 12 traces of `service` and its client in the kernel, thresholds [0.5, 1.0, 2.0, 4.0] bits/call; the service again: ended well (ok), highest level Normal; a `service` gone wrong: Isolate, frozen (ok); the sound one beside it: ended well (ok), highest level Normal)
+HELIX-KERNEL: N3.5 no outside code in ring 0: PASS (the immune engine and the law built into the kernel without serde and libm; kernel/run.sh lists every package, and the host's evaluations are compared byte by byte outside)
+HELIX-KERNEL: N3.6 measured: PASS (a message round trip between two tasks (request and answer, 4 system calls) costs 89811 cycles; with the immune system judging every call, 281153 (rdtsc in the client, 10000 round trips, this emulated machine))
+HELIX-KERNEL: PASS

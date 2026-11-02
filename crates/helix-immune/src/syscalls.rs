@@ -1,15 +1,31 @@
 //! System call numbering per ABI.
 
+#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 use crate::syscall_table::{I386, X86_64};
 
+/// The Hélix kernel's numbering, sorted by number (kernel/helix-kernel/src/syscall.rs).
+const HELIX: &[(u16, &str)] = &[
+    (0, "write"),
+    (1, "yield"),
+    (2, "time"),
+    (3, "exit"),
+    (4, "nothing"),
+    (5, "channel"),
+    (6, "send"),
+    (7, "receive"),
+];
+
 /// Which numbering a trace uses. The model does not need it (it only sees numbers);
 /// explanations do, to print names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum Abi {
     X86_64,
     I386,
+    /// The Hélix kernel's own system calls (kernel/helix-user, docs/nucleo.md).
+    Helix,
 }
 
 impl Abi {
@@ -17,6 +33,7 @@ impl Abi {
         match self {
             Abi::X86_64 => X86_64,
             Abi::I386 => I386,
+            Abi::Helix => HELIX,
         }
     }
 }

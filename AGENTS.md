@@ -75,6 +75,19 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `.rodata`. Lo que se cambia en marcha va en un `Global`, un atómico o `.data`.
   - Las llamadas al sistema vuelven con `sysretq` solo si el marco es de una llamada y la
     dirección es canónica; todo lo demás, con `iretq` (`trap_common`).
+  - El núcleo usa el mismo `helix-immune` y el mismo `helix-policy` que el host, con
+    `default-features = false`: sin `serde` ni `libm`, con el `log2` propio de
+    `helix-immune/src/math.rs`. En el host esas funciones siguen encendidas por defecto, y
+    cualquier cambio en el motor tiene que dejar idénticos byte a byte los JSON de
+    `eval adfa/plaid/lidds --half dev` (N3.5).
+  - El target del núcleo no tiene SSE: toda la coma flotante del motor (`f64`) se emula
+    por software. Es lo que más cuesta del sistema inmune dentro del núcleo.
+  - Un programa que espera un mensaje repite su `receive` al despertar (su `rip`
+    retrocede 2 bytes); esa repetición no cuenta como llamada nueva, ni para el contador
+    ni para el sistema inmune.
+  - Docker Desktop en Windows puede servir viejo o a medias un binario montado
+    directamente desde `target/<triple>/release`, que cargo deja como enlace duro. Hay que
+    copiarlo antes a otra carpeta (`kernel/run.sh` lo copia a `kernel/out/`).
 - Hélix Live (`os/`):
   - **QEMU en Docker no tiene KVM** en Windows 10, porque WSL2 no da virtualización
     anidada: la máquina se emula por software y arrancar tarda minutos.

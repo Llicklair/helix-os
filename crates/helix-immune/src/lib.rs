@@ -8,6 +8,9 @@
 //! [`HumanAuthorization`], which the engine never creates.
 //!
 //! It is `no_std` (with `alloc`) because phase 3 ports it unchanged to the Hélix kernel.
+//! Its two outside dependencies are features, on by default: `serde` (saving and loading
+//! state) and `libm` (`log2`). Without them, as the kernel builds it, it keeps no state on
+//! disk and uses its own `log2` (math.rs).
 
 #![cfg_attr(not(test), no_std)]
 
@@ -15,6 +18,7 @@ extern crate alloc;
 
 pub mod engine;
 pub mod explain;
+mod math;
 pub mod memory;
 pub mod profile;
 pub mod response;

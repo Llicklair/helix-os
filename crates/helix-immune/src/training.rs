@@ -8,6 +8,7 @@
 
 use alloc::vec::Vec;
 
+#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 use crate::engine::Scorer;
@@ -16,7 +17,8 @@ use crate::response::Thresholds;
 use crate::syscalls::Abi;
 
 /// Training knobs.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Settings {
     /// N-gram length (1..=MAX_ORDER).
     pub order: usize,
@@ -27,7 +29,7 @@ pub struct Settings {
     /// Target fraction of unseen normal processes allowed to reach each level.
     pub false_rate: [f64; 4],
     /// Minimum threshold of each level (bits per syscall), see [`Thresholds::FLOOR`].
-    #[serde(default = "default_floor")]
+    #[cfg_attr(feature = "serde", serde(default = "default_floor"))]
     pub floor: [f32; 4],
     /// Cross-validation folds.
     pub folds: usize,
@@ -51,6 +53,7 @@ impl Default for Settings {
     }
 }
 
+#[cfg(feature = "serde")]
 fn default_floor() -> [f32; 4] {
     Thresholds::FLOOR
 }

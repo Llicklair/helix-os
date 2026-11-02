@@ -38,7 +38,7 @@ diseños incompatibles. Se toman sus ideas y se ejecutan sus programas.
 |---|---|---|
 | N1 | Arranca y se gobierna solo: memoria, interrupciones, temporizador, planificación | **cumplido** (2026-11-02) |
 | N2 | Tareas de usuario aisladas y llamadas al sistema; el núcleo, protegido contra sí mismo | **cumplido** (2026-11-02) |
-| N3 | Mensajes con capacidades entre tareas, y el sistema inmune dentro del núcleo | criterios abajo |
+| N3 | Mensajes con capacidades entre tareas, y el sistema inmune dentro del núcleo | **cumplido** (2026-11-02) |
 | N4 | Personalidad Linux: un binario estático de Linux, sin modificar, se ejecuta | — |
 | N5 | Drivers fuera del núcleo (virtio), disco y sistema de ficheros | — |
 | N6 | Windows sobre la personalidad Linux (Wine); macOS (cargador Mach-O, como Darling) | — |
@@ -199,3 +199,49 @@ En QEMU con OVMF, **en 3 arranques seguidos**:
 | N3.4 | **El sistema inmune dentro**: el núcleo aprende en el arranque lo propio de un servicio. Con la misma carga, el servicio normal no llega a limitar. Una variante con el mismo nombre que se sale de lo propio llega a aislar y deja de correr, con la explicación en el puerto serie, mientras el resto sigue |
 | N3.5 | **Ni una dependencia de fuera en el anillo 0** (N1.6 sigue), y el host saca exactamente lo mismo que antes: los JSON de `eval adfa --half dev` y `eval plaid --half dev`, idénticos byte a byte (el método de la mejora 4) |
 | N3.6 | **Medido**: lo que cuesta un mensaje de ida y vuelta entre dos tareas (ciclos), junto a una tubería de ida y vuelta entre dos procesos de Linux en la misma máquina virtual |
+
+**Resultado (2026-11-02): cumplido**, los seis criterios en **3 de 3 arranques**, y N1 y N2
+se siguen cumpliendo en los tres. Lo comprueba `bash kernel/run.sh`, y los brutos están en
+[`evidence/nucleo-n3/`](evidence/nucleo-n3/).
+
+| # | Resultado |
+|---|---|
+| N3.1 | ✓ 10 000 peticiones y sus respuestas por dos canales: ninguna fuera de orden, perdida ni repetida |
+| N3.2 | ✓ Dan error: un hueco vacío, un hueco fuera de rango, recibir con un permiso solo de enviar, ceder sin derecho a ceder, y ceder más derechos de los que se tienen. La capacidad cedida solo para enviar llega a `taker`, que envía con ella y no puede cederla. En su canal hay un mensaje de `taker` y en los demás nada |
+| N3.3 | ✓ Con «lawbreaker cannot connect to port 5», los 5 mensajes de `lawbreaker` se rechazan en el núcleo antes de llegar al canal, y cada bloqueo queda anotado. Los 5 de `lawful` al mismo canal pasan |
+| N3.4 | ✓ El núcleo aprende de 12 trazas del servicio y su cliente; umbrales [0,5; 1; 2; 4] bits por llamada. El servicio normal, otra vez con la misma carga, se queda en Normal. Una variante con el mismo nombre que se tuerce sube de registrar a vigilar, limitar y aislar, y se congela. La explicación sale en el puerto serie («strays from self: 7.2 bits of surprise per syscall… Last thing it did: time → nothing → yield…»). El servicio sano de al lado termina bien, en Normal |
+| N3.5 | ✓ En el anillo 0 hay 4 paquetes, todos del repositorio: el núcleo, el motor, la ley y lo que comparte con el cargador. En el host, los JSON e informes de ADFA-LD, PLAID y LID-DS (mitades de desarrollo) son idénticos byte a byte antes y después del cambio (`host-identical.txt`, con sus SHA-256) |
+| N3.6 | ✓ Un mensaje de ida y vuelta entre dos tareas (petición y respuesta, 4 llamadas al sistema) cuesta **89 811-97 411 ciclos**; con el sistema inmune juzgando cada llamada, **273 818-287 404**. En Linux 6.8, en la misma máquina emulada, una ida y vuelta por tuberías entre dos procesos (8 bytes por sentido, 4 llamadas) cuesta **486 414** |
+
+El núcleo tiene ya **2974 líneas** de Rust, 589 de ellas pruebas de arranque. A eso se
+suman el motor inmune y la ley, que son los mismos crates del host.
+
+**Cómo hay que leer N3.6**:
+
+- **La máquina es emulada**: el número no dice cuánto costaría en hardware real.
+- **No es lo mismo por dentro.** Una tubería de Linux es un flujo de bytes detrás de
+  descriptores de fichero, con todo el sistema de ficheros virtual por medio. Un canal de
+  Hélix es una cola de mensajes pequeños, y tiene menos que hacer. Esa sencillez es una
+  decisión de diseño del microkernel, pero también parte de la ventaja.
+- **Linux sigue pagando mitigaciones contra Spectre** que Hélix aún no tiene.
+- **El sistema inmune triplica el coste dentro del núcleo.** La causa: el target del
+  núcleo no tiene SSE, y toda la coma flotante del motor (`f64`, el `log2` de cada llamada)
+  se emula por software. Pasar la sorpresa a aritmética entera es la mejora evidente.
+
+**Lo que destapó**:
+
+1. **El motor dependía de `serde` y `libm`.** Ahora son opcionales: el núcleo usa un
+   `log2` propio, que las pruebas comparan con el de `libm` (diferencia por debajo de
+   10⁻¹⁴), y el host da exactamente lo mismo que antes.
+2. **La medida de Linux se colgaba por un fallo mío**: el proceso hijo no cerraba su
+   extremo de escritura de la tubería, así que nunca veía el final.
+3. **Docker Desktop en Windows servía viejo o a medias un binario montado directamente
+   desde `target/`** (cargo lo deja como enlace duro). Moría antes de `main`. Copiarlo antes
+   de montarlo lo evita.
+
+**Lo que N3 aún no tiene**:
+
+- Los canales no se liberan nunca: hay 64 en total.
+- No hay memoria compartida para datos grandes. El whitepaper la pide («copia cero»).
+- El sistema inmune aprende en el arranque y pierde lo aprendido al apagar.
+- La coma flotante del motor, emulada.

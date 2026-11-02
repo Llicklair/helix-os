@@ -1,0 +1,2 @@
+HELIX-LINUX: Linux 6.8.0-147-generic: a system call that does not exist costs 1235 cycles, getppid 2257 cycles (rdtsc in the program, 100000 calls); a round trip between two processes through pipes (8 bytes each way, 4 system calls) 486414 cycles (10000 round trips); meltdown: Not affected; spectre_v2: Mitigation: Retpolines; STIBP: disabled; RSB filling; PBRSB-eIBRS: Not affected; BHI: Not affected
+[    4.377495] reboot: Power down

@@ -6,9 +6,7 @@ fn main() {
     // The user programs it carries (programs.rs).
     println!("cargo:rerun-if-env-changed=HELIX_USER_DIR");
     if let Ok(user) = std::env::var("HELIX_USER_DIR") {
-        for program in ["worker", "owner", "kread", "otherwrite", "privileged", "badsys", "bench", "quick", "overflow"]
-        {
-            println!("cargo:rerun-if-changed={user}/{program}");
-        }
+        // A folder: cargo looks at everything in it.
+        println!("cargo:rerun-if-changed={user}");
     }
 }

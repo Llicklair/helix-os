@@ -12,6 +12,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::OnceCell;
 
+#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
 use crate::syscalls::Abi;
@@ -141,7 +142,8 @@ impl Index {
 }
 
 /// N-gram model of one program (or of all of them together).
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Model {
     order: usize,
     /// Syscalls seen in total (unigram count).
@@ -155,7 +157,7 @@ pub struct Model {
     /// For every context of length 1..order: (times seen, distinct continuations).
     contexts: BTreeMap<u64, (u32, u32)>,
     /// The counts above, for scoring; rebuilt after any learning.
-    #[serde(skip)]
+    #[cfg_attr(feature = "serde", serde(skip))]
     index: OnceCell<Index>,
 }
 
@@ -258,7 +260,7 @@ impl Model {
 
     /// Surprise in bits: `-log2 p`.
     pub fn surprise(&self, ctx: &[u16], nr: u16) -> f64 {
-        -libm::log2(self.probability(ctx, nr))
+        -crate::math::log2(self.probability(ctx, nr))
     }
 
     /// Was the full sequence `ctx + nr` ever seen? (Forrest's test)
@@ -269,7 +271,8 @@ impl Model {
 
 /// A machine's self: one model per program, a general fallback model for programs
 /// without enough experience, and the lineages (who launches whom) seen so far.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Profile {
     pub abi: Abi,
     order: usize,
