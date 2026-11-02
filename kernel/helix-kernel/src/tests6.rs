@@ -1,6 +1,7 @@
 //! The boot test of hito N6 (docs/nucleo.md): dynamic Linux programs, from the disk. Ubuntu's
 //! coreutils start from /usr/bin of the disk, Ubuntu's loader (from the disk too) loads
 //! Ubuntu's glibc, and each case writes one line that kernel/run.sh compares with Linux.
+//! Then mejora 6 (M6): the pages of files, kept in the kernel and shared.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -8,7 +9,7 @@ use core::sync::atomic::Ordering;
 
 use crate::sched::{self, Ending};
 use crate::tests::Report;
-use crate::{arch, files, heap, immune, memory, storage, task};
+use crate::{arch, files, heap, immune, linux, memory, storage, task};
 
 mod cases {
     include!("../../dynamic-cases.rs");
@@ -151,7 +152,64 @@ pub fn run(r: &mut Report) {
     let life = (arch::cycles() - t0) / 20;
     let per_start = (storage::bytes_read_into() - read_before) / 20;
     r.check("N6", 6, "measured", life > 0, format_args!(
-        "starting /usr/bin/true from the disk, its loader loading the glibc, running and reaping it: {life} cycles (average of 20, rdtsc in the kernel), reading {per_start} bytes from the disk each time (the program, the loader and the glibc's mappings; no cache yet); Linux's side by kernel/run.sh, this emulated machine"));
+        "starting /usr/bin/true from the disk, its loader loading the glibc, running and reaping it: {life} cycles (average of 20, rdtsc in the kernel), reading {per_start} bytes from the disk each time (pages already kept are not read again, mejora 6); Linux's side by kernel/run.sh, this emulated machine"));
+
+    // --- Mejora 6: the pages of files, kept and shared (docs/nucleo.md).
+    r.check(
+        "M6",
+        1,
+        "from the disk, once",
+        per_start == 0,
+        format_args!(
+            "with the pages kept (after the cases), a start of /usr/bin/true reads {per_start} bytes from the disk"
+        ),
+    );
+    let (shared_before, copied_before) =
+        (linux::FILE_PAGES_SHARED.load(Ordering::Relaxed), linux::FILE_PAGES_COPIED.load(Ordering::Relaxed));
+    run_dynamic(&[b"true"], Vec::new());
+    let shared = linux::FILE_PAGES_SHARED.load(Ordering::Relaxed) - shared_before;
+    let copied = linux::FILE_PAGES_COPIED.load(Ordering::Relaxed) - copied_before;
+    let share = shared * 100 / (shared + copied).max(1);
+    r.check("M6", 2, "shared", shared + copied > 0 && share >= 90, format_args!(
+        "of the {} pages of files one start of /usr/bin/true maps, {shared} are the kept pages themselves, shared and not copied ({share} %), and {copied} are copies (writable)",
+        shared + copied));
+    let cow = match files::get("linux-check") {
+        Some((elf, phys)) => finish(
+            task::spawn_linux("linux-check", elf, Some(phys), None, &[b"linux-check", b"cow"], cases::ENV, Vec::new()),
+            "linux-check",
+        ),
+        None => Ran { ending: None, stdout: Vec::new(), stderr: Vec::new() },
+    };
+    r.check(
+        "M6",
+        3,
+        "nobody writes what is shared",
+        cow.code() == 0 && map.code() == 0,
+        format_args!("`linux-check cow`: {} (exit {}); N6.3 (exit {})", text(&cow.stdout), cow.code(), map.code()),
+    );
+    r.check(
+        "M6",
+        4,
+        "the same as before",
+        exited == cases::CASES.len(),
+        format_args!(
+            "N1 to N6 in this boot as above; the cases of N4, N5 and N6 are compared with Linux by kernel/run.sh"
+        ),
+    );
+    r.check("M6", 5, "cheaper", life <= 133_000_000, format_args!(
+        "a start of /usr/bin/true costs {life} cycles; the baseline (N6) was 265 971 072-267 614 064, so at most 133 million"));
+    let (pages, bytes) = storage::kept();
+    let disk = storage::disk_bytes();
+    r.check(
+        "M6",
+        6,
+        "health",
+        health && bytes <= disk,
+        format_args!(
+            "N6.5 above ({}); the kernel keeps {pages} pages of files ({bytes} bytes), the disk has {disk}",
+            ok(health)
+        ),
+    );
 }
 
 fn ok(b: bool) -> &'static str {

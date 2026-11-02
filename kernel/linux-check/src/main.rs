@@ -10,7 +10,8 @@
 //! - `astray`: keeps making calls a program like BusyBox never makes;
 //! - `bench`: what getppid costs, in cycles;
 //! - `files`: opens, reads and closes a file of the disk 1000 times (hito N5.5);
-//! - `map`: maps files of the disk with mmap (hito N6.3).
+//! - `map`: maps files of the disk with mmap (hito N6.3);
+//! - `cow`: writes a page of a file mapped to read, after mprotect (mejora 6, C3).
 
 use std::arch::asm;
 use std::collections::BTreeMap;
@@ -48,6 +49,7 @@ fn main() {
         Some("bench") => bench(),
         Some("files") => files(),
         Some("map") => map(),
+        Some("cow") => cow(),
         _ => plain(&args),
     }
 }
@@ -229,6 +231,49 @@ fn map() -> ! {
         same,
         written && after == before,
         wrong & 8 == 0
+    );
+    std::process::exit(wrong)
+}
+
+/// Mejora 6, C3: a page of a file mapped to read is the very page every task maps; made
+/// writable with mprotect and written, it has to become this task's own copy. Neither the
+/// file nor another mapping of it may change. Exits with 0, or with a bit for each that went
+/// wrong.
+fn cow() -> ! {
+    use std::os::fd::AsRawFd;
+    const PROT_READ: u64 = 1;
+    const PROT_WRITE: u64 = 2;
+    const MAP_PRIVATE: u64 = 2;
+    let path = "/disk/etc/os-release";
+    let before = std::fs::read(path).unwrap_or_default();
+    let file = std::fs::File::open(path).expect("os-release is on the disk");
+    let fd = file.as_raw_fd() as u64;
+    let mmap = || unsafe { syscall(9, 0, 4096, PROT_READ, MAP_PRIVATE, fd, 0) };
+    let (first, second) = (mmap(), mmap());
+    let mut wrong = 0;
+    if first <= 0 || second <= 0 {
+        wrong |= 1;
+    } else {
+        let protect = unsafe { syscall(10, first as u64, 4096, PROT_READ | PROT_WRITE, 0, 0, 0) };
+        if protect != 0 {
+            wrong |= 2;
+        }
+        unsafe { std::slice::from_raw_parts_mut(first as *mut u8, 5) }.copy_from_slice(b"HELIX");
+        let other = unsafe { std::slice::from_raw_parts(second as *const u8, before.len()) };
+        if other != &before[..] {
+            wrong |= 4;
+        }
+        let third = mmap();
+        if third <= 0 || unsafe { std::slice::from_raw_parts(third as *const u8, before.len()) } != &before[..] {
+            wrong |= 8;
+        }
+        if std::fs::read(path).unwrap_or_default() != before || before.is_empty() {
+            wrong |= 16;
+        }
+    }
+    println!(
+        "cow: a page of {path} mapped twice to read; the first made writable and written; the second, a new mapping and the file as before ({})",
+        if wrong == 0 { "yes" } else { "no" }
     );
     std::process::exit(wrong)
 }

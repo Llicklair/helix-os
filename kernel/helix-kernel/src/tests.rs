@@ -30,7 +30,8 @@ impl Report {
             "N3" => 12 + n - 1,
             "N4" => 18 + n - 1,
             "N5" => 24 + n - 1,
-            _ => 30 + n - 1,
+            "N6" => 30 + n - 1,
+            _ => 36 + n - 1,
         };
         if ok {
             screen::passed(bar)

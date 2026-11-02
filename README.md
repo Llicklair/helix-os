@@ -50,9 +50,11 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >     ficheros son tareas del anillo 3. El disco usa un formato propio, helixfs, que guarda el
 >     SHA-256 de cada fichero, y BusyBox lee de él lo mismo que Linux;
 >   - **programas de Linux dinámicos, desde el disco**: el cargador y la glibc de Ubuntu, sin
->     tocar, cargan las coreutils de Ubuntu, que dan lo mismo que en Linux.
+>     tocar, cargan las coreutils de Ubuntu, que dan lo mismo que en Linux. El núcleo guarda
+>     las páginas de los ficheros y las comparte entre programas: arrancar uno cuesta lo
+>     mismo que en Linux.
 >
->   En 6862 líneas. Su objetivo es **la unificación de Linux, Windows y macOS**: sus
+>   En 7099 líneas. Su objetivo es **la unificación de Linux, Windows y macOS**: sus
 >   programas y sus drivers sobre un solo núcleo y un solo modelo de seguridad (hitos N4 a
 >   N11).
 >

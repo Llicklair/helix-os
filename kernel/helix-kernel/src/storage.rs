@@ -14,8 +14,15 @@
 //!   disk (`read_file`). They are lent held (memory::hold), so that they outlive whoever
 //!   ends first, and given back when the answer comes.
 //!
+//! - Mejora 6: the pages `fs` fills are kept (`kept`), by inode and page, as Zircon keeps
+//!   the pages of its memory objects: the kernel knows nothing of the disk's format, only
+//!   pages the server filled. The disk is read-only, so a kept page never goes stale, and
+//!   each page of the disk is kept at most once. Read-only mappings of a file map them,
+//!   shared; writable ones copy them.
+//!
 //! The kernel itself only asks `fs` from a kernel thread (`call`, `read_file`).
 
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 
@@ -81,11 +88,30 @@ struct Disk {
     frames: [[u64; SLOT_PAGES as usize]; SLOTS],
     /// The pages lent to `fs` with each slot's request (READ_INTO).
     loans: [Vec<u64>; SLOTS],
+    /// Which kept pages each slot's request fills: (inode, first page).
+    fills: [Option<(u64, u64)>; SLOTS],
+    /// The disk's size, as the driver's self-test found it.
+    disk_bytes: u64,
     next_tag: u64,
 }
 
 /// Bytes `fs` has written into lent pages so far.
 static READ_INTO: AtomicU64 = AtomicU64::new(0);
+
+/// A page of a file the kernel keeps: being filled by the server, or filled.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    Filling(u64),
+    Ready(u64),
+}
+
+/// The kept pages, by (inode, page). Each frame here has the cache as one holder; every
+/// mapping of it and every reader holds it once more.
+static KEPT: Global<BTreeMap<(u64, u64), Kept>> = Global::new(BTreeMap::new());
+
+fn kept_pages() -> &'static mut BTreeMap<(u64, u64), Kept> {
+    unsafe { &mut *KEPT.get() }
+}
 
 static DISK: Global<Option<Disk>> = Global::new(None);
 /// The channel the kernel takes the server's answers from (u16::MAX before it starts):
@@ -169,6 +195,8 @@ pub fn start() -> Result<(), &'static str> {
         slots: [Slot::Free; SLOTS],
         frames,
         loans: [const { Vec::new() }; SLOTS],
+        fills: [None; SLOTS],
+        disk_bytes: 0,
         next_tag: 1,
     };
     d.driver = spawn_driver(&d, block::start::SELF_TEST)?;
@@ -232,7 +260,14 @@ extern "sysv64" fn keeper(_: u64) -> ! {
 pub fn report() -> Option<block::Report> {
     let d = disk()?;
     let m = ipc::pop(d.reports)?;
-    block::read_report(&m.data[..m.len])
+    let report = block::read_report(&m.data[..m.len])?;
+    d.disk_bytes = report.bytes;
+    Some(report)
+}
+
+/// The disk's size in bytes, once the driver's self-test has reported.
+pub fn disk_bytes() -> u64 {
+    disk().map_or(0, |d| d.disk_bytes)
 }
 
 /// Asks the driver to stop in the middle of its `count`th read from now (N5.5).
@@ -272,11 +307,24 @@ pub fn answer(m: &Message) {
     if ours && !d.loans[s].is_empty() {
         // The pages lent with it come back: out of the server, and let go.
         let fs = sched::root_of(d.fs).unwrap_or(0);
-        for i in 0..core::mem::take(&mut d.loans[s]).len() {
+        let lent = core::mem::take(&mut d.loans[s]);
+        for i in 0..lent.len() {
             memory::release(fs, loan_at(s) + i as u64 * PAGE);
         }
         if a.result > 0 {
             READ_INTO.fetch_add(a.result as u64, Ordering::Relaxed);
+        }
+        // Kept pages it filled are ready now; if it failed, they are not kept at all.
+        if let Some((inode, first)) = d.fills[s].take() {
+            for (i, &frame) in lent.iter().enumerate() {
+                let key = (inode, first + i as u64);
+                if a.result >= 0 {
+                    kept_pages().insert(key, Kept::Ready(frame));
+                } else {
+                    kept_pages().remove(&key);
+                    memory::let_go(frame);
+                }
+            }
         }
     }
     match *slot {
@@ -292,6 +340,87 @@ pub fn answer(m: &Message) {
 /// Bytes the server has written into lent pages so far (hito N6.6).
 pub fn bytes_read_into() -> u64 {
     READ_INTO.load(Ordering::Relaxed)
+}
+
+/// What the kernel keeps of file `inode`, pages [first, first + count): all ready, some
+/// being filled (by whoever asked first), or the first run of pages nobody has asked for,
+/// at most a loan's worth (mejora 6).
+pub enum Pages {
+    Ready,
+    Filling,
+    Missing { first: u64, count: u64 },
+}
+
+pub fn pages(inode: u64, first: u64, count: u64) -> Pages {
+    without_interrupts(|| {
+        let kept = kept_pages();
+        let mut filling = false;
+        for page in first..first + count {
+            match kept.get(&(inode, page)) {
+                Some(Kept::Ready(_)) => {}
+                Some(Kept::Filling(_)) => filling = true,
+                None => {
+                    let most = LOAN_SIZE / PAGE;
+                    let run =
+                        (page..first + count).take_while(|p| !kept.contains_key(&(inode, *p))).take(most as usize);
+                    return Pages::Missing { first: page, count: run.count() as u64 };
+                }
+            }
+        }
+        if filling { Pages::Filling } else { Pages::Ready }
+    })
+}
+
+/// The kept frame of page `page` of file `inode`, held once more for the caller, if it is
+/// ready.
+pub fn take_page(inode: u64, page: u64) -> Option<u64> {
+    without_interrupts(|| match kept_pages().get(&(inode, page)) {
+        Some(&Kept::Ready(frame)) => {
+            memory::hold(frame);
+            Some(frame)
+        }
+        _ => None,
+    })
+}
+
+/// Kept pages, and the bytes they take.
+pub fn kept() -> (usize, u64) {
+    without_interrupts(|| {
+        let n = kept_pages().len();
+        (n, n as u64 * PAGE)
+    })
+}
+
+/// Asks the server to fill pages [first, first + count) of file `inode` (open as `handle`)
+/// for task `owner`: fresh frames, kept from now on as being filled, lent to the server; the
+/// answer makes them ready.
+pub fn fill(owner: u64, handle: u64, inode: u64, first: u64, count: u64) -> Result<u8, NotSent> {
+    let count = count.min(LOAN_SIZE / PAGE);
+    let mut frames = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let Some(frame) = memory::alloc_frame() else {
+            frames.into_iter().for_each(memory::free_frame);
+            return Err(NotSent::Busy);
+        };
+        unsafe { core::ptr::write_bytes(memory::virt(frame), 0, PAGE as usize) };
+        frames.push(frame);
+    }
+    let asked = request(op::READ_INTO, handle, first * PAGE, count * PAGE);
+    without_interrupts(|| {
+        let slot = match send(owner, asked, None, &frames) {
+            Ok(slot) => slot,
+            Err(e) => {
+                frames.iter().copied().for_each(memory::free_frame);
+                return Err(e);
+            }
+        };
+        let kept = kept_pages();
+        for (i, &frame) in frames.iter().enumerate() {
+            kept.insert((inode, first + i as u64), Kept::Filling(frame));
+        }
+        disk().expect("sent").fills[slot as usize] = Some((inode, first));
+        Ok(slot)
+    })
 }
 
 /// Whether the disk has been started: before it, there are no files at all.
@@ -311,12 +440,6 @@ pub enum NotSent {
 /// slot; the slot it got.
 pub fn ask(owner: u64, request: Request, path: Option<&[u8]>) -> Result<u8, NotSent> {
     send(owner, request, path, &[])
-}
-
-/// Sends a READ_INTO `request` for task `owner`, lending `frames` to the server to fill (at
-/// most LOAN_SIZE): they are held until the answer comes.
-pub fn ask_into(owner: u64, request: Request, frames: &[u64]) -> Result<u8, NotSent> {
-    send(owner, request, None, frames)
 }
 
 fn send(owner: u64, mut request: Request, path: Option<&[u8]>, lend: &[u64]) -> Result<u8, NotSent> {
@@ -429,8 +552,9 @@ fn request(op: u8, handle: u64, position: u64, length: u64) -> Request {
     Request { op, slot: 0, tag: 0, handle, position, length, path: 0 }
 }
 
-/// A whole file of the disk, from a kernel thread (hito N6: a program to load): fresh
-/// frames the server filled, and its attributes. Give the frames back with `drop_file`.
+/// A whole file of the disk, from a kernel thread (hito N6: a program to load): its kept
+/// frames (filled by the server first if they were not kept yet), held for the caller, and
+/// its attributes. Give the frames back with `drop_file`.
 pub fn read_file(path: &[u8]) -> Result<(Vec<u64>, Attributes), &'static str> {
     let (handle, slot) = call(request(op::OPEN, 0, 0, 0), Some(path))?;
     let attributes = attributes(slot);
@@ -451,39 +575,47 @@ pub fn read_file(path: &[u8]) -> Result<(Vec<u64>, Attributes), &'static str> {
         close();
         return Err("it is a folder");
     }
-    let pages = attributes.size.div_ceil(PAGE) as usize;
-    let mut frames = Vec::with_capacity(pages);
-    for _ in 0..pages {
-        let Some(frame) = memory::alloc_frame() else {
-            close();
-            frames.into_iter().for_each(memory::free_frame);
-            return Err("out of memory");
-        };
-        unsafe { core::ptr::write_bytes(memory::virt(frame), 0, PAGE as usize) };
-        frames.push(frame);
-    }
-    let per_loan = (LOAN_SIZE / PAGE) as usize;
-    let mut whole = true;
-    for (i, chunk) in frames.chunks(per_loan).enumerate() {
-        let at = i as u64 * LOAN_SIZE;
-        match call_lending(request(op::READ_INTO, handle as u64, at, chunk.len() as u64 * PAGE), None, chunk) {
-            Ok((n, slot)) => {
+    let pages = attributes.size.div_ceil(PAGE);
+    let me = sched::current_task().0;
+    loop {
+        match self::pages(attributes.inode, 0, pages) {
+            Pages::Ready => break,
+            Pages::Filling => sched::sleep(1),
+            Pages::Missing { first, count } => {
+                let slot = loop {
+                    match fill(me, handle as u64, attributes.inode, first, count) {
+                        Ok(slot) => break slot,
+                        Err(NotSent::Busy) => sched::sleep(1),
+                        Err(NotSent::Down) => {
+                            close();
+                            return Err("the file server is not running");
+                        }
+                    }
+                };
+                let result = loop {
+                    if let Some(result) = collect(slot) {
+                        break result;
+                    }
+                    sched::sleep(1);
+                };
                 free(slot);
-                whole &= n == (attributes.size - at).min(chunk.len() as u64 * PAGE) as i64;
+                if result < 0 {
+                    close();
+                    return Err("it could not be read");
+                }
             }
-            Err(_) => whole = false,
         }
     }
     close();
-    // Lent and given back, the frames are counted as held: let_go frees them from here on.
-    if !whole {
+    let frames: Vec<u64> = (0..pages).filter_map(|page| take_page(attributes.inode, page)).collect();
+    if frames.len() as u64 != pages {
         drop_file(frames);
         return Err("it could not be read whole");
     }
     Ok((frames, attributes))
 }
 
-/// The frames of a file `read_file` gave, let go.
+/// The frames of a file `read_file` gave, let go (they stay kept).
 pub fn drop_file(frames: Vec<u64>) {
     for frame in frames {
         memory::let_go(frame);

@@ -16,9 +16,10 @@
 //! answer there. The disk is read-only. Either way, the law is looked at first, here, and
 //! what it forbids is EACCES.
 //!
-//! mmap of a file (hito N6, what the glibc loader needs): a private copy. The kernel maps
-//! fresh pages and lends them to the server, which fills them with the file's bytes; past
-//! the end of the file they stay zero.
+//! mmap of a file (hito N6, what the glibc loader needs), from the pages the kernel keeps
+//! (storage.rs, mejora 6): the server fills each page once. A read-only mapping maps the
+//! kept pages themselves, shared by every task and never written; a writable one is a copy.
+//! Past the end of the file, fresh zero pages.
 //!
 //! Coming from Linux gives a program nothing a Hélix task does not have: its memory is
 //! never writable and executable at once (W^X), and the law and the immune system see it
@@ -27,7 +28,7 @@
 use alloc::collections::BTreeSet;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use helix_immune::Abi;
 use helix_immune::syscalls::name as call_name;
@@ -36,8 +37,8 @@ use crate::arch::Global;
 use crate::immune;
 use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, USER, USER_END, WRITABLE};
 use crate::sched::{self, Personality};
-use crate::storage::protocol::{self as fs, Attributes, Request, SLOT_DATA, op};
-use crate::storage::{self, NotSent};
+use crate::storage::protocol::{Attributes, Request, SLOT_DATA, op};
+use crate::storage::{self, NotSent, Pages};
 use crate::syscall::{copy_from_user, copy_to_user, copy_user};
 use crate::task::STACK_TOP;
 use crate::trap::{TICKS, TrapFrame};
@@ -63,11 +64,14 @@ enum Fd {
     Stdin,
     Stdout,
     Stderr,
-    /// A file or folder of the disk: the file server's handle, and its path (from /disk).
+    /// A file or folder of the disk: the file server's handle, its path, and the inode and
+    /// size the server gave when it was opened.
     Disk {
         handle: u64,
         path: Vec<u8>,
         directory: bool,
+        inode: u64,
+        size: u64,
     },
 }
 
@@ -94,15 +98,18 @@ pub struct Process {
     filling: Option<Fill>,
 }
 
-/// A file mapping being filled (hito N6): its pages, where they come from in the file, and how
-/// far the server has filled them.
+/// A file mapping waiting for its pages to be kept (hito N6, mejora 6): where it goes, how
+/// big it is, and where it starts in the file.
 #[derive(Clone, Copy)]
 struct Fill {
     start: u64,
     size: u64,
     offset: u64,
-    done: u64,
 }
+
+/// Pages of files mapped so far: shared (the kept pages themselves) and copied (writable).
+pub static FILE_PAGES_SHARED: AtomicU64 = AtomicU64::new(0);
+pub static FILE_PAGES_COPIED: AtomicU64 = AtomicU64::new(0);
 
 impl Process {
     pub fn new(stdin: Vec<u8>, program_end: u64, stack_low: u64) -> Self {
@@ -670,12 +677,18 @@ fn open(p: &mut Process, id: u64, program: &'static str, dirfd: u64, at: u64, fl
         Ok(answer) => answer,
         Err(step) => return step,
     };
-    let directory = storage::attributes(slot).is_directory();
+    let attributes = storage::attributes(slot);
     storage::free(slot);
     if handle < 0 {
         return Step::Done(errno(handle));
     }
-    let entry = Some(Fd::Disk { handle: handle as u64, path: disk_path.to_vec(), directory });
+    let entry = Some(Fd::Disk {
+        handle: handle as u64,
+        path: disk_path.to_vec(),
+        directory: attributes.is_directory(),
+        inode: attributes.inode,
+        size: attributes.size,
+    });
     if fd as usize >= p.fds.len() {
         p.fds.resize_with(fd as usize + 1, || None);
     }
@@ -1147,21 +1160,22 @@ fn fill_fresh(p: &mut Process, start: u64, len: u64, prot: u64, extra: u64) -> i
     start as i64
 }
 
-/// mmap of a file of the disk (hito N6): fresh pages, lent to the server to fill, at most
-/// LOAN_SIZE a request; the task waits for each, and makes this same call again after it,
-/// which goes on where it was (`p.filling`). The pages are marked shared while they may be
-/// lent: the server holds them until it answers, even if the task ends first.
+/// mmap of a file of the disk (hito N6, mejora 6). Its pages come from what the kernel keeps
+/// (storage.rs): until they are all kept, the server is asked to fill the next run of them,
+/// at most LOAN_SIZE a request, and the task waits and makes this same call again, which
+/// goes on where it was (`p.filling`). Then a read-only mapping maps the kept pages, shared
+/// and never written (`BORROWED` makes mprotect copy them first); a writable one gets a copy.
+/// Pages wholly past the end of the file are fresh zero pages, not kept.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn map_file(p: &mut Process, id: u64, hint: u64, len: u64, prot: u64, flags: u64, fd: u64, offset: u64) -> Step {
-    let handle = match p.disk(fd) {
-        Some((handle, false)) => handle,
-        Some((_, true)) => return Step::Done(-ENODEV),
-        None if p.open(fd) => return Step::Done(-ENODEV), // standard input, output and error
+    let (handle, inode, file_size) = match p.fd(fd) {
+        Some(Fd::Disk { handle, directory: false, inode, size, .. }) => (*handle, *inode, *size),
+        Some(Fd::Disk { .. }) => return Step::Done(-ENODEV),
+        Some(_) => return Step::Done(-ENODEV), // standard input, output and error
         None => return Step::Done(-EBADF),
     };
-    let root = sched::current_root();
-    let mut fill = match p.filling {
+    let fill = match p.filling {
         Some(fill) => fill,
         None => {
             // The disk is read-only: a shared mapping to write could never reach the file.
@@ -1175,63 +1189,92 @@ fn map_file(p: &mut Process, id: u64, hint: u64, len: u64, prot: u64, flags: u64
                 Ok(start) => start,
                 Err(e) => return Step::Done(e),
             };
-            let result = fill_fresh(p, start, len, prot, memory::SHARED);
-            if result < 0 || prot == 0 {
-                return Step::Done(result);
+            if prot == 0 {
+                return Step::Done(fill_fresh(p, start, len, 0, 0));
             }
-            Fill { start, size: len.div_ceil(PAGE) * PAGE, offset, done: 0 }
+            Fill { start, size: len.div_ceil(PAGE) * PAGE, offset }
         }
     };
-    let chunk = |fill: &Fill| (fill.size - fill.done).min(fs::LOAN_SIZE);
-    // The answer for the part asked last time.
+    // The answer for the run asked last time.
     if let Some(slot) = p.waiting {
         let Some(n) = storage::collect(slot) else { return Step::Wait };
         p.waiting = None;
         storage::free(slot);
         if n < 0 {
             p.filling = None;
-            unmap_region(p, fill.start, fill.size);
             return Step::Done(errno(n));
         }
-        let asked = chunk(&fill);
-        // A short read is the end of the file: the rest stays zero.
-        fill.done = if (n as u64) < asked { fill.size } else { fill.done + asked };
     }
-    if fill.done >= fill.size {
-        p.filling = None;
-        return Step::Done(fill.start as i64);
-    }
-    let asked = chunk(&fill);
-    let frames: Vec<u64> = (0..asked / PAGE)
-        .map(|i| memory::page(root, fill.start + fill.done + i * PAGE).map_or(0, |(frame, _)| frame))
-        .collect();
-    let request = request(op::READ_INTO, handle, fill.offset + fill.done, asked);
-    p.used_disk = true;
-    match storage::ask_into(id, request, &frames) {
-        Ok(slot) => {
-            p.waiting = Some(slot);
-            p.filling = Some(fill);
-            Step::Wait
+    let first = fill.offset / PAGE;
+    // The pages of the file in it: up to its last page, the one the end of the file is in.
+    let in_file = file_size.div_ceil(PAGE).saturating_sub(first).min(fill.size / PAGE);
+    match storage::pages(inode, first, in_file) {
+        Pages::Missing { first, count } => {
+            p.used_disk = true;
+            match storage::fill(id, handle, inode, first, count) {
+                Ok(slot) => {
+                    p.waiting = Some(slot);
+                    p.filling = Some(fill);
+                    Step::Wait
+                }
+                Err(NotSent::Busy) => {
+                    p.filling = Some(fill);
+                    Step::Retry
+                }
+                Err(NotSent::Down) => {
+                    p.filling = None;
+                    Step::Done(-EIO)
+                }
+            }
         }
-        Err(NotSent::Busy) => {
+        // Someone else asked for them first: they are on their way.
+        Pages::Filling => {
             p.filling = Some(fill);
             Step::Retry
         }
-        Err(NotSent::Down) => {
+        Pages::Ready => {
             p.filling = None;
-            unmap_region(p, fill.start, fill.size);
-            Step::Done(-EIO)
+            Step::Done(map_kept(p, fill, prot, inode, first, in_file))
         }
     }
 }
 
-/// Takes [start, start + size) away from the task.
-fn unmap_region(p: &mut Process, start: u64, size: u64) {
+/// Maps a file mapping whose pages are all kept: shared if read-only, copied if writable, and
+/// fresh zero pages past the file. Gives its start, or ENOMEM.
+fn map_kept(p: &mut Process, fill: Fill, prot: u64, inode: u64, first: u64, in_file: u64) -> i64 {
     let root = sched::current_root();
-    for a in (start..start + size).step_by(PAGE as usize) {
-        release(root, a);
+    let flags = page_flags(prot);
+    let writable = prot & PROT_WRITE != 0;
+    for i in 0..fill.size / PAGE {
+        let at = fill.start + i * PAGE;
+        let kept = if i < in_file { storage::take_page(inode, first + i) } else { None };
+        let mapped = match kept {
+            Some(frame) if !writable => {
+                memory::map(root, at, frame, flags | memory::SHARED | BORROWED);
+                FILE_PAGES_SHARED.fetch_add(1, Ordering::Relaxed);
+                true
+            }
+            Some(frame) => {
+                let copied = fresh(root, at, flags);
+                if copied {
+                    let (copy, _) = memory::page(root, at).expect("just mapped");
+                    unsafe { core::ptr::copy_nonoverlapping(memory::virt(frame), memory::virt(copy), PAGE as usize) };
+                    FILE_PAGES_COPIED.fetch_add(1, Ordering::Relaxed);
+                }
+                memory::let_go(frame);
+                copied
+            }
+            None => fresh(root, at, flags),
+        };
+        if !mapped {
+            for b in (fill.start..at).step_by(PAGE as usize) {
+                release(root, b);
+            }
+            return -ENOMEM;
+        }
     }
-    forget(p, start, start + size);
+    p.regions.push((fill.start, fill.start + fill.size));
+    fill.start as i64
 }
 
 fn mprotect(p: &mut Process, at: u64, len: u64, prot: u64) -> i64 {
@@ -1261,6 +1304,9 @@ fn mprotect(p: &mut Process, at: u64, len: u64, prot: u64) -> i64 {
                 let Some(copy) = memory::alloc_frame() else { return -ENOMEM };
                 unsafe { core::ptr::copy_nonoverlapping(memory::virt(frame), memory::virt(copy), PAGE as usize) };
                 memory::remap(root, a, copy, flags);
+                if old & memory::SHARED != 0 {
+                    memory::let_go(frame); // a kept page of a file: this task holds it no more
+                }
             }
             Some((frame, old)) => {
                 memory::remap(root, a, frame, flags | (old & (BORROWED | memory::SHARED)));

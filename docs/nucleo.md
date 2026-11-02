@@ -923,3 +923,47 @@ arranque. En Linux, 87-93 millones.
 | C6 | **Salud**: 100 ejecuciones de `/usr/bin/true` dejan los marcos y el montón libres como al principio (N6.5), y lo guardado no pasa del tamaño del disco | sí |
 
 Se dice además cuánto ocupa lo guardado al final de cada arranque.
+
+**Cómo se construyó**:
+
+- **Lo guardado** (`storage::pages`, `fill` y `take_page`): un mapa de (inodo, página) a
+  marco, en el núcleo.
+  - Una página se pide a `fs` una sola vez, con `READ_INTO`, y queda guardada como «llenándose»
+    hasta que llega la respuesta.
+  - Quien la necesita mientras tanto espera (repite la llamada), así que nadie ve una página
+    a medio llenar.
+  - Lo guardado es un dueño más de cada marco (`memory::hold`); cada mapeo y cada lector, otro.
+- **`mmap` de solo lectura** mapea esos marcos con `SHARED | BORROWED`: compartidos y que
+  nunca se escriben. `mprotect` a escribible hace antes una copia de la tarea, como ya hacía
+  con las páginas de los ficheros de arranque.
+- **`mmap` escribible**: una copia de lo guardado.
+- **Las páginas enteras después del final del fichero** son páginas nuevas a cero y no se
+  guardan. Así lo guardado nunca pasa del tamaño de los ficheros.
+- **`read_file`**, con el que el núcleo carga los programas del disco, también sale de lo
+  guardado.
+
+**Resultado (2026-11-02): cumplida**, los seis criterios en **3 de 3 arranques**. Los brutos
+están en [`evidence/mejora6/`](evidence/mejora6/).
+
+| # | Resultado |
+|---|---|
+| C1 | ✓ Con lo guardado ya lleno, un arranque de `/usr/bin/true` lee **0 bytes** del disco (antes, 4 350 864) |
+| C2 | ✓ De las 998 páginas de ficheros que mapea un arranque, **992 son las guardadas, compartidas y sin copia (99 %)**. Se copian 6: las escribibles de la glibc |
+| C3 | ✓ `linux-check cow` mapea dos veces una página de `os-release` para leer, pasa una a escribible y la escribe. La otra, un `mmap` nuevo y el fichero siguen como estaban. N6.3 se sigue cumpliendo |
+| C4 | ✓ N1 a N6 en 3 de 3 arranques, y los casos de N4, N5 y N6, idénticos a Linux en los tres |
+| C5 | ✓ Arrancar y terminar `/usr/bin/true` cuesta **90,5-96,1 millones de ciclos** (antes, 266-268): un 65 % menos. **Linux, en la misma máquina, 89,6 millones** |
+| C6 | ✓ N6.5 se sigue cumpliendo con lo guardado lleno. El núcleo guarda 2712 páginas (11 108 352 bytes), y el disco tiene 11 169 792 |
+
+Con lo guardado, el núcleo tiene **7099 líneas** de Rust, 1345 de ellas pruebas de arranque.
+La llamada vacía da 580-603 ciclos, la ida y vuelta de un mensaje 85 462-94 304 y `getppid`
+729-754: lo mismo que antes, dentro del ruido de esta máquina (el núcleo de `main`, arrancado
+siete veces el mismo día, dio 82 179-89 491 en la ida y vuelta).
+
+**Cómo hay que leerlo**:
+
+- **Un programa dinámico arranca ya como en Linux**, en la misma máquina emulada. Lo que
+  queda es trabajo del propio cargador y de la glibc, que hacen lo mismo en los dos.
+- **Lo guardado no se vacía nunca.** Hoy no hace falta: el disco es de solo lectura y cabe en
+  memoria. Con un disco mayor que la memoria, o con escritura, hará falta soltar páginas.
+- **El primer arranque de cada programa sigue leyendo del disco**: solo una vez por arranque
+  de la máquina.

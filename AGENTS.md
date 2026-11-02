@@ -157,6 +157,12 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
   - El `mmap` de un fichero (`linux::map_file`) puede necesitar varias peticiones: la
     tarea repite la llamada y sigue donde iba (`p.filling`). Lo que hay antes en `mmap` no
     se puede repetir: por eso `mmap` mira `p.filling` lo primero.
+  - Mejora 6: el núcleo guarda las páginas de los ficheros que `fs` llena
+    (`storage::pages`, `fill`, `take_page`), por inodo y página, y nunca las suelta: el disco
+    es de solo lectura. Un `mmap` de solo lectura mapea esas mismas páginas con
+    `SHARED | BORROWED`, y por eso `mprotect` a escribible hace antes una copia. Las páginas
+    que caen enteras después del final del fichero no se guardan: son páginas nuevas a cero.
+    Las pruebas de salud (N6.5) miden con lo guardado ya lleno.
   - `task::spawn_from_disk` usa dos ventanas fijas del núcleo para ver los ficheros que
     carga: un solo hilo del núcleo a la vez.
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
