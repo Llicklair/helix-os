@@ -41,3 +41,7 @@ version = "0.1.0"
 [[package]]
 name = "linux-check"
 version = "0.1.0"
+
+[[package]]
+name = "windows-check"
+version = "0.1.0"

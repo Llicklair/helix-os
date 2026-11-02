@@ -100,7 +100,7 @@ derecho.
 | N7 | Procesos de Linux: `fork`, `execve`, `wait`, tuberías y señales; el `sh` de BusyBox ejecuta tuberías de programas del disco | **cumplido** (2026-11-02) |
 | N8 | Hilos y sockets locales de Linux: `clone` de hilos, `futex`, sockets `AF_UNIX` | **cumplido** (2026-11-02) |
 | N9 | Lo que Wine pide a Linux: ficheros escribibles, enlaces, carpeta de trabajo, sockets con nombre, `MAP_SHARED`, pila de señales, GS, y W^X con permiso de alternar | **cumplido** (2026-11-02) |
-| N10 | Personalidad Windows: programas PE de consola (Wine sobre la personalidad Linux) | — |
+| N10 | Personalidad Windows: programas PE de consola de Windows, sin tocar, sobre Wine y la personalidad Linux | — |
 | N11 | Personalidad macOS: programas Mach-O de consola | — |
 | N12 | Pantalla, teclado, ratón y red: el escritorio de Hélix sobre el núcleo propio. **Se retira el andamio**: Hélix Live deja de necesitar Linux | — |
 | N13 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
@@ -1555,3 +1555,106 @@ En el anillo 0 siguen solo los 4 paquetes del repositorio, y nada de red.
 - `sendfile` sigue dando `ENOSYS`, y BusyBox lee y escribe.
 - El núcleo quita `..` de las rutas sin mirar los enlaces, y el servidor los sigue después. Con una
   carpeta que es un enlace, `enlace/..` no da lo mismo que en Linux.
+
+
+## Hito N10 · Windows: programas de consola de Windows, sin tocar, sobre Wine (fijado el 2026-11-02, antes de construirlo)
+
+En N10 corren en el núcleo de Hélix programas de Windows que no son nuestros, sin tocar. La capa de
+Windows es Wine 9.0, el de Ubuntu 24.04. Wine no es de Hélix, igual que no lo es BusyBox: es la forma
+de que los programas de Windows corran ya sobre el núcleo propio, como programas de Linux sobre su
+personalidad (N4 a N9). Una capa de Windows propia, sin Wine, es de un hito posterior. **Linux no
+entra en esto más que de dos formas, y se dice**: es la vara de medir (Wine en Linux 6.8, en la
+misma máquina emulada) y la herramienta del ordenador de desarrollo que hace el prefijo de Wine una
+vez (abajo).
+
+**Antes de fijarlo se probó todo en Linux** (`lab/wine/n10.sh`, en un contenedor; los brutos en
+[`evidence/nucleo-n10/research/`](evidence/nucleo-n10/research/)):
+
+- **Los 12 casos de abajo dan lo mismo en el Windows 10 de esta máquina** (Windows 10 Pro, compilación
+  19045; Intel Core i7-8700) **y en Wine en Linux**, byte a byte. La salida de Windows 10 queda fijada
+  ya en [`kernel/windows10.txt`](../kernel/windows10.txt).
+- Wine en Linux se trazó con `strace` en los 12 casos, y con eso se hizo **el árbol más pequeño en el
+  que encuentra todo lo que encontró** (`lab/wine/mintree.py`): 331 ficheros y enlaces, 231 MiB, con
+  el prefijo de Wine (su unidad `C:`) dentro.
+- **En ese árbol, como en el disco de Hélix**, sin `/proc` (salvo `/proc/self/exe`, que Hélix sí da),
+  sin `/sys` y sin `/dev` (salvo `/dev/null`), **los 12 casos siguen dando lo mismo que en Windows
+  10**.
+- **También haciendo fallar con `ENOSYS` 26 llamadas que Hélix no tiene**: `epoll`, `eventfd`,
+  `timerfd`, `signalfd`, `statfs`, `fstatfs`, `prctl`, `memfd_create`, `sendfile`, `statx`, `clone3`,
+  `inotify`, los atributos extendidos y otras.
+- Los ficheros de ese árbol salen de **45 paquetes de Ubuntu 24.04**: `wine64` y `libwine`
+  (9.0~repack-4build3), la glibc de N6 (`libc6` 2.39-0ubuntu8.9, la misma) y las bibliotecas que
+  Wine carga (`freetype`, `fontconfig`, `gnutls`, `unwind`…), y las fuentes y la configuración de
+  `fontconfig` que lee.
+- Salieron dos cosas que el núcleo no tiene:
+  - `/usr/lib/wine/wineserver` es **un guion** (`#!/bin/sh`), y `wine64` lo ejecuta para arrancar el
+    servidor;
+  - el `wine64` de Ubuntu pide primero `wine64-preloader`, que el paquete no trae (`ENOENT`), y sigue
+    sin él.
+
+**Diseño**:
+
+- **El árbol de Wine, en el disco.**
+  - Los ficheros que usan los casos (`evidence/nucleo-n10/research/tree.txt`), sacados de sus 45
+    paquetes, fijados con su SHA-256 como en N6.
+  - El prefijo (`/wine/pfx`) lo hace una vez el `wineboot` de ese mismo Wine en el ordenador de
+    desarrollo, y va igual al disco de Hélix y al initramfs de Linux.
+  - El usuario es `helix`, el 1000, con su casa en `/wine` (`/etc/passwd` del árbol).
+- **helixfs guarda una sola vez lo que es igual**: dos inodos con el mismo SHA-256 comparten sus
+  bloques. Los DLL del prefijo son copias de los de Wine.
+- **Guiones**: `execve` de un fichero que empieza por `#!` ejecuta su intérprete con el guion, como
+  `binfmt_script` en Linux (un nivel).
+- **W^X**: `/usr/lib/wine/wine64` entra en la lista de los programas que pueden alternar
+  (`linux::MAY_ALTERNATE`, N9). Ninguno más.
+- Lo que Wine pida y la personalidad no tenga se añade a la personalidad, y se dice en el resultado.
+- **Una sesión de Wine**: `wineserver -p` (el servidor, que se queda), un calentamiento
+  (`windows-check.exe child`, que arranca los servicios de la sesión), los casos uno tras otro, y
+  `wineserver -k`.
+
+**Los casos**, fijados ahora (`kernel/windows-cases.rs`):
+- cada uno, `wine64 PROGRAMA ARGUMENTOS`;
+- como el usuario 1000, en `/w/run` (en el disco, con `f.txt`: «hola Hélix» y un salto de línea, 12
+  bytes);
+- con el entorno `HOME=/wine`, `PATH=/bin`, `WINEPREFIX=/wine/pfx`, `WINEDEBUG=-all` y
+  `HELIX_CASO=nueve`;
+- y sin entrada estándar, salvo el caso 1 («uno dos tres», salto, «cuatro», salto).
+
+`windows-check` es un programa de Rust para Windows (`kernel/windows-check`,
+`x86_64-pc-windows-gnu`, sin nada de Hélix ni de Wine). BusyBox es busybox-w32 FRP-6354 (de
+frippery.org, con su SHA-256 fijado).
+
+| Caso | Programa y argumentos | Lo que hace |
+|---|---|---|
+| 1 | `windows-check.exe uno "dos tres"` | Argumentos, entorno, entrada, 4 hilos, coma flotante, crear, leer, renombrar y borrar un fichero, una carpeta, un fichero que no existe, y un proceso hijo (`CreateProcess`) |
+| 2 | `busybox.exe sha256sum f.txt` | |
+| 3 | `busybox.exe sh -c "echo hola \| tr a-z A-Z"` | Una tubería entre dos procesos de Windows |
+| 4 | `busybox.exe sh -c "seq 1 5 \| wc -l"` | |
+| 5 | `busybox.exe ls` | |
+| 6 | `busybox.exe printf "%s %d %x\n" texto 42 255` | |
+| 7 | `busybox.exe sh -c "mkdir d; echo uno > d/a; cat d/a; rm -r d; echo $?"` | |
+| 8 | `busybox.exe expr 6 + 36` | |
+| 9 | `busybox.exe sh -c "x=$(echo dentro); echo fuera: $x"` | |
+| 10 | `busybox.exe wc -c f.txt` | |
+| 11 | `busybox.exe sh -c "for i in 1 2 3; do echo $i; done \| sort -r"` | |
+| 12 | `busybox.exe cat nada` | Un error, y su código |
+
+En QEMU con OVMF, **en 3 arranques seguidos**, y N1 a N9 (y las mejoras 5 y 6) se siguen
+cumpliendo:
+
+| # | Criterio |
+|---|---|
+| N10.1 | **Lo mismo que Windows.** En los 12 casos, la misma salida estándar, el mismo error y el mismo código, byte a byte, que en Windows 10 (`kernel/windows10.txt`) y que Wine en Linux 6.8 con el mismo árbol |
+| N10.2 | **Windows, fuera del núcleo y sin tocar.** Los ficheros de Wine y de sus bibliotecas son los de sus paquetes (SHA-256 comprobados), y corren en el anillo 3 como programas de Linux. En el núcleo no entra código de Windows ni de Wine (N1.6) |
+| N10.3 | **Ningún permiso de más.** (a) Con «wine64 cannot read /disk/etc/os-release», `busybox.exe cat /disk/etc/os-release` no puede leerlo, y el bloqueo queda anotado. (b) Las páginas de Wine alternan entre escribibles y ejecutables (N9): el núcleo cuenta los cambios, y tras ninguno queda una página escribible y ejecutable a la vez. `linux-check wx` sigue dando `EACCES`. (c) Un programa de Windows que no para (`busybox.exe sh -c "while true; do echo x; done"`), congelado, no hace ni una llamada más en 50 tics |
+| N10.4 | **Salud.** Dos sesiones enteras (el servidor, el calentamiento, los 12 casos y `wineserver -k`): tras la segunda, los marcos libres, el montón y la capa del servidor `fs` están como tras la primera, y no queda ninguna tarea de Linux |
+| N10.5 | **Medido**, en la misma máquina emulada, en Hélix y en Linux: empezar la sesión (el servidor y el calentamiento) y cada caso. Y, de verdad, cada caso en el Windows 10 de esta máquina (no se compara: es otra máquina) |
+
+N1.6 sigue: en el anillo 0 no entra código de fuera, ni de Windows, ni de Wine, ni de disco o
+ficheros, ni de red.
+
+**Lo que N10 no cubre, y se dice**:
+- Programas con ventanas: necesitan pantalla (N12).
+- Programas de Windows de 32 bits (WoW64), .NET y los instaladores (`msiexec`).
+- Hacer el prefijo en Hélix: `wineboot --init` escribe 690 MB, y la capa escribible vive en memoria
+  (N9).
+- La red: N12.

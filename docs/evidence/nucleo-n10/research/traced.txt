@@ -1,0 +1,13 @@
+linux: warm-up 62561 ms: hola del hijo
+linux: case 1: exit 3, 9558 ms, the same as Windows 10
+linux: case 2: exit 0, 6770 ms, the same as Windows 10
+linux: case 3: exit 0, 20842 ms, the same as Windows 10
+linux: case 4: exit 0, 20874 ms, the same as Windows 10
+linux: case 5: exit 0, 6745 ms, the same as Windows 10
+linux: case 6: exit 0, 6161 ms, the same as Windows 10
+linux: case 7: exit 0, 22689 ms, the same as Windows 10
+linux: case 8: exit 0, 6187 ms, the same as Windows 10
+linux: case 9: exit 0, 12708 ms, the same as Windows 10
+linux: case 10: exit 0, 6218 ms, the same as Windows 10
+linux: case 11: exit 0, 19371 ms, the same as Windows 10
+linux: case 12: exit 1, 6181 ms, the same as Windows 10

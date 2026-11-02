@@ -1,0 +1,10 @@
+[package]
+name = "windows-check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Hito N10: a Windows console program built the usual way (x86_64-pc-windows-gnu, the standard
+# library) that knows nothing of Hélix. The same file runs on Windows 10, on Wine on Linux and
+# on Wine on the Hélix kernel (kernel/run.sh).
+[dependencies]

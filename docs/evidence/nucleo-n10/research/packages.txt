@@ -1,0 +1,265 @@
+link /bin -> usr/bin
+0a6b0f1c1f5d1c06a811b517a3d2690700bba8e961cd55dd2c7648cde3605a21 fonts-dejavu-mono=2.37-8 /etc/fonts/conf.avail/20-unhint-small-dejavu-lgc-sans-mono.conf
+144619057c0a040de247c74cf09f230d737b9c1c534f3ba8804fdd3ddeded8b0 fonts-dejavu-core=2.37-8 /etc/fonts/conf.avail/20-unhint-small-dejavu-lgc-sans.conf
+977c24eb43f10d21263bbdb624649e5edf63147bd7bb4f84db97ce7d53bb9054 fonts-dejavu-core=2.37-8 /etc/fonts/conf.avail/20-unhint-small-dejavu-lgc-serif.conf
+3e90c9c36beef46f10d1529251f8683b9c4ac900695adbb4a23a4b6036f938a5 fonts-dejavu-mono=2.37-8 /etc/fonts/conf.avail/20-unhint-small-dejavu-sans-mono.conf
+0d9c177b6a85daa9957ed6750d4eb26122604da18d340e7ba31e6f4d24f963ed fonts-dejavu-core=2.37-8 /etc/fonts/conf.avail/20-unhint-small-dejavu-sans.conf
+68777b1705ec7a05a86430def4be093668e84e305cc7e11291df52403a7318cc fonts-dejavu-core=2.37-8 /etc/fonts/conf.avail/20-unhint-small-dejavu-serif.conf
+1f2ead86f8203d809abfc9d88d92b04316edd67b6291795ea74ea8a0c3c2e04d fonts-dejavu-mono=2.37-8 /etc/fonts/conf.avail/57-dejavu-sans-mono.conf
+f6285e2d336f93086acfa2ac7895ef75ef5ff34f833ba5a63c09fb2841aedc27 fonts-dejavu-core=2.37-8 /etc/fonts/conf.avail/57-dejavu-sans.conf
+7c596f7e202090ded38fded904c4a17d5a189b6c9cc914a2e88554116f6474ca fonts-dejavu-core=2.37-8 /etc/fonts/conf.avail/57-dejavu-serif.conf
+807e5222c6d11a72ad527ebc088f42daf2a807e7718c8f7ff227cbfecafd3d70 fonts-dejavu-mono=2.37-8 /etc/fonts/conf.avail/58-dejavu-lgc-sans-mono.conf
+ecde2093f005c73d7da21cdd7b80c791910050609db36cb5eea84a4ba8da5cef fonts-dejavu-core=2.37-8 /etc/fonts/conf.avail/58-dejavu-lgc-sans.conf
+e685632c3edbb6868a7ca5275e7c71f25486a8cfd16113a478194a5631205619 fonts-dejavu-core=2.37-8 /etc/fonts/conf.avail/58-dejavu-lgc-serif.conf
+link /etc/fonts/conf.d/10-hinting-slight.conf -> /usr/share/fontconfig/conf.avail/10-hinting-slight.conf
+link /etc/fonts/conf.d/10-scale-bitmap-fonts.conf -> /usr/share/fontconfig/conf.avail/10-scale-bitmap-fonts.conf
+link /etc/fonts/conf.d/10-sub-pixel-rgb.conf -> /usr/share/fontconfig/conf.avail/10-sub-pixel-rgb.conf
+link /etc/fonts/conf.d/10-yes-antialias.conf -> /usr/share/fontconfig/conf.avail/10-yes-antialias.conf
+link /etc/fonts/conf.d/11-lcdfilter-default.conf -> /usr/share/fontconfig/conf.avail/11-lcdfilter-default.conf
+link /etc/fonts/conf.d/20-unhint-small-dejavu-lgc-sans-mono.conf -> ../conf.avail/20-unhint-small-dejavu-lgc-sans-mono.conf
+link /etc/fonts/conf.d/20-unhint-small-dejavu-lgc-sans.conf -> ../conf.avail/20-unhint-small-dejavu-lgc-sans.conf
+link /etc/fonts/conf.d/20-unhint-small-dejavu-lgc-serif.conf -> ../conf.avail/20-unhint-small-dejavu-lgc-serif.conf
+link /etc/fonts/conf.d/20-unhint-small-dejavu-sans-mono.conf -> ../conf.avail/20-unhint-small-dejavu-sans-mono.conf
+link /etc/fonts/conf.d/20-unhint-small-dejavu-sans.conf -> ../conf.avail/20-unhint-small-dejavu-sans.conf
+link /etc/fonts/conf.d/20-unhint-small-dejavu-serif.conf -> ../conf.avail/20-unhint-small-dejavu-serif.conf
+link /etc/fonts/conf.d/20-unhint-small-vera.conf -> /usr/share/fontconfig/conf.avail/20-unhint-small-vera.conf
+link /etc/fonts/conf.d/30-metric-aliases.conf -> /usr/share/fontconfig/conf.avail/30-metric-aliases.conf
+link /etc/fonts/conf.d/40-nonlatin.conf -> /usr/share/fontconfig/conf.avail/40-nonlatin.conf
+link /etc/fonts/conf.d/45-generic.conf -> /usr/share/fontconfig/conf.avail/45-generic.conf
+link /etc/fonts/conf.d/45-latin.conf -> /usr/share/fontconfig/conf.avail/45-latin.conf
+link /etc/fonts/conf.d/48-spacing.conf -> /usr/share/fontconfig/conf.avail/48-spacing.conf
+link /etc/fonts/conf.d/49-sansserif.conf -> /usr/share/fontconfig/conf.avail/49-sansserif.conf
+link /etc/fonts/conf.d/50-user.conf -> /usr/share/fontconfig/conf.avail/50-user.conf
+link /etc/fonts/conf.d/51-local.conf -> /usr/share/fontconfig/conf.avail/51-local.conf
+link /etc/fonts/conf.d/57-dejavu-sans-mono.conf -> ../conf.avail/57-dejavu-sans-mono.conf
+link /etc/fonts/conf.d/57-dejavu-sans.conf -> ../conf.avail/57-dejavu-sans.conf
+link /etc/fonts/conf.d/57-dejavu-serif.conf -> ../conf.avail/57-dejavu-serif.conf
+link /etc/fonts/conf.d/58-dejavu-lgc-sans-mono.conf -> ../conf.avail/58-dejavu-lgc-sans-mono.conf
+link /etc/fonts/conf.d/58-dejavu-lgc-sans.conf -> ../conf.avail/58-dejavu-lgc-sans.conf
+link /etc/fonts/conf.d/58-dejavu-lgc-serif.conf -> ../conf.avail/58-dejavu-lgc-serif.conf
+link /etc/fonts/conf.d/60-generic.conf -> /usr/share/fontconfig/conf.avail/60-generic.conf
+link /etc/fonts/conf.d/60-latin.conf -> /usr/share/fontconfig/conf.avail/60-latin.conf
+link /etc/fonts/conf.d/65-fonts-persian.conf -> /usr/share/fontconfig/conf.avail/65-fonts-persian.conf
+link /etc/fonts/conf.d/65-nonlatin.conf -> /usr/share/fontconfig/conf.avail/65-nonlatin.conf
+link /etc/fonts/conf.d/69-unifont.conf -> /usr/share/fontconfig/conf.avail/69-unifont.conf
+link /etc/fonts/conf.d/70-no-bitmaps-except-emoji.conf -> /usr/share/fontconfig/conf.avail/70-no-bitmaps-except-emoji.conf
+link /etc/fonts/conf.d/80-delicious.conf -> /usr/share/fontconfig/conf.avail/80-delicious.conf
+link /etc/fonts/conf.d/90-synthetic.conf -> /usr/share/fontconfig/conf.avail/90-synthetic.conf
+93a23ba073996edb8b42d6c89ebc2ec5fd2101ce82cb65ba0db358dabf55ca22 fontconfig-config=2.15.0-1.1ubuntu2 /etc/fonts/fonts.conf
+02a6e65b457fb589ef212bb09b2a985b7181987b3e8782fd9be81abead1c776d base-files=13ubuntu10.5 /etc/host.conf
+e694f68d01e4d2a3a3fbe815fca82c89b5be7323acb0a9a19a1ccfbf9c6970f0 = /etc/hosts
+856e4cfb592b02116fdd6ab94c2714d40db3e0caf061ca2e355ed15838cb7684 = /etc/ld.so.cache
+eec30745bade42a3f3f792e4d4192e57d2bcfe8e472433b1de426fe39a39cddb = /etc/nsswitch.conf
+4c64f40bde7febebe91ea2f99d83c619ebcd7c4050eeba7fc9fa6f1d921c8410 = /etc/passwd
+55332a56a7a16d1d3cc40c05f2d1f0389ea380b8537ecc4eff2e3692cb5c096a = /etc/resolv.conf
+link /lib -> usr/lib
+link /lib64 -> usr/lib64
+86d31f6fb799e91fa21bad341484564510ca287703a16e9e46c53338776f4f42 dash=0.5.12-6ubuntu5 /usr/bin/dash
+link /usr/bin/sh -> dash
+59015993b1b671273461ef1167d7a9ad76dc090d521c91102e962217ed6b6dba libc-bin=2.39-0ubuntu8.9 /usr/lib/locale/C.utf8/LC_CTYPE
+f86e46a5fe46e92783ac42fcf03a84f0287c2fbc7d620a5521b3341b1a032e03 wine64=9.0~repack-4build3 /usr/lib/wine/wine64
+a0d0ce13ed039949a30dc261cf93f4d6c4606cab5783980cd42f476dfb3b881a libwine=9.0~repack-4build3 /usr/lib/wine/wineserver
+12724785ddf920bc84430257a1038a8cd5ab4a2a6d9529ac5117aad7047b8803 wine64=9.0~repack-4build3 /usr/lib/wine/wineserver64
+52c227df9d53248238602c1ddaccd2c8ddc4cc6a61aa45d7c425af590b8806a5 libc6=2.39-0ubuntu8.9 /usr/lib/x86_64-linux-gnu/gconv/gconv-modules.cache
+c20a2dc8917c755f02b94049356320fe1f62ac7d9f8994731f807d9df39302da libc6=2.39-0ubuntu8.9 /usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+link /usr/lib/x86_64-linux-gnu/libX11.so.6 -> libX11.so.6.4.0
+edd2ddf6e00a81c40b8645f7dbb6d6603c6a0a78d583bdbe7491d8a84de6e3b6 libx11-6=2:1.8.7-1ubuntu0.1 /usr/lib/x86_64-linux-gnu/libX11.so.6.4.0
+link /usr/lib/x86_64-linux-gnu/libXau.so.6 -> libXau.so.6.0.0
+8040da3f8516c1acfe39f04ff022480cdb273705ba5e7a4ca70bbdb1527cd67a libxau6=1:1.0.9-1build6 /usr/lib/x86_64-linux-gnu/libXau.so.6.0.0
+link /usr/lib/x86_64-linux-gnu/libXdmcp.so.6 -> libXdmcp.so.6.0.0
+667d97d6da16016400ab10de9f83ef4ab209ceb6adf68ff9650225ec13e723b0 libxdmcp6=1:1.1.3-0ubuntu6 /usr/lib/x86_64-linux-gnu/libXdmcp.so.6.0.0
+link /usr/lib/x86_64-linux-gnu/libXext.so.6 -> libXext.so.6.4.0
+2907e6a996465de5b32a0dd10534d4416b87f1dee5670aaa7b19301a1fc93f44 libxext6=2:1.3.4-1build2 /usr/lib/x86_64-linux-gnu/libXext.so.6.4.0
+link /usr/lib/x86_64-linux-gnu/libbrotlicommon.so.1 -> libbrotlicommon.so.1.1.0
+f8cd338ec62f719333abd5cba29a6e0bdb4597dfdffed000ffb868b47e02f2e9 libbrotli1=1.1.0-2ubuntu0.1 /usr/lib/x86_64-linux-gnu/libbrotlicommon.so.1.1.0
+link /usr/lib/x86_64-linux-gnu/libbrotlidec.so.1 -> libbrotlidec.so.1.1.0
+d5060475e7259904af3600d01e809710305b296441815bcaa540119a66530a70 libbrotli1=1.1.0-2ubuntu0.1 /usr/lib/x86_64-linux-gnu/libbrotlidec.so.1.1.0
+link /usr/lib/x86_64-linux-gnu/libbsd.so.0 -> libbsd.so.0.12.1
+e86cd4f0019f42c2ba5e60602e0edc8694d2948377d98c3654d0f6bddb5254bb libbsd0=0.12.1-1build1.1 /usr/lib/x86_64-linux-gnu/libbsd.so.0.12.1
+link /usr/lib/x86_64-linux-gnu/libbz2.so.1.0 -> libbz2.so.1.0.4
+cc08c9f50a8009ffd6391e0116a100369b11ca9238fa52392c019e6645b122a1 libbz2-1.0=1.0.8-5.1ubuntu0.1 /usr/lib/x86_64-linux-gnu/libbz2.so.1.0.4
+3a15d66867d83762c7f2f1e37359cb8f6c5743edb369c65285cb0b1c4f7498bf libc6=2.39-0ubuntu8.9 /usr/lib/x86_64-linux-gnu/libc.so.6
+link /usr/lib/x86_64-linux-gnu/libcap.so.2 -> libcap.so.2.66
+6ac6abc86ac891c6e13486470e26f1d939f47fda9e6b5d5508a7f5ec881adc84 libcap2=1:2.66-5ubuntu2.4 /usr/lib/x86_64-linux-gnu/libcap.so.2.66
+link /usr/lib/x86_64-linux-gnu/libdbus-1.so.3 -> libdbus-1.so.3.32.4
+a6ae7b4ef48562b40d7b9ba8efd2e49f6528b7cc6364bea382dcee4b473b5413 libdbus-1-3=1.14.10-4ubuntu4.1 /usr/lib/x86_64-linux-gnu/libdbus-1.so.3.32.4
+link /usr/lib/x86_64-linux-gnu/libexpat.so.1 -> libexpat.so.1.9.1
+286682ecbc5e59a638963b1a4e6351e65eb32fcf4bdcb9cb7569b6a61fe06a8d libexpat1=2.6.1-2ubuntu0.6 /usr/lib/x86_64-linux-gnu/libexpat.so.1.9.1
+link /usr/lib/x86_64-linux-gnu/libffi.so.8 -> libffi.so.8.1.4
+00f593fe192f2851b8ce23b25cec2488d769beb5a8f63e8c9e563071e1075153 libffi8=3.4.6-1build1 /usr/lib/x86_64-linux-gnu/libffi.so.8.1.4
+link /usr/lib/x86_64-linux-gnu/libfontconfig.so.1 -> libfontconfig.so.1.12.1
+a94b4059b27766f563894c8f7e61762b6f6b2e25c59ef36b730164d4b75c6c98 libfontconfig1=2.15.0-1.1ubuntu2 /usr/lib/x86_64-linux-gnu/libfontconfig.so.1.12.1
+link /usr/lib/x86_64-linux-gnu/libfreetype.so.6 -> libfreetype.so.6.20.1
+992dac80abe3a3854f3eb2668da4207c029664ceca5f122ddb46e2a8169e9499 libfreetype6=2.13.2+dfsg-1ubuntu0.2 /usr/lib/x86_64-linux-gnu/libfreetype.so.6.20.1
+d93224d2b0dab4247598be683adca02f5cf00586f99c187579cd7e92058fb7cb libgcc-s1=14.2.0-4ubuntu2~24.04.1 /usr/lib/x86_64-linux-gnu/libgcc_s.so.1
+link /usr/lib/x86_64-linux-gnu/libgcrypt.so.20 -> libgcrypt.so.20.4.3
+6ad6d7007ee1ad8319eb18ba9a512cf09dda49396a303774c68b47477020bad4 libgcrypt20=1.10.3-2ubuntu0.2 /usr/lib/x86_64-linux-gnu/libgcrypt.so.20.4.3
+link /usr/lib/x86_64-linux-gnu/libgmp.so.10 -> libgmp.so.10.5.0
+0ccdfb6d6f5c039465f6d002cf7e4c072d48ac6a2cffc8dd6c748dec31592804 libgmp10=2:6.3.0+dfsg-2ubuntu6.1 /usr/lib/x86_64-linux-gnu/libgmp.so.10.5.0
+link /usr/lib/x86_64-linux-gnu/libgnutls.so.30 -> libgnutls.so.30.37.1
+ddbae2995750875c07bc218d12a062d73f8250678f54dedda7e9be5068781c98 libgnutls30t64=3.8.3-1.1ubuntu3.6 /usr/lib/x86_64-linux-gnu/libgnutls.so.30.37.1
+link /usr/lib/x86_64-linux-gnu/libgpg-error.so.0 -> libgpg-error.so.0.34.0
+6cb18a007bfcb623029f4528a36b46578fea7dc34c2b505b8e6e0d99e6348cd1 libgpg-error0=1.47-3build2.1 /usr/lib/x86_64-linux-gnu/libgpg-error.so.0.34.0
+link /usr/lib/x86_64-linux-gnu/libhogweed.so.6 -> libhogweed.so.6.8
+c3c606139d4f7776efa4dbd4a6b62e30c916b07a0cafd8c3ef173d6f093607e3 libhogweed6t64=3.9.1-2.2build1.1 /usr/lib/x86_64-linux-gnu/libhogweed.so.6.8
+link /usr/lib/x86_64-linux-gnu/libidn2.so.0 -> libidn2.so.0.4.0
+6e632fd9a3125db60bbc623719bbc17b0470330321c5b1c57f1ff7190e5551ad libidn2-0=2.3.7-2build1.1 /usr/lib/x86_64-linux-gnu/libidn2.so.0.4.0
+link /usr/lib/x86_64-linux-gnu/liblz4.so.1 -> liblz4.so.1.9.4
+40bffd0a098387368b16b992abd5f7cf43c0fa2f05cabe5a6d483719554adfda liblz4-1=1.9.4-1build1.1 /usr/lib/x86_64-linux-gnu/liblz4.so.1.9.4
+link /usr/lib/x86_64-linux-gnu/liblzma.so.5 -> liblzma.so.5.4.5
+26b37d25f7ca2a2d348de8ecabacda12e921cd933b21fa069a179760db77219d liblzma5=5.6.1+really5.4.5-1ubuntu0.4 /usr/lib/x86_64-linux-gnu/liblzma.so.5.4.5
+fce00b6f25f459cf4ae0b7fae4257909a1a8a86f9149e7c029a5d617baf1ccd0 libc6=2.39-0ubuntu8.9 /usr/lib/x86_64-linux-gnu/libm.so.6
+link /usr/lib/x86_64-linux-gnu/libmd.so.0 -> libmd.so.0.1.0
+423e18586b6ea740f4465afd64f7a9a4cb7264ed979c8e7256f9085af5345fef libmd0=1.1.0-2build1.1 /usr/lib/x86_64-linux-gnu/libmd.so.0.1.0
+link /usr/lib/x86_64-linux-gnu/libnettle.so.8 -> libnettle.so.8.8
+a245ed916229583d6fe0b07657b3ed945bc148c28cc08b5266295f620d2b91cc libnettle8t64=3.9.1-2.2build1.1 /usr/lib/x86_64-linux-gnu/libnettle.so.8.8
+link /usr/lib/x86_64-linux-gnu/libp11-kit.so.0 -> libp11-kit.so.0.3.1
+a59efd4792d3343dedea1d26a28f5597abfe3369082deb504c4802a31b014897 libp11-kit0=0.25.3-4ubuntu2.2 /usr/lib/x86_64-linux-gnu/libp11-kit.so.0.3.1
+link /usr/lib/x86_64-linux-gnu/libpng16.so.16 -> libpng16.so.16.43.0
+89c0c6569a8c00480d451401ad4c0a74942e62dc57f229a970592fdc5adb29e8 libpng16-16t64=1.6.43-5ubuntu0.7 /usr/lib/x86_64-linux-gnu/libpng16.so.16.43.0
+link /usr/lib/x86_64-linux-gnu/libsystemd.so.0 -> libsystemd.so.0.38.0
+b10be60fc80ea6910df1b253658e638bd29f3d1aeeb3798006fc66972366cb94 libsystemd0=255.4-1ubuntu8.18 /usr/lib/x86_64-linux-gnu/libsystemd.so.0.38.0
+link /usr/lib/x86_64-linux-gnu/libtasn1.so.6 -> libtasn1.so.6.6.3
+59994414d0cdec4f678ef91eaaafc44b26b00bca507e4cc7978caaf79f584173 libtasn1-6=4.19.0-3ubuntu0.24.04.2 /usr/lib/x86_64-linux-gnu/libtasn1.so.6.6.3
+link /usr/lib/x86_64-linux-gnu/libudev.so.1 -> libudev.so.1.7.8
+0d6934adafb2ef3c640382440c14d6bd60f391e688c000796ffcea0c72849269 libudev1=255.4-1ubuntu8.18 /usr/lib/x86_64-linux-gnu/libudev.so.1.7.8
+link /usr/lib/x86_64-linux-gnu/libunistring.so.5 -> libunistring.so.5.0.0
+7bcf825cd449892db5105ad2aed91dcf94a27b796426600c765720c584c54dd1 libunistring5=1.1-2build1.1 /usr/lib/x86_64-linux-gnu/libunistring.so.5.0.0
+link /usr/lib/x86_64-linux-gnu/libunwind.so.8 -> libunwind.so.8.0.1
+28e77a498f2f17f8cb883c91303f9901343ea0d8e34959d138dd462fcc9b201f libunwind8=1.6.2-3build1.1 /usr/lib/x86_64-linux-gnu/libunwind.so.8.0.1
+link /usr/lib/x86_64-linux-gnu/libusb-1.0.so.0 -> libusb-1.0.so.0.4.0
+751349e3def1808981dc26bbeb746e2d6ff4ca97fc2c8bc8faaa8f46c879057f libusb-1.0-0=2:1.0.27-1 /usr/lib/x86_64-linux-gnu/libusb-1.0.so.0.4.0
+link /usr/lib/x86_64-linux-gnu/libxcb.so.1 -> libxcb.so.1.1.0
+7958a0136b121bdc4c708968569ad152a9ed208ab026e2537b1005dde64ca440 libxcb1=1.15-1ubuntu2 /usr/lib/x86_64-linux-gnu/libxcb.so.1.1.0
+link /usr/lib/x86_64-linux-gnu/libz.so.1 -> libz.so.1.3
+f61677c7bdb7c2aa2a243ea781bfd16afcb361cede7b4ef76127a9d8eb9a5242 zlib1g=1:1.3.dfsg-3.1ubuntu2.3 /usr/lib/x86_64-linux-gnu/libz.so.1.3
+link /usr/lib/x86_64-linux-gnu/libzstd.so.1 -> libzstd.so.1.5.5
+0a2128bc10841fb29e76d08d945864dfb0b6a66da5df6df5d8299197439e54bb libzstd1=1.5.5+dfsg2-2build1.1 /usr/lib/x86_64-linux-gnu/libzstd.so.1.5.5
+474a9ed77501e0bdcc6586738962ca17427088fde33c2cc7fda43fc4bd258509 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/bcrypt.so
+3dd676d4ee258607a85f20e0947a69d3bd0e79019d79c4b9611cbc4d6948f30b libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/crypt32.so
+86756c8d4d022ba766a4c14970be4aea5a8b3d7e9370df2e30bf1668295d279e libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/dnsapi.so
+bd1a573d4573db3563c5e14c434c73f67ccdac4bca6a18042f4a3b782e54c9e3 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/mountmgr.so
+1bff7f75967886d1ca7ec7834278b93755d8c326e66b0816289b702d27ce5a85 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/nsiproxy.so
+698f8b1bff286321e6d60c2c8e5927343227e777097130c10b8f616464a6183e libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/ntdll.so
+1a7facdac556ee01947ea20797104f75ee6ed444bc6a351cdbd7dfdac976cdca libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/win32u.so
+4dddbac878ae27185da652f6ed265c14e431b6bf185270fb6b87dcd5930bc32f libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/winebus.so
+45342de8eec846242f4ad60e9cf1bd029bf25571d0f964c8728d5077f92b328d libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/wineusb.so
+029c0edfa9970ce2432b62f0bf7e87571d3aec587ef76574964d3e63d982f033 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/winex11.so
+26fcd56e96c600136fb011bcfb1caad069e40cbb88af2ee281ebe996d482acee libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/ws2_32.so
+2929ea85cc67f32073704fa1c16c4c10acc7ccad5fa6c7014d78360fec6f0b53 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/actxprxy.dll
+5ae8088f636c1d0960fc11e6899e384547ad487dce058b3148359ad6bfacdd22 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/advapi32.dll
+03f8924e175c292abbbaadac6ed579064e124705608bd6bac514006047893710 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/apisetschema.dll
+679556bf95030094ab1836e7577e63741300e19dcbe6bb14c6784a0b544978a5 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/bcrypt.dll
+48d5c452bf8f2a1d6acb607580d735b753052b70d91f88e50ab2991d7f60c721 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/bcryptprimitives.dll
+08d9d5b247435a47d9ead3bda69990d7d51bcefbd77811e88a885df63a17162f libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/combase.dll
+9abb7a0b87b68bd6cbf0dcb142319b7918b97079c5587af76c88c9f5be621ed3 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/coml2.dll
+a0d0ee70868f1d9060e8440dfa7e5efc1238f63570bfb5d9153140fe3a9f1273 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/crypt32.dll
+cf5d4c9821011c8bd1f871ab7b913859c80b912341526471e791b9633ef9e8cc libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/dnsapi.dll
+d31daed5cc38b634f2dec51efb44892b4b9a8ef98066db52adb8114cbb95770a libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/explorer.exe
+25c127502fc8c7de731c4aa8e4dccea37cec29d349017e86dfce519858e8657b libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/gdi32.dll
+79514feff40fb10d240356b78ee1a5af2273407100921d4bb9b147b2fe556fc7 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/hidclass.sys
+f2ffc420a384fb258dbedba5000bed4dd7765d72f9bfb578e2070a5db4d57202 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/hidparse.sys
+7fa4651cdb614ae6d9eb0fffc15d94fc97d0f69f013cb4e4b11096098e27154a libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/imm32.dll
+a3bad1a99a2d57e2a4cdb2a1484a5d7d1fef1a0326c0bee81509320d64fb892e libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/iphlpapi.dll
+b4d6464d6c56d08a939564adcafa59822a3957df5ab13de24edf29de4795f5e5 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/kernel32.dll
+78d76e948743e1f180fa75f597829a3de23fc24a988201cac4e5c02f41cfaabd libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/kernelbase.dll
+d0c596806fd885a790a6e834dc34c37c1c73eb3fe70d6facf8e713c7ad352026 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/mountmgr.sys
+c3f840af955257657e941dfc227e1dae24db2306ae5f696bba373e4a93f5e793 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/msvcrt.dll
+abd51041294fe49e98cd05411246995bb6188829a1ab6d9f06d50848db827a8d libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/ndis.sys
+873e34903d2d7ae558a8d8eb627ce338e4b0f8b800bb13ba69c1b6835c9feecc libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/nsi.dll
+3a8d24eca7c18aab3c1e51e56a81341b185a5461e70635c3405c71710c4d10af libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/nsiproxy.sys
+1a811cce0973b86d307ca19eae613345e55a1b0e285b381a159fbb4f899d7c2c libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/ntdll.dll
+e4515ae258f2c0d1a48a85815d950830027990289f7304effe7f09e1d029475c libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/ntoskrnl.exe
+9fea3cdb7d2564947726f578ad4f75d72fda3d331718d3ba4da70ea005fbd5ce libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/ole32.dll
+57da1bc3cbaa31e0f5496eae658b0baeb346d65ca75319eae1c563177c7ee17a libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/oleaut32.dll
+429f9b2dd886686fed11c4fdd7d50251480aeea2bc26d715a42c5e01dc7a6d74 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/plugplay.exe
+85437bbd62e2b416ac181a7eacc17068076850855ee8b6ad6754092aa2aeef30 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/propsys.dll
+855d5802f2ef68ccb37788261938d17f4344bcfe8be31e6dfe4cdaac8d670218 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/rpcrt4.dll
+ee6db49887cc8a6767b0947f13eecde6ef240ec993fd704243f9686bb42ddba3 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/rsaenh.dll
+05a62cee17524c184da3bad0663dd7ddc85b10a4dcd9c7ef75bd2f007515a7a7 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/sechost.dll
+c8185f9c3ab2c4a3f27f426bb44d7d0421211f21d1a08715a12a9d919084b500 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/services.exe
+1836efc5e1e74e6f92e0cfbf95ff734f4659b48d44562067ef43b2d8591adbdd libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/setupapi.dll
+2eb9d97c45efe01498b2afe493dfd83f5b29327e78931262046aa84a97c63b10 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/shcore.dll
+def4ec0986a34675ad37c916c6c2f0a91047997db7e80ad5f900ea13950c062a libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/shell32.dll
+0b81727e31b15c601442d492335e6f9e2a09ef8695d5aa8068f050c33ff7cd46 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/shlwapi.dll
+b14d2fea2c5a8ee298ef9432651c46888ab7af5ed9ac2201e50b4adb88e5ae10 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/svchost.exe
+e7408603d06c5f9a82b1dc97691a4ca1d826572081fa593ba5a74fe29f4dc9ed libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/tzres.dll
+a35ef5fb221e0b4588d490607afc1745f58f50dc183dd975f6bb24888cb2af3e libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/ucrtbase.dll
+9609ee0aa4e7a9fefdf3f7057d920324cd69cd6d7a13835a2b47abe376397a24 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/user32.dll
+156aa3ee08be41fbd1d880329b8b70eaa3bbe0d0ccc1c84964cdd913df444651 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/userenv.dll
+208cab709f7a9b6ef2d22b87b398c55a908a81dcdb490e54ece28149be1a79df libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/uxtheme.dll
+52c38f2405ffc74fff86a46f847ec047083b8e78d479ecb3e25b33d9c62d1fdc libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/wevtsvc.dll
+7e7a4eea866d9d9a796a1d21aef8e611a57605bea60147d9a5e9a2ee41600819 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/win32u.dll
+6408030121dc766bacd29ac1cf9af2d2bb5f724bd0f1cb04baf99ae25aa08f3f libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/windowscodecs.dll
+b5747709886983465dd4b1db37ad53f19c65ab3fb78f21b34cb5f1b8e3c1d48b libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/wineboot.exe
+95d6f170da9524f32a7a97934464f425bc26e95bf3a54ccfaa3efdacb0cf022e libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/winebus.sys
+f27bda8c51a5bed3c2a3e060529be2ed4cb25c29221b06a11d6034dd4c536469 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/winedevice.exe
+12c2667b42a23dac189c9ffce7df2770e45d7be492649c6cee971eab40f1dbc0 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/winehid.sys
+c2cf2c5ec7c206f348bc27a6f17a879bf27f66c4bd093f602ea8ff75058cc5c5 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/winemenubuilder.exe
+654044c37ac23d2cc40e0f8ecb833dd44bc205d18a571711aa9f20fd6c038ee9 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/wineusb.sys
+08cc91e94083552152480a9c32208673fa646aa572672f5c3ddfaa6c057d8af9 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/winex11.drv
+401cc867b0ac6cf449c7884f540b9e831785a8511a68133abbb2a9e7d06c4868 libwine=9.0~repack-4build3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/ws2_32.dll
+35f9633420255afc77085e3164dcaeaf13eebf6e2c21b4a413ae407d58663bd4 = /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/zlib1.dll
+link /usr/lib64/ld-linux-x86-64.so.2 -> ../lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+7dae5045441ce7ab4ce9ee0ccbee84e2ae90daee9cfd2ac64cd887ee85c528df fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/05-reset-dirs-sample.conf
+f04d1737c2a85925a6294f4b966597d03a30c9e4c551c7a8c270eaad514b2689 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/09-autohint-if-no-hinting.conf
+9ae4308a18941969ea42f5881c202be052fe12da3fb1fb4fc4b940642ec74db0 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/10-autohint.conf
+aa01699d6a43a1be2996233e67daf1570b9000bd1a59763463d3a12b852cdc3a fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/10-hinting-full.conf
+f0eaec3db6879f3460bd0e1ef3e09dd965168ca460a79d098eb0648c6740095d fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/10-hinting-medium.conf
+5970fa53c69874ee51349300ef3412592e46e7f133c06074befcf6ab2a3ef6e2 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/10-hinting-none.conf
+d138eca2bac3f78d45ff7cfb649ad792caa4a6e61f73cea7cf0ea54b091f1ef4 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/10-hinting-slight.conf
+75412c70f3a78ad090c79a9dc63cce6aae41b2cfc2f67f4a1a1b533526216d2e fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/10-no-antialias.conf
+df8e99abb6f82384c61978906a45a95794940545da95790d87f01d9391e0894b fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/10-scale-bitmap-fonts.conf
+719006f7887a958da8efe5ad010a2cde689313074607ae20f0be4cd9e8bfffad fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/10-sub-pixel-bgr.conf
+0f00b5cf0ce07062ec65b9b340aa888f6c5fbc215aafebd26781be2d5a13ff6a fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/10-sub-pixel-none.conf
+e4cfc04f5fc5093d2ba20c40f8709c9dfc099997313d0f96bc8256597a15d057 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/10-sub-pixel-rgb.conf
+15178eb45f3206433bace02053214d5750b9d74a4ece727f48c7fbc8f8c9adb3 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/10-sub-pixel-vbgr.conf
+049680ed134d34c560be493a47301bf6542050e7e89c27d3df25145b41f8133e fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/10-sub-pixel-vrgb.conf
+dca27a149268da3aeaa3416dc236fd1d76e2f997b1ba91e1292297e78c9281d4 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/10-unhinted.conf
+e6d82a642d1b37f7d24dc37f938b999f00ff7aa4303b2602d04164d53f221005 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/10-yes-antialias.conf
+76aec9d8dac48faabe1bbde9e887cfb09fa45f30be5f8826e945a394a0097e48 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/11-lcdfilter-default.conf
+0768fd57ae0a50d54f2f2e5efae98437ae8623573b652f246ac22e574d5f38b0 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/11-lcdfilter-legacy.conf
+0708443f97406b100a5ccfa67ea8a1c1473ff60ff03848e536bc62e2b2ddcea3 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/11-lcdfilter-light.conf
+8c2b7c2db7bf8e54fb4f449e726ad97d824195085f97a5c19d75914ad7b4b074 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/11-lcdfilter-none.conf
+278732c68c16177f2aa3c7e4ea318b9f720aee13a433c32eb15ba626806c609d fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/20-unhint-small-vera.conf
+8b8c05318fb3f4893a9522e7989dd9280d14233adbc21be867bd173add4a0d5c fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/25-unhint-nonlatin.conf
+3baf25c82e1a14c606d45c212296852be06ae9795d60e84aab573226151450a2 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/30-metric-aliases.conf
+fb06f0e9206cc711a68719940e670a3756ae6656ea9b73197f3bbc0c921ee433 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/35-lang-normalize.conf
+9c56aeed6490db1d29602d7f8e028742b5e7a0268eaaa60de2fde582c6403715 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/40-nonlatin.conf
+24de9f68189d544bb4cc084d9bd8f3a59d8b988a9dc44b11e9877d5add5fc948 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/45-generic.conf
+807638284032d8d8f6ed8b014a0edae79a4d4f3c4e70317fdb0bfa8edd66779e fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/45-latin.conf
+99d839cd8aa28854e8f54f26e7200b6e57951f39f56791a0ed473662488bcef6 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/48-spacing.conf
+7849a11ce5243e8bb3d06bcad558737a8682e5122e73c8e427f4c011a2054818 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/49-sansserif.conf
+449137ccce57d60bca178d57519ba54e1942d757ad171f3a88cd78df2161c970 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/50-user.conf
+dca9d917e1f66f73bfa495943b4d1eaab2d93810a51bc8e600cf4d4e9df03e67 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/51-local.conf
+c04ec3f2b651d31f3968fd725787d10c8bc2eab02203979b6b961477de3fdbd5 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/53-monospace-lcd-filter.conf
+195bc8605dd23289d42c10d79cc13a5ce4a4b3cf965df5b30ecc0b7149bb951f fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/60-generic.conf
+2de7c687e03b1fedf9fd016aa14ed8088f52578896a73f06158dda8acd264f09 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/60-latin.conf
+c675fab143a3638346874798be45f51f6878ebec591b4362d83cfffb828ec4ca fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/65-fonts-persian.conf
+0bc1c077ef01cb409f51f95218b97b144278c0568b5de03683047b2a1963c590 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/65-khmer.conf
+e309e38d7fb47cc3f639f4313b19e72c9be4d1f2db92d7d892ea65bfdd0cbd30 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/65-nonlatin.conf
+fa97c0cf5f79d70e2dc3dc48155d4c9220cd7c6a8bc95b89c4ebcc517f97479e fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/69-unifont.conf
+46fb68f9ec27605f880379b753c1afcc1cacfc75021e3a288f4cf62c945e394f fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/70-force-bitmaps.conf
+313260028904353a026faa457bacea58df88ceff7dc97b269e526130dc797a7e fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/70-no-bitmaps-and-emoji.conf
+bb5df65896bf3011b2f2935b63ab12db1ecf078674ff73a533123445f122a92b fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/70-no-bitmaps-except-emoji.conf
+5994ce306887448ec29b2d6624696bb2dd7e333dd51cc5818f9ebe72abc077da fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/70-no-bitmaps.conf
+87228113c2e8ffbf5565ffaa80d5e5fde33b14f0725accf69e1e31c80df398c0 fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/70-yes-bitmaps.conf
+34f27b7fe9cd83b2b6d46f16ef9c477412f2d7ef63634f86b9b38b79bc4f81ad fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/80-delicious.conf
+cdd0aac7840c664a7127b64db66bdfe8dc22be3774d10bc22f4a41c98de5d85e fontconfig-config=2.15.0-1.1ubuntu2 /usr/share/fontconfig/conf.avail/90-synthetic.conf
+5c1247acef7f2b8522a31742c76d6adcb5569bacc0be7ceaa4dc39dd252ce895 fonts-dejavu-core=2.37-8 /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf
+ae7b7855e115a5966d8b1b3f80f254ccc117ec86f9965e202ee2940453837280 fonts-dejavu-core=2.37-8 /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+3a3c502eeff669a231549e80df9f7c49de109bafe303170409e905d0b31a38fe fonts-dejavu-mono=2.37-8 /usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf
+a5251173370e30760e6919711dcd33e149d216ca4814eb74332bda03fcc7e834 fonts-dejavu-mono=2.37-8 /usr/share/fonts/truetype/dejavu/DejaVuSansMono-BoldOblique.ttf
+3d7955616e69721f7edb8e1b7a580f8fbd7d737111c6b54266ddc1d9ef13202f fonts-dejavu-mono=2.37-8 /usr/share/fonts/truetype/dejavu/DejaVuSansMono-Oblique.ttf
+c805f9436dbc268644c1d9584f01a601a653e028e08fd74b9b949f6cf8304d88 fonts-dejavu-mono=2.37-8 /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf
+847b33e13925f19ff87e4d934d6b3cf7cac35ce16424f6f670e40c2f377cf2df fonts-dejavu-core=2.37-8 /usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf
+8f2c103bfa3fd5de71f1b92b18f21906b5a26871fb7e19a9a4c9af539c3cc7ab fonts-dejavu-core=2.37-8 /usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf
+20128ffdabfca32cc5a5a06d101a1b3316764ee282cc1193bf0e0cc2828931b2 libwine=9.0~repack-4build3 /usr/share/wine/nls/c_10000.nls
+e2634ee32da7977d762d2d45be2053309ee718572a7d8bb0034180dc1b0b6b76 libwine=9.0~repack-4build3 /usr/share/wine/nls/c_1252.nls
+951a19ce0d3c785d12ea94cb28ce5c2c096d302e35b3fb3e8b35248a006435ba libwine=9.0~repack-4build3 /usr/share/wine/nls/c_20127.nls
+04d741575060dfcd57d8650f70e65db154944bae95e8dfbe058fadee639e21d0 libwine=9.0~repack-4build3 /usr/share/wine/nls/c_437.nls
+87096b8a62c599b259f8479b55d98c433a3a7d702afdb9be0dc71db3a14efb3d libwine=9.0~repack-4build3 /usr/share/wine/nls/l_intl.nls
+c929b011cec7aec0b6c82b9f79f9be9934da51f2888c4b262037169125dfee78 libwine=9.0~repack-4build3 /usr/share/wine/nls/locale.nls
+746ed84a9f714427c24367defc3c5301d2f51864ca9180de6d318dbeceb79f88 libwine=9.0~repack-4build3 /usr/share/wine/nls/normnfc.nls
+0e6fc18527654e4ed00c595defeb20cff3356f4d3c655e7a829317e07b7be7a6 libwine=9.0~repack-4build3 /usr/share/wine/nls/sortdefault.nls
+b00568182bc4132398612d38e87fc0cf4a2eac1e3fb46da8cf2f8449ba66acd9 libwine=9.0~repack-4build3 /usr/share/wine/wine.inf

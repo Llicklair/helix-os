@@ -1,0 +1,30 @@
+paths touched: 933
+mintree: 331 files and links, 231 MiB
+tree: 232M	/min
+tree: warm-up 1729 ms: hola del hijo
+tree: case 1: exit 3, 168 ms, the same as Windows 10
+tree: case 2: exit 0, 119 ms, the same as Windows 10
+tree: case 3: exit 0, 225 ms, the same as Windows 10
+tree: case 4: exit 0, 232 ms, the same as Windows 10
+tree: case 5: exit 0, 129 ms, the same as Windows 10
+tree: case 6: exit 0, 121 ms, the same as Windows 10
+tree: case 7: exit 0, 323 ms, the same as Windows 10
+tree: case 8: exit 0, 120 ms, the same as Windows 10
+tree: case 9: exit 0, 219 ms, the same as Windows 10
+tree: case 10: exit 0, 131 ms, the same as Windows 10
+tree: case 11: exit 0, 224 ms, the same as Windows 10
+tree: case 12: exit 1, 122 ms, the same as Windows 10
+injected: warm-up 10088 ms: hola del hijo
+injected: case 1: exit 3, 1831 ms, the same as Windows 10
+injected: case 2: exit 0, 1346 ms, the same as Windows 10
+injected: case 3: exit 0, 2976 ms, the same as Windows 10
+injected: case 4: exit 0, 2974 ms, the same as Windows 10
+injected: case 5: exit 0, 1435 ms, the same as Windows 10
+injected: case 6: exit 0, 1321 ms, the same as Windows 10
+injected: case 7: exit 0, 3920 ms, the same as Windows 10
+injected: case 8: exit 0, 1328 ms, the same as Windows 10
+injected: case 9: exit 0, 2728 ms, the same as Windows 10
+injected: case 10: exit 0, 1379 ms, the same as Windows 10
+injected: case 11: exit 0, 2983 ms, the same as Windows 10
+injected: case 12: exit 1, 1349 ms, the same as Windows 10
+exit 0
