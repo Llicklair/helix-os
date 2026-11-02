@@ -1,0 +1,120 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: failed to load Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x3,0x0): Not Found
+BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+HELIX-BOOT: helix-boot: kernel of 1372872 bytes inside
+HELIX-BOOT: helix-boot: 4 kernel segments loaded, entry 0xffffffff8005f480
+HELIX-BOOT: helix-boot: program m7.manifest (618 bytes)
+HELIX-BOOT: helix-boot: program m7.sha256 (65 bytes)
+HELIX-BOOT: helix-boot: program m7.boot (2 bytes)
+HELIX-BOOT: helix-boot: physical memory mapped up to 4 GiB; leaving the firmware
+HELIX-KERNEL: Hélix kernel 0.1.0 starting
+HELIX-KERNEL: M7: boot 1 of the chain of one disk (mejora 7)
+HELIX-KERNEL: M7: found: generation 1, table SHA-256 7c13430b35230da8819258513f61f929f2a44ec6a3d7766c691a74d6d17df487
+HELIX-KERNEL: linux: `sh` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `sh` asked for prctl (157), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `sh` asked for setgid (106), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `sh` asked for setuid (105), not in Hélix yet: ENOSYS
+HELIX-KEEP-WRITE 1 sh -c "mkdir -p /keep/d/e && echo hola > /keep/a.txt && echo adi\xc3\xb3s >> /keep/a.txt && seq 1 30000 > /keep/d/e/n.txt && : > /keep/vac\xc3\xado && ln -s ../a.txt /keep/d/l && sync": exit 0; stdout ""; stderr ""
+HELIX-KERNEL: M7: after write 1: the cold read: generation 2 (superblock 1), 10 files, 15 folders, 2 links, 8145 free blocks, table 9fd6ffa30b6f4a92: all good
+HELIX-KERNEL: linux: `sh` asked for sendfile (40), not in Hélix yet: ENOSYS
+HELIX-KEEP-WRITE 2 sh -c "cp /usr/bin/busybox /keep/bb && chmod 700 /keep/bb && dd if=/disk/data/random.bin of=/keep/r.bin bs=4096 count=300 2>/dev/null && sync": exit 0; stdout ""; stderr ""
+HELIX-KERNEL: M7: after write 2: the cold read: generation 3 (superblock 0), 12 files, 15 folders, 2 links, 7326 free blocks, table cbc755cb52991b25: all good
+HELIX-KEEP-WRITE 3 sh -c "echo cambiado >> /disk/dir/a.txt && rm /disk/dir/sub/se\xc3\xb1al.txt && mv /disk/etc/os-release /keep/os-release && sync": exit 0; stdout ""; stderr ""
+HELIX-KERNEL: M7: after write 3: the cold read: generation 4 (superblock 1), 11 files, 15 folders, 2 links, 7329 free blocks, table c7a6681c3efc9c32: all good
+HELIX-KEEP-WRITE 4 sh -c "/usr/bin/linux-check fsync /keep/f.bin": exit 0; stdout "fsync: wrote 102400 bytes, fsync 0; pwrite of 3 bytes at 50000 0, fdatasync 0; ftruncate to 70000 0, fsync 0; syncfs 0\x0a"; stderr ""
+HELIX-KERNEL: M7: after write 4: the cold read: generation 7 (superblock 0), 12 files, 15 folders, 2 links, 7311 free blocks, table dc11f54e76b8d14d: all good
+HELIX-KERNEL: task `virtio-blk` stopped: page fault (error 0x4) at 0x4010d4, address 0x5004004000
+HELIX-KERNEL: disk: the driver ended (Some(Stopped { vector: 14, error: 4, rip: 4198612, address: 343664508928, overflow: false })); started again (start 1)
+HELIX-KERNEL: M7: cut after request 1: the driver stopped; SYNC gave -5; the cold read: generation 7 (superblock 0), 12 files, 15 folders, 2 links, 7311 free blocks, table dc11f54e76b8d14d: all good
+HELIX-KERNEL: task `virtio-blk` stopped: page fault (error 0x4) at 0x4010d4, address 0x5004004000
+HELIX-KERNEL: disk: the driver ended (Some(Stopped { vector: 14, error: 4, rip: 4198612, address: 343664508928, overflow: false })); started again (start 2)
+HELIX-KERNEL: M7: cut after request 2: the driver stopped; SYNC gave -5; the cold read: generation 7 (superblock 0), 12 files, 15 folders, 2 links, 7311 free blocks, table dc11f54e76b8d14d: all good
+HELIX-KERNEL: task `virtio-blk` stopped: page fault (error 0x4) at 0x4010d4, address 0x5004004000
+HELIX-KERNEL: disk: the driver ended (Some(Stopped { vector: 14, error: 4, rip: 4198612, address: 343664508928, overflow: false })); started again (start 3)
+HELIX-KERNEL: M7: cut after request 3: the driver stopped; SYNC gave -5; the cold read: generation 7 (superblock 0), 12 files, 15 folders, 2 links, 7311 free blocks, table dc11f54e76b8d14d: all good
+HELIX-KERNEL: task `virtio-blk` stopped: page fault (error 0x4) at 0x4010d4, address 0x5004004000
+HELIX-KERNEL: disk: the driver ended (Some(Stopped { vector: 14, error: 4, rip: 4198612, address: 343664508928, overflow: false })); started again (start 4)
+HELIX-KERNEL: M7: cut after request 4: the driver stopped; SYNC gave -5; the cold read: generation 7 (superblock 0), 12 files, 15 folders, 2 links, 7311 free blocks, table dc11f54e76b8d14d: all good
+HELIX-KERNEL: task `virtio-blk` stopped: page fault (error 0x4) at 0x4010d4, address 0x5004004000
+HELIX-KERNEL: disk: the driver ended (Some(Stopped { vector: 14, error: 4, rip: 4198612, address: 343664508928, overflow: false })); started again (start 5)
+HELIX-KERNEL: M7: cut after request 5: the driver stopped; SYNC gave -5; the cold read: generation 7 (superblock 0), 12 files, 15 folders, 2 links, 7311 free blocks, table dc11f54e76b8d14d: all good
+HELIX-KERNEL: task `virtio-blk` stopped: page fault (error 0x4) at 0x4010d4, address 0x5004004000
+HELIX-KERNEL: disk: the driver ended (Some(Stopped { vector: 14, error: 4, rip: 4198612, address: 343664508928, overflow: false })); started again (start 6)
+HELIX-KERNEL: M7: cut after request 6: the driver stopped; SYNC gave -5; the cold read: generation 7 (superblock 0), 12 files, 15 folders, 2 links, 7311 free blocks, table dc11f54e76b8d14d: all good
+HELIX-KERNEL: task `virtio-blk` stopped: page fault (error 0x4) at 0x4010d4, address 0x5004004000
+HELIX-KERNEL: disk: the driver ended (Some(Stopped { vector: 14, error: 4, rip: 4198612, address: 343664508928, overflow: false })); started again (start 7)
+HELIX-KERNEL: M7: cut after request 7: the driver stopped; SYNC gave -5; the cold read: generation 7 (superblock 0), 12 files, 15 folders, 2 links, 7311 free blocks, table dc11f54e76b8d14d: all good
+HELIX-KERNEL: task `virtio-blk` stopped: page fault (error 0x4) at 0x4010d4, address 0x5004004000
+HELIX-KERNEL: disk: the driver ended (Some(Stopped { vector: 14, error: 4, rip: 4198612, address: 343664508928, overflow: false })); started again (start 8)
+HELIX-KERNEL: M7: cut after request 8: the driver stopped; SYNC gave -5; the cold read: generation 7 (superblock 0), 12 files, 15 folders, 2 links, 7311 free blocks, table dc11f54e76b8d14d: all good
+HELIX-KERNEL: task `virtio-blk` stopped: page fault (error 0x4) at 0x4010d4, address 0x5004004000
+HELIX-KERNEL: disk: the driver ended (Some(Stopped { vector: 14, error: 4, rip: 4198612, address: 343664508928, overflow: false })); started again (start 9)
+HELIX-KERNEL: M7: cut after request 9: the driver stopped; SYNC gave -5; the cold read: generation 7 (superblock 0), 12 files, 15 folders, 2 links, 7311 free blocks, table dc11f54e76b8d14d: all good
+HELIX-KERNEL: task `virtio-blk` stopped: page fault (error 0x4) at 0x4010d4, address 0x5004004000
+HELIX-KERNEL: disk: the driver ended (Some(Stopped { vector: 14, error: 4, rip: 4198612, address: 343664508928, overflow: false })); started again (start 10)
+HELIX-KERNEL: M7: cut after request 10: the driver stopped; SYNC gave -5; the cold read: generation 7 (superblock 0), 12 files, 15 folders, 2 links, 7311 free blocks, table dc11f54e76b8d14d: all good
+HELIX-KERNEL: task `virtio-blk` stopped: page fault (error 0x4) at 0x4010d4, address 0x5004004000
+HELIX-KERNEL: disk: the driver ended (Some(Stopped { vector: 14, error: 4, rip: 4198612, address: 343664508928, overflow: false })); started again (start 11)
+HELIX-KERNEL: M7: cut after request 11: the driver stopped; SYNC gave -5; the cold read: generation 7 (superblock 0), 12 files, 15 folders, 2 links, 7311 free blocks, table dc11f54e76b8d14d: all good
+HELIX-KERNEL: task `virtio-blk` stopped: page fault (error 0x4) at 0x4010d4, address 0x5004004000
+HELIX-KERNEL: disk: the driver ended (Some(Stopped { vector: 14, error: 4, rip: 4198612, address: 343664508928, overflow: false })); started again (start 12)
+HELIX-KERNEL: M7: cut after request 12: the driver stopped; SYNC gave -5; the cold read: generation 7 (superblock 0), 12 files, 15 folders, 2 links, 7311 free blocks, table dc11f54e76b8d14d: all good
+HELIX-KERNEL: task `virtio-blk` stopped: page fault (error 0x4) at 0x4010d4, address 0x5004004000
+HELIX-KERNEL: disk: the driver ended (Some(Stopped { vector: 14, error: 4, rip: 4198612, address: 343664508928, overflow: false })); started again (start 13)
+HELIX-KERNEL: M7: cut after request 13: the driver stopped; SYNC gave -5; the cold read: generation 7 (superblock 0), 12 files, 15 folders, 2 links, 7311 free blocks, table dc11f54e76b8d14d: all good
+HELIX-KERNEL: task `virtio-blk` stopped: page fault (error 0x4) at 0x4010d4, address 0x5004004000
+HELIX-KERNEL: disk: the driver ended (Some(Stopped { vector: 14, error: 4, rip: 4198612, address: 343664508928, overflow: false })); started again (start 14)
+HELIX-KERNEL: M7: cut after request 14: the driver stopped; SYNC gave -5; the cold read: generation 7 (superblock 0), 12 files, 15 folders, 2 links, 7311 free blocks, table dc11f54e76b8d14d: all good
+HELIX-KERNEL: task `virtio-blk` stopped: page fault (error 0x4) at 0x4010d4, address 0x5004004000
+HELIX-KERNEL: disk: the driver ended (Some(Stopped { vector: 14, error: 4, rip: 4198612, address: 343664508928, overflow: false })); started again (start 15)
+HELIX-KERNEL: M7: cut after request 15: the driver stopped; SYNC gave -5; the cold read: generation 7 (superblock 0), 12 files, 15 folders, 2 links, 7311 free blocks, table dc11f54e76b8d14d: all good
+HELIX-KERNEL: task `virtio-blk` stopped: page fault (error 0x4) at 0x4010d4, address 0x5004004000
+HELIX-KERNEL: disk: the driver ended (Some(Stopped { vector: 14, error: 4, rip: 4198612, address: 343664508928, overflow: false })); started again (start 16)
+HELIX-KERNEL: M7: cut after request 16: the driver stopped; SYNC gave -5; the cold read: generation 7 (superblock 0), 12 files, 15 folders, 2 links, 7311 free blocks, table dc11f54e76b8d14d: all good
+HELIX-KERNEL: task `virtio-blk` stopped: page fault (error 0x4) at 0x4010d4, address 0x5004004000
+HELIX-KERNEL: disk: the driver ended (Some(Stopped { vector: 14, error: 4, rip: 4198612, address: 343664508928, overflow: false })); started again (start 17)
+HELIX-KERNEL: M7: cut after request 17: the driver stopped; SYNC gave 0; the cold read: generation 8 (superblock 1), 13 files, 16 folders, 2 links, 7166 free blocks, table 9386439be3f83026: all good
+HELIX-KERNEL: M7: cut after request 18: not cut, the commit was done; SYNC gave 0; the cold read: generation 8 (superblock 1), 13 files, 16 folders, 2 links, 7166 free blocks, table 9386439be3f83026: all good
+HELIX-KERNEL: M7.3 a cut commit leaves the old disk or the new, never a mix: PASS (the change X (exit 0) kept with a commit cut after its request j, for j = 1 to 17, then not cut (request 18): the cold read gave the disk before X 16 times, the disk after X 2 times, and anything else 0 times; before: generation 7 (superblock 0), 12 files, 15 folders, 2 links, 7311 free blocks, table dc11f54e76b8d14d: all good; after: generation 8 (superblock 1), 13 files, 16 folders, 2 links, 7166 free blocks, table 9386439be3f83026: all good; the server went on serving, and the commit not cut kept X (ok))
+HELIX-KERNEL: M7.6 measured: PASS (`linux-check commit /keep 20`: commit: a file of 1 MiB written and kept with fsync, 20 of 20 times: the fsync 72607863 cycles, the whole (create, write, fsync and close) 91730671 cycles (averages); the last of those commits sent the driver 14 requests and wrote 258 blocks (1056768 bytes; at most 264 blocks: ok); Linux's side (ext4) by kernel/run.sh, this emulated machine)
+HELIX-KERNEL: M7.5 health: PASS (`linux-check churn-sync /keep 100`: churn-sync: 100 of 100 times, 64 KiB written and kept with fsync, then removed and that kept with fsync of its folder; 200 commits; free frames 254503 -> 254503 (the file server's memory among them), free heap 16705888 -> 16705888 bytes; the server's layer (pages, nodes, handles, names, whiteouts) [0, 0, 0, 0, 0] -> [0, 0, 0, 0, 0]; on the disk, free blocks 7166 -> 7166, inodes in the table 32 -> 32 (31 -> 31 in use); the cold read after: generation 241 (superblock 0), 13 files, 16 folders, 2 links, 7166 free blocks, table 9d36aa95c8235232: all good (ok))
+HELIX-KEEP end /disk/dir directory 755
+HELIX-KEEP end /disk/dir/a.txt regular file 644
+HELIX-KEEP end /disk/dir/sub directory 755
+HELIX-KEEP end /disk/etc directory 755
+HELIX-KEEP end /keep directory 755
+HELIX-KEEP end /keep/a.txt regular file 644
+HELIX-KEEP end /keep/bb regular file 700
+HELIX-KEEP end /keep/d directory 755
+HELIX-KEEP end /keep/d/e directory 755
+HELIX-KEEP end /keep/d/l symbolic link 777
+HELIX-KEEP end /keep/f.bin regular file 644
+HELIX-KEEP end /keep/n.txt regular file 644
+HELIX-KEEP end /keep/os-release regular file 644
+HELIX-KEEP end /keep/r.bin regular file 644
+HELIX-KEEP end /keep/x.txt regular file 644
+HELIX-KEEP end /keep/y directory 755
+HELIX-KEEP end /keep/y/z regular file 644
+HELIX-KEEP end /disk/dir/a.txt 54
+HELIX-KEEP end /keep/a.txt 12
+HELIX-KEEP end /keep/bb 2124608
+HELIX-KEEP end /keep/f.bin 70000
+HELIX-KEEP end /keep/n.txt 168894
+HELIX-KEEP end /keep/os-release 400
+HELIX-KEEP end /keep/r.bin 1228800
+HELIX-KEEP end /keep/x.txt 588895
+HELIX-KEEP end /keep/y/z 2
+HELIX-KEEP end 34a0472800aa0c87e1f5f149c0c387505c7ae7747414b54da87a18ed2e22f7c4  /disk/dir/a.txt
+HELIX-KEEP end 3d7cb721da2cc64b523e8144d4710449a78103827ded29becb6bb950dfac5044  /keep/a.txt
+HELIX-KEEP end dbac288c29ba568459550a2da9e7ae0ded6b1fc728ee9fad3044c44e62d6ac14  /keep/bb
+HELIX-KEEP end 425e712ed3d06889bc29d98dd3bffea5e7457fe366023c873fa2e056a61788cb  /keep/f.bin
+HELIX-KEEP end 5bc81dbc42fe0b86fd1c103f37dfa3de5bd7e8a1767fd1bd4a2471aa8be7a06e  /keep/n.txt
+HELIX-KEEP end 87458b3b1f1ca0e5c693ade771de7007c3783bdc692fa6b39eb6414bf2af2763  /keep/os-release
+HELIX-KEEP end 0c733658e45d551285260ce04146588b1a13752559e7181693bbe7c8878940af  /keep/r.bin
+HELIX-KEEP end b2bc7d3f8b652d2ec96865b68ad8f80e22cca174abe1aed7889e242a747d590f  /keep/x.txt
+HELIX-KEEP end 3bb2abb69ebb27fbfe63c7639624c6ec5e331b841a5bc8c3ebc10b9285e90877  /keep/y/z
+HELIX-KEEP end /keep/d/l -> ../a.txt
+HELIX-KERNEL: M7: kept: generation 241, table SHA-256 9d36aa95c82352325d3e1544761b3d46117f037c85827dd7ef12aeb3fb7acb5f
+HELIX-KERNEL: M7.1 kept across boots: PASS (the driver read the whole image, 47751168 bytes, SHA-256 0d42d353b5a41ae4, the host's 0d42d353b5a41ae4 (ok); helixfs version 2, writable, generation 1; VERIFY: 7 of 7 files with the SHA-256 the host computed (ok); 4 of 4 writes ran and exited 0; LOOK said what it sees at the start (not in the first boot) and at the end (HELIX-KEEP lines, compared with the boot before and after by kernel/m7.sh))
+HELIX-KERNEL: M7.2 the Merkle tree, whole: PASS (the driver read the whole image, 47751168 bytes, SHA-256 0d42d353b5a41ae4, the host's 0d42d353b5a41ae4 (ok); helixfs version 2, writable, generation 1; VERIFY: 7 of 7 files with the SHA-256 the host computed (ok); after each of the 4 writes, the cold read good and as mounted: 4; after each cut and after the 200 commits of C5, too (ok); at the end: generation 241 (superblock 0), 13 files, 16 folders, 2 links, 7166 free blocks, table 9d36aa95c8235232: all good (ok))
+HELIX-KERNEL: PASS

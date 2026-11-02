@@ -44,6 +44,11 @@ impl Report {
         }
         self.failed |= !ok;
     }
+
+    /// Whether a check has failed so far.
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
 }
 
 /// A small, fixed sequence of pseudo-random numbers (xorshift): every boot does the same.
@@ -82,6 +87,12 @@ pub fn wait_ticks(n: u64) {
 
 pub fn run(info: &BootInfo) -> ! {
     let mut r = Report { failed: false };
+    // Mejora 7: a boot of the chain of one writable disk (kernel/m7.sh) tests only that.
+    if let Some(boot) = crate::tests_m7::chain_boot() {
+        arch::enable_interrupts();
+        crate::tests_m7::run(&mut r, boot);
+        verdict(r)
+    }
     let (free, total) = memory::frame_counts();
     r.check(
         "N1",
@@ -185,6 +196,11 @@ pub fn run(info: &BootInfo) -> ! {
     crate::tests8::run(&mut r);
     crate::tests9::run(&mut r);
     crate::tests10::run(&mut r);
+    crate::tests_m7::readonly(&mut r);
+    verdict(r)
+}
+
+fn verdict(r: Report) -> ! {
     if r.failed {
         kprintln!("HELIX-KERNEL: FAIL");
         arch::exit(EXIT_FAIL);

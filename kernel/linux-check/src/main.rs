@@ -20,7 +20,9 @@
 //!   `spin`, `law-thread` and `measure`.
 //! - hito N9 (n9.rs): `shared`, `altstack`, `gs`, `unixpath` and `spawn` (said the same on
 //!   Hélix and Linux), `procexe`, `wxflip`, `churn <n>` and `measure-files`.
+//! - mejora 7 (m7.rs): `fsync <file>`, `commit <dir> <n>` and `churn-sync <dir> <n>`.
 
+mod m7;
 mod n8;
 mod n9;
 
@@ -79,6 +81,13 @@ fn main() {
         Some("wxflip") => n9::wxflip(),
         Some("churn") => n9::churn(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(1000)),
         Some("measure-files") => n9::measure(),
+        Some("fsync") => m7::fsync(args.get(2).map_or("/tmp/f", |s| s)),
+        Some("commit") => {
+            m7::commit(args.get(2).map_or("/tmp", |s| s), args.get(3).and_then(|n| n.parse().ok()).unwrap_or(20))
+        }
+        Some("churn-sync") => {
+            m7::churn_sync(args.get(2).map_or("/tmp", |s| s), args.get(3).and_then(|n| n.parse().ok()).unwrap_or(100))
+        }
         _ => plain(&args),
     }
 }

@@ -207,7 +207,28 @@ pub fn cycles() -> u64 {
 }
 
 #[panic_handler]
-fn panic(_: &core::panic::PanicInfo) -> ! {
-    write("panic\n");
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    // Where and why, written on the stack: a program that panics may have no heap left.
+    struct Line {
+        buf: [u8; 240],
+        len: usize,
+    }
+    impl core::fmt::Write for Line {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            let n = s.len().min(self.buf.len() - self.len);
+            self.buf[self.len..self.len + n].copy_from_slice(&s.as_bytes()[..n]);
+            self.len += n;
+            Ok(())
+        }
+    }
+    let mut line = Line { buf: [0; 240], len: 0 };
+    let _ = match info.location() {
+        Some(at) => core::fmt::Write::write_fmt(
+            &mut line,
+            format_args!("panic at {}:{}: {}\n", at.file(), at.line(), info.message()),
+        ),
+        None => core::fmt::Write::write_str(&mut line, "panic\n"),
+    };
+    write(core::str::from_utf8(&line.buf[..line.len]).unwrap_or("panic\n"));
     exit(u64::MAX)
 }

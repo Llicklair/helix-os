@@ -1,0 +1,1 @@
+HELIX-LINUX: Linux 6.8.0-147-generic: on ext4 (/dev/vdb): commit: a file of 1 MiB written and kept with fsync, 20 of 20 times: the fsync 29314229 cycles, the whole (create, write, fsync and close) 67508262 cycles (averages)

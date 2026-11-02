@@ -134,8 +134,8 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `linux-bench`: están fijados por los criterios y no se tocan. BusyBox se baja del
     paquete de Ubuntu con sus dos SHA-256 fijados en `kernel/run.sh` (caché en
     `kernel/out/busybox/`). Los casos de N5 (`kernel/disk-cases.rs`), N6
-    (`kernel/dynamic-cases.rs`), N7 (`kernel/sh-cases.rs`), N8 (`kernel/thread-cases.rs`) y N9
-    (`kernel/file-cases.rs`), igual.
+    (`kernel/dynamic-cases.rs`), N7 (`kernel/sh-cases.rs`), N8 (`kernel/thread-cases.rs`), N9
+    (`kernel/file-cases.rs`) y la mejora 7 (`kernel/keep-cases.rs`), igual.
   - El disco (N5) no tiene código en el anillo 0. `storage.rs` arranca dos tareas,
     `virtio-blk` (el driver) y `fs` (el servidor de ficheros), y pasa mensajes. Lo que se
     dicen va en `kernel/fs-protocol.rs` (núcleo y `fs`) y `kernel/block-protocol.rs`
@@ -228,6 +228,25 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     tras otra hasta acabar (`p.disk_done`): nunca da una lectura o escritura corta antes del
     final del fichero. Wine lee cada sección de un DLL con un solo `pread` y, si le llega
     corto, deja el resto a cero (N10).
+  - Mejora 7 (docs/helixfs.md): en un disco helixfs 2 que se puede escribir, `SYNC` (lo piden
+    `fsync`, `fdatasync`, `syncfs` y `sync`) lleva la capa al disco en un commit con copia en
+    escritura (`helix-user/src/bin/fs/commit.rs`). Un `fsync` guarda **todo**, no solo su fichero.
+    En el disco de N5 a N9 (versión 1, de solo lectura) `SYNC` da 0 y no hace nada: no cambies
+    eso, o los casos de N9 dejan de dar lo mismo que el tmpfs de Linux.
+  - Los números de inodo del disco se mantienen y se reutilizan: por eso la respuesta de `SYNC`
+    lista los inodos que el commit cambió o liberó, y `storage::answer` olvida sus páginas de la
+    mejora 6. Un fichero abierto durante un commit se queda en la capa (ya guardado) hasta que se
+    cierra.
+  - Durante un commit, un driver que vuelve a arrancar lo para (`stopped`): no se le repite la
+    petición, como fuera de un commit. Después, `fs` mira en el disco qué superbloque quedó
+    (`reconcile`).
+  - Los arranques de la cadena de la mejora 7 (`kernel/m7.sh`) llevan `m7.boot` en la partición
+    de arranque, y el núcleo hace solo esa prueba (`tests_m7.rs`). Su disco, `m7.img`, vive en el
+    `/tmp` del contenedor, no en la carpeta compartida con Windows. `M7_ONLY=1 bash kernel/run.sh`
+    hace solo la cadena.
+  - Un programa del anillo 3 que entra en pánico dice dónde y por qué (`helix-user/src/lib.rs`).
+    Un módulo de `fs` va en `src/bin/fs/` con `#[path]`: la raíz de un programa busca sus módulos
+    al lado, en `src/bin`, donde cada fichero es otro programa.
   - El `sh` de BusyBox ejecuta casi todos sus comandos con `execve("/proc/self/exe")`. El núcleo
     lo cambia por la ruta del programa del proceso (`linux::proc_exe`), y un fichero de
     arranque no tiene ruta. Por eso los casos de N9 corren `/bin/sh` del disco, un enlace al

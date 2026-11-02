@@ -14,7 +14,8 @@
 //! cases of file-cases.rs (BusyBox's sh at /bin/sh writing in /tmp, a tmpfs, and linux-check's
 //! modes of N9), and what writing a file and a signal cost. And hito N10's: the cases of
 //! windows-cases.rs (Windows programs on Ubuntu's Wine, as user 1000, in a session), and what
-//! starting the session and each case cost.
+//! starting the session and each case cost. And mejora 7's: what writing 1 MiB and keeping it
+//! with fsync costs on ext4.
 //! Says it all on the console and powers off.
 
 use std::arch::asm;
@@ -439,6 +440,24 @@ fn main() {
             "HELIX-LINUX: Linux {release}: Wine: `wineserver -p` exit {server}, the warm-up exit {warm}; starting the session {} million cycles; each case {spent:?} million",
             session / 1_000_000
         );
+    }
+    // Mejora 7: writing 1 MiB and keeping it with fsync, on ext4 over a virtio disk of its own
+    // (/dev/vdb, made by kernel/run.sh with mkfs.ext4), as Hélix does on its writable disk.
+    if std::path::Path::new("/usr/bin/linux-check").exists() {
+        unsafe {
+            syscall(165, c"devtmpfs".as_ptr() as u64, c"/dev".as_ptr() as u64, c"devtmpfs".as_ptr() as u64, 0, 0)
+        };
+        let _ = std::fs::create_dir_all("/keep");
+        let mounted = std::path::Path::new("/dev/vdb").exists()
+            && unsafe {
+                syscall(165, c"/dev/vdb".as_ptr() as u64, c"/keep".as_ptr() as u64, c"ext4".as_ptr() as u64, 0, 0)
+            } == 0;
+        if mounted {
+            let (_, out, _) = run_at("/usr/bin/linux-check", &[b"linux-check", b"commit", b"/keep", b"20"], b"");
+            println!("HELIX-LINUX: Linux {release}: on ext4 (/dev/vdb): {}", String::from_utf8_lossy(&out).trim());
+        } else {
+            println!("HELIX-LINUX: Linux {release}: no ext4 disk at /dev/vdb, mejora 7 not measured");
+        }
     }
     // reboot(LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2, LINUX_REBOOT_CMD_POWER_OFF)
     unsafe { syscall(169, 0xfee1_dead, 672_274_793, 0x4321_fedc, 0, 0) };

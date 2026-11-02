@@ -105,6 +105,120 @@ pub mod op {
     /// What the writable layer holds, as u64s in the slot's data: its pages, its nodes, the
     /// handles open, its names and its whiteouts (hito N9.4).
     pub const STATS: u8 = 24;
+
+    // Mejora 7 (docs/helixfs.md): what is written is kept on the disk.
+
+    /// Keeps the writable layer on the disk, as one commit: 0, or an error (IO if the commit
+    /// could not be finished, and the disk is as it was; NO_SPACE). On a disk that cannot be
+    /// written it is 0, and nothing happens, as fsync on a tmpfs. In the slot's data, the disk
+    /// inodes the commit changed or freed: how many (a u64; u64::MAX for "all of them"), then
+    /// each (a u64). The kernel forgets the pages it keeps of them.
+    pub const SYNC: u8 = 32;
+    /// What a fresh mount would find, read cold from the disk (both superblocks, the table and
+    /// every content, every SHA-256 checked from the superblock down), as a `Check` in the
+    /// slot's data; what the server has mounted does not change.
+    pub const CHECK: u8 = 33;
+    /// What the disk is now, as a `DiskInfo` in the slot's data.
+    pub const DISK: u8 = 34;
+}
+
+/// What CHECK found. `good` is 1 when every SHA-256 matched and every inode in use was reached
+/// from the root once, and 0 otherwise.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Check {
+    pub generation: u64,
+    pub slot: u64,
+    pub inodes: u64,
+    pub free_blocks: u64,
+    pub files: u64,
+    pub folders: u64,
+    pub links: u64,
+    pub good: u64,
+    pub table_sha256: [u8; 32],
+}
+
+/// What DISK says: the disk's format, the commit it is at, its size and what is free, and
+/// what the last commit sent the driver.
+#[derive(Clone, Copy, Default)]
+pub struct DiskInfo {
+    pub version: u64,
+    pub writable: u64,
+    pub generation: u64,
+    pub blocks: u64,
+    pub free_blocks: u64,
+    pub inodes: u64,
+    pub in_use: u64,
+    pub commits: u64,
+    pub last_requests: u64,
+    pub last_blocks: u64,
+    pub table_sha256: [u8; 32],
+}
+
+fn words<const N: usize>(values: [u64; N], sha: &[u8; 32], out: &mut [u8]) -> usize {
+    for (i, v) in values.iter().enumerate() {
+        out[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    out[N * 8..N * 8 + 32].copy_from_slice(sha);
+    N * 8 + 32
+}
+
+fn unwords<const N: usize>(b: &[u8]) -> ([u64; N], [u8; 32]) {
+    let mut values = [0u64; N];
+    for (i, v) in values.iter_mut().enumerate() {
+        *v = u64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().unwrap());
+    }
+    (values, b[N * 8..N * 8 + 32].try_into().unwrap())
+}
+
+impl Check {
+    pub const SIZE: usize = 8 * 8 + 32;
+
+    pub fn encode(&self, out: &mut [u8]) -> usize {
+        let v = [self.generation, self.slot, self.inodes, self.free_blocks, self.files, self.folders, self.links, self.good];
+        words(v, &self.table_sha256, out)
+    }
+
+    pub fn decode(b: &[u8]) -> Check {
+        let ([generation, slot, inodes, free_blocks, files, folders, links, good], table_sha256) = unwords::<8>(b);
+        Check { generation, slot, inodes, free_blocks, files, folders, links, good, table_sha256 }
+    }
+}
+
+impl DiskInfo {
+    pub const SIZE: usize = 10 * 8 + 32;
+
+    pub fn encode(&self, out: &mut [u8]) -> usize {
+        let v = [
+            self.version,
+            self.writable,
+            self.generation,
+            self.blocks,
+            self.free_blocks,
+            self.inodes,
+            self.in_use,
+            self.commits,
+            self.last_requests,
+            self.last_blocks,
+        ];
+        words(v, &self.table_sha256, out)
+    }
+
+    pub fn decode(b: &[u8]) -> DiskInfo {
+        let (v, table_sha256) = unwords::<10>(b);
+        DiskInfo {
+            version: v[0],
+            writable: v[1],
+            generation: v[2],
+            blocks: v[3],
+            free_blocks: v[4],
+            inodes: v[5],
+            in_use: v[6],
+            commits: v[7],
+            last_requests: v[8],
+            last_blocks: v[9],
+            table_sha256,
+        }
+    }
 }
 
 /// LOOK_UP with this in `position`: the last part is not followed if it is a link (lstat).

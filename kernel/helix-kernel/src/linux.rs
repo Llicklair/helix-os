@@ -537,6 +537,9 @@ const UTIMENSAT: u64 = 280;
 const RENAMEAT2: u64 = 316;
 // Hito N10: what Wine asks for besides.
 const MINCORE: u64 = 27;
+// Mejora 7: what is written is kept on the disk.
+const SYNC: u64 = 162;
+const SYNCFS: u64 = 306;
 
 /// Every call the personality answers (published with hito N4.3; hito N7's at the end).
 pub const IMPLEMENTED: &[u64] = &[
@@ -652,6 +655,8 @@ pub const IMPLEMENTED: &[u64] = &[
     UTIMENSAT,
     RENAMEAT2,
     MINCORE,
+    SYNC,
+    SYNCFS,
 ];
 
 // Linux's error numbers, returned negated.
@@ -792,7 +797,8 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
     let result = match nr {
         POLL | PPOLL => return poll_wait(p, frame, nr),
         PWRITE64 | CREAT | TRUNCATE | FTRUNCATE | FSYNC | FDATASYNC | RENAME | MKDIR | RMDIR | UNLINK | SYMLINK
-        | CHMOD | FCHMOD | MKDIRAT | UNLINKAT | RENAMEAT | SYMLINKAT | FCHMODAT | UTIMENSAT | RENAMEAT2 => {
+        | CHMOD | FCHMOD | MKDIRAT | UNLINKAT | RENAMEAT | SYMLINKAT | FCHMODAT | UTIMENSAT | RENAMEAT2 | SYNC
+        | SYNCFS => {
             let step = files(p, id, name, nr, f);
             return finish(p, frame, step);
         }
@@ -1973,7 +1979,23 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
             Some(_) => Step::Done(0), // a pipe, a socket: nothing to keep
             None => Step::Done(-EBADF),
         },
-        FSYNC | FDATASYNC => Step::Done(if p.open(a) { 0 } else { -EBADF }), // it is all in memory
+        // Mejora 7: a file of the disk (or its folder) asks the server to keep what is written,
+        // all of it, as one commit; on a disk it cannot write, that is 0 at once, as on a tmpfs.
+        // Anything else is in memory only.
+        FSYNC | FDATASYNC | SYNCFS => match p.disk(a) {
+            Some(_) => done(p, id, request(op::SYNC, 0, 0, 0), None),
+            None => Step::Done(if p.open(a) { 0 } else { -EBADF }),
+        },
+        // sync(2) cannot fail: whatever the server says, 0.
+        SYNC if !storage::started() => Step::Done(0),
+        SYNC => match ask(p, id, request(op::SYNC, 0, 0, 0), None) {
+            Ok((_, slot)) => {
+                storage::free(slot);
+                Step::Done(0)
+            }
+            Err(Step::Done(_)) => Step::Done(0),
+            Err(step) => step,
+        },
         TRUNCATE if (b as i64) < 0 => Step::Done(-EINVAL),
         TRUNCATE => on_path(p, id, program, AT_FDCWD as u64, a, request(op::TRUNCATE, 0, b, 0)),
         MKDIR => {

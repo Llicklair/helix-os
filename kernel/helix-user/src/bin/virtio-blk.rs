@@ -3,10 +3,15 @@
 //! space, its registers mapped here and pages for DMA whose physical addresses it is told.
 //! It does not wait for interrupts: it polls its queue, giving its turn up meanwhile.
 //!
-//! Slot 0: reads asked of it. Slot 1: its answers, and READY (with its window, the pages it
-//! reads into, shared read-only). Slot 2: the device. Slot 3: its report to the kernel.
-//! Started with SELF_TEST, it first reads the whole disk (N5.1, N5.6); with ROGUE, it
-//! touches the byte after its device's registers, which is nobody's, and is stopped there.
+//! Slot 0: requests asked of it. Slot 1: its answers, and READY (with its window, the pages it
+//! reads into and writes from, shared to read and write). Slot 2: the device. Slot 3: its
+//! report to the kernel. Started with SELF_TEST, it first reads the whole disk (N5.1, N5.6);
+//! with ROGUE, it touches the byte after its device's registers, which is nobody's, and is
+//! stopped there.
+//!
+//! Mejora 7: it writes (VIRTIO_BLK_T_OUT) and flushes (VIRTIO_BLK_T_FLUSH, with
+//! VIRTIO_BLK_F_FLUSH), and its READY says whether the device can be written at all
+//! (VIRTIO_BLK_F_RO).
 #![no_std]
 #![no_main]
 
@@ -53,6 +58,16 @@ const FEATURES_OK: u8 = 8;
 // Descriptor flags.
 const NEXT: u16 = 1;
 const DEVICE_WRITES: u16 = 2;
+
+// The block device's features (virtio 1.0, 5.2.3) and request types (5.2.6).
+const F_RO: u32 = 1 << 5;
+const F_FLUSH: u32 = 1 << 9;
+const T_IN: u32 = 0;
+const T_OUT: u32 = 1;
+const T_FLUSH: u32 = 4;
+/// What the driver answers for a request it does not send to the device.
+const BAD_REQUEST: u8 = 0xfe;
+const READ_ONLY: u8 = 0xfd;
 
 fn read8(at: u64) -> u8 {
     unsafe { (at as *const u8).read_volatile() }
@@ -152,6 +167,9 @@ struct Driver {
     next_avail: u16,
     last_used: u16,
     sectors: u64,
+    /// What the device offered: no writes at all; a cache that FLUSH empties.
+    read_only: bool,
+    flush: bool,
 }
 
 impl Driver {
@@ -184,8 +202,12 @@ impl Driver {
         if high & 1 == 0 {
             fail("virtio-blk: the device does not offer virtio 1.0");
         }
+        write32(common + DEVICE_FEATURE_SELECT, 0);
+        let low = read32(common + DEVICE_FEATURE);
+        // FLUSH is taken when offered: then the device may keep writes in a cache, and a
+        // flush is what puts them on the disk (without it, QEMU writes through).
         write32(common + DRIVER_FEATURE_SELECT, 0);
-        write32(common + DRIVER_FEATURE, 0);
+        write32(common + DRIVER_FEATURE, low & F_FLUSH);
         write32(common + DRIVER_FEATURE_SELECT, 1);
         write32(common + DRIVER_FEATURE, 1); // VIRTIO_F_VERSION_1
         write8(common + DEVICE_STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OK);
@@ -208,15 +230,32 @@ impl Driver {
         let notify_at = layout.notify + read16(common + QUEUE_NOTIFY_OFF) as u64 * layout.notify_multiplier as u64;
         write8(common + DEVICE_STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OK | DRIVER_OK);
         let sectors = read32(layout.device) as u64 | (read32(layout.device + 4) as u64) << 32;
-        Driver { layout, virt, phys, notify_at, next_avail: 0, last_used: 0, sectors }
+        Driver {
+            layout,
+            virt,
+            phys,
+            notify_at,
+            next_avail: 0,
+            last_used: 0,
+            sectors,
+            read_only: low & F_RO != 0,
+            flush: low & F_FLUSH != 0,
+        }
     }
 
-    /// Tells the device to read `sectors` sectors from `sector` into the window (one
-    /// descriptor for the request, one per page, one for the status).
-    fn submit(&mut self, sector: u64, sectors: u64) {
+    /// Tells the device to read `sectors` sectors from `sector` into the window, to write
+    /// them from it, or to flush (one descriptor for the request, one per page, one for the
+    /// status).
+    fn submit(&mut self, kind: u8, sector: u64, sectors: u64) {
         let queue = self.page(QUEUE_PAGE);
         let request = self.page(REQUEST_PAGE);
-        write32(request, 0); // VIRTIO_BLK_T_IN
+        let (t, data_flags) = match kind {
+            block::kind::WRITE => (T_OUT, 0), // the device reads the window
+            block::kind::FLUSH => (T_FLUSH, 0),
+            _ => (T_IN, DEVICE_WRITES),
+        };
+        let sectors = if kind == block::kind::FLUSH { 0 } else { sectors };
+        write32(request, t);
         write32(request + 4, 0);
         write64(request + 8, sector);
         write8(request + 16, 0xff);
@@ -234,7 +273,7 @@ impl Driver {
         let mut done = 0;
         while done < bytes {
             let n = (bytes - done).min(4096);
-            put(self.phys[WINDOW + (done / 4096) as usize], n as u32, NEXT | DEVICE_WRITES);
+            put(self.phys[WINDOW + (done / 4096) as usize], n as u32, NEXT | data_flags);
             done += n;
         }
         put(self.phys[REQUEST_PAGE] + 16, 1, DEVICE_WRITES);
@@ -260,10 +299,25 @@ impl Driver {
     }
 
     fn read(&mut self, sector: u64, sectors: u64) -> u8 {
-        if sectors == 0 || sectors > WINDOW_SECTORS || sector.checked_add(sectors).is_none_or(|e| e > self.sectors) {
-            return 0xfe;
+        self.request(block::kind::READ, sector, sectors)
+    }
+
+    /// A read, a write or a flush, done: its status (0 is done well).
+    fn request(&mut self, kind: u8, sector: u64, sectors: u64) -> u8 {
+        if kind == block::kind::FLUSH {
+            if !self.flush {
+                return 0; // no cache to empty: every write is on the disk when it is done
+            }
+        } else if sectors == 0
+            || sectors > WINDOW_SECTORS
+            || sector.checked_add(sectors).is_none_or(|e| e > self.sectors)
+        {
+            return BAD_REQUEST;
         }
-        self.submit(sector, sectors);
+        if kind == block::kind::WRITE && self.read_only {
+            return READ_ONLY;
+        }
+        self.submit(kind, sector, sectors);
         self.finish()
     }
 
@@ -319,7 +373,10 @@ pub extern "C" fn _start(arg: u64) -> ! {
     }
     let number = arg & start::NUMBER;
     let window = driver.virt[WINDOW];
-    if share(ANSWERS, &block::ready(driver.sectors, number), window, WINDOW_PAGES, false) != 0 {
+    let can =
+        if driver.read_only { block::ready::READ_ONLY } else { 0 } | if driver.flush { block::ready::FLUSH } else { 0 };
+    // The window to read and write: the one served puts there what is to be written.
+    if share(ANSWERS, &block::ready(driver.sectors, number, can), window, WINDOW_PAGES, true) != 0 {
         fail("virtio-blk: cannot share its window");
     }
     let mut fail_after: Option<u64> = None;
@@ -331,20 +388,22 @@ pub extern "C" fn _start(arg: u64) -> ! {
         }
         let m = &message[..got.len as usize];
         if let Some(count) = block::read_fail_after(m) {
-            fail_after = Some(count.max(1));
+            fail_after = (count > 0).then_some(count);
             continue;
         }
-        let Some((tag, sector, sectors)) = block::read_read(m) else { continue };
+        let Some((kind, tag, sector, sectors)) = block::read_io(m) else { continue };
         if let Some(left) = fail_after.as_mut() {
             *left -= 1;
             if *left == 0 {
-                // Stopped in the middle of a read: the device has been told to do it.
-                driver.submit(sector, sectors.min(WINDOW_SECTORS));
+                // Stopped in the middle of a request: the device has been told to do it.
+                if kind != block::kind::WRITE || !driver.read_only {
+                    driver.submit(kind, sector, sectors.min(WINDOW_SECTORS));
+                }
                 let byte = unsafe { (driver.layout.beyond as *const u8).read_volatile() };
                 exit(byte as u64);
             }
         }
-        let status = driver.read(sector, sectors);
+        let status = driver.request(kind, sector, sectors);
         send(ANSWERS, &block::done(tag, status));
     }
 }
