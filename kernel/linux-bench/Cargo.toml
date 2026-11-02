@@ -1,0 +1,9 @@
+[package]
+name = "linux-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Linux's side of hito N2.6: the init of a Linux that does nothing else, measuring a system
+# call the way helix-user's bench does. Built for x86_64-unknown-linux-musl (static).
+[dependencies]

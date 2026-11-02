@@ -1,10 +1,11 @@
-//! The boot test of hito N1 (docs/nucleo.md): each check says PASS or FAIL on the serial
-//! port as `HELIX-KERNEL: N1.x ...`, and the last line is the verdict. Any unexpected
+//! The boot test of hitos N1 and N2 (docs/nucleo.md; N2 in tests2.rs): each check says
+//! PASS or FAIL on the serial port as `HELIX-KERNEL: N1.x ...`, and the last line is the
+//! verdict. Any unexpected
 //! exception stops the kernel on the spot (trap.rs), so getting to the end is part of it.
 
 use alloc::alloc::{Layout, alloc, dealloc};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use helix_bootinfo::BootInfo;
 
@@ -15,17 +16,19 @@ use crate::{heap, sched, screen, trap};
 const STRESS_ALLOCATIONS: u64 = 100_000;
 const STRESS_SWITCHES: u64 = 10_000;
 
-struct Report {
+pub struct Report {
     failed: bool,
 }
 
 impl Report {
-    fn check(&mut self, n: u32, name: &str, ok: bool, detail: core::fmt::Arguments) {
-        kprintln!("HELIX-KERNEL: N1.{n} {name}: {} ({detail})", if ok { "PASS" } else { "FAIL" });
+    /// Check `n` of hito `hito` ("N1", "N2"): a line on the serial port and a bar on screen.
+    pub fn check(&mut self, hito: &str, n: u32, name: &str, ok: bool, detail: core::fmt::Arguments) {
+        kprintln!("HELIX-KERNEL: {hito}.{n} {name}: {} ({detail})", if ok { "PASS" } else { "FAIL" });
+        let bar = if hito == "N1" { n - 1 } else { 6 + n - 1 };
         if ok {
-            screen::passed(n - 1)
+            screen::passed(bar)
         } else {
-            screen::failed(n - 1)
+            screen::failed(bar)
         }
         self.failed |= !ok;
     }
@@ -43,19 +46,25 @@ impl Random {
 }
 
 static SPINS: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+/// Once N1 is done the spinners only sleep, and leave the CPU to N2's tasks.
+static SPIN: AtomicBool = AtomicBool::new(true);
 
 /// A thread that never gives the CPU up: only the timer can take it away.
 extern "sysv64" fn spinner(i: u64) -> ! {
-    loop {
+    while SPIN.load(Ordering::Relaxed) {
         SPINS[i as usize].fetch_add(1, Ordering::Relaxed);
         core::hint::spin_loop();
     }
+    loop {
+        sched::sleep(1_000_000);
+    }
 }
 
-fn wait_ticks(n: u64) {
+/// Sleeps `n` timer ticks; the other threads run meanwhile.
+pub fn wait_ticks(n: u64) {
     let until = trap::TICKS.load(Ordering::Relaxed) + n;
     while trap::TICKS.load(Ordering::Relaxed) < until {
-        arch::halt();
+        sched::sleep(until - trap::TICKS.load(Ordering::Relaxed));
     }
 }
 
@@ -63,6 +72,7 @@ pub fn run(info: &BootInfo) -> ! {
     let mut r = Report { failed: false };
     let (free, total) = memory::frame_counts();
     r.check(
+        "N1",
         1,
         "boot",
         true,
@@ -76,7 +86,7 @@ pub fn run(info: &BootInfo) -> ! {
     let frames_ok = frames(&mut Random(0x9e37_79b9_7f4a_7c15));
     let pages_ok = pages();
     let heap_ok = heap_blocks(&mut Random(0xdead_beef_cafe_f00d));
-    r.check(2, "memory", frames_ok && pages_ok && heap_ok, format_args!(
+    r.check("N1", 2, "memory", frames_ok && pages_ok && heap_ok, format_args!(
         "{} MiB in {total} frames, {free} free; own page tables at {:#x}, physical memory mapped up to {} GiB; frames {}, pages {}, heap {}",
         total * PAGE / (1 << 20), memory::root(), memory::direct_end() >> 30,
         ok(frames_ok), ok(pages_ok), ok(heap_ok)));
@@ -89,6 +99,7 @@ pub fn run(info: &BootInfo) -> ! {
     wait_ticks(100);
     let t1 = trap::TICKS.load(Ordering::Relaxed);
     r.check(
+        "N1",
         3,
         "interrupts",
         breakpoints == 1 && t1 >= t0 + 100,
@@ -96,14 +107,15 @@ pub fn run(info: &BootInfo) -> ! {
     );
 
     // --- N1.4 preemption: two threads that never yield both move.
-    sched::spawn(spinner, 0);
-    sched::spawn(spinner, 1);
+    sched::spawn_kernel("spinner 1", spinner, 0, false).expect("no kernel stack for a thread");
+    sched::spawn_kernel("spinner 2", spinner, 1, false).expect("no kernel stack for a thread");
     wait_ticks(60);
     let a = [SPINS[0].load(Ordering::Relaxed), SPINS[1].load(Ordering::Relaxed)];
     wait_ticks(60);
     let b = [SPINS[0].load(Ordering::Relaxed), SPINS[1].load(Ordering::Relaxed)];
     let moving = a[0] > 0 && a[1] > 0 && b[0] > a[0] && b[1] > a[1];
     r.check(
+        "N1",
         4,
         "preemption",
         moving,
@@ -128,17 +140,20 @@ pub fn run(info: &BootInfo) -> ! {
         sched::switches() - switches_before
     );
     while sched::switches() < switches_before + STRESS_SWITCHES {
-        arch::halt();
+        sched::sleep(1);
     }
     let (frames_after, _) = memory::frame_counts();
     let heap_after = heap::free_bytes();
     let switched = sched::switches() - switches_before;
-    r.check(5, "health", verified && frames_after == frames_before && heap_after == heap_before, format_args!(
+    r.check("N1", 5, "health", verified && frames_after == frames_before && heap_after == heap_before, format_args!(
         "{STRESS_ALLOCATIONS} verified allocations and frees: {}; {switched} context switches; free frames {frames_before} -> {frames_after}, free heap {heap_before} -> {heap_after} bytes; no unexpected exception",
         ok(verified)));
 
     // --- N1.6 is counted outside (kernel/run.sh): lines of code, and no dependencies.
     screen::passed(5);
+
+    SPIN.store(false, Ordering::Relaxed);
+    crate::tests2::run(&mut r);
     if r.failed {
         kprintln!("HELIX-KERNEL: FAIL");
         arch::exit(EXIT_FAIL);

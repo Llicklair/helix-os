@@ -7,10 +7,13 @@ use core::mem::size_of;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::arch::{self, Global};
-use crate::{apic, gdt, sched};
+use crate::{apic, gdt, sched, syscall};
 
 pub const TIMER: u64 = 32;
 pub const SPURIOUS: u64 = 255;
+/// `int 0x81`: a kernel thread gives its turn up. Its gate is ring 0 only: from a task it
+/// is a general protection fault.
+pub const YIELD: u64 = 0x81;
 
 /// The registers of an interrupted context, as `trap_common` leaves them (lowest address
 /// first), then what the stub and the CPU pushed.
@@ -63,6 +66,35 @@ core::arch::global_asm!(
     "cld",
     "call trap_entry",
     "mov rsp, rax",
+    // Back into a system call's frame (ring 3, vector 0x80) at a canonical address: the
+    // short way, sysretq, which is what system calls are for. Anything else, iretq. The
+    // address check matters: sysretq to a non-canonical address faults in ring 0, on the
+    // task's own stack.
+    "cmp qword ptr [rsp + 15*8], 0x80",
+    "jne 2f",
+    "mov rcx, [rsp + 17*8]",
+    "shr rcx, 47",
+    "jnz 2f",
+    "pop r15",
+    "pop r14",
+    "pop r13",
+    "pop r12",
+    "pop r11",
+    "pop r10",
+    "pop r9",
+    "pop r8",
+    "pop rbp",
+    "pop rdi",
+    "pop rsi",
+    "pop rdx",
+    "pop rcx",
+    "pop rbx",
+    "pop rax",
+    "mov rcx, [rsp + 16]", // where the task goes on
+    "mov r11, [rsp + 32]", // its flags
+    "mov rsp, [rsp + 40]", // its stack
+    "sysretq",
+    "2:",
     "pop r15",
     "pop r14",
     "pop r13",
@@ -137,6 +169,7 @@ stubs!(
     (32, 0), // the local APIC timer
     (39, 0), // the old PIC's spurious interrupts (it is masked, but they can still come)
     (47, 0),
+    (129, 0), // YIELD: a kernel thread gives its turn up (sched::sleep)
     (255, 0), // the local APIC's spurious interrupt
 );
 
@@ -173,8 +206,15 @@ pub fn init() {
         idt[vector as usize] = Gate {
             offset_low: at as u16,
             selector: gdt::KERNEL_CS,
-            ist: if vector == 8 { 1 } else { 0 }, // double fault: its own stack
-            attributes: 0x8e,                     // present, ring 0, interrupt gate (interrupts off on entry)
+            // A double fault and an NMI get stacks of their own: a double fault may come from
+            // a stack that is no longer usable, and an NMI may come the instant before
+            // sysretq, with the task's stack already in place.
+            ist: match vector {
+                8 => 1,
+                2 => 2,
+                _ => 0,
+            },
+            attributes: 0x8e, // present, ring 0, interrupt gate (interrupts off on entry)
             offset_mid: (at >> 16) as u16,
             offset_high: (at >> 32) as u32,
             _zero: 0,
@@ -187,7 +227,105 @@ pub fn init() {
 pub static BREAKPOINTS: AtomicU64 = AtomicU64::new(0);
 pub static TICKS: AtomicU64 = AtomicU64::new(0);
 
-const NAMES: [&str; 32] = [
+// --- System calls ------------------------------------------------------------------------------
+
+/// The vector `trap_entry` sees for a system call (no interrupt has it).
+pub const SYSCALL: u64 = 0x80;
+
+/// The top of the running task's kernel stack, where a system call lands (sched.rs keeps it
+/// up to date), and the task's own stack pointer while the entry swaps them.
+pub static SYSCALL_KERNEL_RSP: AtomicU64 = AtomicU64::new(0);
+static SYSCALL_USER_RSP: AtomicU64 = AtomicU64::new(0);
+
+// `syscall` comes from ring 3 on the task's own stack, with interrupts off (FMASK): onto the
+// task's kernel stack, then the same frame an interrupt from ring 3 would leave, so that
+// the way back (iretq) and switching tasks are the same as for interrupts.
+core::arch::global_asm!(
+    ".global syscall_entry",
+    "syscall_entry:",
+    "mov [rip + {user_rsp}], rsp",
+    "mov rsp, [rip + {kernel_rsp}]",
+    "push {user_ds}",
+    "push qword ptr [rip + {user_rsp}]",
+    "push r11", // the task's flags
+    "push {user_cs}",
+    "push rcx", // where the task goes on
+    "push 0",
+    "push {vector}",
+    "jmp trap_common",
+    user_rsp = sym SYSCALL_USER_RSP,
+    kernel_rsp = sym SYSCALL_KERNEL_RSP,
+    user_ds = const gdt::USER_DS,
+    user_cs = const gdt::USER_CS,
+    vector = const SYSCALL,
+);
+
+unsafe extern "C" {
+    fn syscall_entry();
+}
+
+pub fn init_syscalls() {
+    const EFER: u32 = 0xc000_0080;
+    const STAR: u32 = 0xc000_0081;
+    const LSTAR: u32 = 0xc000_0082;
+    const FMASK: u32 = 0xc000_0084;
+    arch::wrmsr(EFER, arch::rdmsr(EFER) | 1); // syscall on
+    // Kernel code at 0x08 (data 0x10); for sysret, user data at 0x18 and code at 0x20.
+    arch::wrmsr(STAR, 0x10 << 48 | (gdt::KERNEL_CS as u64) << 32);
+    arch::wrmsr(LSTAR, syscall_entry as unsafe extern "C" fn() as usize as u64);
+    // On entry: interrupts, the trap flag, the direction flag, IOPL, NT and AC off.
+    arch::wrmsr(FMASK, 0x47700);
+}
+
+// --- Faults the kernel expects, in its own tests ------------------------------------------------
+
+// Pairs (where a fault may happen, where to go on instead), from `.extable` (linker.ld).
+unsafe extern "C" {
+    static __extable_start: [u64; 0];
+    static __extable_end: [u64; 0];
+}
+
+fn fixup(rip: u64) -> Option<u64> {
+    let (start, end) = unsafe { (__extable_start.as_ptr(), __extable_end.as_ptr()) };
+    let pairs = unsafe { core::slice::from_raw_parts(start, (end as usize - start as usize) / 8) };
+    pairs.chunks(2).find(|p| p[0] == rip).map(|p| p[1])
+}
+
+/// Writes `value` at `at`, unless that faults: then says so, and nothing else happens.
+#[inline(never)]
+pub fn try_write(at: *mut u8, value: u8) -> bool {
+    let failed: u64;
+    unsafe {
+        core::arch::asm!(
+            "2:",
+            "mov byte ptr [{at}], {value}",
+            "xor {failed:e}, {failed:e}",
+            "jmp 4f",
+            "3:",
+            "mov {failed:e}, 1",
+            "4:",
+            ".pushsection .extable, \"a\"",
+            ".balign 8",
+            ".quad 2b, 3b",
+            ".popsection",
+            at = in(reg) at,
+            value = in(reg_byte) value,
+            failed = out(reg) failed,
+            options(nostack),
+        )
+    }
+    failed == 0
+}
+
+/// A page of the kernel's data holding `ret`. Data must not run: calling it has to fault,
+/// and `trap_entry` then does the `ret` itself (`EXEC_FAULTS` counts it).
+#[unsafe(link_section = ".data")]
+pub static EXEC_PROBE: [u8; 16] = [0xc3; 16];
+pub static EXEC_FAULTS: AtomicU64 = AtomicU64::new(0);
+
+// --- Interrupts and exceptions ------------------------------------------------------------------
+
+pub const NAMES: [&str; 32] = [
     "divide error",
     "debug",
     "NMI",
@@ -224,20 +362,42 @@ const NAMES: [&str; 32] = [
 
 #[unsafe(no_mangle)]
 extern "sysv64" fn trap_entry(frame: *mut TrapFrame) -> *mut TrapFrame {
-    let f = unsafe { &*frame };
+    let f = unsafe { &mut *frame };
+    let from_user = f.cs & 3 == 3;
     match f.vector {
-        3 => {
-            BREAKPOINTS.fetch_add(1, Ordering::Relaxed);
-            frame
-        }
         TIMER => {
             TICKS.fetch_add(1, Ordering::Relaxed);
             apic::end_of_interrupt();
             sched::tick(frame)
         }
+        SYSCALL => syscall::dispatch(frame),
         39 | 47 | SPURIOUS => frame, // spurious: nothing happened, and no end of interrupt
+        YIELD if !from_user => sched::tick(frame),
+        // A task that faults is stopped there, and the others go on.
+        v if from_user => sched::kill_current(v, f.error, f.rip, if v == 14 { arch::cr2() } else { 0 }),
+        3 => {
+            BREAKPOINTS.fetch_add(1, Ordering::Relaxed);
+            frame
+        }
+        14 if f.rip == EXEC_PROBE.as_ptr() as u64 => {
+            // The probe ran into NX: do its `ret` and go on.
+            EXEC_FAULTS.fetch_add(1, Ordering::Relaxed);
+            f.rip = unsafe { *(f.rsp as *const u64) };
+            f.rsp += 8;
+            frame
+        }
+        14 | 13 if fixup(f.rip).is_some() => {
+            f.rip = fixup(f.rip).unwrap();
+            frame
+        }
+        // A kernel stack ran into its guard page: the CPU could not even push the page
+        // fault, so it is a double fault, on its own stack. A thread that may (a test) is
+        // stopped; for any other it is a kernel bug.
+        8 => match sched::kernel_stack_overflow(arch::cr2()) {
+            Some(next) => next,
+            None => panic!("double fault at rip {:#x}, address {:#x}", f.rip, arch::cr2()),
+        },
         v => {
-            // Nothing else is expected yet: say exactly what happened and stop.
             let name = NAMES.get(v as usize).copied().unwrap_or("interrupt");
             let at = if v == 14 { arch::cr2() } else { 0 };
             panic!("unexpected {name} (vector {v}, error {:#x}) at rip {:#x}, address {at:#x}", f.error, f.rip);

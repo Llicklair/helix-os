@@ -1,11 +1,16 @@
-//! Physical memory (frames, from the firmware's map) and the kernel's own page tables.
+//! Physical memory (frames, from the firmware's map), the kernel's own page tables, and
+//! the address spaces of tasks.
 //!
-//! Layout of the kernel's address space:
-//! - `PHYSICAL_OFFSET` and up: all physical memory, in 2 MiB pages (devices uncached);
-//! - `HEAP_BASE`: the kernel heap (heap.rs), 4 KiB pages;
-//! - `KERNEL_BASE`: the kernel image, 4 KiB pages, as the loader placed it.
+//! Every address space looks like this:
+//! - the lower half: the task's own (ring 3), its program and its stack, nothing else;
+//! - `PHYSICAL_OFFSET` and up: all physical memory, in 2 MiB pages, never executable
+//!   (devices uncached);
+//! - `HEAP_BASE`: the kernel heap (heap.rs);
+//! - `KERNEL_STACKS`: kernel stacks, each with an unmapped guard page below it;
+//! - `KERNEL_BASE`: the kernel image, its code read-only and its data never executable.
 //!
-//! The lower half is empty: it is for tasks (hito N2).
+//! The upper half is the very same tables in every address space: they are all made at
+//! boot, so that a task made later sees all of the kernel, and none of it as its own.
 
 use helix_bootinfo::{self as bi, BootInfo, MemoryDescriptor, PHYSICAL_OFFSET};
 
@@ -16,9 +21,19 @@ const GIB: u64 = 1 << 30;
 
 pub const PRESENT: u64 = 1;
 pub const WRITABLE: u64 = 1 << 1;
+pub const USER: u64 = 1 << 2;
 const UNCACHED: u64 = (1 << 3) | (1 << 4);
 const HUGE: u64 = 1 << 7;
+pub const NO_EXECUTE: u64 = 1 << 63;
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
+/// Where the lower half, a task's own, ends.
+pub const USER_END: u64 = 0x0000_8000_0000_0000;
+
+pub const KERNEL_STACKS: u64 = 0xffff_e000_0000_0000;
+pub const KERNEL_STACK_PAGES: u64 = 4;
+/// Each kernel stack has a slot of this many pages: the first is the guard, never mapped.
+const STACK_SLOT_PAGES: u64 = 8;
+pub const MAX_STACKS: usize = 64;
 
 /// What a physical address looks like from the kernel.
 pub fn virt(phys: u64) -> *mut u8 {
@@ -26,7 +41,7 @@ pub fn virt(phys: u64) -> *mut u8 {
 }
 
 /// Free and used frames, one bit each (1: used). A frame given out twice, or freed twice,
-/// stops the kernel: nothing else must ever be able to hand the same memory to two owners.
+/// stops the kernel: nothing must ever be able to hand the same memory to two owners.
 struct Frames {
     bitmap: *mut u64,
     words: usize,
@@ -39,6 +54,7 @@ static FRAMES: Global<Frames> =
     Global::new(Frames { bitmap: core::ptr::null_mut(), words: 0, free: 0, total: 0, hint: 0 });
 static ROOT: Global<u64> = Global::new(0);
 static DIRECT_END: Global<u64> = Global::new(0);
+static STACK_USED: Global<[bool; MAX_STACKS]> = Global::new([false; MAX_STACKS]);
 
 fn descriptors(info: &BootInfo) -> impl Iterator<Item = &MemoryDescriptor> {
     (0..info.memory_map_count)
@@ -54,8 +70,7 @@ pub fn init(info: &BootInfo) {
     // --- Frames: a bitmap as long as the highest usable frame, kept in the first usable
     // region big enough for it.
     let end = descriptors(info).filter(|d| usable(d)).map(|d| d.phys_start + d.pages * PAGE).max().unwrap_or(0);
-    let frames_count = end / PAGE;
-    let words = frames_count.div_ceil(64) as usize;
+    let words = (end / PAGE).div_ceil(64) as usize;
     let bitmap_pages = (words as u64 * 8).div_ceil(PAGE);
     let home = descriptors(info)
         .find(|d| usable(d) && d.pages >= bitmap_pages && d.phys_start > 0)
@@ -81,8 +96,11 @@ pub fn init(info: &BootInfo) {
     }
     frames.total = frames.free;
 
-    // --- The kernel's own page tables: physical memory (all RAM, and at least the first
-    // 4 GiB, where the devices are) and the kernel image. Nothing of the loader's.
+    // Pages marked not executable mean something only with this on.
+    const EFER: u32 = 0xc000_0080;
+    arch::wrmsr(EFER, arch::rdmsr(EFER) | 1 << 11);
+
+    // --- The kernel's own page tables. Every upper-half table is made now, to be shared.
     let ram_end = descriptors(info)
         .filter(|d| (1..=bi::MEMORY_CONVENTIONAL).contains(&d.kind) || d.kind == 9 || d.kind == 10)
         .map(|d| d.phys_start + d.pages * PAGE)
@@ -90,20 +108,33 @@ pub fn init(info: &BootInfo) {
         .unwrap_or(0);
     let direct_end = ram_end.max(4 * GIB).div_ceil(GIB) * GIB;
     let root = new_table();
+    for i in 256..512 {
+        unsafe { *(virt(root) as *mut u64).add(i) = new_table() | PRESENT | WRITABLE };
+    }
     for phys in (0..direct_end).step_by(2 << 20) {
         let flags = if (3 * GIB..4 * GIB).contains(&phys) { UNCACHED } else { 0 };
         let pd = walk(root, PHYSICAL_OFFSET + phys, 2);
-        unsafe { *pd.add(index(PHYSICAL_OFFSET + phys, 1)) = phys | PRESENT | WRITABLE | HUGE | flags };
-    }
-    for s in &info.segments[..info.segment_count as usize] {
-        for p in 0..s.pages {
-            map(root, s.virt + p * PAGE, s.phys + p * PAGE, WRITABLE);
+        unsafe {
+            *pd.add(index(PHYSICAL_OFFSET + phys, 1)) = phys | PRESENT | WRITABLE | HUGE | NO_EXECUTE | flags;
         }
+    }
+    // W^X: code can be run and not written; everything else can be written and not run.
+    for s in &info.segments[..info.segment_count as usize] {
+        let flags = if s.flags & 2 != 0 { WRITABLE } else { 0 } | if s.flags & 1 != 0 { 0 } else { NO_EXECUTE };
+        for p in 0..s.pages {
+            map(root, s.virt + p * PAGE, s.phys + p * PAGE, flags);
+        }
+    }
+    // The tables of the kernel stacks' region, so that mapping a stack never makes one.
+    for slot in 0..MAX_STACKS as u64 {
+        walk(root, KERNEL_STACKS + slot * STACK_SLOT_PAGES * PAGE, 3);
     }
     unsafe {
         *ROOT.get() = root;
         *DIRECT_END.get() = direct_end;
         arch::set_cr3(root);
+        // Write protection holds for the kernel too: its code is read-only even to itself.
+        arch::set_cr0(arch::cr0() | 1 << 16);
     }
 }
 
@@ -151,6 +182,7 @@ pub fn frame_counts() -> (u64, u64) {
     without_interrupts(|| unsafe { ((*FRAMES.get()).free, (*FRAMES.get()).total) })
 }
 
+/// The kernel's own address space.
 pub fn root() -> u64 {
     unsafe { *ROOT.get() }
 }
@@ -170,14 +202,16 @@ fn index(virt: u64, level: u32) -> usize {
     ((virt >> (12 + 9 * level)) & 511) as usize
 }
 
-/// The table at `level` that maps `virt`, made on the way if missing. Stops the kernel
+/// The table `levels` steps down from `root` that maps `virt_addr`, made on the way if
+/// missing (in the lower half, open to ring 3: the last entry decides). Stops the kernel
 /// if a huge page is in the way.
 fn walk(root: u64, virt_addr: u64, levels: u32) -> *mut u64 {
+    let open = if virt_addr < USER_END { USER } else { 0 };
     let mut table = root;
     for level in (4 - levels..4).rev() {
         let entry = unsafe { &mut *(virt(table) as *mut u64).add(index(virt_addr, level)) };
         if *entry & PRESENT == 0 {
-            *entry = new_table() | PRESENT | WRITABLE;
+            *entry = new_table() | PRESENT | WRITABLE | open;
         }
         assert!(*entry & HUGE == 0, "{virt_addr:#x} is inside a huge page");
         table = *entry & ADDRESS;
@@ -210,19 +244,119 @@ pub fn unmap(root: u64, virt_addr: u64) -> Option<u64> {
     })
 }
 
-/// The physical address behind `virt_addr`, following the tables as the CPU does.
-pub fn translate(root: u64, virt_addr: u64) -> Option<u64> {
+/// The physical address behind `virt_addr` and what may be done there, as the CPU decides
+/// it: writable and open to ring 3 only if every level says so, not executable if any does.
+pub fn lookup(root: u64, virt_addr: u64) -> Option<(u64, u64)> {
     let mut table = root;
+    let mut allowed = WRITABLE | USER;
+    let mut no_execute = 0;
     for level in (0..4).rev() {
         let entry = unsafe { *(virt(table) as *const u64).add(index(virt_addr, level)) };
         if entry & PRESENT == 0 {
             return None;
         }
+        allowed &= entry;
+        no_execute |= entry & NO_EXECUTE;
         if level > 0 && entry & HUGE != 0 {
             let size = 1u64 << (12 + 9 * level);
-            return Some((entry & ADDRESS & !(size - 1)) + (virt_addr & (size - 1)));
+            return Some(((entry & ADDRESS & !(size - 1)) + (virt_addr & (size - 1)), allowed | no_execute));
         }
         table = entry & ADDRESS;
     }
-    Some(table + (virt_addr & (PAGE - 1)))
+    Some((table + (virt_addr & (PAGE - 1)), allowed | no_execute))
+}
+
+pub fn translate(root: u64, virt_addr: u64) -> Option<u64> {
+    lookup(root, virt_addr).map(|(phys, _)| phys)
+}
+
+/// The frame behind a task's page, if ring 3 may read it (and write it, if asked).
+pub fn user_page(root: u64, virt_addr: u64, write: bool) -> Option<u64> {
+    if virt_addr >= USER_END {
+        return None;
+    }
+    let (phys, flags) = lookup(root, virt_addr)?;
+    (flags & USER != 0 && (!write || flags & WRITABLE != 0)).then_some(phys)
+}
+
+/// A new address space: empty lower half, the kernel's upper half.
+pub fn new_address_space() -> Option<u64> {
+    let root = alloc_frame()?;
+    unsafe {
+        core::ptr::write_bytes(virt(root), 0, PAGE as usize);
+        core::ptr::copy_nonoverlapping(
+            (virt(self::root()) as *const u64).add(256),
+            (virt(root) as *mut u64).add(256),
+            256,
+        );
+    }
+    Some(root)
+}
+
+/// Frees everything a task's address space has in its lower half, its tables and the
+/// address space itself. The upper half is the kernel's, and stays.
+pub fn destroy_address_space(root: u64) {
+    fn free_tree(table: u64, level: u32) {
+        for i in 0..512 {
+            let entry = unsafe { *(virt(table) as *const u64).add(i) };
+            if entry & PRESENT == 0 {
+                continue;
+            }
+            if level > 0 {
+                assert!(entry & HUGE == 0, "a task has a huge page");
+                free_tree(entry & ADDRESS, level - 1);
+            } else {
+                free_frame(entry & ADDRESS);
+            }
+        }
+        free_frame(table);
+    }
+    without_interrupts(|| {
+        assert!(root != self::root(), "the kernel's address space is not a task's");
+        for i in 0..256 {
+            let entry = unsafe { *(virt(root) as *const u64).add(i) };
+            if entry & PRESENT != 0 {
+                free_tree(entry & ADDRESS, 2);
+            }
+        }
+        free_frame(root);
+    })
+}
+
+/// A kernel stack: its slot and the address of its top. The page below it is never
+/// mapped, so running off its end is a fault and not someone else's memory.
+pub fn alloc_kernel_stack() -> Option<(usize, u64)> {
+    without_interrupts(|| {
+        let used = unsafe { &mut *STACK_USED.get() };
+        let slot = used.iter().position(|u| !u)?;
+        let base = KERNEL_STACKS + slot as u64 * STACK_SLOT_PAGES * PAGE;
+        for p in 1..=KERNEL_STACK_PAGES {
+            let frame = alloc_frame()?;
+            map(root(), base + p * PAGE, frame, WRITABLE | NO_EXECUTE);
+        }
+        used[slot] = true;
+        Some((slot, base + (1 + KERNEL_STACK_PAGES) * PAGE))
+    })
+}
+
+pub fn free_kernel_stack(slot: usize) {
+    without_interrupts(|| {
+        let base = KERNEL_STACKS + slot as u64 * STACK_SLOT_PAGES * PAGE;
+        for p in 1..=KERNEL_STACK_PAGES {
+            if let Some(frame) = unmap(root(), base + p * PAGE) {
+                free_frame(frame);
+            }
+        }
+        unsafe { (*STACK_USED.get())[slot] = false };
+    })
+}
+
+/// The kernel stack whose guard page `addr` is in, if it is in one.
+pub fn stack_guard_of(addr: u64) -> Option<usize> {
+    let region = STACK_SLOT_PAGES * PAGE;
+    if !(KERNEL_STACKS..KERNEL_STACKS + MAX_STACKS as u64 * region).contains(&addr) {
+        return None;
+    }
+    let offset = addr - KERNEL_STACKS;
+    (offset % region < PAGE).then_some((offset / region) as usize)
 }

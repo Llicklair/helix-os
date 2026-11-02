@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Inside the Hélix Live builder container (kernel/run.sh): boots the Linux that Hélix Live
+# uses (Ubuntu's 6.8, from the helix-os-work volume) in the same emulated machine as the
+# Hélix kernel, with linux-bench as its only program, and prints what a system call costs
+# there (docs/nucleo.md, hito N2.6).
+#   boot.sh <linux-bench binary> <out dir>
+set -uo pipefail
+BENCH=$1
+OUT=$2
+KERNEL=$(ls /work/root/boot/vmlinuz-* 2> /dev/null | sort -V | tail -1)
+if [ -z "$KERNEL" ]; then
+  echo "[linux] no Linux kernel in the helix-os-work volume (bash os/os.sh makes one): not measured"
+  exit 0
+fi
+# An initramfs with the program as /init and a console for it.
+python3 - "$BENCH" /tmp/bench.cpio << 'EOF'
+import sys
+out = bytearray()
+ino = 0
+def entry(name, mode, data=b"", rdev=(0, 0)):
+    global ino, out
+    ino += 1
+    fields = [ino, mode, 0, 0, 2 if mode & 0o040000 else 1, 0, len(data), 0, 0, rdev[0], rdev[1], len(name) + 1, 0]
+    out += ("070701" + "".join(f"{x:08x}" for x in fields)).encode() + name.encode() + b"\0"
+    out += b"\0" * (-len(out) % 4)
+    out += data + b"\0" * (-len(data) % 4)
+entry("dev", 0o040755)
+entry("dev/console", 0o020600, rdev=(5, 1))
+entry("sys", 0o040755)
+entry("init", 0o100755, open(sys.argv[1], "rb").read())
+entry("TRAILER!!!", 0)
+open(sys.argv[2], "wb").write(out)
+EOF
+timeout 600 qemu-system-x86_64 -machine q35 -cpu max -m 1024 -no-reboot \
+  -kernel "$KERNEL" -initrd /tmp/bench.cpio -append "console=ttyS0 quiet panic=-1" \
+  -display none -vga none -serial file:"$OUT/linux.log" -monitor none
+grep -a "HELIX-LINUX" "$OUT/linux.log" | sed 's/\r//' || echo "[linux] the measurement did not come out: see $OUT/linux.log"

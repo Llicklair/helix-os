@@ -19,3 +19,11 @@ version = "0.1.0"
 dependencies = [
  "helix-bootinfo",
 ]
+
+[[package]]
+name = "helix-user"
+version = "0.1.0"
+
+[[package]]
+name = "linux-bench"
+version = "0.1.0"

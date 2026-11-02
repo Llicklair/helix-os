@@ -37,7 +37,7 @@ diseños incompatibles. Se toman sus ideas y se ejecutan sus programas.
 | Hito | Qué | Estado |
 |---|---|---|
 | N1 | Arranca y se gobierna solo: memoria, interrupciones, temporizador, planificación | **cumplido** (2026-11-02) |
-| N2 | Tareas de usuario aisladas y llamadas al sistema; el núcleo, protegido contra sí mismo | criterios abajo |
+| N2 | Tareas de usuario aisladas y llamadas al sistema; el núcleo, protegido contra sí mismo | **cumplido** (2026-11-02) |
 | N3 | Mensajes con capacidades entre tareas, y el sistema inmune dentro del núcleo | se fija antes de empezarlo |
 | N4 | Personalidad Linux: un binario estático de Linux, sin modificar, se ejecuta | — |
 | N5 | Drivers fuera del núcleo (virtio), disco y sistema de ficheros | — |
@@ -108,3 +108,56 @@ hechos en este repositorio, que el núcleo lleva dentro.
 | N2.4 | **El núcleo, protegido contra sí mismo**: su código no se puede escribir y sus datos no se pueden ejecutar (W^X con NX), y las pilas tienen página de guarda. Una escritura en el código del núcleo o un desbordamiento de pila es un fallo detectado, nunca una corrupción silenciosa |
 | N2.5 | **Salud**: 1000 tareas creadas y terminadas una tras otra, y al final los marcos y el montón libres son los del principio, en 3 arranques seguidos |
 | N2.6 | **Medido**: se publica lo que cuesta una llamada al sistema vacía (ciclos), junto a lo que cuesta en Linux en la misma máquina virtual |
+
+**Resultado (2026-11-02): cumplido**, los seis criterios en **3 de 3 arranques**, y N1 se
+sigue cumpliendo en los tres. Lo comprueba `bash kernel/run.sh`, y los brutos están en
+[`evidence/nucleo-n2/`](evidence/nucleo-n2/).
+
+| # | Resultado |
+|---|---|
+| N2.1 | ✓ Dos trabajadores en el anillo 3 que nunca ceden, cada uno en su espacio de direcciones (`0x608a000` y `0x609f000`), avanzan los dos |
+| N2.2 | ✓ El núcleo para a cada programa en el sitio exacto y con su causa. Leer el núcleo da fallo de página `0x5` (presente, lectura, desde el anillo 3). Escribir donde `owner` guarda su página da `0x6` (no presente, escritura): en su espacio no hay nada ahí. `cli`, `hlt` y `out` dan protección general. Mientras, `owner` y los trabajadores siguen, y la página de `owner` queda intacta |
+| N2.3 | ✓ Funcionan escribir, ceder el turno, el tiempo y terminar. Devuelven error, sin colgar el núcleo: una llamada que no existe (`-38`), la memoria del núcleo, memoria de nadie y una dirección que da la vuelta (`-14`), y una longitud por encima del límite (`-22`) |
+| N2.4 | ✓ Código del núcleo de solo lectura y ejecutable; datos escribibles y no ejecutables; memoria física no ejecutable. Escribir en el código del núcleo falla y no cambia nada. Ejecutar sus datos falla. El desbordamiento de pila de una tarea se para en su página de guarda, y el de un hilo del núcleo también, con una falta doble en su propia pila: se para ese hilo y los demás siguen |
+| N2.5 | ✓ 1000 tareas creadas, ejecutadas y terminadas, cada una con su código de salida. Marcos libres 255 972 → 255 972; montón 16 769 024 → 16 769 024 bytes |
+| N2.6 | ✓ Una llamada al sistema vacía cuesta **585-674 ciclos** en Hélix. En Linux 6.8 (el núcleo de Ubuntu que usa Hélix Live), en la misma máquina emulada y medido igual: **1294** una llamada que no existe y **2255** `getppid` |
+
+El núcleo tiene ya **2342 líneas** de Rust, 427 de ellas pruebas de arranque. Los paquetes
+de la compilación son 5, todos de este repositorio. Los programas de prueba suman 226
+líneas.
+
+**Cómo hay que leer N2.6**:
+
+- **La máquina es emulada (QEMU sin KVM).** El número dice cuántos ciclos del anfitrión
+  cuesta la llamada emulada, no lo que costaría en hardware real.
+- **Linux paga mitigaciones que Hélix aún no tiene**: contra Spectre v2, retpolines y
+  llenado del RSB. Además hace más trabajo por llamada: auditoría, seccomp y puntos de
+  traza. Parte de la diferencia es eso.
+- **El camino hasta el número**, cada paso medido igual:
+
+  | Paso | Ciclos |
+  |---|---|
+  | Primera medida: vuelta con `iretq`, con los trabajadores corriendo y hilos ociosos que se quedaban su turno | 7842 |
+  | Vuelta con `sysretq` (lo que hace Linux) | 3986 |
+  | Medida sin otras tareas en marcha, como en el lado de Linux | 3013 |
+  | Los hilos que esperan duermen y no se quedan su turno | 812 |
+  | Los 3 arranques del resultado | 585-674 |
+
+  Dos de esos pasos aceleraron el núcleo: `sysretq` y los hilos que duermen, que es una
+  función del planificador y no un truco de la prueba. El tercero corrigió la medida.
+
+**Lo que destapó**:
+
+1. **La primera comparación era injusta en contra de Hélix**, sin que se notara. `rdtsc`
+   mide el reloj de toda la máquina, y la tarea de medida compartía la CPU con tareas que
+   no ceden. El lado de Linux no tenía nada más corriendo.
+2. **Un hilo que esperaba con `hlt` se quedaba su turno entero sin hacer nada.** Ahora el
+   planificador tiene un estado de dormido (`sched::sleep`), un hilo ocioso y una forma
+   de ceder el turno al instante (`int 0x81`, solo para el núcleo).
+3. **Volver con `sysretq` tiene una trampa conocida**: con una dirección no canónica,
+   falla en el anillo 0 con la pila de la tarea. La vuelta rápida solo se usa si la
+   dirección es canónica, y la NMI tiene pila propia para el instante en que la pila de
+   la tarea ya está puesta.
+
+**Lo que N2 aún no tiene**: mitigaciones contra Spectre y Meltdown, varios procesadores,
+y que una tarea pueda pedir memoria o lanzar otra. Lo siguiente es N3.

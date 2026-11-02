@@ -1,0 +1,10 @@
+[package]
+name = "helix-user"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# The programs the kernel runs in ring 3 for its boot test (docs/nucleo.md, hito N2).
+# They are built apart from the kernel (kernel/run.sh): for the lower half, at fixed
+# addresses, not with the kernel's code model.
+[dependencies]

@@ -22,13 +22,15 @@ pub const MEMORY_BOOT_SERVICES_CODE: u32 = 3;
 pub const MEMORY_BOOT_SERVICES_DATA: u32 = 4;
 pub const MEMORY_CONVENTIONAL: u32 = 7;
 
-/// A piece of the kernel image: `pages` pages at `virt`, backed by `phys`.
+/// A piece of the kernel image: `pages` pages at `virt`, backed by `phys`, with the ELF
+/// permissions of its segment (`flags`: 1 execute, 2 write, 4 read).
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Segment {
     pub virt: u64,
     pub phys: u64,
     pub pages: u64,
+    pub flags: u64,
 }
 
 /// The firmware's framebuffer (UEFI GOP). `format` 0: RGB, 1: BGR, anything else: unknown.

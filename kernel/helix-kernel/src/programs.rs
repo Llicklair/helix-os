@@ -1,0 +1,18 @@
+//! The user programs the kernel carries for its boot test (kernel/helix-user), built
+//! before the kernel by kernel/run.sh into HELIX_USER_DIR.
+
+macro_rules! program {
+    ($name:ident, $file:literal) => {
+        pub static $name: &[u8] = include_bytes!(concat!(env!("HELIX_USER_DIR"), "/", $file));
+    };
+}
+
+program!(WORKER, "worker");
+program!(OWNER, "owner");
+program!(KREAD, "kread");
+program!(OTHERWRITE, "otherwrite");
+program!(PRIVILEGED, "privileged");
+program!(BADSYS, "badsys");
+program!(BENCH, "bench");
+program!(QUICK, "quick");
+program!(OVERFLOW, "overflow");

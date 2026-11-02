@@ -9,7 +9,7 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::null_mut;
 
 use crate::arch::{Global, without_interrupts};
-use crate::memory::{self, PAGE, WRITABLE};
+use crate::memory::{self, NO_EXECUTE, PAGE, WRITABLE};
 
 pub const HEAP_BASE: u64 = 0xffff_c000_0000_0000;
 pub const HEAP_SIZE: u64 = 16 << 20;
@@ -31,7 +31,7 @@ pub fn init() {
     let root = memory::root();
     for p in 0..HEAP_SIZE / PAGE {
         let frame = memory::alloc_frame().expect("out of memory for the heap");
-        memory::map(root, HEAP_BASE + p * PAGE, frame, WRITABLE);
+        memory::map(root, HEAP_BASE + p * PAGE, frame, WRITABLE | NO_EXECUTE);
     }
     let heap = unsafe { &mut *HEAP.get() };
     let block = HEAP_BASE as *mut Block;

@@ -8,6 +8,8 @@ use crate::arch::Global;
 
 pub const KERNEL_CS: u16 = 0x08;
 pub const KERNEL_DS: u16 = 0x10;
+pub const USER_DS: u16 = 0x18 | 3;
+pub const USER_CS: u16 = 0x20 | 3;
 pub const TSS_SELECTOR: u16 = 0x28;
 
 /// 104 bytes, as the CPU reads it.
@@ -32,11 +34,13 @@ static TSS: Global<TaskState> = Global::new(TaskState {
     io_map: size_of::<TaskState>() as u16,
 });
 
-/// A double fault has a stack of its own (interrupt stack 1): it may come from a stack
-/// that is no longer usable.
+/// A double fault (interrupt stack 1) and an NMI (interrupt stack 2) have stacks of their
+/// own: a double fault may come from a stack that is no longer usable, and an NMI may come
+/// with a task's stack in place, just before sysretq.
 #[repr(align(16))]
 struct Stack(#[allow(dead_code)] [u8; 16384]); // only its address is used
 static DOUBLE_FAULT_STACK: Global<Stack> = Global::new(Stack([0; 16384]));
+static NMI_STACK: Global<Stack> = Global::new(Stack([0; 16384]));
 
 /// Null, kernel code and data, user data and code (the order `sysret` expects), and the
 /// task state, which takes two entries.
@@ -49,10 +53,17 @@ struct Pointer {
     base: u64,
 }
 
+/// The stack the CPU switches to when an interrupt comes while ring 3 runs: the kernel
+/// stack of the task that runs.
+pub fn set_kernel_stack(top: u64) {
+    unsafe { (*TSS.get()).rsp[0] = top };
+}
+
 pub fn init() {
     unsafe {
         let stack = DOUBLE_FAULT_STACK.get() as u64 + size_of::<Stack>() as u64;
         (*TSS.get()).ist[0] = stack;
+        (*TSS.get()).ist[1] = NMI_STACK.get() as u64 + size_of::<Stack>() as u64;
         let base = TSS.get() as u64;
         let limit = size_of::<TaskState>() as u64 - 1;
         let gdt = &mut *GDT.get();

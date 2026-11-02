@@ -18,11 +18,15 @@ cargo test --workspace -q > /dev/null 2>&1
 step "no_std: the engine, the law and the audit log build for bare metal (phase 3 target)"
 cargo build -q -p helix-immune -p helix-policy -p helix-audit --target x86_64-unknown-none
 
-step "the Hélix kernel and its UEFI loader build, with no package from outside the repository (docs/nucleo.md, N1.6)"
+step "the Hélix kernel, its UEFI loader and its test programs build, with no package from outside the repository (docs/nucleo.md, N1.6)"
 (
   cd kernel
   cargo fmt --all --check
-  cargo build -q --release -p helix-kernel --target x86_64-unknown-none
+  RUSTFLAGS="-C relocation-model=static" \
+    cargo build -q --release -p helix-user --target x86_64-unknown-none --target-dir target/user
+  HELIX_USER_DIR="$(pwd -W 2> /dev/null || pwd)/target/user/x86_64-unknown-none/release" \
+    cargo build -q --release -p helix-kernel --target x86_64-unknown-none
+  cargo build -q --release -p linux-bench --target x86_64-unknown-linux-musl
   HELIX_KERNEL_ELF="$(pwd -W 2> /dev/null || pwd)/target/x86_64-unknown-none/release/helix-kernel" \
     cargo build -q --release -p helix-boot --target x86_64-unknown-uefi
 )

@@ -258,7 +258,7 @@ extern "efiapi" fn efi_main(image: Handle, system: *const SystemTable) -> Status
         for p in 0..pages {
             boot.map_4k(root, start + p * PAGE, phys + p * PAGE);
         }
-        segments[count] = Segment { virt: start, phys, pages };
+        segments[count] = Segment { virt: start, phys, pages, flags: u32_at(ph, 4) as u64 };
         count += 1;
     }
     say!("helix-boot: {count} kernel segments loaded, entry {entry:#x}");

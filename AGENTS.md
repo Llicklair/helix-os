@@ -43,6 +43,9 @@ INSTALL=1 bash os/os.sh                         # además, instala en un segundo
 # la sesión de escritorio (cage + WebKitGTK) sin máquina virtual, en una salida sin pantalla:
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" -v "$(pwd -W)/os/out:/out" ubuntu:24.04 bash /src/os/kiosk-try.sh
 
+bash kernel/run.sh                              # el núcleo de Hélix (docs/nucleo.md): 3 arranques en QEMU, hitos N1 y N2, y la medida de Linux
+RUNS=1 bash kernel/run.sh                       # un solo arranque
+
 # helix-sensor (sensor/) y helix-enforcer (enforcer/), C + libbpf, se compilan en Linux
 # contra el BTF del kernel (lab/lab.sh ya lo hace):
 docker run --rm -v "$(pwd -W):/src" -w /src helix-lab-base \
@@ -55,6 +58,23 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
 
 ## Cosas que no son obvias
 
+- El núcleo de Hélix (`kernel/`):
+  - Es un espacio de trabajo aparte: nada de ahí compila para el host. Se compila desde
+    `kernel/` (su `.cargo/config.toml` pone el modelo de código del núcleo).
+  - Los programas de usuario (`helix-user`) van a la mitad baja, así que se compilan con
+    `RUSTFLAGS="-C relocation-model=static"` y `--target-dir target/user`, para que no
+    hereden el modelo de código del núcleo. El núcleo los lleva dentro vía
+    `HELIX_USER_DIR`; el cargador lleva el núcleo vía `HELIX_KERNEL_ELF`.
+  - Ningún paquete de fuera del repositorio (N1.6; `check.sh` lo comprueba en
+    `kernel/Cargo.lock`).
+  - `hlt`, `cli`, `sti` e `int3` nunca llevan `options(nomem)`, y lo que cambia una
+    interrupción es atómico. Si no, el compilador saca lecturas de los bucles de espera.
+  - Un hilo del núcleo que espera llama a `sched::sleep`, nunca a `hlt` en bucle: con
+    `hlt` se queda su turno entero sin hacer nada.
+  - W^X está activo: con CR0.WP, el núcleo no puede escribir su propio `.text` ni su
+    `.rodata`. Lo que se cambia en marcha va en un `Global`, un atómico o `.data`.
+  - Las llamadas al sistema vuelven con `sysretq` solo si el marco es de una llamada y la
+    dirección es canónica; todo lo demás, con `iretq` (`trap_common`).
 - Hélix Live (`os/`):
   - **QEMU en Docker no tiene KVM** en Windows 10, porque WSL2 no da virtualización
     anidada: la máquina se emula por software y arrancar tarda minutos.

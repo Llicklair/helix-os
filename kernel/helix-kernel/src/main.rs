@@ -1,5 +1,6 @@
 //! The Hélix kernel (docs/nucleo.md). For now it boots, takes the machine over and runs
-//! the boot test of hito N1: memory, interrupts, the timer and preemptive scheduling.
+//! the boot tests of hitos N1 (memory, interrupts, the timer, preemptive scheduling) and
+//! N2 (user tasks in ring 3, isolation, system calls, W^X).
 #![no_std]
 #![no_main]
 
@@ -12,9 +13,13 @@ mod arch;
 mod gdt;
 mod heap;
 mod memory;
+mod programs;
 mod sched;
 mod screen;
+mod syscall;
+mod task;
 mod tests;
+mod tests2;
 mod trap;
 
 use helix_bootinfo::{BootInfo, MAGIC};
@@ -29,6 +34,7 @@ extern "sysv64" fn _start(info: &'static BootInfo) -> ! {
     }
     gdt::init();
     trap::init();
+    trap::init_syscalls();
     memory::init(info); // from here on, the kernel's own page tables
     heap::init();
     screen::init(info);

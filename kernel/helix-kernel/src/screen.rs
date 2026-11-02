@@ -28,7 +28,7 @@ pub fn init(info: &BootInfo) {
     }
 }
 
-pub const CHECKS: u32 = 6;
+pub const CHECKS: u32 = 12; // N1.1-N1.6 and N2.1-N2.6
 
 pub fn passed(check: u32) {
     bar(check, ACCENT);
