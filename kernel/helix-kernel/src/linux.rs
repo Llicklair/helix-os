@@ -50,6 +50,7 @@ use crate::arch::Global;
 use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, USER, USER_END, WRITABLE};
 use crate::pipes::Pipe;
 use crate::sched::{self, Ending, Personality};
+use crate::seal;
 use crate::signals::{self, Actions, Info, Mask, SI_USER, SIGPIPE};
 use crate::sockets::{self, Extra, Got, Socket};
 use crate::storage::protocol::{Attributes, LAYER_INODES, NO_FOLLOW, Request, SLOT_DATA, op};
@@ -1191,7 +1192,14 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
         }
         What::Input(input) => input,
         What::Disk { access: 1, .. } => return Step::Done(-EBADF), // opened only to write
-        What::Disk { handle, .. } => return read_disk(p, id, *handle, buffers, at),
+        What::Disk { handle, path, .. } => {
+            let step = read_disk(p, id, *handle, buffers, at);
+            // Hito N11: a content of the sealed disk that does not match its inode.
+            if seal::sealed() && matches!(step, Step::Done(e) if e == -EIO) && storage::serving() {
+                seal::broken(path);
+            }
+            return step;
+        }
         What::Reads(pipe) => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
                 return Step::Done(-EFAULT);
@@ -2598,17 +2606,18 @@ fn forget(p: &mut Task, start: u64, end: u64) {
     p.regions = kept;
 }
 
-/// The parts of [start, end) in regions mmap gave have protection `prot` from now on.
+/// The parts of [start, end) in regions mmap gave have protection `prot` from now on (and
+/// keep whether they map a file of the writable layer, hito N11).
 fn set_prot(p: &mut Task, start: u64, end: u64, prot: u64) {
-    let inside: Vec<(u64, u64)> = p
+    let inside: Vec<(u64, u64, u64)> = p
         .regions
         .iter()
         .filter(|&&(s, e, _)| s < end && e > start)
-        .map(|&(s, e, _)| (s.max(start), e.min(end)))
+        .map(|&(s, e, old)| (s.max(start), e.min(end), old & FROM_LAYER))
         .collect();
-    for (s, e) in inside {
+    for (s, e, kept) in inside {
         forget(p, s, e);
-        p.regions.push((s, e, prot));
+        p.regions.push((s, e, prot | kept));
     }
 }
 
@@ -2737,8 +2746,10 @@ fn reserve(p: &mut Task, start: u64, len: u64, prot: u64) -> i64 {
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn map_file(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, fd: u64, offset: u64) -> Step {
-    let (handle, inode, file_size, access) = match p.what(fd) {
-        Some(What::Disk { handle, directory: false, inode, size, access, .. }) => (*handle, *inode, *size, *access),
+    let (handle, inode, file_size, access, path) = match p.what(fd) {
+        Some(What::Disk { handle, directory: false, inode, size, access, path }) => {
+            (*handle, *inode, *size, *access, path.clone())
+        }
         Some(_) => return Step::Done(-ENODEV), // a folder, standard input, output and error, a pipe
         None => return Step::Done(-EBADF),
     };
@@ -2764,6 +2775,12 @@ fn map_file(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, f
         }
     };
     if inode >= LAYER_INODES {
+        // Hito N11: with a seal, no code from a file that is not on the sealed disk.
+        if seal::sealed() && prot & PROT_EXEC != 0 {
+            p.filling = None;
+            seal::refused("code from", &path);
+            return Step::Done(-EACCES);
+        }
         return map_layer(p, id, fill, prot, flags, handle);
     }
     // The answer for the run asked last time.
@@ -2773,6 +2790,9 @@ fn map_file(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, f
         storage::free(slot);
         if n < 0 {
             p.filling = None;
+            if n == -EIO && seal::sealed() && storage::serving() {
+                seal::broken(&path);
+            }
             return Step::Done(errno(n));
         }
     }
@@ -2845,6 +2865,10 @@ fn map_kept(p: &mut Task, fill: Fill, prot: u64, inode: u64, first: u64, in_file
     fill.start as i64
 }
 
+/// In a region's protection: a mapping of a file of the writable layer, which with a seal can
+/// never become executable (hito N11). Above Linux's PROT_ bits.
+const FROM_LAYER: u64 = 1 << 32;
+
 /// mmap of a file of the writable layer (hito N9): the server says where its pages are, made
 /// if missing (PAGES), and a shared mapping maps those very pages, so that what one process
 /// writes there every other sees, and `read` too. A private one gets a copy of them, whole,
@@ -2909,7 +2933,7 @@ fn map_pages(p: &mut Task, fill: Fill, prot: u64, shared: bool, pages: &[u64]) -
             return -ENOMEM;
         }
     }
-    p.regions.push((fill.start, fill.start + fill.size, prot));
+    p.regions.push((fill.start, fill.start + fill.size, prot | FROM_LAYER));
     fill.start as i64
 }
 
@@ -2927,6 +2951,14 @@ fn mprotect(p: &mut Task, at: u64, len: u64, prot: u64) -> i64 {
         return 0;
     }
     let Some((start, end)) = span(at, len) else { return -ENOMEM };
+    // Hito N11: what a file of the writable layer was mapped to stays not executable.
+    if seal::sealed()
+        && prot & PROT_EXEC != 0
+        && p.regions.iter().any(|&(s, e, old)| s < end && e > start && old & FROM_LAYER != 0)
+    {
+        seal::refused("code from", b"a file of the writable layer");
+        return -EACCES;
+    }
     let root = sched::current_root();
     // All of it has to be the task's, as on Linux: in a region mmap gave, the stack, or mapped
     // (a program's own segments).

@@ -31,6 +31,15 @@ inode reached from the root against the SHA-256 it keeps, with no orphans and no
 it should not be. With --tree, it writes out the files it found.
 
     helixfs.py --check IMAGE [--tree DIR]
+
+Hito N11: the sealed system. /etc/helix/data lists the places of the disk that can be written
+when it is sealed (the rest is read-only). --seal FILE writes the disk's seal, the SHA-256 of
+its inode table, the root of its Merkle tree, which kernel/run.sh builds the kernel with. And
+--tamper OUT makes a copy of IMAGE with one byte changed in the middle of each --path, for the
+boots of kernel/n11.sh: as it is (T1: the file no longer matches its inode), or with --rehash,
+every SHA-256 above it made again (T2: a disk that matches itself but not the seal).
+
+    helixfs.py IMAGE --tamper OUT --path PATH [--path PATH ...] [--rehash]
 """
 import argparse
 import hashlib
@@ -107,6 +116,10 @@ def kind_of(content):
     return DIRECTORY if isinstance(content, dict) else SYMLINK if isinstance(content, Link) else FILE
 
 
+# Hito N11: the data places of the sealed system, one per line (docs/nucleo.md).
+DATA_PLACES = b"/tmp\n/w\n/wine\n"
+
+
 def tree(extra=(), links=()):
     """The fixed tree: {name: bytes} for a file, {name: dict} for a folder. N5's under /disk,
     each (path, bytes) of `extra` as a program, and each (path, target) of `links` as a
@@ -124,6 +137,8 @@ def tree(extra=(), links=()):
         },
         "usr": {"share": {"helix": {"lines.txt": LINES}}},
         "tmp": Sticky(),
+        # Hito N11: what can be written on the sealed system.
+        "etc": {"helix": {"data": DATA_PLACES}},
     }
     for path, content in [(p, Program(d)) for p, d in extra] + [(p, Link(t)) for p, t in links]:
         *folders, name = [p for p in path.split("/") if p]
@@ -377,6 +392,7 @@ def check(img):
     superblocks = 2 if sb["version"] == 2 else 1
     extents = [(0, superblocks, "superblocks"), (sb["table_first"], sb["table_blocks"], "table")]
     files, folders, links = {}, [], {}
+    where = {}  # path -> (inode, first block, size), for --tamper
     seen = set()
     queue = [(1, "/")]
     while queue:
@@ -394,6 +410,7 @@ def check(img):
             raise Bad(f"{path}: its content does not match the SHA-256 its inode keeps")
         if used:
             extents.append((first_block, used, sha))
+        where[path] = (n, first_block, size)
         if kind == FILE:
             files[path] = data
         elif kind == SYMLINK:
@@ -436,6 +453,9 @@ def check(img):
         "files": files,
         "folders": folders,
         "links": links,
+        "where": where,
+        "extents": extents,
+        "table_first": sb["table_first"],
     }
 
 
@@ -463,6 +483,34 @@ def check_main(args):
     )
 
 
+def tamper(img, paths, rehash):
+    """A copy of `img` (version 1) with one byte changed in the middle of each of `paths`, which
+    share their blocks with no other content; with `rehash`, each inode's SHA-256, the table's
+    and the superblock made again to match."""
+    found = check(bytes(img))
+    if found["version"] != 1:
+        raise Bad("--tamper takes a disk of version 1, the sealed system's")
+    img = bytearray(img)
+    table_at = found["table_first"] * BLOCK
+    for path in paths:
+        if path not in found["files"]:
+            raise Bad(f"{path}: not a file of this disk")
+        n, first, size = found["where"][path]
+        if size == 0:
+            raise Bad(f"{path}: empty, nothing to change")
+        if sum(1 for e in found["extents"] if e[0] == first) != 1:
+            raise Bad(f"{path}: its blocks are shared with another content")
+        at = first * BLOCK + size // 2
+        img[at] ^= 0xFF
+        if rehash:
+            record = table_at + (n - 1) * INODE
+            img[record + 56 : record + 88] = hashlib.sha256(bytes(img[first * BLOCK : first * BLOCK + size])).digest()
+    if rehash:
+        table = bytes(img[table_at : table_at + found["inodes"] * INODE])
+        img[56:88] = hashlib.sha256(table).digest()
+    return bytes(img)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("image")
@@ -474,9 +522,26 @@ def main():
     ap.add_argument("--version", type=int, default=VERSION, choices=(1, 2))
     ap.add_argument("--free-mib", type=int, default=0)
     ap.add_argument("--check", action="store_true", help="read IMAGE and check it, instead of making it")
+    ap.add_argument("--seal", metavar="FILE", help="write the disk's seal (hito N11)")
+    ap.add_argument("--tamper", metavar="OUT", help="a changed copy of IMAGE (hito N11)")
+    ap.add_argument("--path", action="append", default=[])
+    ap.add_argument("--rehash", action="store_true")
     args = ap.parse_args()
     if args.check:
         return check_main(args)
+    if args.tamper:
+        with open(args.image, "rb") as f:
+            img = f.read()
+        try:
+            changed = tamper(img, args.path, args.rehash)
+        except Bad as why:
+            print(f"helixfs: {args.image}: cannot change it: {why}")
+            raise SystemExit(1)
+        with open(args.tamper, "wb") as f:
+            f.write(changed)
+        how = "every SHA-256 above made again" if args.rehash else "nothing else"
+        print(f"helixfs: {args.tamper}: {args.image} with a byte changed in {', '.join(args.path)}; {how}")
+        return
     extra = []
     for spec in args.file:
         dest, source = spec.split("=", 1)
@@ -489,6 +554,9 @@ def main():
     image, nodes = build(root, args.version, args.free_mib * (1 << 20) // BLOCK)
     with open(args.image, "wb") as f:
         f.write(image)
+    if args.seal:
+        with open(args.seal, "w") as f:
+            f.write(image[56:88].hex() + "\n")
     if args.cpio:
         with open(args.cpio, "wb") as f:
             f.write(cpio(nodes))

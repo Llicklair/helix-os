@@ -123,7 +123,7 @@ derecho.
 | N8 | Hilos y sockets locales de Linux: `clone` de hilos, `futex`, sockets `AF_UNIX` | **cumplido** (2026-11-02) |
 | N9 | Lo que Wine pide a Linux: ficheros escribibles, enlaces, carpeta de trabajo, sockets con nombre, `MAP_SHARED`, pila de señales, GS, y W^X con permiso de alternar | **cumplido** (2026-11-02) |
 | N10 | Personalidad Windows: programas PE de consola de Windows, sin tocar, sobre Wine y la personalidad Linux | **cumplido** (2026-11-02) |
-| N11 | Lo mejor de macOS (1), **el sistema sellado**: el disco del sistema, sellado y comprobado al leerlo, de solo lectura, y solo corren sus programas | — |
+| N11 | Lo mejor de macOS (1), **el sistema sellado**: el disco del sistema, sellado y comprobado al leerlo, de solo lectura, y solo corren sus programas | **cumplido** (2026-11-03) |
 | N12 | Pantalla, teclado, ratón y red: el escritorio de Hélix sobre el núcleo propio. **Se retira el andamio**: Hélix Live deja de necesitar Linux | — |
 | N13 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
 | N14 | **La unificación**: un programa de Linux y uno de Windows, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, en el sistema sellado, y medidos frente a cada sistema original | — |
@@ -1887,3 +1887,71 @@ N1.6 sigue: en el anillo 0 no entra código de fuera, ni de disco o ficheros, ni
 - **Un programa de Windows de la capa.** Wine lo carga como datos, así que corre (tampoco hay ley
   por programa de Windows, N10).
 - **La ley.** Sigue siendo de prohibiciones: el sello no la cambia.
+
+**Resultado (2026-11-03): cumplido**, los seis criterios: N11.1, N11.4, N11.5 y N11.6 en **3 de 3
+arranques**, N11.2 y N11.3 en sus arranques T1 y T2, y N1 a N10 (y las mejoras 5 y 6) se siguen
+cumpliendo en los tres, como la cadena de la mejora 7 con el núcleo sin sello. Lo comprueba `bash
+kernel/run.sh`. Los brutos están en [`evidence/nucleo-n11/`](evidence/nucleo-n11/).
+
+Una vez, N7.2 no dio lo mismo: Linux escribió «Terminated» en el caso 5 (`linux.log`), la carrera
+del lado de Linux que ya describe N7. Los tres arranques de Hélix no lo escribieron. Se repitió solo
+el arranque de Linux (`linux-otra-vez.log`), y todas sus líneas son las de los tres arranques de
+Hélix, también las de Wine, iguales a las de Windows 10. Es la segunda vez en cuatro arranques de
+Linux desde que su CPU emulada va sin SMAP y lleva un segundo disco (mejora 7): antes era en 3 de
+16. No se ha medido si la carrera se volvió más probable.
+
+| # | Resultado |
+|---|---|
+| N11.1 | ✓ El núcleo lleva el sello `af5021c1…fcaf7663`, y `helixfs.py --check`, leyendo la imagen con su propio código, da el mismo. `fs` dice «the disk matches the seal the kernel carries; data places: /tmp /w /wine», y `VERIFY` da por buenos los 273 ficheros |
+| N11.2 | ✓ T1: `cat /disk/etc/os-release` dice «read error: Input/output error» y termina con 1, y `sh` dice «/usr/bin/sort: Input/output error» (126). `/disk/dir/a.txt` se lee como siempre. El núcleo anota los dos, con su ruta |
+| N11.3 | ✓ T2: `fs` dice «this disk does not match the seal the kernel carries: it is not the sealed system» y termina. `/usr/bin/true` no arranca («the file server is not running»), y el núcleo sigue hasta el final del arranque |
+| N11.4 | ✓ (a) `/tmp/bb echo hola`: «sh: /tmp/bb: Permission denied» y 126, 1 anotado; `/usr/bin/busybox echo hola`: «hola». (b) `LD_LIBRARY_PATH=/tmp/lib /usr/bin/true`: «error while loading shared libraries: libc.so.6: failed to map segment from shared object» y 127, 1 anotado; sin él, 0. (c) El guion de `/tmp` dice «guion» |
+| N11.5 | ✓ Los 6 cambios del sistema dicen «Read-only file system». La capa queda como estaba, [439, 19, 0, 19, 3] (lo que escribió Wine en N10), y `/usr/bin/sort` y `/etc/passwd` tienen el SHA-256 del host. `/tmp/y` se escribe y se lee |
+| N11.6 | ✓ En la misma máquina emulada (abajo) |
+
+| Medido, en la misma máquina emulada | N11, con sello (3 arranques) | N10, sin sello |
+|---|---|---|
+| `VERIFY` del disco entero (cada fichero, carpeta y enlace, 250,8 MiB) | 102,1 – 103,2 millones de ciclos por MiB | |
+| Lo comprobado al leerlo, en un arranque | 395 – 396 contenidos, 250,4 – 250,5 MiB | |
+| N6.6, lanzar `/usr/bin/true` (media de 20) | 98,6 – 101,3 millones de ciclos | 98,0 – 98,6 |
+| N10.5, empezar la sesión de Wine, en frío | 147 098 – 158 880 millones | 142 347 – 159 930 |
+| N10.5, empezar la sesión, la segunda vez | 109 736 – 110 550 millones | 102 181 – 114 156 |
+| N10.5, los 12 casos de la segunda sesión, sumados | 300 882 – 304 231 millones | 270 466 – 287 778 |
+
+El núcleo tiene ya **14 267 líneas** de Rust, 2995 de ellas pruebas de arranque (13 810 con la
+mejora 7), y el servidor de ficheros 2535 (2393). Lo nuevo: `seal.rs` (81 líneas), la carga de
+programas en `task.rs`, y `mmap` y `mprotect` en `linux.rs`. En `fs`, el sello, la comprobación al
+leer y los sitios de datos.
+
+**Cómo hay que leer N11.6**:
+
+- **Comprobar cuesta unos 100 ciclos por byte** en esta máquina emulada: `fs` lee el contenido por
+  el driver y hace el SHA-256 en software, sin instrucciones de la CPU para ello. Solo la primera
+  vez: en un arranque se lee casi todo el disco (Wine, sobre todo), y cada contenido se comprueba
+  una vez.
+- **Empezar la sesión en frío cuesta lo mismo que sin sello**, dentro de lo que varía de un
+  arranque a otro (142 000 – 160 000 millones), aunque esa primera sesión lee y comprueba casi todo
+  Wine. La sesión de Wine pasaba antes por más trabajo que el de comprobar.
+- **Los 12 casos de la segunda sesión cuestan entre un 5 y un 12 % más**, y ahí ya no se comprueba
+  nada: todo se comprobó en la primera. **No se ha medido en qué se va.** Pueden ser los 4 mapas
+  que Wine ya no consigue (abajo) o lo que el núcleo mira en cada `mprotect`. También el ordenador:
+  en estos arranques todo fue algo más lento, también lo que el sello no toca (un fichero de 1 MiB
+  en `/tmp`, 108 – 109,5 millones de ciclos, frente a 104 – 107 en N10).
+
+**Lo que destapó**:
+
+1. **Wine mapea código de ficheros suyos de la capa.** En cada arranque, 4 veces: ficheros
+   temporales que crea él mismo (`/tmp/wine-…/server-…/tmpmap-…` y `/wine/pfx/tmpmap-…`), que mapea
+   ejecutables. Con el sello, el núcleo no lo deja y lo anota, y Wine sigue sin ellos: los 12 casos
+   dan lo mismo que en Windows 10. No se sabe aún para qué los quiere.
+2. **Un `EIO` no siempre es de un fichero.** En T2, la primera versión anotaba `/usr/bin/true` como
+   cambiado, pero el `EIO` venía de que `fs` ya no corría. Ahora se anota solo si `fs` está vivo.
+3. **`kernel/run.sh` hace ahora el disco antes que el núcleo**, en un contenedor aparte, porque el
+   núcleo lleva su sello. Y compila dos núcleos: el sellado y uno sin sello, para la cadena de la
+   mejora 7.
+
+**Lo que N11 aún no tiene**, además de lo que no cubría:
+
+- Wine no puede mapear código de sus ficheros temporales, y no se sabe qué deja de hacer por eso.
+- Comprobar es lento: no hay SHA-256 con instrucciones de la CPU (SHA-NI), y cada fichero se lee
+  dos veces la primera vez (para comprobarlo, y para dar lo pedido).

@@ -228,10 +228,22 @@ pub fn start() -> Result<(), &'static str> {
             pages.push((protocol::slot_at(s) + p as u64 * PAGE, frame, USER | WRITABLE | NO_EXECUTE | BORROWED));
         }
     }
+    // Hito N11: the seal this kernel carries, on a page the server may only read. It stays
+    // while the machine runs.
+    let mut start = 0;
+    if let Some(seal) = crate::seal::SEAL {
+        let frame = memory::alloc_frame().ok_or("out of memory")?;
+        unsafe {
+            core::ptr::write_bytes(memory::virt(frame), 0, PAGE as usize);
+            core::ptr::copy_nonoverlapping(seal.as_ptr(), memory::virt(frame), seal.len());
+        }
+        pages.push((protocol::SEAL_AT, frame, USER | NO_EXECUTE | BORROWED));
+        start = protocol::start::SEALED;
+    }
     d.fs = task::spawn_with(
         "fs",
         programs::FS,
-        0,
+        start,
         false,
         &[
             Cap { channel: d.to_fs, rights: RECEIVE },
@@ -492,6 +504,11 @@ pub fn fill(owner: u64, handle: u64, inode: u64, first: u64, count: u64) -> Resu
 /// Whether the disk has been started: before it, there are no files at all.
 pub fn started() -> bool {
     disk().is_some()
+}
+
+/// Whether the file server is running (hito N11: an EIO from it is then about the file).
+pub fn serving() -> bool {
+    disk().is_some_and(|d| sched::running(d.fs))
 }
 
 /// Why a request could not go.

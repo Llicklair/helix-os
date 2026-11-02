@@ -22,6 +22,12 @@
 //! disk, copy on write, as one commit (commit.rs): the disk is as it was until the commit's
 //! last write, its superblock, and as the layer said from then on. VERIFY walks the tree from
 //! the root, and CHECK does the same with what a fresh mount would find.
+//!
+//! Hito N11: with a seal from the kernel (start::SEALED, at SEAL_AT), the disk is the sealed
+//! system. Its inode table has to be the seal's, or this server serves nothing; every disk
+//! content (file, folder or link) is checked against its inode's SHA-256 the first time it is
+//! read, and one that does not match gives IO from then on; and only the data places the disk
+//! lists in /etc/helix/data can be written (READ_ONLY anywhere else).
 #![no_std]
 #![no_main]
 
@@ -40,10 +46,11 @@ use core::cell::UnsafeCell;
 use helix_user::block::{self, SECTOR, WINDOW_PAGES};
 use helix_user::files::{
     ATTRIBUTES, Answer, Attributes, DATA_OFFSET, KIND_DIRECTORY, KIND_FILE, KIND_SOCKET, KIND_SYMLINK, LAYER_INODES,
-    LOAN_SIZE, MODE_DIRECTORY, MODE_FILE, MODE_SOCKET, MODE_SYMLINK, NO_FOLLOW, NO_SLOT, REQUEST, Request, SLOT_DATA,
-    SLOTS, entry_length, error, loan_at, op, slot_at,
+    LOAN_SIZE, MODE_DIRECTORY, MODE_FILE, MODE_SOCKET, MODE_SYMLINK, NO_FOLLOW, NO_SLOT, REQUEST, Request, SEAL_AT,
+    SLOT_DATA, SLOTS, entry_length, error, loan_at, op, slot_at, start,
 };
 use helix_user::heap::Heap;
+use helix_user::sha256::Sha256;
 use helix_user::{exit, memory, receive, send, unmap, write};
 
 /// This server's own memory (helix-user's heap), and where its files' pages go.
@@ -276,6 +283,27 @@ struct Server {
     blocks_written: u64,
     last_requests: u64,
     last_blocks: u64,
+    // Hito N11: the seal, and what has been checked against it.
+    seal: Option<[u8; 32]>,
+    /// One bit per disk inode: its content matched its SHA-256 (`checked`), or did not (`bad`).
+    checked: Vec<u64>,
+    bad: Vec<u64>,
+    checked_contents: u64,
+    checked_bytes: u64,
+    bad_contents: u64,
+    /// The places of the sealed system that can be written (/etc/helix/data), without their
+    /// ending "/"; None without a seal (everything can).
+    data_places: Option<Vec<Vec<u8>>>,
+}
+
+fn bit(bits: &[u64], n: u32) -> bool {
+    bits.get(n as usize / 64).is_some_and(|w| w & (1 << (n % 64)) != 0)
+}
+
+fn set_bit(bits: &mut [u64], n: u32) {
+    if let Some(w) = bits.get_mut(n as usize / 64) {
+        *w |= 1 << (n % 64);
+    }
 }
 
 struct Global(UnsafeCell<Option<Server>>);
@@ -371,6 +399,13 @@ impl Server {
             blocks_written: 0,
             last_requests: 0,
             last_blocks: 0,
+            seal: None,
+            checked: Vec::new(),
+            bad: Vec::new(),
+            checked_contents: 0,
+            checked_bytes: 0,
+            bad_contents: 0,
+            data_places: None,
         }
     }
 
@@ -492,7 +527,54 @@ impl Server {
     }
 
     /// Copies the content of `inode` from `position` into `out`: how many bytes.
+    /// Bytes of a disk inode, from `position`; with a seal, only once its content is checked.
     fn read(&mut self, inode: &Inode, position: u64, out: &mut [u8]) -> Result<usize, i64> {
+        if self.seal.is_some() {
+            self.check_content(inode)?;
+        }
+        self.read_raw(inode, position, out)
+    }
+
+    /// Hito N11: the content of disk inode `inode`, read whole once and compared with the
+    /// SHA-256 it keeps. One that does not match is IO from then on.
+    fn check_content(&mut self, inode: &Inode) -> Result<(), i64> {
+        let n = inode.number;
+        if bit(&self.bad, n) {
+            return Err(error::IO);
+        }
+        if bit(&self.checked, n) {
+            return Ok(());
+        }
+        let mut hash = Sha256::new();
+        let mut block = 0;
+        while block < inode.blocks {
+            let count = (inode.blocks - block).min(WINDOW_PAGES);
+            self.read_blocks(inode.first + block, count)?;
+            let len = ((count * BLOCK).min(inode.size - block * BLOCK)) as usize;
+            hash.update(&self.window()[..len]);
+            block += count;
+        }
+        self.checked_bytes += inode.size;
+        if hash.finish() != inode.sha256 {
+            set_bit(&mut self.bad, n);
+            self.bad_contents += 1;
+            return Err(error::IO);
+        }
+        set_bit(&mut self.checked, n);
+        self.checked_contents += 1;
+        Ok(())
+    }
+
+    /// Hito N11: whether `path` (absolute, its links followed) may change: always without a
+    /// seal; with one, only inside a data place.
+    fn may_change(&self, path: &[u8]) -> Result<(), i64> {
+        let Some(places) = &self.data_places else { return Ok(()) };
+        let inside = places.iter().any(|place| path.starts_with(place) && path.get(place.len()) == Some(&b'/'));
+        if inside { Ok(()) } else { Err(error::READ_ONLY) }
+    }
+
+    /// Bytes of a disk inode, from `position`, as the disk has them.
+    fn read_raw(&mut self, inode: &Inode, position: u64, out: &mut [u8]) -> Result<usize, i64> {
         if position >= inode.size {
             return Ok(0);
         }
@@ -828,6 +910,7 @@ impl Server {
     /// A disk file, link or folder at `path` becomes the layer's (its bytes copied up). It
     /// keeps its disk inode's number when it is kept (mejora 7).
     fn copy_up(&mut self, path: &[u8], n: u32) -> Result<usize, i64> {
+        self.may_change(path)?;
         let id = self.copy_of(n)?;
         let u = self.upper_mut(id);
         u.disk = Some(n);
@@ -1066,11 +1149,58 @@ impl Server {
     }
 
     /// Reads the superblock that counts and the inode table, and checks the table (commit.rs).
+    /// With a seal (hito N11), the table has to be the seal's, and the data places come from
+    /// the sealed disk itself.
     fn mount(&mut self) {
         match self.load() {
             Ok(mounted) => self.take(mounted),
             Err(why) => fail(why),
         }
+        let Some(seal) = self.seal else { return };
+        if self.table_sha256 != seal {
+            fail("fs: this disk does not match the seal the kernel carries: it is not the sealed system");
+        }
+        let words = self.inodes / 64 + 1;
+        self.checked = vec![0; words];
+        self.bad = vec![0; words];
+        let places = match self.resolve(b"/etc/helix/data", true) {
+            Ok(Found { node: Node::Lower(n), .. }) => match self.inode(n) {
+                Some(inode) => self.read_all(&inode).unwrap_or_default(),
+                None => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        let places: Vec<Vec<u8>> = places
+            .split(|&c| c == b'\n')
+            .map(|l| normalize(l.trim_ascii()))
+            .filter(|p| p.len() > 1 && p.first() == Some(&b'/'))
+            .collect();
+        let mut said = Vec::from(&b"fs: the disk matches the seal the kernel carries; data places:"[..]);
+        for place in &places {
+            said.push(b' ');
+            said.extend_from_slice(place);
+        }
+        write(core::str::from_utf8(&said).unwrap_or("fs: the disk matches the seal the kernel carries"));
+        self.data_places = Some(places);
+    }
+
+    /// SEAL: what the seal says (fs-protocol.rs).
+    fn seal_state(&self, out: &mut [u8]) -> usize {
+        let all: u64 = (1..=self.inodes as u32).filter_map(|n| self.inode(n)).map(|i| i.size).sum();
+        let values = [self.seal.is_some() as u64, self.checked_contents, self.checked_bytes, self.bad_contents, all];
+        for (i, v) in values.iter().enumerate() {
+            out[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        let mut at = values.len() * 8;
+        for place in self.data_places.iter().flatten() {
+            if at + place.len() + 1 > out.len() {
+                break;
+            }
+            out[at..at + place.len()].copy_from_slice(place);
+            out[at + place.len()] = b'\n';
+            at += place.len() + 1;
+        }
+        at
     }
 
     // --- Requests ------------------------------------------------------------------------------
@@ -1125,6 +1255,7 @@ impl Server {
                 }
                 let node = match node {
                     Node::Lower(n) if !self.is_dir(node) && (writes || flags & O_TRUNC != 0) => {
+                        self.may_change(&at)?;
                         if flags & O_TRUNC != 0 {
                             let inode = self.inode(n).ok_or(error::IO)?;
                             let id = self.new_node(Kind::File, inode.mode);
@@ -1150,6 +1281,7 @@ impl Server {
                     return Err(error::NOT_DIRECTORY);
                 }
                 let at = join(&dir.path, &name);
+                self.may_change(&at)?;
                 let id = self.new_node(Kind::File, (mode & 0o7777) as u16);
                 self.names.insert(at.clone(), id);
                 (Node::Upper(id), at, None)
@@ -1167,6 +1299,7 @@ impl Server {
             return Err(error::EXISTS);
         }
         let at = join(&dir.path, &name);
+        self.may_change(&at)?;
         let id = self.new_node(Kind::Directory, (mode & 0o7777) as u16);
         self.names.insert(at, id);
         Ok(0)
@@ -1177,6 +1310,7 @@ impl Server {
         if self.child(&dir, &name).is_ok() {
             return Err(error::EXISTS);
         }
+        self.may_change(&join(&dir.path, &name))?;
         let id = self.new_node(Kind::Socket, (mode & 0o7777) as u16);
         self.names.insert(join(&dir.path, &name), id);
         page[..ATTRIBUTES].copy_from_slice(&self.attributes(Node::Upper(id))?.encode());
@@ -1200,6 +1334,7 @@ impl Server {
         if self.child(&dir, &name).is_ok() {
             return Err(error::EXISTS);
         }
+        self.may_change(&join(&dir.path, &name))?;
         let id = self.new_node(Kind::Symlink, 0o777);
         self.upper_mut(id).target = target.to_vec();
         self.names.insert(join(&dir.path, &name), id);
@@ -1220,6 +1355,7 @@ impl Server {
         } else if self.is_dir(node) {
             return Err(error::IS_DIRECTORY);
         }
+        self.may_change(&at)?;
         self.remove_name(&at, node);
         Ok(0)
     }
@@ -1232,6 +1368,8 @@ impl Server {
         if from_at == to_at {
             return Ok(0);
         }
+        self.may_change(&from_at)?;
+        self.may_change(&to_at)?;
         if to_at.starts_with(&from_at) && to_at.get(from_at.len()) == Some(&b'/') {
             return Err(error::INVALID); // a folder into itself
         }
@@ -1442,6 +1580,7 @@ impl Server {
             op::MKDIR => self.mkdir(&path, r.position),
             op::MKSOCK => self.mksock(&path, r.position, page),
             op::STATS => Ok(self.stats(data) as i64),
+            op::SEAL => Ok(self.seal_state(data) as i64),
             op::RENAME => two().and_then(|(from, to)| self.rename(&from, &to)),
             op::SYMLINK => two().and_then(|(target, at)| self.symlink(&target, &at)),
             op::READLINK => self.resolve(&path, false).and_then(|found| {
@@ -1515,10 +1654,13 @@ impl Server {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn _start(_arg: u64) -> ! {
+pub extern "C" fn _start(arg: u64) -> ! {
     let server = unsafe { &mut *SERVER.0.get() };
     *server = Some(Server::new());
     let server = server.as_mut().unwrap();
+    if arg & start::SEALED != 0 {
+        server.seal = Some(unsafe { core::ptr::read(SEAL_AT as *const [u8; 32]) });
+    }
     server.wait_for_driver();
     server.mount();
     let mut m = [0u8; 64];

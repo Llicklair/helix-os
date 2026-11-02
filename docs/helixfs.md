@@ -149,6 +149,15 @@ python3 kernel/helixfs.py IMAGEN [--file DESTINO=ORIGEN ...] [--link DESTINO=OBJ
   `kernel/wine-tree.sh`). Un fichero con algún bit `x` es un programa (`0755`). Si una ruta ya
   es una carpeta del árbol fijo y en CARPETA es un enlace, gana la carpeta.
 - `/tmp` es una carpeta en la que todos pueden escribir (`1777`), y en el disco está vacía.
+- `/etc/helix/data` lista los sitios de datos del sistema sellado (hito N11): `/tmp`, `/w` y
+  `/wine`, uno por línea. Con sello, solo en ellos se escribe.
+- `--seal FICHERO` escribe el sello del disco (hito N11): el SHA-256 de su tabla de inodos, la
+  raíz de su árbol de Merkle. `kernel/run.sh` compila el núcleo con él.
+- `--tamper SALIDA --path RUTA [--path RUTA…] [--rehash]` (hito N11) no hace una imagen: copia
+  IMAGEN con un byte cambiado en medio de cada RUTA, que no puede compartir bloques con otro
+  contenido. Sin `--rehash`, nada más (el fichero ya no cuadra con su inodo). Con `--rehash`,
+  rehace hacia arriba el SHA-256 de cada inodo, el de la tabla y el superbloque: un disco que
+  cuadra por dentro, pero cuya raíz ya no es el sello.
 - Todo con dueño y grupo 1000, permisos `0755` las carpetas y los programas, `0644` los demás
   ficheros y `0777` los enlaces, y fecha 2026-11-02 00:00:00 UTC.
 - `--cpio` escribe el mismo árbol, desde la raíz, como archivo cpio (newc), con el mismo dueño,

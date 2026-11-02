@@ -25,7 +25,8 @@ bad() {
 
 python3 /k/helixfs.py "$IMG" --version 2 --free-mib 32 --file /usr/bin/busybox="$PROGRAMS/busybox" \
   --link /bin/sh=/usr/bin/busybox --file /usr/bin/linux-check="$PROGRAMS/linux-check" || exit 1
-rm -rf "$ESP" && mkdir -p "$ESP/EFI/BOOT" "$ESP/HELIX/PROGRAMS" && cp "$OUT/esp/EFI/BOOT/BOOTX64.EFI" "$ESP/EFI/BOOT/"
+# A kernel without a seal (hito N11): this disk changes in every boot.
+rm -rf "$ESP" && mkdir -p "$ESP/EFI/BOOT" "$ESP/HELIX/PROGRAMS" && cp "$OUT/unsealed/BOOTX64.EFI" "$ESP/EFI/BOOT/"
 rm -f "$OUT"/m7-serial-*.log
 
 # What the host says of the image, with code of its own (helixfs.py --check, Python and

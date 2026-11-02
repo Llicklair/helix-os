@@ -33,6 +33,19 @@ pub fn loan_at(slot: usize) -> u64 {
     LOAN_AREA + slot as u64 * LOAN_SIZE
 }
 
+/// Hito N11: where the server finds the seal the kernel carries (32 bytes, the SHA-256 of the
+/// sealed disk's inode table), right after the slots, on a page it may only read. Only when it
+/// starts with `start::SEALED`.
+pub const SEAL_AT: u64 = TRANSFER_AREA + SLOTS as u64 * SLOT_PAGES * PAGE;
+
+/// What the server's start argument says.
+pub mod start {
+    /// Hito N11: the kernel carries a seal (at SEAL_AT). The disk has to match it, every disk
+    /// content is checked against its inode's SHA-256 the first time it is read, and only the
+    /// data places the sealed disk lists (/etc/helix/data) can be written.
+    pub const SEALED: u64 = 1;
+}
+
 /// What is asked. `handle` is the server's number for an open file or folder.
 pub mod op {
     /// The path in the slot: a handle (the result), and its attributes in the slot; after them
@@ -105,6 +118,10 @@ pub mod op {
     /// What the writable layer holds, as u64s in the slot's data: its pages, its nodes, the
     /// handles open, its names and its whiteouts (hito N9.4).
     pub const STATS: u8 = 24;
+    /// Hito N11: what the seal says, as u64s in the slot's data: 1 if the disk is sealed (it
+    /// matched), the disk contents checked so far, their bytes, how many did not match, and the
+    /// bytes of every content of the disk; then the data places, one per line.
+    pub const SEAL: u8 = 25;
 
     // Mejora 7 (docs/helixfs.md): what is written is kept on the disk.
 
@@ -245,6 +262,8 @@ pub mod error {
     pub const LOOP: i64 = -40;
     pub const ACCESS: i64 = -13;
     pub const BUSY: i64 = -16;
+    /// Hito N11: not a data place of the sealed system.
+    pub const READ_ONLY: i64 = -30;
 }
 
 #[derive(Clone, Copy)]

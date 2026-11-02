@@ -44,9 +44,10 @@ INSTALL=1 bash os/os.sh                         # además, instala en un segundo
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" -v "$(pwd -W)/os/out:/out" ubuntu:24.04 bash /src/os/kiosk-try.sh
 
 python ui/test/desktop_test.py [OUT]           # el escritorio usado como una persona, en Edge sin pantalla (hito H)
-bash kernel/run.sh                              # el núcleo de Hélix (docs/nucleo.md): 3 arranques en QEMU, hitos N1 a N10, y Linux en la misma máquina
+bash kernel/run.sh                              # el núcleo de Hélix (docs/nucleo.md): 3 arranques en QEMU, hitos N1 a N11, y Linux en la misma máquina
 RUNS=1 bash kernel/run.sh                       # un solo arranque
 ONLY=N10 RUNS=1 bash kernel/run.sh              # desarrollo: un arranque que solo prueba N10 (nunca cuenta como pasada)
+ONLY=N11 RUNS=1 bash kernel/run.sh              # lo mismo con N11, y los arranques T1 y T2 de kernel/n11.sh
 TRACE=1 ONLY=N10 RUNS=1 bash kernel/run.sh      # lo mismo, y el núcleo escribe por el puerto serie cada llamada que le falla a Wine
 MSYS_NO_PATHCONV=1 python kernel/helixfs.py disk.img --tree out/   # la imagen helixfs (docs/helixfs.md) y su árbol; con --file DESTINO=ORIGEN, programas (N6)
 
@@ -298,6 +299,26 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `trace` (`helix-kernel/src/trace.rs`): cada llamada que falla a una tarea de Wine, cada
     `execve`, `clone` y `exit`, y el volcado de cada fallo, por el puerto serie. Nunca en un
     arranque que cuenta.
+  - N11, el sistema sellado. `kernel/run.sh` hace el disco en un primer contenedor y compila
+    después el núcleo con su sello (`HELIX_SEAL`, de `out/disk.seal`: el SHA-256 de la tabla de
+    inodos). El cargador sin sello va en `out/unsealed/`, y es el de la cadena de la mejora 7
+    (`m7.sh`), cuyo disco cambia en cada arranque. Un núcleo compilado sin `HELIX_SEAL` (el de
+    `check.sh`, por ejemplo) no sella nada.
+  - Con sello, `fs` comprueba cada contenido del disco la primera vez que lo lee
+    (`check_content`): todo lo que lee del disco pasa por `read`. `read_raw` es solo para quien
+    hace su propio SHA-256 (`walk`, el de VERIFY).
+  - Con sello solo se escribe dentro de los sitios de datos que lista el disco en
+    `/etc/helix/data` (`/tmp`, `/w` y `/wine`): `may_change`, en cada operación de `fs` que hace,
+    cambia o quita un nombre, o copia arriba uno del disco. Una prueba nueva que escriba en otro
+    sitio recibe `EROFS`. Para añadir un sitio, `DATA_PLACES` en `helixfs.py`, y eso cambia el
+    sello.
+  - Con sello, el núcleo no carga programas de la capa escribible (`task::program_file`), ni
+    mapea su código: la región de un fichero de la capa lleva `linux::FROM_LAYER` en su
+    protección, que `mprotect` conserva. Un guion de la capa sí corre: su intérprete es del disco.
+  - Un `EIO` del disco sellado se anota con su ruta (`seal::broken`) solo mientras `fs` corre: si
+    `fs` paró (T2), el `EIO` no es de ningún fichero.
+  - Los arranques T1 y T2 (`kernel/n11.sh`, con el fichero de arranque `n11.boot`) usan copias
+    del disco que cambia `helixfs.py --tamper`, en el `/tmp` del contenedor.
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).

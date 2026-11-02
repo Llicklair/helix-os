@@ -20,7 +20,7 @@ use crate::ipc::Cap;
 use crate::linux::{self, Task};
 use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, USER, USER_END, WRITABLE};
 use crate::sched::{self, Personality};
-use crate::{arch, immune, storage};
+use crate::{arch, immune, seal, storage};
 
 /// The task's stack: `STACK_PAGES` pages below `STACK_TOP`. The page below them is never
 /// mapped, so running out of stack is a fault there (sched.rs calls it an overflow).
@@ -483,9 +483,27 @@ pub fn spawn_from_disk_in(
 /// personality's keeper, processes.rs).
 static LOADING: AtomicBool = AtomicBool::new(false);
 
+const EIO: i64 = 5;
 const ENOEXEC: i64 = 8;
 const ENOMEM: i64 = 12;
 const EACCES: i64 = 13;
+
+/// A program file of the disk to load, read whole: with a seal (hito N11), one whose content
+/// does not match is told (EIO), and one not on the sealed disk (of the writable layer) is not
+/// loaded (EACCES), unless it is a script.
+fn program_file(path: &[u8], script_ok: bool) -> Result<(Vec<u64>, storage::protocol::Attributes), storage::FileError> {
+    let (frames, attributes) = storage::read_file(path).inspect_err(|&(n, _)| {
+        if n == EIO && seal::sealed() && storage::serving() {
+            seal::broken(path);
+        }
+    })?;
+    if seal::sealed() && attributes.writable() && !script_ok {
+        storage::drop_file(frames);
+        seal::refused("the program", path);
+        return Err((EACCES, "it is not on the sealed disk"));
+    }
+    Ok((frames, attributes))
+}
 const E2BIG: i64 = 7;
 
 /// Linux's error number for why a program could not be loaded.
@@ -514,7 +532,7 @@ pub fn load_from_disk(path: &[u8], argv: &[&[u8]], envp: &[&[u8]]) -> Result<Pro
 const SCRIPT_LINE: usize = 256;
 
 fn load_locked(path: &[u8], argv: &[&[u8]], envp: &[&[u8]]) -> Result<Program, storage::FileError> {
-    let (frames, attributes) = storage::read_file(path)?;
+    let (frames, attributes) = program_file(path, true)?;
     if attributes.mode & 0o100 == 0 || attributes.uid as u64 != linux::UID {
         storage::drop_file(frames);
         return Err((EACCES, "its owner may not run it"));
@@ -541,12 +559,18 @@ fn load_locked(path: &[u8], argv: &[&[u8]], envp: &[&[u8]]) -> Result<Program, s
         }
         args.push(path);
         args.extend(argv.iter().skip(1));
-        let (frames, attributes) = storage::read_file(interp)?;
+        let (frames, attributes) = program_file(interp, false)?;
         if attributes.mode & 0o100 == 0 || attributes.uid as u64 != linux::UID {
             storage::drop_file(frames);
             return Err((EACCES, "its owner may not run its interpreter"));
         }
         return load_elf(interp, frames, attributes.size, &args, envp, program_name(path), path);
+    }
+    // Not a script: the program itself has to be on the sealed disk (hito N11).
+    if seal::sealed() && attributes.writable() {
+        storage::drop_file(frames);
+        seal::refused("the program", path);
+        return Err((EACCES, "it is not on the sealed disk"));
     }
     load_elf(path, frames, attributes.size, argv, envp, program_name(path), path)
 }
@@ -567,7 +591,7 @@ fn load_elf(
         let Some(interp_path) = wanted else {
             return build_linux(name, elf, None, None, argv, envp, execfn).map_err(errno);
         };
-        let (interp_frames, interp_attributes) = storage::read_file(interp_path)?;
+        let (interp_frames, interp_attributes) = program_file(interp_path, false)?;
         let result = window(1, &interp_frames, interp_attributes.size)
             .and_then(|interp| build_linux(name, elf, None, Some(interp), argv, envp, execfn))
             .map_err(errno);

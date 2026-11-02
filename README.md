@@ -40,7 +40,7 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >   máquina en su primer arranque. Abre directamente el escritorio de Hélix y se
 >   **instala desde el arranque** en otro disco. Probado en una máquina virtual (hitos A-D).
 > - **El núcleo de Hélix** (`kernel/`, `docs/nucleo.md`): un microkernel propio en Rust,
->   con su propio cargador UEFI y **ningún paquete de fuera**. Hitos N1 a N10 cumplidos:
+>   con su propio cargador UEFI y **ningún paquete de fuera**. Hitos N1 a N11 cumplidos:
 >   - memoria, interrupciones y planificación con desalojo;
 >   - tareas aisladas en el anillo 3, con llamadas al sistema;
 >   - mensajes con capacidades, y la ley y el sistema inmune dentro del núcleo;
@@ -65,12 +65,16 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >     solo un programa con permiso puede alternarla. Da lo mismo que en Linux;
 >   - **programas de Windows, sin tocar**: un programa de Rust para Windows y busybox-w32, sobre
 >     el Wine de Ubuntu y la personalidad Linux, dan en el núcleo de Hélix la misma salida, byte
->     a byte, que en Windows 10. Wine corre en el anillo 3, y la ley alcanza a lo que abre.
+>     a byte, que en Windows 10. Wine corre en el anillo 3, y la ley alcanza a lo que abre;
+>   - **el sistema sellado**, la primera idea de macOS: el núcleo lleva el sello de su disco (la
+>     raíz del árbol de Merkle de helixfs), el servidor de ficheros comprueba cada fichero al
+>     leerlo (un byte cambiado da un error, no un dato), el sistema es de solo lectura salvo sus
+>     sitios de datos, y solo corren los programas del disco sellado.
 >
->   En 13 810 líneas. Su objetivo es **la unificación**: los programas y los drivers de
+>   En 14 267 líneas. Su objetivo es **la unificación**: los programas y los drivers de
 >   Linux y de Windows sobre un solo núcleo y un solo modelo de seguridad, con lo mejor de macOS
 >   dentro (hitos N4 a N14). De macOS se toman sus ideas, no sus programas: sin un Mac no se
->   pueden hacer ni comparar (decidido el 2026-11-02). La primera, en N11: el sistema sellado.
+>   pueden hacer ni comparar (decidido el 2026-11-02).
 >
 > - Puerta 1a″ (LID-DS 2021, con un modelo por programa, como trabaja en vivo):
 >   **cumplida** en los tres escenarios. En la mitad de prueba: como mucho un 0,45 % de

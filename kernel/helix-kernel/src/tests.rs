@@ -35,6 +35,7 @@ impl Report {
             "N8" => 48 + n - 1,
             "N9" => 54 + n - 1,
             "N10" => 59 + n - 1,
+            "N11" => 64 + n - 1,
             _ => 36 + n - 1,
         };
         if ok {
@@ -91,6 +92,12 @@ pub fn run(info: &BootInfo) -> ! {
     if let Some(boot) = crate::tests_m7::chain_boot() {
         arch::enable_interrupts();
         crate::tests_m7::run(&mut r, boot);
+        verdict(r)
+    }
+    // Hito N11: a boot of a disk the host changed (kernel/n11.sh) tests only that.
+    if let Some(boot) = crate::tests11::changed_boot() {
+        arch::enable_interrupts();
+        crate::tests11::changed(&mut r, &boot);
         verdict(r)
     }
     let (free, total) = memory::frame_counts();
@@ -176,11 +183,13 @@ pub fn run(info: &BootInfo) -> ! {
     screen::passed(5);
 
     SPIN.store(false, Ordering::Relaxed);
-    // A run for one hito while it is built (kernel/run.sh with ONLY=N10, a boot file `only`): the
-    // disk, then that hito alone. It is never a pass.
-    if crate::files::get("only").is_some() {
-        kprintln!("HELIX-KERNEL: only hito N10 (a run while it is built)");
+    // A run for one hito while it is built (kernel/run.sh with ONLY=N10 or ONLY=N11, a boot file
+    // `only`): the disk, then that hito alone. It is never a pass.
+    if let Some((only, _)) = crate::files::get("only") {
+        let n11 = only.starts_with(b"N11");
+        kprintln!("HELIX-KERNEL: only hito {} (a run while it is built)", if n11 { "N11" } else { "N10" });
         match crate::storage::start() {
+            Ok(()) if n11 => crate::tests11::run(&mut r),
             Ok(()) => crate::tests10::run(&mut r),
             Err(why) => kprintln!("HELIX-KERNEL: the disk did not start: {why}"),
         }
@@ -196,6 +205,7 @@ pub fn run(info: &BootInfo) -> ! {
     crate::tests8::run(&mut r);
     crate::tests9::run(&mut r);
     crate::tests10::run(&mut r);
+    crate::tests11::run(&mut r);
     crate::tests_m7::readonly(&mut r);
     verdict(r)
 }

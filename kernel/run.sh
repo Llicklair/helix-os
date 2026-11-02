@@ -17,8 +17,10 @@
 # (Wine and its prefix, and two Windows programs: their lines are compared with Windows 10's,
 # kernel/windows10.txt, too). Mejora 7 (docs/helixfs.md): after the normal boots, kernel/m7.sh
 # boots a second disk, written, three times in a row; and Linux gets an ext4 disk of its own to
-# measure fsync on. Last, the lines of code (N1.6).
-#   ONLY=N10 RUNS=1 bash kernel/run.sh   one boot of N10 alone, while it is built (never a pass)
+# measure fsync on. Hito N11: the disk is made first, and the kernel is built with its seal
+# (HELIX_SEAL); kernel/n11.sh boots two copies of the disk the host changed, and mejora 7's
+# chain gets a kernel without a seal (out/unsealed). Last, the lines of code (N1.6).
+#   ONLY=N10 RUNS=1 bash kernel/run.sh   one boot of N10 (or N11) alone, while it is built (never a pass)
 #   TRACE=1 ONLY=N10 RUNS=1 bash kernel/run.sh   the same, with the kernel's trace of Wine's calls
 #   bash kernel/run.sh        RUNS=1 bash kernel/run.sh        M7_ONLY=1 bash kernel/run.sh
 set -euo pipefail
@@ -43,10 +45,6 @@ LIBSSL_DEB_SHA256=219f43b1cd836a4da550938db5fda93160d269d39a4edcf1f1ce698a470db7
 echo "[kernel] build"
 # The user programs first (hito N2): for the lower half, so not with the kernel's code model.
 RUSTFLAGS="-C relocation-model=static" cargo build -q --release -p helix-user --target x86_64-unknown-none --target-dir target/user
-HELIX_USER_DIR="$HERE/target/user/x86_64-unknown-none/release" \
-  cargo build -q --release -p helix-kernel --target x86_64-unknown-none ${TRACE:+--features trace}
-HELIX_KERNEL_ELF="$HERE/target/x86_64-unknown-none/release/helix-kernel" \
-  cargo build -q --release -p helix-boot --target x86_64-unknown-uefi
 # Linux's side of N2.6: a static program that is the whole of a Linux system's userspace.
 # And linux-check, the Linux program of N4.2, the same file on both.
 cargo build -q --release -p linux-bench -p linux-check --target x86_64-unknown-linux-musl
@@ -106,14 +104,11 @@ e51fc98d1215569a555c03c991835c234d6f05ded01a23ae99a33b8854270e86 usr/bin/false /
 0052ad741146f4c344e61a9606b37209df7113ae9d569c620d1640e176d982d3 usr/bin/sort /usr/bin/sort
 4d2db56c867e5324e0084c9e897f6360d37517de77ac96f2bd31494223d69a60 usr/bin/sha256sum /usr/bin/sha256sum
 EOF
-cp target/x86_64-unknown-uefi/release/helix-boot.efi out/esp/EFI/BOOT/BOOTX64.EFI
-echo "[kernel] kernel $(wc -c < target/x86_64-unknown-none/release/helix-kernel) bytes, loader with it inside $(wc -c < out/esp/EFI/BOOT/BOOTX64.EFI) bytes"
-
 docker build -q -t helix-os-builder -f ../os/Dockerfile.builder ../os > /dev/null
-status=0
-MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e ONLY="${ONLY:-}" -e M7_ONLY="$M7_ONLY" -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA256="$BUSYBOX_SHA256" \
+# The disk first (hito N11): the kernel carries its seal.
+MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA256="$BUSYBOX_SHA256" \
   -e LIBC_DEB="$LIBC_DEB" -e COREUTILS_DEB="$COREUTILS_DEB" -e LIBSSL_DEB="$LIBSSL_DEB" \
-  -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
+  -v "$HERE/out:/out" -v "$HERE:/k:ro" helix-os-builder bash -c '
   set -o pipefail
   dpkg-deb --fsys-tarfile "/out/busybox/$BUSYBOX_DEB" | tar -xO ./usr/bin/busybox > /out/esp/HELIX/PROGRAMS/busybox
   echo "$BUSYBOX_SHA256  /out/esp/HELIX/PROGRAMS/busybox" | sha256sum -c --quiet - || exit 1
@@ -136,10 +131,36 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e ONLY="${ONLY:-}" -e M7_ONL
   bash /k/wine-tree.sh /out /tmp/wine || exit 1
   files+=(--import /tmp/wine)
   # Hito N5: the disk, and what the host says of it, with its own tools.
-  rm -rf /tmp/tree && python3 /k/helixfs.py /out/disk.img "${files[@]}" --cpio /out/disk.cpio --tree /tmp/tree || exit 1
+  rm -rf /tmp/tree && python3 /k/helixfs.py /out/disk.img "${files[@]}" --cpio /out/disk.cpio --tree /tmp/tree \
+    --seal /out/disk.seal || exit 1
   sha256sum /out/disk.img | cut -d" " -f1 > /out/esp/HELIX/PROGRAMS/disk.sha256
   (cd /tmp/tree && find . -type f | LC_ALL=C sort | xargs sha256sum) > /out/esp/HELIX/PROGRAMS/disk.manifest
   sed "s/^/  [host] /" /out/esp/HELIX/PROGRAMS/disk.manifest
+  # Hito N11: the seal as the host reads it back from the image, with --check (its own code):
+  # the kernel is built with the one the image was made with (/out/disk.seal).
+  python3 /k/helixfs.py --check /out/disk.img | sed -n "s/.*table SHA-256 \([0-9a-f]*\): good/\1/p" \
+    > /out/esp/HELIX/PROGRAMS/disk.seal
+  [ -s /out/esp/HELIX/PROGRAMS/disk.seal ] || exit 1
+'
+# The kernel, with the disk's seal, and its loader; and both without a seal, for mejora 7's
+# chain, whose disk changes in every boot.
+HELIX_SEAL=$(cat out/disk.seal) HELIX_USER_DIR="$HERE/target/user/x86_64-unknown-none/release" \
+  cargo build -q --release -p helix-kernel --target x86_64-unknown-none ${TRACE:+--features trace}
+HELIX_KERNEL_ELF="$HERE/target/x86_64-unknown-none/release/helix-kernel" \
+  cargo build -q --release -p helix-boot --target x86_64-unknown-uefi
+cp target/x86_64-unknown-uefi/release/helix-boot.efi out/esp/EFI/BOOT/BOOTX64.EFI
+echo "[kernel] kernel $(wc -c < target/x86_64-unknown-none/release/helix-kernel) bytes, loader with it inside $(wc -c < out/esp/EFI/BOOT/BOOTX64.EFI) bytes, with the seal $(cat out/disk.seal)"
+HELIX_USER_DIR="$HERE/target/user/x86_64-unknown-none/release" \
+  cargo build -q --release -p helix-kernel --target x86_64-unknown-none --target-dir target/unsealed
+HELIX_KERNEL_ELF="$HERE/target/unsealed/x86_64-unknown-none/release/helix-kernel" \
+  cargo build -q --release -p helix-boot --target x86_64-unknown-uefi --target-dir target/unsealed
+mkdir -p out/unsealed
+cp target/unsealed/x86_64-unknown-uefi/release/helix-boot.efi out/unsealed/BOOTX64.EFI
+
+status=0
+MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e ONLY="${ONLY:-}" -e M7_ONLY="$M7_ONLY" \
+  -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
+  set -o pipefail
   pass=0
   [ "$M7_ONLY" = 1 ] && RUNS=0
   for i in $(seq "$RUNS"); do
@@ -159,7 +180,13 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e ONLY="${ONLY:-}" -e M7_ONL
     [ "$code" = 33 ] && grep -aq "HELIX-KERNEL: PASS" /out/serial-$i.log && pass=$((pass + 1))
   done
   echo "[kernel] $pass of $RUNS boots passed"
-  [ -n "$ONLY" ] && exit 1
+  if [ -n "$ONLY" ]; then
+    [ "$ONLY" = N11 ] && bash /k/n11.sh
+    exit 1
+  fi
+  # Hito N11: the boots of two disks the host changed.
+  n11=0
+  [ "$M7_ONLY" = 1 ] || bash /k/n11.sh || n11=1
   # Mejora 7: the chain of three boots of one written disk.
   bash /k/m7.sh
   m7=$?
@@ -206,7 +233,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e ONLY="${ONLY:-}" -e M7_ONL
   echo "[kernel] N10.1: the 12 cases identical to Windows 10 in $same of $RUNS boots"
   [ "$same" = "$RUNS" ] || n10=1
   [ "$pass" = "$RUNS" ] && [ "$n4" = 0 ] && [ "$n5" = 0 ] && [ "$n6" = 0 ] && [ "$n7" = 0 ] && [ "$n8" = 0 ] && [ "$n9" = 0 ] && [ "$n10" = 0 ] \
-    && [ "$m7" = 0 ]' || status=$?
+    && [ "$n11" = 0 ] && [ "$m7" = 0 ]' || status=$?
 
 # N1.6: everything that runs in ring 0 is in this folder, and none of it comes from outside.
 echo "[kernel] lines of Rust: kernel $(cat helix-kernel/src/*.rs | wc -l) (its boot tests $(cat helix-kernel/src/tests*.rs | wc -l)), boot info $(cat helix-bootinfo/src/*.rs | wc -l), loader $(cat helix-boot/src/*.rs | wc -l), user programs $(cat helix-user/src/*.rs helix-user/src/bin/*.rs helix-user/src/bin/fs/*.rs | wc -l) (the disk's driver $(wc -l < helix-user/src/bin/virtio-blk.rs), its file server $(cat helix-user/src/bin/fs.rs helix-user/src/bin/fs/*.rs | wc -l)), shared protocols $(cat fs-protocol.rs block-protocol.rs | wc -l)"

@@ -342,7 +342,7 @@ impl Server {
             let mut content = Vec::new();
             let mut position = 0;
             while position < inode.size {
-                let got = self.read(&inode, position, &mut chunk)?;
+                let got = self.read_raw(&inode, position, &mut chunk)?;
                 if got == 0 {
                     break;
                 }
