@@ -455,3 +455,43 @@ Lo que hay que leer junto a esto:
 - **No se sabe todavía qué señal detectó los ataques**: un programa nunca visto o un desvío
   de lo propio. El JSON no guarda el motivo, y no se volvió a abrir la mitad de prueba
   para mirarlo. Se puede estudiar en desarrollo.
+
+## Mejora 5 · el sistema inmune del núcleo, en aritmética entera (fijada el 2026-11-02, antes de escribir el código)
+
+Dentro del núcleo de Hélix (`docs/nucleo.md`, N3.6), el sistema inmune triplica el coste
+de una ida y vuelta: de unos 83 000 ciclos a unos 278 000. La causa es que el núcleo se
+compila sin coma flotante. Así que, en cada llamada juzgada, la probabilidad del modelo
+(varias divisiones `f64`) y su logaritmo (una serie de 12 términos) se emulan por software.
+
+**Qué se construye**:
+
+- La sorpresa (`-log2 p`) en **aritmética entera**: la probabilidad en coma fija (Q62, con
+  productos de 128 bits) y su logaritmo con bits enteros (cada bit de la fracción sale de
+  elevar al cuadrado). El resultado va en coma fija de 16 bits, y la media de la ventana es
+  una suma de enteros.
+- La activa la característica `fixed` de `helix-immune`, que usa el núcleo. **El host no la
+  usa**: sigue con `f64`, y nada de lo medido hasta hoy cambia.
+- `lab/fixed-eval.sh` repite las evaluaciones de desarrollo con una y otra aritmética,
+  para compararlas.
+
+**Línea base**, medida hoy antes de tocar nada:
+
+- El host, en las mitades de desarrollo, da los mismos SHA-256 que en N3.5: `adfa-dev.json`
+  `2282e57f…`, `plaid-dev.json` `7f5c8f16…`, `lidds-dev.json` `dbb9d7d5…`, y sus `.md`.
+- El núcleo, en los 3 arranques de N4: ida y vuelta 82 234, 83 071 y 83 426 ciclos; con el
+  sistema inmune, 278 191, 278 754 y 276 597. El sobrecoste del sistema inmune es, de media,
+  **194 937 ciclos**.
+
+**Criterios**:
+
+| # | Criterio | Umbral |
+|---|---|---|
+| C1 | **El host no cambia**: con las opciones por defecto, los JSON y los informes de las tres evaluaciones de desarrollo, iguales byte a byte a la línea base | idéntico |
+| C2 | **Precisión**: en las pruebas de `helix-immune`, la sorpresa entera y la de `f64` difieren como mucho en 2⁻¹² bits, en modelos y contextos aleatorios con semilla fija | ≤ 2⁻¹² bits |
+| C3 | **Las mismas decisiones**: con la aritmética entera, en las tres evaluaciones de desarrollo, los umbrales difieren menos de 0,001 bits por llamada, el AUC menos de 0,001, y los aciertos y las falsas alarmas de cada nivel cambian como mucho en 1 traza por nivel y corpus | ver texto |
+| C4 | **Más barato en el núcleo**: el sobrecoste del sistema inmune en la ida y vuelta de N3.6 (con él, menos sin él), en 3 arranques, baja al menos a la mitad | ≤ 97 468 ciclos |
+| C5 | **El núcleo sigue cumpliendo**: N1 a N4, en 3 de 3 arranques (N3.4 y N4.4 juzgan con la aritmética entera) | 3 de 3 |
+
+Solo se usan mitades de desarrollo: las de prueba están gastadas. Otra sesión trabaja a la
+vez en el núcleo (N5) y también arranca QEMU. C4 se mide con la máquina tranquila, sin
+otro QEMU en marcha.
