@@ -44,7 +44,7 @@ INSTALL=1 bash os/os.sh                         # además, instala en un segundo
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" -v "$(pwd -W)/os/out:/out" ubuntu:24.04 bash /src/os/kiosk-try.sh
 
 python ui/test/desktop_test.py [OUT]           # el escritorio usado como una persona, en Edge sin pantalla (hito H)
-bash kernel/run.sh                              # el núcleo de Hélix (docs/nucleo.md): 3 arranques en QEMU, hitos N1 a N8, y Linux en la misma máquina
+bash kernel/run.sh                              # el núcleo de Hélix (docs/nucleo.md): 3 arranques en QEMU, hitos N1 a N9, y Linux en la misma máquina
 RUNS=1 bash kernel/run.sh                       # un solo arranque
 MSYS_NO_PATHCONV=1 python kernel/helixfs.py disk.img --tree out/   # la imagen helixfs (docs/helixfs.md) y su árbol; con --file DESTINO=ORIGEN, programas (N6)
 
@@ -132,7 +132,8 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `linux-bench`: están fijados por los criterios y no se tocan. BusyBox se baja del
     paquete de Ubuntu con sus dos SHA-256 fijados en `kernel/run.sh` (caché en
     `kernel/out/busybox/`). Los casos de N5 (`kernel/disk-cases.rs`), N6
-    (`kernel/dynamic-cases.rs`), N7 (`kernel/sh-cases.rs`) y N8 (`kernel/thread-cases.rs`), igual.
+    (`kernel/dynamic-cases.rs`), N7 (`kernel/sh-cases.rs`), N8 (`kernel/thread-cases.rs`) y N9
+    (`kernel/file-cases.rs`), igual.
   - El disco (N5) no tiene código en el anillo 0. `storage.rs` arranca dos tareas,
     `virtio-blk` (el driver) y `fs` (el servidor de ficheros), y pasa mensajes. Lo que se
     dicen va en `kernel/fs-protocol.rs` (núcleo y `fs`) y `kernel/block-protocol.rs`
@@ -167,7 +168,7 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     se puede repetir: por eso `mmap` mira `p.filling` lo primero.
   - Mejora 6: el núcleo guarda las páginas de los ficheros que `fs` llena
     (`storage::pages`, `fill`, `take_page`), por inodo y página, y nunca las suelta: el disco
-    es de solo lectura. Un `mmap` de solo lectura mapea esas mismas páginas con
+    es de solo lectura (los ficheros de la capa escribible de N9 no se guardan). Un `mmap` de solo lectura mapea esas mismas páginas con
     `SHARED | BORROWED`, y por eso `mprotect` a escribible hace antes una copia. Las páginas
     que caen enteras después del final del fichero no se guardan: son páginas nuevas a cero.
     Las pruebas de salud (N6.5) miden con lo guardado ya lleno.
@@ -212,9 +213,32 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     lo que cuesta ponerlas a cero.
   - Una espera en un `futex` recuerda si la despertaron (`futex::Waiting::woken`): la
     llamada se repite al despertar, y repetirla sin eso volvería a esperar.
-  - Los sockets son de la personalidad (`sockets.rs`), y solo con nombres abstractos. Con un
-    nombre del disco, `bind` da `EROFS` y `connect` `ENOENT`: hace falta un sistema de
-    ficheros escribible.
+  - Los sockets son de la personalidad (`sockets.rs`). Desde N9 también con nombre en una
+    carpeta: `bind` hace el nombre en la capa escribible de `fs` (`MKSOCK`) y `connect` busca el
+    socket por el inodo de ese fichero, no por la ruta. Un datagrama a una ruta (`sendto`) aún
+    da `ENOENT`.
+  - N9: lo escrito va a una capa en la memoria de `fs`, encima del disco (docs/helixfs.md). Sus
+    inodos empiezan en 2³² (`Attributes::writable`). Sus páginas **nunca** van a la caché de la
+    mejora 6 (`storage::read_file` las olvida): cambian. Un `MAP_SHARED` de un fichero de la capa
+    mapea las páginas del propio servidor (`PAGES`): su entrada pasa a `SHARED` y cada mapeo la
+    sujeta (`hold`).
+  - Un `write` a un fichero manda como mucho 64 KiB por petición (una ranura): es una escritura
+    corta, y la biblioteca de C escribe el resto.
+  - El `sh` de BusyBox ejecuta casi todos sus comandos con `execve("/proc/self/exe")`. El núcleo
+    lo cambia por la ruta del programa del proceso (`linux::proc_exe`), y un fichero de
+    arranque no tiene ruta. Por eso los casos de N9 corren `/bin/sh` del disco, un enlace al
+    BusyBox de N4 en `/usr/bin/busybox`; y la ley ve ese programa como `sh`. En Linux, BusyBox
+    necesita `/proc` montado: `linux-bench` lo monta antes de los casos de N9.
+  - Un fallo de una tarea de Linux (#PF, #GP, #UD, #DE) con manejador para su señal, y sin
+    bloquearla, le llega como señal (`signals::fault`), con `si_addr` y con `err`, `trapno` y
+    `cr2` en el `ucontext`. La biblioteca estándar de Rust pone su propio manejador de
+    `SIGSEGV`: un fallo en un programa de Rust pasa primero por él, que vuelve a dejar la acción
+    por defecto y repite la instrucción, y la tarea se para como antes.
+  - W^X con permiso de alternar (N9): solo los programas de `linux::MAY_ALTERNATE`, por ruta. Su
+    página pedida escribible y ejecutable empieza escribible, y cada fallo la cambia
+    (`linux::alternate`). Para cualquier otro, pedirlo sigue dando `EACCES`.
+  - El guion de `docker run ... bash -c '...'` de `kernel/run.sh` va entre comillas simples: un
+    apóstrofo en uno de sus comentarios (como «N4's») lo corta.
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).

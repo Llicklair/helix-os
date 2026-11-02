@@ -18,8 +18,11 @@
 //! - `kill <pid>...`: signals to Hélix's own tasks, which must not be there for it (N7.4);
 //! - hito N8 (n8.rs): `threads` and `sockets` (said the same on Hélix and Linux), `inet`,
 //!   `spin`, `law-thread` and `measure`.
+//! - hito N9 (n9.rs): `shared`, `altstack`, `gs`, `unixpath` and `spawn` (said the same on
+//!   Hélix and Linux), `procexe`, `wxflip`, `churn <n>` and `measure-files`.
 
 mod n8;
+mod n9;
 
 use std::arch::asm;
 use std::collections::BTreeMap;
@@ -67,6 +70,15 @@ fn main() {
         Some("spin") => n8::spin(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(4)),
         Some("law-thread") => n8::law_thread(),
         Some("measure") => n8::measure(),
+        Some("shared") => n9::shared(),
+        Some("altstack") => n9::altstack(),
+        Some("gs") => n9::gs(),
+        Some("unixpath") => n9::unixpath(),
+        Some("spawn") => n9::spawn(),
+        Some("procexe") => n9::procexe(),
+        Some("wxflip") => n9::wxflip(),
+        Some("churn") => n9::churn(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(1000)),
+        Some("measure-files") => n9::measure(),
         _ => plain(&args),
     }
 }

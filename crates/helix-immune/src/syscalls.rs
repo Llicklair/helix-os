@@ -15,6 +15,12 @@ const HELIX: &[(u16, &str)] = &[
     (5, "channel"),
     (6, "send"),
     (7, "receive"),
+    (8, "device_config"),
+    (9, "map_device"),
+    (10, "dma"),
+    (11, "share"),
+    (12, "unmap"),
+    (13, "memory"),
 ];
 
 /// Which numbering a trace uses. The model does not need it (it only sees numbers);

@@ -3,8 +3,12 @@
 //! EAFNOSUPPORT: there is no network (it is hito N11).
 //!
 //! - Stream and datagram sockets, a connected pair (socketpair), and names in the abstract
-//!   namespace (those that start with a 0): bind, listen, connect, accept. A name on the disk
-//!   would need a file system to write to: bind gives EROFS, and connect ENOENT.
+//!   namespace (those that start with a 0): bind, listen, connect, accept.
+//! - Hito N9: names in a folder, as files of the server's writable layer. bind makes the
+//!   socket's name there (EADDRINUSE if the name is taken, by anything); connect looks the
+//!   path up (ENOENT if it is not there) and finds the socket bound to that very file, by its
+//!   inode: a name removed and made again is another socket's. Sending a datagram to a path
+//!   is not here yet.
 //! - What is sent goes to the other end's inbox: runs of bytes for a stream (with the
 //!   descriptors sent with the first of them, SCM_RIGHTS), whole messages for datagrams (with
 //!   who sent them). A reader of an empty inbox waits while the other end may still send; a
@@ -19,7 +23,7 @@ use core::cell::RefCell;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::arch::Global;
-use crate::linux::{Fd, Open, Step, Task, What};
+use crate::linux::{self, Fd, Open, Step, Task, What};
 use crate::memory;
 use crate::sched;
 use crate::signals::{self, Info, SI_USER, SIGPIPE};
@@ -47,7 +51,6 @@ const EAGAIN: i64 = 11;
 const EFAULT: i64 = 14;
 const EINVAL: i64 = 22;
 const EMFILE: i64 = 24;
-const EROFS: i64 = 30;
 const EPIPE: i64 = 32;
 const EAFNOSUPPORT: i64 = 97;
 const ENOTSOCK: i64 = 88;
@@ -94,6 +97,8 @@ pub struct Socket {
     kind: Kind,
     /// Its name in the abstract namespace (without its first 0), once it has one.
     name: Option<Vec<u8>>,
+    /// Or its name in a folder (hito N9): the path as bind got it, and the inode of the file.
+    path: Option<(Vec<u8>, u64)>,
     state: State,
     inbox: VecDeque<Packet>,
     inbox_bytes: usize,
@@ -111,6 +116,8 @@ pub struct Socket {
 
 /// The abstract namespace: each name, and the socket bound to it.
 static NAMES: Global<BTreeMap<Vec<u8>, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
+/// The names in folders (hito N9): the inode of each socket's file, and the socket bound to it.
+static PATHS: Global<BTreeMap<u64, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
 static NUMBERS: AtomicU64 = AtomicU64::new(0x2000);
 /// Names given to sockets that asked for any (autobind), as Linux's: five hex digits.
 static AUTOBIND: AtomicU64 = AtomicU64::new(1);
@@ -119,11 +126,16 @@ fn names() -> &'static mut BTreeMap<Vec<u8>, Weak<RefCell<Socket>>> {
     unsafe { &mut *NAMES.get() }
 }
 
+fn paths() -> &'static mut BTreeMap<u64, Weak<RefCell<Socket>>> {
+    unsafe { &mut *PATHS.get() }
+}
+
 impl Socket {
     fn new(kind: Kind, owner: u64) -> Rc<RefCell<Socket>> {
         Rc::new(RefCell::new(Socket {
             kind,
             name: None,
+            path: None,
             state: State::Fresh,
             inbox: VecDeque::new(),
             inbox_bytes: 0,
@@ -146,6 +158,20 @@ impl Socket {
         if !self.waiting.contains(&id) {
             self.waiting.push(id);
         }
+    }
+
+    /// Its address, as a sockaddr_un says it: the family, and its name (abstract, with its
+    /// first 0, or a path, with its ending 0), if it has one.
+    fn address(&self) -> Vec<u8> {
+        let mut a = vec![AF_UNIX as u8, 0];
+        if let Some(name) = &self.name {
+            a.push(0);
+            a.extend_from_slice(name);
+        } else if let Some((path, _)) = &self.path {
+            a.extend_from_slice(path);
+            a.push(0);
+        }
+        a
     }
 
     fn peer(&self) -> Option<Rc<RefCell<Socket>>> {
@@ -199,6 +225,11 @@ impl Drop for Socket {
             && names().get(name).is_some_and(|w| w.strong_count() == 0)
         {
             names().remove(name);
+        }
+        if let Some((_, inode)) = &self.path
+            && paths().get(inode).is_some_and(|w| w.strong_count() == 0)
+        {
+            paths().remove(inode);
         }
         if let Some(peer) = self.peer()
             && let Ok(mut peer) = peer.try_borrow_mut()
@@ -274,9 +305,18 @@ pub fn socketpair(p: &mut Task, domain: u64, ty: u64, protocol: u64, at: u64) ->
     0
 }
 
-/// A sockaddr_un: `None` for one with no name (only the family), a name of the abstract
-/// namespace, or `Err` (a name on the disk, or a bad address).
-fn address(at: u64, len: u64, on_disk: i64) -> Result<Option<Vec<u8>>, i64> {
+/// A name a sockaddr_un gives.
+enum Name {
+    /// None: only the family.
+    Unnamed,
+    /// In the abstract namespace, without its first 0.
+    Abstract(Vec<u8>),
+    /// A path, up to its first 0 (hito N9).
+    Path(Vec<u8>),
+}
+
+/// The name of the sockaddr_un at `at`.
+fn address(at: u64, len: u64) -> Result<Name, i64> {
     if len < 2 || len > 110 {
         return Err(-EINVAL);
     }
@@ -288,17 +328,18 @@ fn address(at: u64, len: u64, on_disk: i64) -> Result<Option<Vec<u8>>, i64> {
         return Err(-EINVAL);
     }
     if len == 2 {
-        return Ok(None);
+        return Ok(Name::Unnamed);
     }
     if a[2] != 0 {
-        return Err(on_disk); // a name on the disk: it would need a file system to write to
+        let path = a[2..].split(|&c| c == 0).next().unwrap_or(&[]).to_vec();
+        return Ok(Name::Path(path));
     }
-    Ok(Some(a[3..].to_vec()))
+    Ok(Name::Abstract(a[3..].to_vec()))
 }
 
-/// Writes a sockaddr_un of `name` (or of no name) at `at`, as much as `*len_at` lets, and its
-/// whole length at `len_at`.
-fn put_address(at: u64, len_at: u64, name: Option<&[u8]>) -> Result<(), i64> {
+/// Writes the sockaddr_un `a` at `at`, as much as `*len_at` lets, and its whole length at
+/// `len_at`.
+fn put_address(at: u64, len_at: u64, a: &[u8]) -> Result<(), i64> {
     if at == 0 || len_at == 0 {
         return Ok(());
     }
@@ -310,11 +351,6 @@ fn put_address(at: u64, len_at: u64, name: Option<&[u8]>) -> Result<(), i64> {
     if room < 0 {
         return Err(-EINVAL);
     }
-    let mut a = vec![AF_UNIX as u8, 0];
-    if let Some(name) = name {
-        a.push(0);
-        a.extend_from_slice(name);
-    }
     let n = (room as usize).min(a.len());
     if !copy_to_user(at, &a[..n]) || !copy_to_user(len_at, &(a.len() as u32).to_le_bytes()) {
         return Err(-EFAULT);
@@ -322,27 +358,37 @@ fn put_address(at: u64, len_at: u64, name: Option<&[u8]>) -> Result<(), i64> {
     Ok(())
 }
 
-/// bind(fd, addr, len).
-pub fn bind(p: &mut Task, fd: u64, at: u64, len: u64) -> i64 {
+/// bind(fd, addr, len): a name in the abstract namespace, or in a folder (the file server
+/// makes it: the thread may wait).
+pub fn bind(p: &mut Task, id: u64, fd: u64, at: u64, len: u64) -> Step {
     let (_, socket) = match socket_of(p, fd) {
         Ok(s) => s,
-        Err(e) => return e,
+        Err(e) => return Step::Done(e),
     };
-    let name = match address(at, len, -EROFS) {
-        Ok(Some(name)) => name,
-        Ok(None) => autobind_name(),
-        Err(e) => return e,
+    if socket.borrow().name.is_some() || socket.borrow().path.is_some() {
+        return Step::Done(-EINVAL);
+    }
+    let name = match address(at, len) {
+        Ok(Name::Abstract(name)) => name,
+        Ok(Name::Unnamed) => autobind_name(),
+        Ok(Name::Path(path)) => {
+            let attributes = match linux::make_socket(p, id, &path) {
+                Ok(a) => a,
+                Err(step) => return step,
+            };
+            paths().insert(attributes.inode, Rc::downgrade(&socket));
+            socket.borrow_mut().path = Some((path, attributes.inode));
+            return Step::Done(0);
+        }
+        Err(e) => return Step::Done(e),
     };
     let mut s = socket.borrow_mut();
-    if s.name.is_some() {
-        return -EINVAL;
-    }
     if names().get(&name).is_some_and(|w| w.strong_count() > 0) {
-        return -EADDRINUSE;
+        return Step::Done(-EADDRINUSE);
     }
     names().insert(name.clone(), Rc::downgrade(&socket));
     s.name = Some(name);
-    0
+    Step::Done(0)
 }
 
 fn autobind_name() -> Vec<u8> {
@@ -367,7 +413,7 @@ pub fn listen(p: &mut Task, fd: u64) -> i64 {
         return -EOPNOTSUPP;
     }
     match s.state {
-        State::Fresh if s.name.is_some() => {
+        State::Fresh if s.name.is_some() || s.path.is_some() => {
             s.state = State::Listening(VecDeque::new());
             0
         }
@@ -377,18 +423,28 @@ pub fn listen(p: &mut Task, fd: u64) -> i64 {
 }
 
 /// connect(fd, addr, len): to the stream socket listening on that name (its connection waits
-/// in its queue for accept), or a datagram socket's default destination.
-pub fn connect(p: &mut Task, fd: u64, at: u64, len: u64) -> i64 {
+/// in its queue for accept), or a datagram socket's default destination. A path is looked up
+/// first (the thread may wait for the file server).
+pub fn connect(p: &mut Task, id: u64, fd: u64, at: u64, len: u64) -> Step {
     let (_, socket) = match socket_of(p, fd) {
         Ok(s) => s,
-        Err(e) => return e,
+        Err(e) => return Step::Done(e),
     };
-    let name = match address(at, len, -ENOENT) {
-        Ok(Some(name)) => name,
-        Ok(None) => return -EINVAL,
-        Err(e) => return e,
+    let there = match address(at, len) {
+        Ok(Name::Abstract(name)) => names().get(&name).and_then(Weak::upgrade),
+        Ok(Name::Path(path)) => match linux::look_up_name(p, id, linux::AT_FDCWD as u64, &path, true) {
+            Ok(a) if a.is_socket() => paths().get(&a.inode).and_then(Weak::upgrade),
+            Ok(_) => None,
+            Err(step) => return step,
+        },
+        Ok(Name::Unnamed) => return Step::Done(-EINVAL),
+        Err(e) => return Step::Done(e),
     };
-    let Some(there) = names().get(&name).and_then(Weak::upgrade) else { return -ECONNREFUSED };
+    Step::Done(connect_to(&socket, there))
+}
+
+fn connect_to(socket: &Rc<RefCell<Socket>>, there: Option<Rc<RefCell<Socket>>>) -> i64 {
+    let Some(there) = there else { return -ECONNREFUSED };
     let kind = socket.borrow().kind;
     if there.borrow().kind != kind {
         return -EPROTOTYPE;
@@ -397,17 +453,21 @@ pub fn connect(p: &mut Task, fd: u64, at: u64, len: u64) -> i64 {
         socket.borrow_mut().state = State::Connected(Rc::downgrade(&there));
         return 0;
     }
+    if Rc::ptr_eq(socket, &there) {
+        return -ECONNREFUSED; // itself, which cannot be listening and connecting
+    }
     if !matches!(socket.borrow().state, State::Fresh) {
         return -EISCONN;
     }
     let mut listener = there.borrow_mut();
-    let owner = listener.owner;
+    let (owner, name, path) = (listener.owner, listener.name.clone(), listener.path.clone());
     let State::Listening(queue) = &mut listener.state else { return -ECONNREFUSED };
     let server = Socket::new(Kind::Stream, owner);
     {
         let mut end = server.borrow_mut();
-        end.name = Some(name);
-        end.state = State::Connected(Rc::downgrade(&socket));
+        end.name = name;
+        end.path = path;
+        end.state = State::Connected(Rc::downgrade(socket));
     }
     socket.borrow_mut().state = State::Connected(Rc::downgrade(&server));
     queue.push_back(server);
@@ -435,8 +495,8 @@ pub fn accept(p: &mut Task, id: u64, fd: u64, at: u64, len_at: u64, flags: u64) 
         return Step::Block;
     };
     drop(s);
-    let peer_name = server.borrow().peer().and_then(|c| c.borrow().name.clone());
-    if let Err(e) = put_address(at, len_at, peer_name.as_deref()) {
+    let peer = server.borrow().peer().map_or_else(|| vec![AF_UNIX as u8, 0], |c| c.borrow().address());
+    if let Err(e) = put_address(at, len_at, &peer) {
         return Step::Done(e);
     }
     match install(p, server, flags) {
@@ -485,15 +545,15 @@ pub fn name(p: &mut Task, fd: u64, at: u64, len_at: u64, peer: bool) -> i64 {
         Err(e) => return e,
     };
     let s = socket.borrow();
-    let name = if peer {
+    let a = if peer {
         match s.peer() {
-            Some(other) => other.borrow().name.clone(),
+            Some(other) => other.borrow().address(),
             None => return -ENOTCONN,
         }
     } else {
-        s.name.clone()
+        s.address()
     };
-    put_address(at, len_at, name.as_deref()).map_or_else(|e| e, |_| 0)
+    put_address(at, len_at, &a).map_or_else(|e| e, |_| 0)
 }
 
 /// setsockopt(fd, level, name, value, len): the common ones are taken (and change nothing).
@@ -887,9 +947,10 @@ pub fn destination(at: u64, len: u64) -> Result<Option<Vec<u8>>, i64> {
     if at == 0 || len == 0 {
         return Ok(None);
     }
-    match address(at, len, -ENOENT) {
-        Ok(Some(name)) => Ok(Some(name)),
-        Ok(None) => Err(-EINVAL),
+    match address(at, len) {
+        Ok(Name::Abstract(name)) => Ok(Some(name)),
+        Ok(Name::Path(_)) => Err(-ENOENT), // a datagram to a path: not yet
+        Ok(Name::Unnamed) => Err(-EINVAL),
         Err(e) => Err(e),
     }
 }

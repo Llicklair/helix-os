@@ -62,7 +62,53 @@ pub mod op {
     /// Up to `length` bytes from `position` straight into the pages the kernel lent for this
     /// request (at `loan_at(slot)`); the handle does not move (hito N6).
     pub const READ_INTO: u8 = 11;
+
+    // Hito N9: writing, in a layer the server keeps in memory over the disk. Paths are
+    // absolute, as for OPEN; links are followed but in the last part where it says so.
+
+    /// Opens the path in the slot to write (and read), as `length` says with Unix's open
+    /// flags (O_ACCMODE, O_CREAT, O_EXCL, O_TRUNC, O_APPEND, O_DIRECTORY, O_NOFOLLOW), making
+    /// it with `position` as its permissions if O_CREAT asks: a handle, and its attributes.
+    pub const CREATE: u8 = 12;
+    /// Writes the slot's first `length` data bytes where the handle is (at the end with
+    /// O_APPEND), which moves past them: how many.
+    pub const WRITE: u8 = 13;
+    /// The same at `position`; the handle does not move.
+    pub const WRITE_AT: u8 = 14;
+    /// The file is `position` bytes long from now on: the handle's (with no path) or the
+    /// path's.
+    pub const TRUNCATE: u8 = 15;
+    /// Removes the path's name: a file's (or a link's, or a socket's), or with `length` 1 an
+    /// empty folder's.
+    pub const UNLINK: u8 = 16;
+    /// A new folder at the path, with `position` as its permissions.
+    pub const MKDIR: u8 = 17;
+    /// The slot has two paths, each with its ending 0: the first's name becomes the second
+    /// (and what the second named goes).
+    pub const RENAME: u8 = 18;
+    /// The slot has the link's target and its path, each with its ending 0.
+    pub const SYMLINK: u8 = 19;
+    /// Where the link at the path points: in the slot's data; its length.
+    pub const READLINK: u8 = 20;
+    /// The permissions become `position`: the handle's (with no path) or the path's.
+    pub const CHMOD: u8 = 21;
+    /// A socket's name at the path (bind of an AF_UNIX socket), with `position` as its
+    /// permissions; its attributes, at the slot's start.
+    pub const MKSOCK: u8 = 22;
+    /// The pages of the file the handle has open, `length` of them from page `position`,
+    /// made if missing (a mapping past the end gets zeros): where they are in the server, a
+    /// u64 each, in the slot's data. The kernel maps those very pages (MAP_SHARED), so that
+    /// whoever writes them is seen by all. Only for files of the writable layer.
+    pub const PAGES: u8 = 23;
+    /// What the writable layer holds, as u64s in the slot's data: its pages, its nodes, the
+    /// handles open, its names and its whiteouts (hito N9.4).
+    pub const STATS: u8 = 24;
 }
+
+/// LOOK_UP with this in `position`: the last part is not followed if it is a link (lstat).
+pub const NO_FOLLOW: u64 = 1;
+/// Inode numbers of the writable layer start here (the disk's are below).
+pub const LAYER_INODES: u64 = 1 << 32;
 
 /// No slot: an answer nobody waits for.
 pub const NO_SLOT: u8 = 0xff;
@@ -77,6 +123,12 @@ pub mod error {
     pub const INVALID: i64 = -22;
     pub const TOO_MANY_OPEN: i64 = -24;
     pub const NAME_TOO_LONG: i64 = -36;
+    pub const EXISTS: i64 = -17;
+    pub const NO_SPACE: i64 = -28;
+    pub const NOT_EMPTY: i64 = -39;
+    pub const LOOP: i64 = -40;
+    pub const ACCESS: i64 = -13;
+    pub const BUSY: i64 = -16;
 }
 
 #[derive(Clone, Copy)]
@@ -147,6 +199,9 @@ impl Answer {
 /// The type bits of a mode, as Unix has them.
 pub const MODE_FILE: u32 = 0o100000;
 pub const MODE_DIRECTORY: u32 = 0o040000;
+/// Hito N9: a symbolic link, and a socket's name.
+pub const MODE_SYMLINK: u32 = 0o120000;
+pub const MODE_SOCKET: u32 = 0o140000;
 
 /// What the server says of a file, at the start of the slot.
 #[derive(Clone, Copy, Default)]
@@ -167,6 +222,19 @@ pub const ATTRIBUTES: usize = 48;
 impl Attributes {
     pub fn is_directory(&self) -> bool {
         self.mode & 0o170000 == MODE_DIRECTORY
+    }
+
+    pub fn is_symlink(&self) -> bool {
+        self.mode & 0o170000 == MODE_SYMLINK
+    }
+
+    pub fn is_socket(&self) -> bool {
+        self.mode & 0o170000 == MODE_SOCKET
+    }
+
+    /// Of the writable layer, so its pages can change (hito N9).
+    pub fn writable(&self) -> bool {
+        self.inode >= LAYER_INODES
     }
 
     pub fn encode(&self) -> [u8; ATTRIBUTES] {
@@ -205,6 +273,8 @@ impl Attributes {
 // ".." come first, as on Unix.
 pub const KIND_DIRECTORY: u8 = 4;
 pub const KIND_FILE: u8 = 8;
+pub const KIND_SYMLINK: u8 = 10;
+pub const KIND_SOCKET: u8 = 12;
 
 pub fn entry_length(name: usize) -> usize {
     (19 + name + 1).next_multiple_of(8)

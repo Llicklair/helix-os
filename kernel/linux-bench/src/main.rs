@@ -10,7 +10,9 @@
 //! coreutils from /usr/bin with Ubuntu's glibc, and what a dynamic program's whole life costs.
 //! And hito N7's: the cases of sh-cases.rs, BusyBox's sh running pipelines of those programs,
 //! and what fork, execve and wait4 cost from sh, and 8 MiB through a pipe. And hito N8's: the
-//! cases of thread-cases.rs (threads and local sockets), and what they cost.
+//! cases of thread-cases.rs (threads and local sockets), and what they cost. And hito N9's: the
+//! cases of file-cases.rs (BusyBox's sh at /bin/sh writing in /tmp, a tmpfs, and linux-check's
+//! modes of N9), and what writing a file and a signal cost.
 //! Says it all on the console and powers off.
 
 use std::arch::asm;
@@ -38,6 +40,10 @@ mod sh_cases {
 
 mod thread_cases {
     include!("../../thread-cases.rs");
+}
+
+mod file_cases {
+    include!("../../file-cases.rs");
 }
 
 const CALLS: u64 = 100_000;
@@ -144,6 +150,37 @@ fn run_at(program: &str, argv: &[&[u8]], stdin: &[u8]) -> (u64, Vec<u8>, Vec<u8>
     let Ok(out) = child.wait_with_output() else { return (999, Vec::new(), Vec::new()) };
     let code = out.status.code().map_or(256 + out.status.signal().unwrap_or(0) as u64, |c| c as u64);
     (code, out.stdout, out.stderr)
+}
+
+/// As `run_at`, in the folder `dir`.
+fn run_in(dir: &str, program: &str, argv: &[&[u8]]) -> (u64, Vec<u8>, Vec<u8>) {
+    let mut command = Command::new(program);
+    command.arg0(OsStr::from_bytes(argv[0])).args(argv[1..].iter().map(|a| OsStr::from_bytes(a))).env_clear();
+    for pair in cases::ENV {
+        let at = pair.iter().position(|&b| b == b'=').unwrap();
+        command.env(OsStr::from_bytes(&pair[..at]), OsStr::from_bytes(&pair[at + 1..]));
+    }
+    command.current_dir(dir);
+    let child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let Ok(mut child) = child else { return (999, Vec::new(), Vec::new()) };
+    drop(child.stdin.take());
+    let Ok(out) = child.wait_with_output() else { return (999, Vec::new(), Vec::new()) };
+    let code = out.status.code().map_or(256 + out.status.signal().unwrap_or(0) as u64, |c| c as u64);
+    (code, out.stdout, out.stderr)
+}
+
+/// Everything in the folder `dir` goes (the folder stays).
+fn empty(dir: &str) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let _ = if path.is_dir() && !path.is_symlink() {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+        }
+    }
 }
 
 /// Cycles a program's whole life costs here: fork, execve of `busybox true`, wait4, as the
@@ -318,6 +355,27 @@ fn main() {
             "HELIX-LINUX: Linux {release}: {}; case 1 (sort --parallel=4 of 400 000 lines, and its SHA-256), the whole sh, {sorted} cycles",
             String::from_utf8_lossy(&measured).trim()
         );
+    }
+    // Hito N9: BusyBox's sh writing in /tmp, a tmpfs, and linux-check's modes of N9; and what
+    // writing a file and a signal cost. /proc, for BusyBox: it runs its commands as
+    // /proc/self/exe.
+    if std::path::Path::new("/bin/sh").exists() && std::path::Path::new("/usr/bin/linux-check").exists() {
+        assert_eq!(file_cases::ENV, cases::ENV);
+        let _ = std::fs::create_dir_all("/proc");
+        unsafe {
+            syscall(165, c"proc".as_ptr() as u64, c"/proc".as_ptr() as u64, c"proc".as_ptr() as u64, 0, 0);
+            syscall(165, c"tmpfs".as_ptr() as u64, c"/tmp".as_ptr() as u64, c"tmpfs".as_ptr() as u64, 0, 0);
+        }
+        for (n, script) in file_cases::SCRIPTS.iter().enumerate() {
+            empty(file_cases::DIR);
+            let (code, stdout, stderr) = run_in(file_cases::DIR, "/bin/sh", &[b"sh", b"-c", script.as_bytes()]);
+            let mut line = String::new();
+            let _ = file_cases::line(n + 1, code, &stdout, &stderr, &mut line);
+            println!("{line}");
+        }
+        empty(file_cases::DIR);
+        let (_, measured, _) = run_at("/usr/bin/linux-check", &[b"linux-check", b"measure-files"], b"");
+        println!("HELIX-LINUX: Linux {release}: {}", String::from_utf8_lossy(&measured).trim());
     }
     // reboot(LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2, LINUX_REBOOT_CMD_POWER_OFF)
     unsafe { syscall(169, 0xfee1_dead, 672_274_793, 0x4321_fedc, 0, 0) };

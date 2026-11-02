@@ -41,6 +41,8 @@ const CLONE_FS: u64 = 0x200;
 const CLONE_FILES: u64 = 0x400;
 const CLONE_SIGHAND: u64 = 0x800;
 const CLONE_VFORK: u64 = 0x4000;
+/// Linux 5.5: the child starts with every handler back to the default (posix_spawn).
+const CLONE_CLEAR_SIGHAND: u64 = 0x1_0000_0000;
 const CLONE_THREAD: u64 = 0x1_0000;
 const CLONE_SYSVSEM: u64 = 0x4_0000;
 const CLONE_SETTLS: u64 = 0x8_0000;
@@ -66,6 +68,8 @@ const ENOSYS: i64 = 38;
 
 /// Threads made by clone with CLONE_THREAD so far (hito N8.1).
 pub static THREADS_MADE: AtomicU64 = AtomicU64::new(0);
+/// Children of clone with CLONE_VM | CLONE_VFORK so far (hito N9).
+pub static VFORKS: AtomicU64 = AtomicU64::new(0);
 
 /// The threads of process `pid` that have not ended.
 pub fn threads(pid: u64) -> Vec<u64> {
@@ -78,6 +82,17 @@ pub fn threads(pid: u64) -> Vec<u64> {
     v
 }
 
+/// The program process `pid` runs (/proc/<pid>/exe, hito N9), while it has not ended.
+pub fn exe_of(pid: u64) -> Option<alloc::vec::Vec<u8>> {
+    let mut exe = None;
+    sched::each_linux(|_, ended, t| {
+        if t.pid == pid && !ended && exe.is_none() {
+            exe = Some(t.exe.clone());
+        }
+    });
+    exe
+}
+
 /// fork, vfork, and clone: a child process (without CLONE_VM), or a thread of this process
 /// (CLONE_THREAD). The child's number, to the parent; the child starts as the parent goes
 /// on, with 0.
@@ -87,16 +102,45 @@ pub fn fork(p: &mut Task, frame: &TrapFrame, clone: bool) -> i64 {
     if flags & CLONE_THREAD != 0 {
         return clone_thread(p, frame, flags, stack, parent_tid, child_tid, tls);
     }
-    let known = 0xff | CLONE_VFORK | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID;
-    if flags & CLONE_VM != 0 || flags & !known != 0 {
-        return -ENOSYS; // a process sharing memory with its parent (posix_spawn's way): not yet
+    let known = 0xff
+        | CLONE_VM
+        | CLONE_VFORK
+        | CLONE_CLEAR_SIGHAND
+        | CLONE_PARENT_SETTID
+        | CLONE_CHILD_CLEARTID
+        | CLONE_CHILD_SETTID;
+    if flags & !known != 0 || (flags & CLONE_VM != 0 && flags & CLONE_VFORK == 0) {
+        return -ENOSYS; // a process sharing memory with its parent and both running: not yet
     }
     let (me, name) = sched::current_task();
     if !keeper_started() {
         return -EAGAIN;
     }
-    let Some(root) = memory::fork_space(sched::current_root()) else { return -ENOMEM };
+    // Hito N9: posix_spawn's way (CLONE_VM | CLONE_VFORK). The child runs in this memory, and
+    // this thread waits for it to run another program or end: this same call is made again
+    // when it does, and gives the child's number then.
+    if let Some(child) = p.vfork_child {
+        if sched::linux_of(child).is_some_and(|c| c.vfork_parent.is_some()) {
+            return VFORK_WAIT;
+        }
+        p.vfork_child = None;
+        return child as i64;
+    }
+    let shared = flags & CLONE_VM != 0;
+    let root = if shared {
+        sched::current_root()
+    } else {
+        let Some(root) = memory::fork_space(sched::current_root()) else { return -ENOMEM };
+        root
+    };
     let mut child = Box::new(p.forked(p.pid, root));
+    if shared {
+        child.borrowed_root = true;
+        child.vfork_parent = Some(me);
+    }
+    if flags & CLONE_CLEAR_SIGHAND != 0 {
+        child.actions.clear_handlers();
+    }
     child.exit_signal = (flags & 0xff) as u8;
     if flags & CLONE_CHILD_CLEARTID != 0 {
         child.clear_tid = child_tid;
@@ -118,7 +162,23 @@ pub fn fork(p: &mut Task, frame: &TrapFrame, clone: bool) -> i64 {
     if flags & CLONE_PARENT_SETTID != 0 && parent_tid != 0 {
         copy_to_user(parent_tid, &tid);
     }
+    if shared {
+        p.vfork_child = Some(id);
+        VFORKS.fetch_add(1, Ordering::Relaxed);
+        return VFORK_WAIT;
+    }
     id as i64
+}
+
+/// What `fork` gives while the parent of a CLONE_VFORK waits for its child (linux.rs makes
+/// the thread wait, and the call again when the child lets it go).
+pub const VFORK_WAIT: i64 = i64::MIN;
+
+/// A child of CLONE_VFORK lets its parent go: it ran another program, or ended.
+fn release_vfork(t: &mut Task) {
+    if let Some(parent) = t.vfork_parent.take() {
+        sched::wake_task(parent);
+    }
 }
 
 /// clone with CLONE_THREAD: another thread of the running one's process (hito N8), on `stack`,
@@ -267,6 +327,9 @@ pub fn execve(frame: *mut TrapFrame) -> *mut TrapFrame {
     if !p.execing {
         let asked = linux::path(f.rdi).and_then(|path| {
             let (full, _) = linux::absolute(p, linux::AT_FDCWD as u64, &path)?;
+            // /proc/self/exe runs the program it runs again (hito N9: BusyBox's sh runs most of
+            // its commands so).
+            let full = linux::proc_exe(p, &full).unwrap_or(full);
             Ok((full, strings(f.rsi)?, strings(f.rdx)?))
         });
         let (path, argv, envp) = match asked {
@@ -282,6 +345,7 @@ pub fn execve(frame: *mut TrapFrame) -> *mut TrapFrame {
         if !storage::started() {
             return signals::done(frame, -ENOENT);
         }
+        p.exec_path = path.clone();
         if !ask_keeper(Exec { id, path, argv, envp }) {
             return signals::done(frame, -EAGAIN);
         }
@@ -306,10 +370,18 @@ pub fn execve(frame: *mut TrapFrame) -> *mut TrapFrame {
     let old = p.root;
     p.root = image.root;
     sched::replace_image(image.root, image.name);
-    memory::destroy_address_space(old);
+    // A child of CLONE_VFORK ran in its parent's memory: that stays, and the parent goes on.
+    if p.borrowed_root {
+        p.borrowed_root = false;
+    } else {
+        memory::destroy_address_space(old);
+    }
+    release_vfork(p);
     p.start_image(image.end, image.stack_low);
     p.close_on_exec();
     p.actions.exec();
+    p.signals.altstack = None;
+    p.exe = core::mem::take(&mut p.exec_path);
     p.clear_tid = 0;
     immune::ended(id, Personality::Linux);
     immune::appears(id, image.name, Personality::Linux);
@@ -476,6 +548,7 @@ pub fn ended_by(sig: u8) -> u64 {
 pub fn ended(id: u64, ending: Ending) {
     let Some(t) = sched::linux_of(id) else { return };
     futex::forget(id);
+    release_vfork(t);
     if t.clear_tid != 0 {
         let at = t.clear_tid;
         t.clear_tid = 0;
@@ -483,6 +556,9 @@ pub fn ended(id: u64, ending: Ending) {
         futex::wake(t.root, at, 1, u32::MAX);
     }
     let pid = t.pid;
+    if threads(pid).iter().all(|&other| other == id) {
+        linux::locks::drop_all(pid); // its last thread: its file locks go (hito N9)
+    }
     if id == pid && t.first_ended.is_none() {
         t.first_ended = Some(ending);
     }

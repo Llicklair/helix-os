@@ -453,8 +453,21 @@ fn program_name(path: &[u8]) -> &'static str {
 /// with its interpreter from the disk too if it is dynamic. From a kernel thread: it waits
 /// for the server. The task is named after the file.
 pub fn spawn_from_disk(path: &[u8], argv: &[&[u8]], envp: &[&[u8]], stdin: Vec<u8>) -> Result<u64, &'static str> {
+    spawn_from_disk_in(b"/", path, argv, envp, stdin)
+}
+
+/// The same, with `dir` (absolute) as its working directory (hito N9).
+pub fn spawn_from_disk_in(
+    dir: &[u8],
+    path: &[u8],
+    argv: &[&[u8]],
+    envp: &[&[u8]],
+    stdin: Vec<u8>,
+) -> Result<u64, &'static str> {
     let image = load_from_disk(path, argv, envp).map_err(|(_, why)| why)?;
-    let task = Box::new(Task::new(stdin, image.end, image.stack_low, image.root));
+    let mut task = Box::new(Task::new(stdin, image.end, image.stack_low, image.root));
+    task.cwd = dir.to_vec();
+    task.exe = path.to_vec(); // /proc/self/exe (hito N9)
     let id = sched::spawn_user(image.name, image.root, image.start, image.sp, 0, &[], Personality::Linux, Some(task))
         .ok_or("no free thread slot or kernel stack")?;
     if let Some(t) = sched::linux_of(id) {

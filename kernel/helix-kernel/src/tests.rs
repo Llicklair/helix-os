@@ -170,6 +170,7 @@ pub fn run(info: &BootInfo) -> ! {
     crate::tests6::run(&mut r);
     crate::tests7::run(&mut r);
     crate::tests8::run(&mut r);
+    crate::tests9::run(&mut r);
     if r.failed {
         kprintln!("HELIX-KERNEL: FAIL");
         arch::exit(EXIT_FAIL);

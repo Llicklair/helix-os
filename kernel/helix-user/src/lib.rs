@@ -11,6 +11,7 @@
 
 use core::arch::asm;
 
+pub mod heap;
 pub mod sha256;
 
 /// How a block driver and whoever it serves talk (hito N5).
@@ -37,6 +38,7 @@ pub mod call {
     pub const DMA: u64 = 10;
     pub const SHARE: u64 = 11;
     pub const UNMAP: u64 = 12;
+    pub const MEMORY: u64 = 13;
 }
 
 /// What a capability lets its holder do with the channel.
@@ -181,6 +183,11 @@ pub fn share(slot: u64, data: &[u8], at: u64, pages: u64, writable: bool) -> i64
              options(nostack));
     }
     r
+}
+
+/// `pages` fresh zeroed pages of the program's own at `at` (hito N9); 0 or an error.
+pub fn memory(at: u64, pages: u64) -> i64 {
+    unsafe { syscall(call::MEMORY, at, pages, 0) }
 }
 
 /// Lets go of `pages` pages at `at`; how many were mapped.

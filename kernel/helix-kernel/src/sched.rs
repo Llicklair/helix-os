@@ -85,6 +85,8 @@ struct Thread {
     personality: Personality,
     /// Its thread pointer (arch_prctl).
     fs_base: u64,
+    /// Its GS base (arch_prctl ARCH_SET_GS, hito N9).
+    gs_base: u64,
     /// It has used the floating point or SSE registers: they are kept for it.
     fpu_user: bool,
     /// What a Linux task has besides (linux.rs): one thread of a process.
@@ -125,6 +127,7 @@ impl Thread {
             frozen: false,
             personality: Personality::Helix,
             fs_base: 0,
+            gs_base: 0,
             fpu_user: false,
             linux: None,
             received_at: RECEIVED_BASE,
@@ -151,6 +154,8 @@ static FPU_TRAPS: Global<bool> = Global::new(false);
 /// The FS base last written (sched::switch writes it only when it has to change).
 #[unsafe(link_section = ".data.hot")]
 static FS_NOW: Global<u64> = Global::new(0);
+/// The GS base last written, as FS_NOW.
+static GS_NOW: Global<u64> = Global::new(0);
 
 fn reset_area(area: &mut [u8; 512]) {
     area.fill(0);
@@ -442,6 +447,8 @@ fn new_linux_thread(frame: &TrapFrame, root: u64, fs_base: u64, linux: Box<Task>
     thread.personality = Personality::Linux;
     thread.linux = Some(linux);
     thread.fs_base = fs_base;
+    // As on Linux, a new thread or process starts with the GS base of the one that made it.
+    thread.gs_base = current().map_or(0, |t| t.gs_base);
     thread.limited = limited;
     thread.fpu_user = current().is_some_and(|t| t.fpu_user);
     let Some((id, i)) = insert_at(thread) else {
@@ -462,9 +469,14 @@ pub fn replace_image(root: u64, name: &'static str) {
     t.root = root;
     t.name = name;
     t.fs_base = 0;
+    t.gs_base = 0;
     unsafe { arch::set_cr3(root) };
     arch::wrmsr(arch::FS_BASE, 0);
-    unsafe { *FS_NOW.get() = 0 };
+    arch::wrmsr(arch::GS_BASE, 0);
+    unsafe {
+        *FS_NOW.get() = 0;
+        *GS_NOW.get() = 0;
+    }
     t.fpu_user = false;
     fpu_hand_over(NOBODY);
     fpu_reset(i);
@@ -551,6 +563,12 @@ fn switch_once() -> *mut TrapFrame {
         if t.fs_base != 0 || *fs != 0 {
             arch::wrmsr(arch::FS_BASE, t.fs_base);
             *fs = t.fs_base;
+        }
+        // GS the same way: ring 3 can only ever put 0 there too.
+        let gs = unsafe { &mut *GS_NOW.get() };
+        if t.gs_base != 0 || *gs != 0 {
+            arch::wrmsr(arch::GS_BASE, t.gs_base);
+            *gs = t.gs_base;
         }
     }
     t.frame
@@ -782,6 +800,19 @@ pub fn set_fs_base(base: u64) {
 
 pub fn fs_base() -> u64 {
     current().map_or(0, |t| t.fs_base)
+}
+
+/// The running task's GS base, from now on (hito N9).
+pub fn set_gs_base(base: u64) {
+    if let Some(t) = current() {
+        t.gs_base = base;
+        arch::wrmsr(arch::GS_BASE, base);
+        unsafe { *GS_NOW.get() = base };
+    }
+}
+
+pub fn gs_base() -> u64 {
+    current().map_or(0, |t| t.gs_base)
 }
 
 /// The address space of the running thread.

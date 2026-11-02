@@ -18,7 +18,8 @@
 //!   the pages of its memory objects: the kernel knows nothing of the disk's format, only
 //!   pages the server filled. The disk is read-only, so a kept page never goes stale, and
 //!   each page of the disk is kept at most once. Read-only mappings of a file map them,
-//!   shared; writable ones copy them.
+//!   shared; writable ones copy them. Hito N9: the files of the server's writable layer
+//!   change, so their pages are never kept (linux.rs maps the server's own, `server_root`).
 //!
 //! The kernel itself only asks `fs` from a kernel thread (`call`, `read_file`).
 //!
@@ -419,7 +420,7 @@ pub fn fill(owner: u64, handle: u64, inode: u64, first: u64, count: u64) -> Resu
     }
     let asked = request(op::READ_INTO, handle, first * PAGE, count * PAGE);
     without_interrupts(|| {
-        let slot = match send(owner, asked, None, &frames) {
+        let slot = match send(owner, asked, None, &frames, &[]) {
             Ok(slot) => slot,
             Err(e) => {
                 frames.iter().copied().for_each(memory::free_frame);
@@ -449,12 +450,18 @@ pub enum NotSent {
 }
 
 /// Sends `request` (its slot and tag filled in here) for task `owner`, with `path` in the
-/// slot; the slot it got.
-pub fn ask(owner: u64, request: Request, path: Option<&[u8]>) -> Result<u8, NotSent> {
-    send(owner, request, path, &[])
+/// slot, and `data` (at most SLOT_DATA bytes; hito N9, what a write writes) in the slot's
+/// data; the slot it got.
+pub fn ask_with(owner: u64, request: Request, path: Option<&[u8]>, data: &[u8]) -> Result<u8, NotSent> {
+    send(owner, request, path, &[], data)
 }
 
-fn send(owner: u64, mut request: Request, path: Option<&[u8]>, lend: &[u64]) -> Result<u8, NotSent> {
+/// The file server's address space (hito N9: where the pages of its writable layer are).
+pub fn server_root() -> Option<u64> {
+    sched::root_of(disk()?.fs)
+}
+
+fn send(owner: u64, mut request: Request, path: Option<&[u8]>, lend: &[u64], data: &[u8]) -> Result<u8, NotSent> {
     without_interrupts(|| {
         let d = disk().ok_or(NotSent::Down)?;
         if !sched::running(d.fs) {
@@ -477,6 +484,17 @@ fn send(owner: u64, mut request: Request, path: Option<&[u8]>, lend: &[u64]) -> 
                 *page.add(n) = 0;
             }
             request.path = n as u64;
+        }
+        let data = &data[..data.len().min(SLOT_DATA)];
+        let mut done = 0;
+        while done < data.len() {
+            let at = DATA_OFFSET + done;
+            let (page, within) = (at / PAGE as usize, at % PAGE as usize);
+            let n = (PAGE as usize - within).min(data.len() - done);
+            unsafe {
+                core::ptr::copy_nonoverlapping(data[done..].as_ptr(), memory::virt(d.frames[s][page]).add(within), n)
+            };
+            done += n;
         }
         if !lend.is_empty() {
             // Lent: in the server's loan area for this slot, to write; held, so that the
@@ -581,7 +599,7 @@ pub fn call(request: Request, path: Option<&[u8]>) -> Result<(i64, u8), &'static
 fn call_lending(request: Request, path: Option<&[u8]>, lend: &[u64]) -> Result<(i64, u8), &'static str> {
     let me = sched::current_task().0;
     let slot = loop {
-        match send(me, request, path, lend) {
+        match send(me, request, path, lend, &[]) {
             Ok(slot) => break slot,
             Err(NotSent::Busy) => sched::sleep(1),
             Err(NotSent::Down) => return Err("the file server is not running"),
@@ -662,11 +680,28 @@ pub fn read_file(path: &[u8]) -> Result<(Vec<u64>, Attributes), FileError> {
     }
     close();
     let frames: Vec<u64> = (0..pages).filter_map(|page| take_page(attributes.inode, page)).collect();
+    if attributes.writable() {
+        forget(attributes.inode); // a file of the writable layer may change: none of it is kept
+    }
     if frames.len() as u64 != pages {
         drop_file(frames);
         return Err((EIO, "it could not be read whole"));
     }
     Ok((frames, attributes))
+}
+
+/// The kept pages of `inode` go (those that are filled): the cache lets them go.
+fn forget(inode: u64) {
+    without_interrupts(|| {
+        let kept = kept_pages();
+        let pages: Vec<(u64, u64)> = kept.range((inode, 0)..=(inode, u64::MAX)).map(|(&k, _)| k).collect();
+        for key in pages {
+            if let Some(Kept::Ready(frame)) = kept.get(&key).copied() {
+                kept.remove(&key);
+                memory::let_go(frame);
+            }
+        }
+    })
 }
 
 /// The frames of a file `read_file` gave, let go (they stay kept).

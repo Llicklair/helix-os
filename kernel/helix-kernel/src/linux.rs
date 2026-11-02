@@ -12,8 +12,13 @@
 //! N6 the disk is the root, and before it starts nothing is there (ENOENT). openat, read,
 //! pread64, lseek, fstat, newfstatat, getdents64 and close go to the server as requests, and
 //! the task waits for the answer: it makes the same call again when woken, and finds the
-//! answer there. The disk is read-only. Either way, the law is looked at first, here, and
-//! what it forbids is EACCES.
+//! answer there. Either way, the law is looked at first, here, and what it forbids is EACCES.
+//!
+//! Hito N9: writing. The disk is still read-only; what is written goes to the file server's
+//! writable layer over it (docs/helixfs.md): creating, writing, truncating, renaming and
+//! removing files, folders, symbolic links (paths follow them, in the server) and the names
+//! of AF_UNIX sockets. Each process has its working directory and its umask. A shared
+//! mapping of a file of the layer maps the server's very pages.
 //!
 //! mmap of a file (hito N6, what the glibc loader needs), from the pages the kernel keeps
 //! (storage.rs, mejora 6): the server fills each page once. A read-only mapping maps the
@@ -27,7 +32,8 @@
 //!
 //! Coming from Linux gives a program nothing a Hélix task does not have: its memory is
 //! never writable and executable at once (W^X), and the law and the immune system see it
-//! as any other task.
+//! as any other task. Hito N9: a program on a fixed list may have its pages alternate,
+//! writable or executable but never both (`alternate`).
 
 use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
@@ -46,7 +52,7 @@ use crate::pipes::Pipe;
 use crate::sched::{self, Ending, Personality};
 use crate::signals::{self, Actions, Info, Mask, SI_USER, SIGPIPE};
 use crate::sockets::{self, Extra, Got, Socket};
-use crate::storage::protocol::{Attributes, Request, SLOT_DATA, op};
+use crate::storage::protocol::{Attributes, LAYER_INODES, NO_FOLLOW, Request, SLOT_DATA, op};
 use crate::storage::{self, NotSent, Pages};
 use crate::syscall::{copy_from_user, copy_to_user, copy_user};
 use crate::task::STACK_TOP;
@@ -88,13 +94,15 @@ pub(crate) enum What {
     /// Its standard output or error.
     Output(Rc<Sink>),
     /// A file or folder of the disk: the file server's handle, its path, and the inode and
-    /// size the server gave when it was opened.
+    /// size the server gave when it was opened; and how it was opened (O_RDONLY, O_WRONLY or
+    /// O_RDWR, hito N9).
     Disk {
         handle: u64,
         path: Vec<u8>,
         directory: bool,
         inode: u64,
         size: u64,
+        access: u64,
     },
     /// The end of a pipe it reads, or writes (pipes.rs).
     Reads(Rc<RefCell<Pipe>>),
@@ -160,11 +168,22 @@ pub struct Process {
     pub root: u64,
     pub status: Option<Ending>,
     pub first_ended: Option<Ending>,
+    /// Hito N9: its working directory (absolute, no trailing slash but for "/"), and the path
+    /// of the program it runs (/proc/self/exe; empty for a boot file's).
+    pub cwd: Vec<u8>,
+    pub exe: Vec<u8>,
+    /// Hito N9: the permissions files and folders it makes do not get (umask).
+    pub umask: u64,
+    /// Hito N9: a child of clone with CLONE_VM | CLONE_VFORK runs in its parent's memory, which
+    /// is not its own to free (`borrowed_root`), until it runs another program or ends; its
+    /// parent's thread waits until then (`vfork_parent`).
+    pub borrowed_root: bool,
+    pub vfork_parent: Option<u64>,
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
-        if self.root != 0 {
+        if self.root != 0 && !self.borrowed_root {
             memory::destroy_address_space(self.root);
         }
     }
@@ -185,8 +204,11 @@ pub struct Task {
     sleep_until: Option<u64>,
     /// The tick the poll it waits in gives up at, if it waits.
     poll_until: Option<Option<u64>>,
-    /// It waits for the keeper to load the program of its execve (processes.rs).
+    /// It waits for the keeper to load the program of its execve (processes.rs), and which.
     pub execing: bool,
+    pub exec_path: Vec<u8>,
+    /// The child of its clone with CLONE_VFORK, while it waits for it (hito N9).
+    pub vfork_child: Option<u64>,
     /// Its signal mask, and what is pending for it alone.
     pub signals: Mask,
     /// Where its thread number is cleared, and whoever waits there woken, when it ends
@@ -255,6 +277,11 @@ impl Task {
             root,
             status: None,
             first_ended: None,
+            cwd: b"/".to_vec(),
+            exe: Vec::new(),
+            umask: 0o022,
+            borrowed_root: false,
+            vfork_parent: None,
         };
         process.start_image(program_end, stack_low);
         Task::of(Rc::new(UnsafeCell::new(process)), Mask::new())
@@ -269,6 +296,8 @@ impl Task {
             sleep_until: None,
             poll_until: None,
             execing: false,
+            exec_path: Vec::new(),
+            vfork_child: None,
             signals,
             clear_tid: 0,
             futex: None,
@@ -297,13 +326,19 @@ impl Task {
             root,
             status: None,
             first_ended: None,
+            cwd: p.cwd.clone(),
+            exe: p.exe.clone(),
+            umask: p.umask,
+            borrowed_root: false,
+            vfork_parent: None,
         };
         Task::of(Rc::new(UnsafeCell::new(process)), self.signals.forked())
     }
 
-    /// Another thread of this one's process (clone with CLONE_THREAD), with its mask.
+    /// Another thread of this one's process (clone with CLONE_THREAD), with its mask and no
+    /// alternate stack.
     pub fn thread(&self) -> Task {
-        Task::of(self.process.clone(), self.signals.forked())
+        Task::of(self.process.clone(), self.signals.for_thread())
     }
 }
 
@@ -436,6 +471,8 @@ const UNAME: u64 = 63;
 const FCNTL: u64 = 72;
 const GETCWD: u64 = 79;
 const READLINK: u64 = 89;
+const CHDIR: u64 = 80;
+const FCHDIR: u64 = 81;
 const GETTIMEOFDAY: u64 = 96;
 const GETRLIMIT: u64 = 97;
 const GETUID: u64 = 102;
@@ -472,6 +509,28 @@ const PIPE2: u64 = 293;
 const PRLIMIT64: u64 = 302;
 const GETRANDOM: u64 = 318;
 const FACCESSAT2: u64 = 439;
+// Hito N9: writing files, and the names of the tree.
+const PWRITE64: u64 = 18;
+const FSYNC: u64 = 74;
+const FDATASYNC: u64 = 75;
+const TRUNCATE: u64 = 76;
+const FTRUNCATE: u64 = 77;
+const RENAME: u64 = 82;
+const MKDIR: u64 = 83;
+const RMDIR: u64 = 84;
+const CREAT: u64 = 85;
+const UNLINK: u64 = 87;
+const SYMLINK: u64 = 88;
+const CHMOD: u64 = 90;
+const FCHMOD: u64 = 91;
+const UMASK: u64 = 95;
+const MKDIRAT: u64 = 258;
+const UNLINKAT: u64 = 263;
+const RENAMEAT: u64 = 264;
+const SYMLINKAT: u64 = 266;
+const FCHMODAT: u64 = 268;
+const UTIMENSAT: u64 = 280;
+const RENAMEAT2: u64 = 316;
 
 /// Every call the personality answers (published with hito N4.3; hito N7's at the end).
 pub const IMPLEMENTED: &[u64] = &[
@@ -565,6 +624,27 @@ pub const IMPLEMENTED: &[u64] = &[
     GETSOCKOPT,
     PPOLL,
     ACCEPT4,
+    PWRITE64,
+    FSYNC,
+    FDATASYNC,
+    TRUNCATE,
+    FTRUNCATE,
+    RENAME,
+    MKDIR,
+    RMDIR,
+    CREAT,
+    UNLINK,
+    SYMLINK,
+    CHMOD,
+    FCHMOD,
+    UMASK,
+    MKDIRAT,
+    UNLINKAT,
+    RENAMEAT,
+    SYMLINKAT,
+    FCHMODAT,
+    UTIMENSAT,
+    RENAMEAT2,
 ];
 
 // Linux's error numbers, returned negated.
@@ -579,11 +659,11 @@ const EFAULT: i64 = 14;
 const EEXIST: i64 = 17;
 const ENODEV: i64 = 19;
 const ENOTDIR: i64 = 20;
+const EISDIR: i64 = 21;
 const EINVAL: i64 = 22;
 const EMFILE: i64 = 24;
 const ENOTTY: i64 = 25;
 const ESPIPE: i64 = 29;
-const EROFS: i64 = 30;
 const EPIPE: i64 = 32;
 const ERANGE: i64 = 34;
 const ENAMETOOLONG: i64 = 36;
@@ -594,6 +674,13 @@ const ENOTSOCK: i64 = 88;
 /// the task's own, `/`.
 pub const AT_FDCWD: i32 = -100;
 const AT_EMPTY_PATH: u64 = 0x1000;
+const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
+const AT_REMOVEDIR: u64 = 0x200;
+const O_CREAT: u64 = 0o100;
+const O_EXCL: u64 = 0o200;
+const O_TRUNC: u64 = 0o1000;
+const O_APPEND: u64 = 0o2000;
+const O_NOFOLLOW: u64 = 0o400000;
 const O_DIRECTORY: u64 = 0o200000;
 const O_NONBLOCK: u64 = 0o4000;
 const O_CLOEXEC: u64 = 0o2000000;
@@ -662,7 +749,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         // this same call again), tries again later (every transfer slot is in use), or waits
         // for a pipe, which a signal can cut short.
         READ | PREAD64 | READV | WRITE | WRITEV | OPEN | OPENAT | CLOSE | STAT | LSTAT | NEWFSTATAT | FSTAT
-        | ACCESS | FACCESSAT | FACCESSAT2 | READLINK | READLINKAT | GETDENTS64 | LSEEK | MMAP => {
+        | ACCESS | FACCESSAT | FACCESSAT2 | READLINK | READLINKAT | GETDENTS64 | LSEEK | MMAP | CHDIR | FCHDIR => {
             match files(p, id, name, nr, f) {
                 Step::Done(result) => result,
                 Step::Wait => return signals::wait(frame, false),
@@ -695,11 +782,27 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
     let (a, b, c, d) = (f.rdi, f.rsi, f.rdx, f.r10);
     let result = match nr {
         POLL | PPOLL => return poll_wait(p, frame, nr),
+        PWRITE64 | CREAT | TRUNCATE | FTRUNCATE | FSYNC | FDATASYNC | RENAME | MKDIR | RMDIR | UNLINK | SYMLINK
+        | CHMOD | FCHMOD | MKDIRAT | UNLINKAT | RENAMEAT | SYMLINKAT | FCHMODAT | UTIMENSAT | RENAMEAT2 => {
+            let step = files(p, id, name, nr, f);
+            return finish(p, frame, step);
+        }
+        UMASK => {
+            let old = p.umask;
+            p.umask = a & 0o777;
+            old as i64
+        }
         SOCKET => sockets::socket(p, a, b, c),
         SOCKETPAIR => sockets::socketpair(p, a, b, c, d),
-        BIND => sockets::bind(p, a, b, c),
+        BIND => {
+            let step = sockets::bind(p, id, a, b, c);
+            return finish(p, frame, step);
+        }
         LISTEN => sockets::listen(p, a),
-        CONNECT => sockets::connect(p, a, b, c),
+        CONNECT => {
+            let step = sockets::connect(p, id, a, b, c);
+            return finish(p, frame, step);
+        }
         SHUTDOWN => sockets::shutdown(p, a, b),
         GETSOCKNAME => sockets::name(p, a, b, c, false),
         GETPEERNAME => sockets::name(p, a, b, c, true),
@@ -711,13 +814,28 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
             Step::Wrote(n) => return written_so_far(p, frame, n),
             Step::Wait | Step::Retry => -EIO,
         },
-        IOCTL => {
-            if p.open(a) {
-                -ENOTTY
-            } else {
-                -EBADF
+        IOCTL => match (p.file(a), b) {
+            (None, _) => -EBADF,
+            // FIONBIO: O_NONBLOCK, as fcntl's F_SETFL (hito N9: Rust's standard library sets it
+            // so on the pipes of a program it runs).
+            (Some(open), 0x5421) => {
+                let mut on = [0u8; 4];
+                if copy_from_user(c, &mut on) {
+                    open.nonblocking.set(u32::from_le_bytes(on) != 0);
+                    0
+                } else {
+                    -EFAULT
+                }
             }
-        }
+            // FIOCLEX and FIONCLEX: FD_CLOEXEC, as fcntl's F_SETFD.
+            (Some(_), 0x5451 | 0x5450) => {
+                if let Some(fd) = p.fds[a as usize].as_mut() {
+                    fd.cloexec = b == 0x5451;
+                }
+                0
+            }
+            (Some(_), _) => -ENOTTY, // nothing here is a terminal
+        },
         FCNTL => fcntl(p, a, b, c),
         DUP => dup(p, a, None, false),
         DUP2 => dup(p, a, Some(b), false),
@@ -737,23 +855,25 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         KILL => return signals::kill(frame, id, a, b),
         TKILL => return signals::tgkill(frame, id, None, a, b),
         TGKILL => return signals::tgkill(frame, id, Some(a), b, c),
-        CLONE | FORK | VFORK => processes::fork(p, f, nr == CLONE),
+        CLONE | FORK | VFORK => match processes::fork(p, f, nr == CLONE) {
+            // The parent of a CLONE_VFORK waits for its child (hito N9).
+            processes::VFORK_WAIT => return signals::wait(frame, false),
+            result => result,
+        },
         EXECVE => return processes::execve(frame),
         WAIT4 => return processes::wait4(frame),
-        SIGALTSTACK => {
-            // The old one: none (SS_DISABLE).
-            let mut old = [0u8; 24];
-            old[8] = 2;
-            if b != 0 && !copy_to_user(b, &old) { -EFAULT } else { 0 }
-        }
+        SIGALTSTACK => signals::sigaltstack(p, f.rsp, a, b),
         UNAME => uname(a),
         GETCWD => {
-            if b < 2 {
+            // The working directory and its ending 0; the length with it, as Linux's call.
+            let mut cwd = p.cwd.clone();
+            cwd.push(0);
+            if (b as usize) < cwd.len() {
                 -ERANGE
-            } else if !copy_to_user(a, b"/\0") {
+            } else if !copy_to_user(a, &cwd) {
                 -EFAULT
             } else {
-                2
+                cwd.len() as i64
             }
         }
         SET_TID_ADDRESS => {
@@ -806,6 +926,18 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         _ => not_here(name, nr),
     };
     signals::done(frame, result)
+}
+
+/// A step of a call of `other` that may wait, done as `dispatch` does those of `files`.
+#[inline(never)]
+fn finish(p: &mut Task, frame: *mut TrapFrame, step: Step) -> *mut TrapFrame {
+    match step {
+        Step::Done(result) => signals::done(frame, result),
+        Step::Wait => signals::wait(frame, false),
+        Step::Retry => signals::wait(frame, true),
+        Step::Block => signals::block(frame, true),
+        Step::Wrote(n) => written_so_far(p, frame, n),
+    }
 }
 
 /// A pipe write that waits for room has written `n` bytes: a signal cuts it short with that
@@ -882,20 +1014,24 @@ fn files(p: &mut Task, id: u64, name: &'static str, nr: u64, f: &TrapFrame) -> S
             Ok(v) => read(p, id, a, &v, None),
             Err(e) => Step::Done(e),
         },
-        OPEN => open(p, id, name, AT_FDCWD as u64, a, b),
-        OPENAT => open(p, id, name, a, b, c),
+        OPEN => open(p, id, name, AT_FDCWD as u64, a, b, c),
+        OPENAT => open(p, id, name, a, b, c, d),
+        CREAT => open(p, id, name, AT_FDCWD as u64, a, O_CREAT | 1 | O_TRUNC, b),
         CLOSE => close(p, id, a),
-        STAT | LSTAT => stat_path(p, id, AT_FDCWD as u64, a, b),
+        STAT => stat_path(p, id, AT_FDCWD as u64, a, b, true),
+        LSTAT => stat_path(p, id, AT_FDCWD as u64, a, b, false),
         NEWFSTATAT => match path(b) {
             Ok(path) if path.is_empty() && d & AT_EMPTY_PATH != 0 => fstat(p, id, a, c),
-            Ok(_) => stat_path(p, id, a, b, c),
+            Ok(_) => stat_path(p, id, a, b, c, d & AT_SYMLINK_NOFOLLOW == 0),
             Err(e) => Step::Done(e),
         },
         FSTAT => fstat(p, id, a, b),
         ACCESS => access(p, id, AT_FDCWD as u64, a, b),
         FACCESSAT | FACCESSAT2 => access(p, id, a, b, c),
-        READLINK => readlink(p, id, AT_FDCWD as u64, a),
-        READLINKAT => readlink(p, id, a, b),
+        READLINK => readlink(p, id, AT_FDCWD as u64, a, b, c),
+        READLINKAT => readlink(p, id, a, b, c, d),
+        CHDIR => chdir(p, id, a),
+        FCHDIR => fchdir(p, a),
         GETDENTS64 => entries(p, id, a, b, c),
         LSEEK => match p.disk(a) {
             Some((handle, _)) => seek(p, id, handle, b, c),
@@ -904,7 +1040,7 @@ fn files(p: &mut Task, id: u64, name: &'static str, nr: u64, f: &TrapFrame) -> S
             None => Step::Done(-EBADF),
         },
         MMAP => mmap(p, id, a, b, c, d, f.r8, f.r9),
-        _ => Step::Done(-ENOSYS),
+        _ => change(p, id, name, nr, f),
     }
 }
 
@@ -1038,6 +1174,7 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
             return sockets::recv(id, socket, open.nonblocking.get(), buffers, 0, &mut got);
         }
         What::Input(input) => input,
+        What::Disk { access: 1, .. } => return Step::Done(-EBADF), // opened only to write
         What::Disk { handle, .. } => return read_disk(p, id, *handle, buffers, at),
         What::Reads(pipe) => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
@@ -1066,6 +1203,8 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
     let Some(open) = p.file(fd) else { return Step::Done(-EBADF) };
     match &open.what {
         What::Output(sink) => Step::Done(write_out(sink, buffers)),
+        What::Disk { access: 0, .. } => Step::Done(-EBADF), // opened only to read
+        What::Disk { handle, .. } => write_disk(p, id, *handle, buffers, None),
         What::Socket(socket) => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, false, |_, _, _| {})) {
                 return Step::Done(-EFAULT);
@@ -1166,6 +1305,18 @@ pub enum Step {
 /// has come; otherwise the request goes now, and the task waits. Gives (result, slot): the
 /// caller frees the slot.
 fn ask(p: &mut Task, id: u64, request: Request, path: Option<&[u8]>) -> Result<(i64, u8), Step> {
+    ask_with(p, id, request, path, &[])
+}
+
+/// `ask`, with `data` in the slot's data (a write, hito N9). The data matters only the first
+/// time: when the call is made again for its answer, it is not sent again.
+pub(crate) fn ask_with(
+    p: &mut Task,
+    id: u64,
+    request: Request,
+    path: Option<&[u8]>,
+    data: &[u8],
+) -> Result<(i64, u8), Step> {
     if let Some(slot) = p.waiting {
         return match storage::collect(slot) {
             Some(result) => {
@@ -1175,7 +1326,7 @@ fn ask(p: &mut Task, id: u64, request: Request, path: Option<&[u8]>) -> Result<(
             None => Err(Step::Wait),
         };
     }
-    match storage::ask(id, request, path) {
+    match storage::ask_with(id, request, path, data) {
         Ok(slot) => {
             p.waiting = Some(slot);
             Err(Step::Wait)
@@ -1208,6 +1359,8 @@ pub fn absolute(p: &Task, dirfd: u64, name: &[u8]) -> Result<(Vec<u8>, bool), i6
             Some(_) => return Err(-ENOTDIR),
             None => return Err(-EBADF),
         }
+    } else if name[0] != b'/' {
+        full.extend_from_slice(&p.cwd); // hito N9: from the working directory
     }
     full.push(b'/');
     full.extend_from_slice(name);
@@ -1238,10 +1391,11 @@ fn on_disk(path: &[u8]) -> Option<&[u8]> {
     storage::started().then_some(path)
 }
 
-/// open and openat: the law first (it reads it as reading or writing that path); then, under
-/// /disk, the file server opens it; anything else is not there.
+/// open, openat and creat: the law first (it reads it as reading or writing that path); then
+/// the file server opens it. To write (or to create or empty it), the server makes, empties or
+/// copies it in its writable layer (hito N9), with `mode` less the umask if it is new.
 #[inline(never)]
-fn open(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, flags: u64) -> Step {
+fn open(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, flags: u64, mode: u64) -> Step {
     let name = match path(at) {
         Ok(name) => name,
         Err(e) => return Step::Done(e),
@@ -1251,7 +1405,7 @@ fn open(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, flags
         Err(e) => return Step::Done(e),
     };
     // Writing: opened to write, or to create or empty it.
-    let writes = flags & 3 != 0 || flags & (0x40 | 0x200) != 0;
+    let writes = flags & 3 != 0 || flags & (O_CREAT | O_TRUNC) != 0;
     if let Ok(path) = core::str::from_utf8(&full)
         && p.waiting.is_none()
         && !immune::law_allows_file(id, program, path, writes)
@@ -1270,12 +1424,17 @@ fn open(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, flags
         p.put(fd, Fd { open: Open::new(What::Null(flags & 3)), cloexec: flags & O_CLOEXEC != 0 });
         return Step::Done(fd as i64);
     }
-    if writes {
-        return Step::Done(-EROFS); // the disk is read-only (helixfs, version 0)
+    if writes && folder {
+        return Step::Done(-EISDIR);
     }
     let Some(fd) = p.free_fd(0) else { return Step::Done(-EMFILE) };
-    let must_be_folder = (flags & O_DIRECTORY != 0 || folder) as u64;
-    let (handle, slot) = match ask(p, id, request(op::OPEN, 0, 0, must_be_folder), Some(disk_path)) {
+    let asked = if writes {
+        let kept = flags & (3 | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_DIRECTORY | O_NOFOLLOW);
+        request(op::CREATE, 0, mode & 0o7777 & !p.umask, kept)
+    } else {
+        request(op::OPEN, 0, 0, (flags & O_DIRECTORY != 0 || folder) as u64)
+    };
+    let (handle, slot) = match ask(p, id, asked, Some(disk_path)) {
         Ok(answer) => answer,
         Err(step) => return step,
     };
@@ -1290,6 +1449,7 @@ fn open(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, flags
         directory: attributes.is_directory(),
         inode: attributes.inode,
         size: attributes.size,
+        access: flags & 3,
     });
     p.put(fd, Fd { open, cloexec: flags & O_CLOEXEC != 0 });
     Step::Done(fd as i64)
@@ -1384,6 +1544,42 @@ fn read_disk(p: &mut Task, id: u64, handle: u64, buffers: &[(u64, u64)], at: Opt
     Step::Done(if n < 0 { errno(n) } else { n })
 }
 
+/// write, writev and pwrite64 (at `at`) to a file of the disk: what fits in a slot (64 KiB)
+/// goes to the server, which keeps it in its writable layer (hito N9). A short write, as Linux
+/// may give; the C library writes the rest.
+#[inline(never)]
+fn write_disk(p: &mut Task, id: u64, handle: u64, buffers: &[(u64, u64)], at: Option<u64>) -> Step {
+    let wanted = buffers.iter().map(|&(_, len)| len).sum::<u64>().min(SLOT_DATA as u64);
+    if wanted == 0 {
+        return Step::Done(0);
+    }
+    let mut data = Vec::new();
+    if p.waiting.is_none() {
+        data.reserve(wanted as usize);
+        for &(ptr, len) in buffers {
+            let k = len.min(wanted - data.len() as u64) as usize;
+            if k == 0 {
+                break;
+            }
+            let start = data.len();
+            data.resize(start + k, 0);
+            if !copy_from_user(ptr, &mut data[start..]) {
+                return Step::Done(-EFAULT);
+            }
+        }
+    }
+    let asked = match at {
+        Some(position) => request(op::WRITE_AT, handle, position, wanted),
+        None => request(op::WRITE, handle, 0, wanted),
+    };
+    let (n, slot) = match ask_with(p, id, asked, None, &data) {
+        Ok(answer) => answer,
+        Err(step) => return step,
+    };
+    storage::free(slot);
+    Step::Done(errno(n))
+}
+
 #[inline(never)]
 fn seek(p: &mut Task, id: u64, handle: u64, offset: u64, whence: u64) -> Step {
     if whence > 2 {
@@ -1446,13 +1642,19 @@ fn stat_of(a: &Attributes) -> [u8; 144] {
 /// The device number Linux programs see for the disk.
 const DISK_DEVICE: u64 = 0x4801;
 
-/// The attributes of the path at `at` (from `dirfd`), from the server; for the caller to
-/// use while the slot is held.
-fn look_up(p: &mut Task, id: u64, dirfd: u64, at: u64) -> Result<Attributes, Step> {
+/// The attributes of the path at `at` (from `dirfd`), from the server, its last part followed
+/// if it is a link and `follow` says so (hito N9).
+fn look_up(p: &mut Task, id: u64, dirfd: u64, at: u64, follow: bool) -> Result<Attributes, Step> {
     let name = path(at).map_err(Step::Done)?;
-    let (full, folder) = absolute(p, dirfd, &name).map_err(Step::Done)?;
+    look_up_name(p, id, dirfd, &name, follow)
+}
+
+pub(crate) fn look_up_name(p: &mut Task, id: u64, dirfd: u64, name: &[u8], follow: bool) -> Result<Attributes, Step> {
+    let (full, folder) = absolute(p, dirfd, name).map_err(Step::Done)?;
     let Some(disk_path) = on_disk(&full) else { return Err(Step::Done(-ENOENT)) };
-    let (result, slot) = ask(p, id, request(op::LOOK_UP, 0, 0, 0), Some(disk_path))?;
+    // A path that ends in `/` names what a link there points to, as on Linux.
+    let how = if follow || folder { 0 } else { NO_FOLLOW };
+    let (result, slot) = ask(p, id, request(op::LOOK_UP, 0, how, 0), Some(disk_path))?;
     let attributes = storage::attributes(slot);
     storage::free(slot);
     if result < 0 {
@@ -1464,11 +1666,11 @@ fn look_up(p: &mut Task, id: u64, dirfd: u64, at: u64) -> Result<Attributes, Ste
     Ok(attributes)
 }
 
-/// stat, lstat and newfstatat: what the server says of the path. There are no links on the
-/// disk, so lstat is stat.
+/// stat, lstat and newfstatat: what the server says of the path (lstat, and AT_SYMLINK_NOFOLLOW,
+/// of a link itself).
 #[inline(never)]
-fn stat_path(p: &mut Task, id: u64, dirfd: u64, at: u64, out: u64) -> Step {
-    match look_up(p, id, dirfd, at) {
+fn stat_path(p: &mut Task, id: u64, dirfd: u64, at: u64, out: u64, follow: bool) -> Step {
+    match look_up(p, id, dirfd, at, follow) {
         Ok(a) => Step::Done(if copy_to_user(out, &stat_of(&a)) { 0 } else { -EFAULT }),
         Err(step) => step,
     }
@@ -1517,15 +1719,14 @@ fn fstat(p: &mut Task, id: u64, fd: u64, at: u64) -> Step {
 }
 
 /// access and faccessat: whether the task may read (4), write (2) or run (1) the path, by
-/// its owner's bits (every Linux task is its owner, 1000). Nothing on the disk can be
-/// written.
+/// its owner's bits (every Linux task is its owner, 1000). Since hito N9 a file of the disk
+/// can be written too: in the writable layer.
 #[inline(never)]
 fn access(p: &mut Task, id: u64, dirfd: u64, at: u64, mode: u64) -> Step {
     if mode > 7 {
         return Step::Done(-EINVAL);
     }
-    match look_up(p, id, dirfd, at) {
-        Ok(_) if mode & 2 != 0 => Step::Done(-EROFS),
+    match look_up(p, id, dirfd, at, true) {
         Ok(a) => {
             let own = if a.uid as u64 == UID { (a.mode >> 6) & 7 } else { a.mode & 7 } as u64;
             Step::Done(if own & mode == mode { 0 } else { -EACCES })
@@ -1534,12 +1735,252 @@ fn access(p: &mut Task, id: u64, dirfd: u64, at: u64, mode: u64) -> Step {
     }
 }
 
-/// readlink and readlinkat: there are no links on the disk.
+/// readlink and readlinkat: where a link points (hito N9), as the server says; up to `size`
+/// bytes, with no ending 0, as Linux.
 #[inline(never)]
-fn readlink(p: &mut Task, id: u64, dirfd: u64, at: u64) -> Step {
-    match look_up(p, id, dirfd, at) {
-        Ok(_) => Step::Done(-EINVAL),
+fn readlink(p: &mut Task, id: u64, dirfd: u64, at: u64, buf: u64, size: u64) -> Step {
+    // /proc/self/exe and /proc/<pid>/exe (hito N9): the program a process runs.
+    if let Ok(name) = path(at)
+        && let Some(exe) = proc_exe(p, &name)
+    {
+        if (size as i64) <= 0 {
+            return Step::Done(-EINVAL);
+        }
+        let n = exe.len().min(size as usize);
+        return Step::Done(if copy_to_user(buf, &exe[..n]) { n as i64 } else { -EFAULT });
+    }
+    if (size as i64) <= 0 {
+        return Step::Done(-EINVAL);
+    }
+    let name = match path(at) {
+        Ok(name) => name,
+        Err(e) => return Step::Done(e),
+    };
+    let full = match absolute(p, dirfd, &name) {
+        Ok((full, _)) => full,
+        Err(e) => return Step::Done(e),
+    };
+    let Some(disk_path) = on_disk(&full) else { return Step::Done(-ENOENT) };
+    let (n, slot) = match ask(p, id, request(op::READLINK, 0, 0, 0), Some(disk_path)) {
+        Ok(answer) => answer,
+        Err(step) => return step,
+    };
+    let n = if n > 0 {
+        let mut target = vec![0u8; (n as usize).min(size as usize)];
+        storage::data(slot, 0, &mut target);
+        if copy_to_user(buf, &target) { target.len() as i64 } else { -EFAULT }
+    } else {
+        errno(n)
+    };
+    storage::free(slot);
+    Step::Done(n)
+}
+
+/// What /proc/self/exe or /proc/<pid>/exe points to, if `name` is one of them and the process
+/// is there (a process of a boot file has no path: none).
+pub(crate) fn proc_exe(p: &Task, name: &[u8]) -> Option<Vec<u8>> {
+    let rest = name.strip_prefix(b"/proc/")?.strip_suffix(b"/exe")?;
+    let exe = if rest == b"self" || rest == b"thread-self" {
+        p.exe.clone()
+    } else {
+        let pid: u64 = core::str::from_utf8(rest).ok()?.parse().ok()?;
+        if pid == p.pid { p.exe.clone() } else { processes::exe_of(pid)? }
+    };
+    (!exe.is_empty()).then_some(exe)
+}
+
+/// chdir: the working directory becomes `at`, if it is a folder.
+#[inline(never)]
+fn chdir(p: &mut Task, id: u64, at: u64) -> Step {
+    let name = match path(at) {
+        Ok(name) => name,
+        Err(e) => return Step::Done(e),
+    };
+    let full = match absolute(p, AT_FDCWD as u64, &name) {
+        Ok((full, _)) => full,
+        Err(e) => return Step::Done(e),
+    };
+    match look_up(p, id, AT_FDCWD as u64, at, true) {
+        Ok(a) if a.is_directory() => {
+            p.cwd = full;
+            Step::Done(0)
+        }
+        Ok(_) => Step::Done(-ENOTDIR),
         Err(step) => step,
+    }
+}
+
+/// fchdir: the working directory becomes the folder `fd` has open.
+#[inline(never)]
+fn fchdir(p: &mut Task, fd: u64) -> Step {
+    match p.what(fd) {
+        Some(What::Disk { path, directory: true, .. }) => {
+            let path = path.clone();
+            p.cwd = path;
+            Step::Done(0)
+        }
+        Some(_) => Step::Done(-ENOTDIR),
+        None => Step::Done(-EBADF),
+    }
+}
+
+// --- Writing (hito N9) ---------------------------------------------------------------------------
+
+/// The calls that write files or change the tree: in the file server's writable layer, over
+/// the read-only disk. The law reads each as writing its path (both, for a rename).
+#[inline(never)]
+fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) -> Step {
+    let (a, b, c, d) = (f.rdi, f.rsi, f.rdx, f.r10);
+    match nr {
+        PWRITE64 if (d as i64) < 0 => Step::Done(-EINVAL),
+        PWRITE64 => match p.what(a) {
+            Some(What::Disk { access: 0, .. }) => Step::Done(-EBADF),
+            Some(What::Disk { handle, directory: false, .. }) => {
+                let handle = *handle;
+                write_disk(p, id, handle, &[(b, c)], Some(d))
+            }
+            Some(What::Disk { .. }) => Step::Done(-EISDIR),
+            Some(_) => Step::Done(-ESPIPE),
+            None => Step::Done(-EBADF),
+        },
+        FTRUNCATE if (b as i64) < 0 => Step::Done(-EINVAL),
+        FTRUNCATE => match p.what(a) {
+            Some(What::Disk { handle, directory: false, access, .. }) if *access != 0 => {
+                let handle = *handle;
+                done(p, id, request(op::TRUNCATE, handle, b, 0), None)
+            }
+            Some(_) => Step::Done(-EINVAL),
+            None => Step::Done(-EBADF),
+        },
+        FCHMOD => match p.what(a) {
+            Some(What::Disk { handle, .. }) => {
+                let handle = *handle;
+                done(p, id, request(op::CHMOD, handle, b & 0o7777, 0), None)
+            }
+            Some(_) => Step::Done(0), // a pipe, a socket: nothing to keep
+            None => Step::Done(-EBADF),
+        },
+        FSYNC | FDATASYNC => Step::Done(if p.open(a) { 0 } else { -EBADF }), // it is all in memory
+        TRUNCATE if (b as i64) < 0 => Step::Done(-EINVAL),
+        TRUNCATE => on_path(p, id, program, AT_FDCWD as u64, a, request(op::TRUNCATE, 0, b, 0)),
+        MKDIR => {
+            let mode = b & 0o7777 & !p.umask;
+            on_path(p, id, program, AT_FDCWD as u64, a, request(op::MKDIR, 0, mode, 0))
+        }
+        MKDIRAT => {
+            let mode = c & 0o7777 & !p.umask;
+            on_path(p, id, program, a, b, request(op::MKDIR, 0, mode, 0))
+        }
+        RMDIR => on_path(p, id, program, AT_FDCWD as u64, a, request(op::UNLINK, 0, 0, 1)),
+        UNLINK => on_path(p, id, program, AT_FDCWD as u64, a, request(op::UNLINK, 0, 0, 0)),
+        UNLINKAT if c & !AT_REMOVEDIR != 0 => Step::Done(-EINVAL),
+        UNLINKAT => on_path(p, id, program, a, b, request(op::UNLINK, 0, 0, (c & AT_REMOVEDIR != 0) as u64)),
+        CHMOD => on_path(p, id, program, AT_FDCWD as u64, a, request(op::CHMOD, 0, b & 0o7777, 0)),
+        FCHMODAT => on_path(p, id, program, a, b, request(op::CHMOD, 0, c & 0o7777, 0)),
+        SYMLINK => symlink(p, id, program, a, AT_FDCWD as u64, b),
+        SYMLINKAT => symlink(p, id, program, a, b, c),
+        RENAME => rename(p, id, program, AT_FDCWD as u64, a, AT_FDCWD as u64, b),
+        RENAMEAT => rename(p, id, program, a, b, c, d),
+        RENAMEAT2 if f.r8 != 0 => Step::Done(-EINVAL), // RENAME_NOREPLACE and the others: not yet
+        RENAMEAT2 => rename(p, id, program, a, b, c, d),
+        // utimensat: the dates stay those of the disk (2026-11-02): the path has to be there.
+        UTIMENSAT if b == 0 => Step::Done(if p.open(a) { 0 } else { -EBADF }),
+        UTIMENSAT => match look_up(p, id, a, b, d & AT_SYMLINK_NOFOLLOW == 0) {
+            Ok(_) => Step::Done(0),
+            Err(step) => step,
+        },
+        _ => Step::Done(-ENOSYS),
+    }
+}
+
+/// Asks the server `request` (with `path` in its slot) and gives its result.
+fn done(p: &mut Task, id: u64, request: Request, path: Option<&[u8]>) -> Step {
+    match ask(p, id, request, path) {
+        Ok((result, slot)) => {
+            storage::free(slot);
+            Step::Done(errno(result))
+        }
+        Err(step) => step,
+    }
+}
+
+/// The path at `at` (from `dirfd`), absolute, if the law lets `program` write it.
+fn to_write(p: &Task, id: u64, program: &'static str, dirfd: u64, name: &[u8]) -> Result<Vec<u8>, i64> {
+    let (full, _) = absolute(p, dirfd, name)?;
+    if let Ok(text) = core::str::from_utf8(&full)
+        && p.waiting.is_none()
+        && !immune::law_allows_file(id, program, text, true)
+    {
+        return Err(-EACCES);
+    }
+    if on_disk(&full).is_none() {
+        return Err(-ENOENT);
+    }
+    Ok(full)
+}
+
+/// `request` on the path at `at` (from `dirfd`), which the law has to let `program` write.
+fn on_path(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, request: Request) -> Step {
+    let full = match path(at).and_then(|name| to_write(p, id, program, dirfd, &name)) {
+        Ok(full) => full,
+        Err(e) => return Step::Done(e),
+    };
+    done(p, id, request, Some(&full))
+}
+
+/// Two paths for the server, each with its ending 0 but the last (the slot adds it).
+fn both(first: &[u8], second: &[u8]) -> Result<Vec<u8>, i64> {
+    if first.len() + 1 + second.len() > crate::storage::protocol::PATH_MAX {
+        return Err(-ENAMETOOLONG);
+    }
+    let mut out = Vec::with_capacity(first.len() + 1 + second.len());
+    out.extend_from_slice(first);
+    out.push(0);
+    out.extend_from_slice(second);
+    Ok(out)
+}
+
+/// symlink and symlinkat: a link at `at` (from `dirfd`) that points to `target`, as it is.
+fn symlink(p: &mut Task, id: u64, program: &'static str, target: u64, dirfd: u64, at: u64) -> Step {
+    let target = match path(target) {
+        Ok(t) if t.is_empty() => return Step::Done(-ENOENT),
+        Ok(t) => t,
+        Err(e) => return Step::Done(e),
+    };
+    let asked = path(at).and_then(|name| to_write(p, id, program, dirfd, &name)).and_then(|full| both(&target, &full));
+    match asked {
+        Ok(both) => done(p, id, request(op::SYMLINK, 0, 0, 0), Some(&both)),
+        Err(e) => Step::Done(e),
+    }
+}
+
+/// rename, renameat and renameat2: the name `from` becomes `to` (what `to` named goes).
+fn rename(p: &mut Task, id: u64, program: &'static str, from_dir: u64, from: u64, to_dir: u64, to: u64) -> Step {
+    let from = path(from).and_then(|name| to_write(p, id, program, from_dir, &name));
+    let to = path(to).and_then(|name| to_write(p, id, program, to_dir, &name));
+    match (from, to) {
+        (Ok(from), Ok(to)) => match both(&from, &to) {
+            Ok(both) => done(p, id, request(op::RENAME, 0, 0, 0), Some(&both)),
+            Err(e) => Step::Done(e),
+        },
+        (Err(e), _) | (_, Err(e)) => Step::Done(e),
+    }
+}
+
+/// bind of an AF_UNIX socket to a path (hito N9, sockets.rs): its name, made in the writable
+/// layer as a socket, with the permissions Linux gives it (0777 less the umask). Its attributes,
+/// or why not (EADDRINUSE if the name is taken).
+pub(crate) fn make_socket(p: &mut Task, id: u64, name: &[u8]) -> Result<Attributes, Step> {
+    let program = sched::current_task().1;
+    let full = to_write(p, id, program, AT_FDCWD as u64, name).map_err(Step::Done)?;
+    let mode = 0o777 & !p.umask;
+    let (result, slot) = ask(p, id, request(op::MKSOCK, 0, mode, 0), Some(&full))?;
+    let attributes = storage::attributes(slot);
+    storage::free(slot);
+    match result {
+        0 => Ok(attributes),
+        r if r == crate::storage::protocol::error::EXISTS => Err(Step::Done(-98)), // EADDRINUSE
+        r => Err(Step::Done(errno(r))),
     }
 }
 
@@ -1686,7 +2127,7 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
         3 => {
             let mode = match &open.what {
                 What::Input(_) | What::Reads(_) => 0,
-                What::Disk { .. } => 0o100000,
+                What::Disk { access, .. } => 0o100000 | *access as i64,
                 What::Null(access) => (*access as i64) | 0o100000,
                 What::Socket(_) => 2, // O_RDWR
                 What::Output(_) | What::Writes(_) => 1,
@@ -1698,7 +2139,100 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
             open.nonblocking.set(arg & O_NONBLOCK != 0);
             0
         }
+        // F_GETLK, F_SETLK and F_SETLKW (and the open file description ones, 36 to 38): a lock
+        // on a whole file (hito N9: wineserver's). Taken by another process, F_SETLK says
+        // EAGAIN; F_SETLKW does too, rather than wait.
+        5..=7 | 36..=38 => {
+            let What::Disk { inode, .. } = &open.what else { return -EINVAL };
+            let mut flock = [0u8; 32];
+            if !copy_from_user(arg, &mut flock) {
+                return -EFAULT;
+            }
+            let kind = i16::from_le_bytes([flock[0], flock[1]]);
+            let pid = p.pid;
+            match locks::apply(*inode, pid, kind, cmd == 5 || cmd == 36) {
+                Ok(None) => 0,
+                Ok(Some((holder, held))) => {
+                    // F_GETLK: who holds what would conflict (or F_UNLCK, nobody).
+                    flock[0..2].copy_from_slice(&held.to_le_bytes());
+                    flock[24..28].copy_from_slice(&(holder as u32).to_le_bytes());
+                    if copy_to_user(arg, &flock) { 0 } else { -EFAULT }
+                }
+                Err(e) => e,
+            }
+        }
         _ => -EINVAL,
+    }
+}
+
+/// Whole-file locks (fcntl F_SETLK, hito N9): which process holds each file, and how; a
+/// process's go when it ends (processes.rs).
+pub mod locks {
+    use alloc::collections::BTreeMap;
+
+    use crate::arch::Global;
+
+    pub const F_RDLCK: i16 = 0;
+    pub const F_WRLCK: i16 = 1;
+    pub const F_UNLCK: i16 = 2;
+    const EAGAIN: i64 = 11;
+    const EINVAL: i64 = 22;
+
+    /// inode -> the processes that hold it, and whether it is a write lock.
+    static LOCKS: Global<BTreeMap<u64, (alloc::vec::Vec<u64>, bool)>> = Global::new(BTreeMap::new());
+
+    /// Takes, changes or drops `pid`'s lock of `inode`; with `ask` (F_GETLK), only says who
+    /// would stand in the way: Some((pid, kind)), or Some((0, F_UNLCK)) for nobody.
+    pub fn apply(inode: u64, pid: u64, kind: i16, ask: bool) -> Result<Option<(u64, i16)>, i64> {
+        let locks = unsafe { &mut *LOCKS.get() };
+        let held = locks.get(&inode).cloned();
+        let others: alloc::vec::Vec<u64> = held
+            .as_ref()
+            .map(|(holders, _)| holders.iter().copied().filter(|&h| h != pid).collect())
+            .unwrap_or_default();
+        let write_held = held.as_ref().is_some_and(|(_, w)| *w);
+        let blocked = match kind {
+            F_UNLCK => false,
+            F_RDLCK => write_held && !others.is_empty(),
+            F_WRLCK => !others.is_empty(),
+            _ => return Err(-EINVAL),
+        };
+        if ask {
+            return Ok(Some(match (blocked, others.first()) {
+                (true, Some(&h)) => (h, if write_held { F_WRLCK } else { F_RDLCK }),
+                _ => (0, F_UNLCK),
+            }));
+        }
+        if blocked {
+            return Err(-EAGAIN);
+        }
+        match kind {
+            F_UNLCK => {
+                if let Some((holders, _)) = locks.get_mut(&inode) {
+                    holders.retain(|&h| h != pid);
+                    if holders.is_empty() {
+                        locks.remove(&inode);
+                    }
+                }
+            }
+            _ => {
+                let entry = locks.entry(inode).or_insert_with(|| (alloc::vec::Vec::new(), false));
+                if !entry.0.contains(&pid) {
+                    entry.0.push(pid);
+                }
+                entry.1 = kind == F_WRLCK;
+            }
+        }
+        Ok(None)
+    }
+
+    /// Process `pid` ended: its locks go.
+    pub fn drop_all(pid: u64) {
+        let locks = unsafe { &mut *LOCKS.get() };
+        for (holders, _) in locks.values_mut() {
+            holders.retain(|&h| h != pid);
+        }
+        locks.retain(|_, (holders, _)| !holders.is_empty());
     }
 }
 
@@ -1724,6 +2258,21 @@ fn arch_prctl(code: u64, addr: u64) -> i64 {
         }
         0x1003 => {
             if copy_to_user(addr, &sched::fs_base().to_le_bytes()) {
+                0
+            } else {
+                -EFAULT
+            }
+        }
+        0x1001 => {
+            // ARCH_SET_GS (hito N9): Wine puts the Windows thread block there.
+            if addr >= USER_END {
+                return -1; // EPERM
+            }
+            sched::set_gs_base(addr);
+            0
+        }
+        0x1004 => {
+            if copy_to_user(addr, &sched::gs_base().to_le_bytes()) {
                 0
             } else {
                 -EFAULT
@@ -1794,12 +2343,58 @@ const PROT_WRITE: u64 = 2;
 const PROT_EXEC: u64 = 4;
 
 /// The page flags `prot` asks for; none for PROT_NONE (the page is the kernel's to touch
-/// only). Writable and executable at once is never given.
+/// only). Writable and executable at once is never given: a page that may alternate (asked
+/// for both, by a program that has leave) starts writable (`alternate`).
 fn page_flags(prot: u64) -> u64 {
     if prot & (PROT_READ | PROT_WRITE | PROT_EXEC) == 0 {
         return NO_EXECUTE;
     }
-    USER | if prot & PROT_WRITE != 0 { WRITABLE } else { 0 } | if prot & PROT_EXEC != 0 { 0 } else { NO_EXECUTE }
+    let runs = prot & PROT_EXEC != 0 && prot & PROT_WRITE == 0;
+    USER | if prot & PROT_WRITE != 0 { WRITABLE } else { 0 } | if runs { 0 } else { NO_EXECUTE }
+}
+
+/// The programs whose pages may alternate between writable and executable (hito N9), by
+/// path: a fixed list of the kernel. N10 adds Wine.
+const MAY_ALTERNATE: &[&[u8]] = &[b"/usr/bin/linux-check-wx"];
+
+fn may_alternate(p: &Task) -> bool {
+    MAY_ALTERNATE.contains(&p.exe.as_slice())
+}
+
+/// Pages that went from writable to executable, or back (`alternate`), and changes after which
+/// a page was both at once (which has to stay 0).
+pub static ALTERNATIONS: AtomicU64 = AtomicU64::new(0);
+pub static BOTH_AT_ONCE: AtomicU64 = AtomicU64::new(0);
+
+/// W^X, with leave to alternate (hito N9). A page of a region asked for writable and
+/// executable, of a program on MAY_ALTERNATE, is one or the other, never both: running it
+/// makes it executable and no longer writable, and writing it, the other way. The kernel
+/// checks each change, counts it, and the immune system sees it as what it is, an mprotect.
+/// Whether the task goes on.
+fn alternate(address: u64, error: u64) -> bool {
+    let Some(p) = sched::linux_task() else { return false };
+    let both = PROT_WRITE | PROT_EXEC;
+    if !region_prot(p, address).is_some_and(|prot| prot & both == both) || !may_alternate(p) {
+        return false;
+    }
+    let root = sched::current_root();
+    let page = address & !(PAGE - 1);
+    let Some((frame, flags)) = memory::page(root, page) else { return false };
+    let to = if error & 0x10 != 0 && flags & NO_EXECUTE != 0 {
+        flags & !(WRITABLE | NO_EXECUTE)
+    } else if error & 2 != 0 && flags & WRITABLE == 0 {
+        flags | WRITABLE | NO_EXECUTE
+    } else {
+        return false;
+    };
+    memory::remap(root, page, frame, to);
+    if memory::page(root, page).is_some_and(|(_, now)| now & WRITABLE != 0 && now & NO_EXECUTE == 0) {
+        BOTH_AT_ONCE.fetch_add(1, Ordering::Relaxed);
+    }
+    ALTERNATIONS.fetch_add(1, Ordering::Relaxed);
+    let (id, name) = sched::current_task();
+    immune::syscall(id, name, MPROTECT, Personality::Linux);
+    true
 }
 
 fn fresh(root: u64, at: u64, flags: u64) -> bool {
@@ -1881,7 +2476,7 @@ pub fn demand(at: u64, write: bool) -> bool {
 /// page that is not there yet but may be (`demand`). Whether it goes on.
 pub fn fault(address: u64, error: u64) -> bool {
     if error & 1 != 0 {
-        return false; // the page is there: what it did is not allowed
+        return alternate(address, error); // the page is there: only one that may alternate goes on
     }
     if error & 0x10 != 0
         && let Some(p) = sched::linux_task()
@@ -1913,7 +2508,7 @@ fn mmap(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, fd: u
     if prot & !7 != 0 || flags & (MAP_SHARED | MAP_PRIVATE) == 0 || len == 0 {
         return Step::Done(-EINVAL);
     }
-    if prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 {
+    if prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 && !may_alternate(p) {
         return Step::Done(-EACCES); // W^X
     }
     if flags & MAP_ANONYMOUS == 0 {
@@ -1975,16 +2570,17 @@ fn reserve(p: &mut Task, start: u64, len: u64, prot: u64) -> i64 {
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn map_file(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, fd: u64, offset: u64) -> Step {
-    let (handle, inode, file_size) = match p.what(fd) {
-        Some(What::Disk { handle, directory: false, inode, size, .. }) => (*handle, *inode, *size),
+    let (handle, inode, file_size, access) = match p.what(fd) {
+        Some(What::Disk { handle, directory: false, inode, size, access, .. }) => (*handle, *inode, *size, *access),
         Some(_) => return Step::Done(-ENODEV), // a folder, standard input, output and error, a pipe
         None => return Step::Done(-EBADF),
     };
     let fill = match p.filling {
         Some(fill) => fill,
         None => {
-            // The disk is read-only: a shared mapping to write could never reach the file.
-            if flags & MAP_SHARED != 0 && prot & PROT_WRITE != 0 {
+            // A shared mapping to write, of a file opened to read and write, as on Linux (a file
+            // of the disk opened so is in the writable layer: hito N9).
+            if flags & MAP_SHARED != 0 && prot & PROT_WRITE != 0 && access != 2 {
                 return Step::Done(-EACCES);
             }
             if offset % PAGE != 0 {
@@ -2000,6 +2596,9 @@ fn map_file(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, f
             Fill { start, size: len.div_ceil(PAGE) * PAGE, offset }
         }
     };
+    if inode >= LAYER_INODES {
+        return map_layer(p, id, fill, prot, flags, handle);
+    }
     // The answer for the run asked last time.
     if let Some(slot) = p.waiting {
         let Some(n) = storage::collect(slot) else { return Step::Wait };
@@ -2079,11 +2678,79 @@ fn map_kept(p: &mut Task, fill: Fill, prot: u64, inode: u64, first: u64, in_file
     fill.start as i64
 }
 
+/// mmap of a file of the writable layer (hito N9): the server says where its pages are, made
+/// if missing (PAGES), and a shared mapping maps those very pages, so that what one process
+/// writes there every other sees, and `read` too. A private one gets a copy of them, whole,
+/// now. Its pages are not kept (storage.rs): they change.
+fn map_layer(p: &mut Task, id: u64, fill: Fill, prot: u64, flags: u64, handle: u64) -> Step {
+    let count = fill.size / PAGE;
+    if count > (SLOT_DATA / 8) as u64 {
+        return Step::Done(-ENOMEM); // more than one request: not yet
+    }
+    p.filling = Some(fill);
+    let (n, slot) = match ask(p, id, request(op::PAGES, handle, fill.offset / PAGE, count), None) {
+        Ok(answer) => answer,
+        Err(Step::Done(e)) => {
+            p.filling = None;
+            return Step::Done(e);
+        }
+        Err(step) => return step,
+    };
+    p.filling = None;
+    if n < 0 {
+        storage::free(slot);
+        return Step::Done(errno(n));
+    }
+    let mut at = vec![0u8; n as usize * 8];
+    storage::data(slot, 0, &mut at);
+    storage::free(slot);
+    let pages: Vec<u64> = at.chunks(8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).collect();
+    Step::Done(map_pages(p, fill, prot, flags & MAP_SHARED != 0, &pages))
+}
+
+fn map_pages(p: &mut Task, fill: Fill, prot: u64, shared: bool, pages: &[u64]) -> i64 {
+    let Some(server) = storage::server_root() else { return -EIO };
+    let root = sched::current_root();
+    let flags = page_flags(prot);
+    for i in 0..fill.size / PAGE {
+        let at = fill.start + i * PAGE;
+        let theirs = pages.get(i as usize).and_then(|&va| Some((va, memory::page(server, va)?)));
+        let mapped = match theirs {
+            Some((va, (frame, held))) if shared => {
+                // Held by both from now on: the last of them to let it go frees it.
+                if held & memory::SHARED == 0 {
+                    memory::remap(server, va, frame, held | memory::SHARED);
+                }
+                memory::hold(frame);
+                memory::map(root, at, frame, flags | memory::SHARED);
+                true
+            }
+            Some((_, (frame, _))) => {
+                let copied = fresh(root, at, flags);
+                if copied {
+                    let (copy, _) = memory::page(root, at).expect("just mapped");
+                    unsafe { core::ptr::copy_nonoverlapping(memory::virt(frame), memory::virt(copy), PAGE as usize) };
+                }
+                copied
+            }
+            None => fresh(root, at, flags),
+        };
+        if !mapped {
+            for b in (fill.start..at).step_by(PAGE as usize) {
+                release(root, b);
+            }
+            return -ENOMEM;
+        }
+    }
+    p.regions.push((fill.start, fill.start + fill.size, prot));
+    fill.start as i64
+}
+
 fn mprotect(p: &mut Task, at: u64, len: u64, prot: u64) -> i64 {
     if prot & !7 != 0 || at % PAGE != 0 {
         return -EINVAL;
     }
-    if prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 {
+    if prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 && !may_alternate(p) {
         return -EACCES; // W^X
     }
     if len == 0 {

@@ -99,7 +99,7 @@ derecho.
 | N6 | Programas de Linux dinámicos, desde el disco: el cargador y la glibc de Ubuntu, sin tocar | **cumplido** (2026-11-02) |
 | N7 | Procesos de Linux: `fork`, `execve`, `wait`, tuberías y señales; el `sh` de BusyBox ejecuta tuberías de programas del disco | **cumplido** (2026-11-02) |
 | N8 | Hilos y sockets locales de Linux: `clone` de hilos, `futex`, sockets `AF_UNIX` | **cumplido** (2026-11-02) |
-| N9 | Lo que Wine pide a Linux: ficheros escribibles, enlaces, carpeta de trabajo, sockets con nombre, `MAP_SHARED`, pila de señales, GS, y W^X con permiso de alternar | — |
+| N9 | Lo que Wine pide a Linux: ficheros escribibles, enlaces, carpeta de trabajo, sockets con nombre, `MAP_SHARED`, pila de señales, GS, y W^X con permiso de alternar | **cumplido** (2026-11-02) |
 | N10 | Personalidad Windows: programas PE de consola (Wine sobre la personalidad Linux) | — |
 | N11 | Personalidad macOS: programas Mach-O de consola | — |
 | N12 | Pantalla, teclado, ratón y red: el escritorio de Hélix sobre el núcleo propio. **Se retira el andamio**: Hélix Live deja de necesitar Linux | — |
@@ -1468,3 +1468,90 @@ N1.6 sigue: en el anillo 0 no entra código de fuera, ni de disco o ficheros, ni
 - `epoll`, `eventfd`, `signalfd` y `timerfd`. Wine sigue sin ellos.
 - Copia en escritura de los ficheros `MAP_PRIVATE` escribibles: se copian enteros al mapearlos.
 - La red: N12.
+
+**Resultado (2026-11-02): cumplido**, los cinco criterios en **3 de 3 arranques**, y N1 a N8 (y
+las mejoras 5 y 6) se siguen cumpliendo en los tres. Lo comprueba `bash kernel/run.sh`. Los brutos
+están en [`evidence/nucleo-n9/`](evidence/nucleo-n9/). Las 12 líneas de Linux están en
+`files-linux.txt`, idénticas byte a byte a las de cada arranque de Hélix.
+
+| # | Resultado |
+|---|---|
+| N9.1 | ✓ **Los 12 casos dan en Hélix lo mismo que en Linux 6.8, byte a byte, en los 3 arranques**: crear, añadir, copiar, renombrar, truncar y borrar ficheros en `/tmp`, carpetas anidadas, `ls -R`, enlaces simbólicos (y el `ENOENT` de uno en una carpeta que no existe), `cd` y `pwd`, permisos con `chmod` y `stat`. Y las 26 pruebas de `linux-check`: `MAP_SHARED` entre dos procesos y el cerrojo de `F_SETLK`, la pila alternativa, GS en dos hilos, el servidor `AF_UNIX` con nombre en `/tmp` y `posix_spawn` (que hizo 3 `clone` con `CLONE_VM \| CLONE_VFORK`) |
+| N9.2 | ✓ Tras `echo hola > /tmp/fuera`, el núcleo pide el fichero al servidor `fs` y le llega `hola\n`, con el inodo 0x100000004: de la capa escribible, que vive en la memoria del servidor, en el anillo 3. La capa pasa de 0 nodos y 0 páginas a 1 y 1. En el anillo 0 no hay código de ficheros (N1.6). `linux-check procexe` da `/usr/bin/linux-check` |
+| N9.3 | ✓ (a) Con «sh cannot write /tmp/secreto», `sh` dice «can't create /tmp/secreto: Permission denied» (`EACCES`), `$?` es 1, el bloqueo queda anotado (1), y `/tmp/otro` se escribe y se lee. (b) `linux-check wx` termina con 0, como en N4. (c) `linux-check-wx wxflip` escribe código, lo ejecuta (da 1), lo reescribe y lo ejecuta otra vez (da 2). El núcleo cambió la página **3 veces**, y tras **ninguna** quedó escribible y ejecutable a la vez. (d) `linux-check wxflip`, sin permiso: `EACCES`, y termina con 2 |
+| N9.4 | ✓ `linux-check churn 1000`: las 1000 veces leen lo mismo que escribieron. Marcos libres 249 554 → 249 554 y montón 16 415 680 → 16 415 680 bytes en los tres arranques. La memoria del servidor `fs`, su montón incluido, sale de esos marcos: si creciera, bajarían. Su capa (páginas, nodos, handles abiertos, nombres y *whiteouts*) queda en [0, 0, 0, 0, 0], como antes. Ninguna tarea de Linux viva ni sin recoger |
+| N9.5 | ✓ En la misma máquina emulada (abajo) |
+
+| Medido | Hélix (3 arranques) | Linux 6.8 |
+|---|---|---|
+| Crear, escribir 1 MiB, leer y borrar un fichero en `/tmp` (media de 100) | 102 – 112 millones de ciclos | 60,5 millones |
+| Una señal a sí mismo y su manejador, ida y vuelta (`kill`, 10 000) | 27 893 – 28 835 ciclos | 198 144 |
+
+El núcleo tiene ya **12 599 líneas** de Rust, 1942 de ellas pruebas de arranque (11 294 en N8).
+El servidor de ficheros pasa de 529 a 1350 líneas, y los programas de Hélix tienen un montón
+propio (`helix-user/src/heap.rs`, 121 líneas), sobre una llamada nueva, `memory`, que da páginas
+a cero. Lo nuevo del núcleo:
+- en `linux.rs`, escribir, los nombres del árbol, `umask`, `MAP_SHARED` de la capa y W^X con
+  permiso de alternar;
+- en `signals.rs`, la pila alternativa y los fallos que llegan como señal;
+- en `sockets.rs`, los nombres en una carpeta;
+- en `processes.rs`, `CLONE_VFORK` y `/proc/self/exe`.
+
+En el anillo 0 siguen solo los 4 paquetes del repositorio, y nada de red.
+
+**Cómo hay que leer N9.5**:
+
+- **Escribir y leer un fichero cuesta en Hélix 1,7-1,8 veces lo que en Linux.** Cada `write` lleva
+  como mucho 64 KiB al servidor (una ranura), así que un MiB son 16 peticiones de ida y 16 de
+  vuelta, y cada byte se copia tres veces: del programa al núcleo, a la ranura y a las páginas del
+  servidor. Linux escribe en su caché de páginas en el sitio. **Es lo primero que mejorar** cuando
+  haga falta: prestar las páginas del programa al servidor, como ya hace `READ_INTO`.
+- **Una señal cuesta en Hélix 7 veces menos.** En Linux pasa por mucho más código, y bajo
+  emulación cada instrucción cuesta igual. **La proporción no tiene por qué ser la misma en una
+  máquina de verdad**, y no se ha medido allí.
+- El camino de las llamadas no cambió: la llamada vacía de Hélix da 620-636 ciclos (N8, 597-614) y
+  `getppid` en `linux-check` 641-752 (N8, 650-662). El arranque 3, el de 752, fue más lento en
+  todo: lanzar `busybox true` le costó 3,3 millones de ciclos, frente a 2,8 y 2,9 en los otros dos.
+
+**Lo que destapó**:
+
+1. **El `sh` de BusyBox ejecuta casi todos sus comandos volviéndose a ejecutar** (`execve` de
+   `/proc/self/exe`, con el nombre del comando en `argv[0]`). Se vio trazándolo en Linux antes de
+   escribir el código. El núcleo cambia esa ruta por la del programa del proceso, y un fichero de
+   arranque no tiene ruta. Por eso los casos corren `/bin/sh` del disco: un enlace al mismo
+   BusyBox de N4, que el disco lleva también en `/usr/bin/busybox` (con el mismo SHA-256 que el
+   fichero de arranque). Así la ley ve el programa como `sh`, que es lo que dice N9.3 (a). En Linux,
+   BusyBox necesita `/proc` montado: `linux-bench` lo monta antes de los casos de N9.
+2. **`linux-check` se probó primero en Linux**, y allí salió un fallo suyo: contaba 6 líneas en la
+   salida de su modo normal, que tiene 7.
+3. **La primera pasada dio 10 de 12 casos iguales a Linux**, y los otros dos destaparon dos huecos
+   de la personalidad:
+   - Un fallo de página paraba el programa aunque tuviera manejador de `SIGSEGV`: los fallos no
+     llegaban como señal. Ahora llegan (#PF, #GP, #UD y #DE), con `si_addr` y con `err`, `trapno` y
+     `cr2` en el `ucontext`, como en Linux. Wine lo necesitará en N10. La biblioteca de Rust pone su
+     propio manejador de `SIGSEGV`: un fallo de un programa de Rust pasa primero por él, que vuelve a
+     poner la acción por defecto y repite la instrucción. Los casos de N2 y N4 que se paran a
+     propósito se siguen parando igual.
+   - El `Command` de Rust pone sus tuberías en modo no bloqueante con `ioctl(FIONBIO)`, y el núcleo
+     daba `ENOTTY` a todo `ioctl`. Ahora tiene `FIONBIO`, `FIOCLEX` y `FIONCLEX`.
+4. **N9.4 falló en esa pasada por 80 bytes, y el fallo era de la prueba.** Medía el montón con la
+   salida del programa aún guardada (76 bytes, en un bloque de 80). Ahora la copia a la pila antes
+   de medir. El criterio no cambió.
+5. **En esa misma pasada, el caso 5 de N7 no dio lo mismo**: Linux escribió «Terminated» y Hélix
+   no. Es la carrera que ya se describe en N7, la del lado de Linux, y en las dos pasadas siguientes
+   no volvió.
+6. Un comentario nuevo de `kernel/run.sh` con un apóstrofo («N4's») cortaba el guion entre comillas
+   simples que corre en el contenedor.
+
+**Lo que N9 aún no tiene**:
+
+- Además de lo que ya no cubría: un datagrama a un socket con nombre en una carpeta (`sendto` a una
+  ruta) da `ENOENT`.
+- `renameat2` con opciones (`RENAME_NOREPLACE` y las demás) da `EINVAL`.
+- Las fechas: todo lleva la del disco (2026-11-02), y `utimensat` no cambia nada.
+- Los permisos se guardan y se leen, pero solo `access` los mira: todo proceso es el dueño (1000).
+- `F_SETLKW` no espera (da `EAGAIN`), y los cerrojos son de fichero entero.
+- Un `MAP_SHARED` de más de 32 MiB de una vez da `ENOMEM`.
+- `sendfile` sigue dando `ENOSYS`, y BusyBox lee y escribe.
+- El núcleo quita `..` de las rutas sin mirar los enlaces, y el servidor los sigue después. Con una
+  carpeta que es un enlace, `enlace/..` no da lo mismo que en Linux.

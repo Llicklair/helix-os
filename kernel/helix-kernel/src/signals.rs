@@ -15,6 +15,9 @@
 //!   process at once, `send_process` says why), or nothing (SIGCHLD, SIGURG, SIGWINCH,
 //!   SIGCONT). Processes are not stopped (no job control): SIGSTOP and the other stop signals
 //!   do nothing.
+//! - Hito N9: a thread's alternate stack (sigaltstack), where a handler with SA_ONSTACK runs
+//!   unless the thread is on it already, as Linux does it: `fork` keeps it, a new thread
+//!   starts without one, `execve` drops it, and rt_sigreturn puts back the one the frame says.
 //! - A call that waits (a pipe, a socket, wait4, a sleep, a futex, poll, rt_sigsuspend) and has
 //!   a signal to take is cut short: EINTR, or, with SA_RESTART where Linux restarts, the same
 //!   call after the handler.
@@ -30,6 +33,8 @@ use crate::sched::{self, Ending};
 use crate::syscall::{copy_from_user, copy_to_user};
 use crate::trap::TrapFrame;
 
+pub const SIGILL: u8 = 4;
+pub const SIGFPE: u8 = 8;
 pub const SIGKILL: u8 = 9;
 pub const SIGSEGV: u8 = 11;
 pub const SIGPIPE: u8 = 13;
@@ -43,6 +48,7 @@ const SIGWINCH: u8 = 28;
 const SIG_DFL: u64 = 0;
 const SIG_IGN: u64 = 1;
 const SA_NOCLDWAIT: u64 = 2;
+const SA_ONSTACK: u64 = 0x0800_0000;
 const SA_RESTORER: u64 = 0x0400_0000;
 const SA_RESTART: u64 = 0x1000_0000;
 const SA_NODEFER: u64 = 0x4000_0000;
@@ -102,6 +108,11 @@ impl Actions {
         Actions { actions: self.actions, ..Actions::new() }
     }
 
+    /// clone with CLONE_CLEAR_SIGHAND (hito N9): every handler back to the default, as execve.
+    pub fn clear_handlers(&mut self) {
+        self.exec();
+    }
+
     /// execve: every handler goes back to the default (what is ignored stays ignored); what is
     /// pending stays.
     pub fn exec(&mut self) {
@@ -137,17 +148,98 @@ pub struct Mask {
     pub pending: u64,
     info: [Info; 64],
     pub suspended: Option<u64>,
+    /// Its alternate stack (hito N9), if it has one.
+    pub altstack: Option<AltStack>,
 }
+
+/// An alternate signal stack: `size` bytes from `sp` up.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct AltStack {
+    pub sp: u64,
+    pub size: u64,
+}
+
+impl AltStack {
+    fn holds(&self, at: u64) -> bool {
+        at.wrapping_sub(self.sp) < self.size
+    }
+}
+
+const SS_ONSTACK: u32 = 1;
+const SS_DISABLE: u32 = 2;
+/// Linux 4.7 and later: the stack is given up while a handler runs on it, and back after.
+const SS_AUTODISARM: u32 = 1 << 31;
+const MINSIGSTKSZ: u64 = 2048;
+const EPERM: i64 = 1;
+const ENOMEM: i64 = 12;
 
 impl Mask {
     pub fn new() -> Self {
-        Mask { blocked: 0, pending: 0, info: [Info::default(); 64], suspended: None }
+        Mask { blocked: 0, pending: 0, info: [Info::default(); 64], suspended: None, altstack: None }
     }
 
-    /// A new thread's, or a child's: the same mask, nothing pending.
+    /// A child's (fork): the same mask and alternate stack, nothing pending.
     pub fn forked(&self) -> Self {
+        Mask { blocked: self.blocked, altstack: self.altstack, ..Mask::new() }
+    }
+
+    /// A new thread's: the same mask, no alternate stack, nothing pending.
+    pub fn for_thread(&self) -> Self {
         Mask { blocked: self.blocked, ..Mask::new() }
     }
+}
+
+/// What `stack_t` says of thread `t`'s alternate stack, seen from `rsp`.
+fn stack_t(t: &Task, rsp: u64) -> [u8; 24] {
+    let mut b = [0u8; 24];
+    let (sp, flags, size) = match t.signals.altstack {
+        Some(a) => (a.sp, if a.holds(rsp) { SS_ONSTACK } else { 0 }, a.size),
+        None => (0, SS_DISABLE, 0),
+    };
+    b[0..8].copy_from_slice(&sp.to_le_bytes());
+    b[8..12].copy_from_slice(&flags.to_le_bytes());
+    b[16..24].copy_from_slice(&size.to_le_bytes());
+    b
+}
+
+/// Sets thread `t`'s alternate stack from a `stack_t` (sigaltstack, rt_sigreturn).
+fn set_altstack(t: &mut Task, b: &[u8; 24], rsp: u64) -> i64 {
+    let sp = u64::from_le_bytes(b[0..8].try_into().unwrap());
+    let flags = u32::from_le_bytes(b[8..12].try_into().unwrap());
+    let size = u64::from_le_bytes(b[16..24].try_into().unwrap());
+    if t.signals.altstack.is_some_and(|a| a.holds(rsp)) {
+        return -EPERM; // not while running on it
+    }
+    // SS_ONSTACK counts as 0, as Linux takes it (old programs pass it to mean enable).
+    match flags & !SS_AUTODISARM {
+        SS_DISABLE => t.signals.altstack = None,
+        0 | SS_ONSTACK => {
+            if size < MINSIGSTKSZ {
+                return -ENOMEM;
+            }
+            if sp.checked_add(size).is_none_or(|end| end > USER_END) {
+                return -EFAULT;
+            }
+            t.signals.altstack = Some(AltStack { sp, size });
+        }
+        _ => return -EINVAL,
+    }
+    0
+}
+
+/// sigaltstack(ss, old_ss): the old one first, then the new one, if any.
+pub fn sigaltstack(t: &mut Task, rsp: u64, ss: u64, old: u64) -> i64 {
+    if old != 0 && !copy_to_user(old, &stack_t(t, rsp)) {
+        return -EFAULT;
+    }
+    if ss == 0 {
+        return 0;
+    }
+    let mut b = [0u8; 24];
+    if !copy_from_user(ss, &mut b) {
+        return -EFAULT;
+    }
+    set_altstack(t, &b, rsp)
 }
 
 /// The signals thread `t` may take now: its own and its process's, but those it blocks.
@@ -535,7 +627,7 @@ fn take(frame: *mut TrapFrame) -> Taken {
             Effect::Ignore => continue,
             Effect::End => return Taken::Ended(sig),
             Effect::Handle(action) => {
-                if !push_frame(t, frame, sig, action, info) {
+                if !push_frame(t, frame, sig, action, info, None) {
                     return Taken::Ended(SIGSEGV);
                 }
                 sched::set_signal_ready(self::ready(t));
@@ -552,6 +644,29 @@ pub fn deliver(frame: *mut TrapFrame) -> *mut TrapFrame {
         Taken::Ended(sig) => die(sig),
         _ => frame,
     }
+}
+
+/// A fault of the running Linux task (a page fault, a general protection fault, an invalid
+/// instruction, a division by zero) that it has a handler for, and does not block (hito N9):
+/// the handler runs, with what Linux gives it (si_addr, and the trap's number, error code and
+/// address in the ucontext), and may move the task on, as Wine does with its own faults.
+/// Whether it runs; if not, the task stops, as before.
+pub fn fault(frame: *mut TrapFrame, vector: u64, error: u64, address: u64) -> bool {
+    let Some(t) = sched::linux_task() else { return false };
+    let (sig, code) = match vector {
+        14 => (SIGSEGV, if error & 1 != 0 { 2 } else { 1 }), // SEGV_ACCERR, SEGV_MAPERR
+        13 => (SIGSEGV, 0x80),                               // SI_KERNEL
+        6 => (SIGILL, 2),                                    // ILL_ILLOPN
+        0 => (SIGFPE, 1),                                    // FPE_INTDIV
+        _ => return false,
+    };
+    if t.signals.blocked & bit(sig) != 0 {
+        return false;
+    }
+    let Effect::Handle(action) = t.actions.effect(sig) else { return false };
+    let info = Info { code, pid: 0, status: 0 };
+    let address = if vector == 14 { address } else { 0 };
+    push_frame(t, frame, sig, action, info, Some((vector, error, address)))
 }
 
 /// The scheduler gives the CPU to a Linux task with a signal ready, its frame not in the
@@ -587,14 +702,32 @@ const FPSTATE: usize = MCONTEXT + 23 * 8;
 const USER_FLAGS: u64 = 0x4_0cd5;
 
 /// Puts signal `sig`'s frame (with `info`) on thread `t`'s stack and makes `frame` start its
-/// handler there, with the mask the action says. False if the stack cannot take it.
-fn push_frame(t: &mut Task, frame: *mut TrapFrame, sig: u8, action: Action, info: Info) -> bool {
+/// handler there, with the mask the action says. A fault's (`fault`: its vector, error code and
+/// address) says them, as Linux: in the sigcontext (err, trapno, cr2) and in si_addr. False if
+/// the stack cannot take it.
+fn push_frame(
+    t: &mut Task,
+    frame: *mut TrapFrame,
+    sig: u8,
+    action: Action,
+    info: Info,
+    fault: Option<(u64, u64, u64)>,
+) -> bool {
     let f = unsafe { &mut *frame };
     if action.flags & SA_RESTORER == 0 {
         return false; // x86_64 always returns through the C library's restorer
     }
-    // Below the red zone of the code it interrupts.
-    let Some(fp_at) = f.rsp.checked_sub(128 + 512).map(|a| a & !63) else { return false };
+    // Below the red zone of the code it interrupts, or (SA_ONSTACK) at the top of its
+    // alternate stack, if it has one and is not on it already: as Linux's get_sigframe.
+    let uc_stack = stack_t(t, f.rsp);
+    let mut sp = f.rsp.wrapping_sub(128);
+    if action.flags & SA_ONSTACK != 0
+        && let Some(a) = t.signals.altstack
+        && !a.holds(f.rsp)
+    {
+        sp = a.sp + a.size;
+    }
+    let Some(fp_at) = sp.checked_sub(512).map(|a| a & !63) else { return false };
     let Some(at) = fp_at.checked_sub(FRAME as u64).map(|a| (a & !15).wrapping_sub(8)) else { return false };
     if at < PAGE || fp_at + 512 > USER_END {
         return false;
@@ -604,7 +737,10 @@ fn push_frame(t: &mut Task, frame: *mut TrapFrame, sig: u8, action: Action, info
     let mut put = |at: usize, v: u64| b[at..at + 8].copy_from_slice(&v.to_le_bytes());
     put(0, action.restorer);
     put(UC, 2 | 4); // UC_SIGCONTEXT_SS | UC_STRICT_RESTORE_SS
-    put(UC + 24, 2); // uc_stack.ss_flags: SS_DISABLE
+    // uc_stack: the alternate stack as it was (stack_t: sp, flags and padding, size).
+    for (i, word) in uc_stack.chunks(8).enumerate() {
+        put(UC + 16 + i * 8, u64::from_le_bytes(word.try_into().unwrap()));
+    }
     let registers = [
         f.r8, f.r9, f.r10, f.r11, f.r12, f.r13, f.r14, f.r15, f.rdi, f.rsi, f.rbp, f.rbx, f.rdx, f.rax, f.rcx, f.rsp,
         f.rip, f.rflags,
@@ -618,8 +754,18 @@ fn push_frame(t: &mut Task, frame: *mut TrapFrame, sig: u8, action: Action, info
     put(SIGMASK, old_mask);
     put(SIGINFO, sig as u64); // si_signo, and si_errno 0
     put(SIGINFO + 8, info.code as u32 as u64);
-    put(SIGINFO + 16, info.pid as u64 | (crate::linux::UID << 32));
-    put(SIGINFO + 24, info.status as u32 as u64);
+    match fault {
+        Some((vector, error, address)) => {
+            put(MCONTEXT + 19 * 8, error);
+            put(MCONTEXT + 20 * 8, vector);
+            put(MCONTEXT + 22 * 8, address);
+            put(SIGINFO + 16, address); // si_addr
+        }
+        None => {
+            put(SIGINFO + 16, info.pid as u64 | (crate::linux::UID << 32));
+            put(SIGINFO + 24, info.status as u32 as u64);
+        }
+    }
     let mut fp = [0u8; 512];
     sched::fpu_state(&mut fp);
     if !copy_to_user(fp_at, &fp) || !copy_to_user(at, &b) {
@@ -665,6 +811,9 @@ pub fn sigreturn(frame: *mut TrapFrame) -> *mut TrapFrame {
     f.rflags = 0x202 | (r(17) & USER_FLAGS);
     f.vector = 0; // not 0x80: back by iretq, which puts rcx and r11 back too
     t.signals.blocked = get(SIGMASK) & !UNBLOCKABLE;
+    // The alternate stack the frame says, as Linux's restore_altstack (an error changes nothing).
+    let uc_stack: [u8; 24] = b[UC + 16..UC + 40].try_into().unwrap();
+    set_altstack(t, &uc_stack, f.rsp);
     sched::set_fpu_state(if fp_at != 0 { Some(&fp) } else { None });
     if ready(t) { deliver(frame) } else { frame }
 }

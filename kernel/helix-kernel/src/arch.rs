@@ -94,6 +94,9 @@ pub unsafe fn fxrstor(area: *const u8) {
 
 /// The base of the FS segment in ring 3: where a task's thread-local storage starts.
 pub const FS_BASE: u32 = 0xc000_0100;
+/// The base of the GS segment in ring 3 (hito N9: Wine keeps the Windows thread block there).
+/// The kernel never uses GS itself, and never swaps it.
+pub const GS_BASE: u32 = 0xc000_0101;
 
 /// CPUID `leaf` (subleaf 0): eax, ebx, ecx, edx.
 pub fn cpuid(leaf: u32) -> [u32; 4] {

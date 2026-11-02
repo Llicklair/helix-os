@@ -9,18 +9,38 @@
 //!
 //! On starting, it checks the inode table against the SHA-256 the superblock keeps; VERIFY
 //! checks every file and folder against the SHA-256 its inode keeps.
+//!
+//! Hito N9: a writable layer, kept in this server's memory, over the disk (as Linux's
+//! overlayfs over a read-only one). What is made, written, renamed or removed lives there:
+//! a file of the disk that is written is copied up whole first, a name of the disk that is
+//! removed is hidden by a whiteout, and the disk itself never changes. Symbolic links (on
+//! the disk since helixfs version 1, or made here) are followed here, part by part. A file
+//! of the layer keeps its bytes in pages of their own, so that the kernel can map those very
+//! pages for MAP_SHARED (PAGES); a node lives while a name or a handle has it.
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use alloc::vec;
+use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 
 use helix_user::block::{self, SECTOR, WINDOW_PAGES};
 use helix_user::files::{
-    ATTRIBUTES, Answer, Attributes, DATA_OFFSET, KIND_DIRECTORY, KIND_FILE, LOAN_SIZE, MODE_DIRECTORY, MODE_FILE,
-    NO_SLOT, REQUEST, Request, SLOT_DATA, SLOTS, entry_length, error, loan_at, op, slot_at,
+    ATTRIBUTES, Answer, Attributes, DATA_OFFSET, KIND_DIRECTORY, KIND_FILE, KIND_SOCKET, KIND_SYMLINK, LAYER_INODES,
+    LOAN_SIZE, MODE_DIRECTORY, MODE_FILE, MODE_SOCKET, MODE_SYMLINK, NO_FOLLOW, NO_SLOT, REQUEST, Request, SLOT_DATA,
+    SLOTS, entry_length, error, loan_at, op, slot_at,
 };
+use helix_user::heap::Heap;
 use helix_user::sha256::{self, Sha256};
-use helix_user::{exit, receive, send, unmap, write};
+use helix_user::{exit, memory, receive, send, unmap, write};
+
+/// This server's own memory (helix-user's heap), and where its files' pages go.
+#[global_allocator]
+static HEAP: Heap = Heap::new(0x1000_0000_0000);
+const PAGES_BASE: u64 = 0x2000_0000_0000;
 
 const REQUESTS: u64 = 0;
 const ANSWERS: u64 = 1;
@@ -28,61 +48,30 @@ const TO_DRIVER: u64 = 2;
 const FROM_DRIVER: u64 = 3;
 
 const BLOCK: u64 = 4096;
+const PAGE: u64 = 4096;
 const INODE: usize = 128;
-/// The most inodes this server keeps (version 0 of helixfs keeps them all in memory).
-const MAX_INODES: usize = 256;
-const HANDLES: usize = 64;
-/// The longest path VERIFY writes.
-const PATH: usize = 256;
+/// The most inodes this server keeps of the disk (it keeps the table in memory).
+const MAX_INODES: usize = 1 << 20;
+const MAX_HANDLES: usize = 4096;
 const DIRECTORY: u16 = 2;
+const SYMLINK: u16 = 3;
+/// The most links followed in one path, as Linux (ELOOP past it).
+const MAX_HOPS: u32 = 40;
+/// What the layer may hold, in pages (1 GiB): past it, NO_SPACE.
+const MAX_LAYER_PAGES: u64 = 1 << 18;
+/// The owner and date of what the layer makes: the disk's (helixfs.py).
+const OWNER: u32 = 1000;
+const MTIME: i64 = 1_793_577_600;
+const EXDEV: i64 = -18;
 
-#[derive(Clone, Copy)]
-struct Handle {
-    used: bool,
-    /// The task it was opened for.
-    owner: u64,
-    inode: u32,
-    parent: u32,
-    /// Where it is: a byte of a file, an entry of a folder.
-    position: u64,
-}
-
-struct Server {
-    /// The driver's window, where it was mapped here.
-    window: u64,
-    tag: u64,
-    blocks: u64,
-    inodes: usize,
-    table: [u8; MAX_INODES * INODE],
-    handles: [Handle; HANDLES],
-    /// Each inode's path, for VERIFY.
-    paths: [[u8; PATH]; MAX_INODES],
-    path_lengths: [usize; MAX_INODES],
-}
-
-struct Global(UnsafeCell<Server>);
-unsafe impl Sync for Global {}
-
-static SERVER: Global = Global(UnsafeCell::new(Server {
-    window: 0,
-    tag: 1,
-    blocks: 0,
-    inodes: 0,
-    table: [0; MAX_INODES * INODE],
-    handles: [Handle { used: false, owner: 0, inode: 0, parent: 0, position: 0 }; HANDLES],
-    paths: [[0; PATH]; MAX_INODES],
-    path_lengths: [0; MAX_INODES],
-}));
-
-/// A folder's content, read whole (`Server::read_folder`).
-struct Folder(UnsafeCell<[u8; 65536]>);
-unsafe impl Sync for Folder {}
-static FOLDER: Folder = Folder(UnsafeCell::new([0; 65536]));
-
-/// The folder buffer. One user at a time: taken after `read_folder`, never kept across it.
-fn folder() -> &'static mut [u8; 65536] {
-    unsafe { &mut *FOLDER.0.get() }
-}
+// Unix's open flags, as the kernel passes them in CREATE.
+const O_ACCMODE: u64 = 3;
+const O_CREAT: u64 = 0o100;
+const O_EXCL: u64 = 0o200;
+const O_TRUNC: u64 = 0o1000;
+const O_APPEND: u64 = 0o2000;
+const O_DIRECTORY: u64 = 0o200000;
+const O_NOFOLLOW: u64 = 0o400000;
 
 fn fail(why: &str) -> ! {
     write(why);
@@ -99,7 +88,7 @@ fn u64_at(b: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
 }
 
-/// An inode, as helixfs keeps it.
+/// An inode of the disk, as helixfs keeps it.
 #[derive(Clone, Copy)]
 struct Inode {
     number: u32,
@@ -116,12 +105,19 @@ struct Inode {
     sha256: [u8; 32],
 }
 
+fn type_of(kind: u16) -> u32 {
+    match kind {
+        DIRECTORY => MODE_DIRECTORY,
+        SYMLINK => MODE_SYMLINK,
+        _ => MODE_FILE,
+    }
+}
+
 impl Inode {
     fn attributes(&self) -> Attributes {
-        let kind = if self.kind == DIRECTORY { MODE_DIRECTORY } else { MODE_FILE };
         Attributes {
             inode: self.number as u64,
-            mode: kind | (self.mode as u32 & 0o7777),
+            mode: type_of(self.kind) | (self.mode as u32 & 0o7777),
             uid: self.uid,
             gid: self.gid,
             links: self.links,
@@ -132,7 +128,144 @@ impl Inode {
     }
 }
 
+/// What a node of the writable layer is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    File,
+    Directory,
+    Symlink,
+    Socket,
+}
+
+/// A node of the writable layer.
+struct Upper {
+    kind: Kind,
+    mode: u16,
+    size: u64,
+    /// Each page of a file's bytes: its address here, or 0 for one never written (zeros).
+    pages: Vec<u64>,
+    /// A link's target.
+    target: Vec<u8>,
+    /// Whether a name has it, and how many handles.
+    named: bool,
+    open: u32,
+}
+
+/// A file or folder, of the disk or of the layer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Node {
+    Lower(u32),
+    Upper(usize),
+}
+
+/// What a path came to: its node, its path (links followed), and the disk's folder at that
+/// path, if there is one (a folder of the layer can have the disk's under it, merged).
+struct Found {
+    node: Node,
+    path: Vec<u8>,
+    lower_dir: Option<u32>,
+}
+
+#[derive(Clone)]
+struct Handle {
+    node: Node,
+    path: Vec<u8>,
+    lower_dir: Option<u32>,
+    /// Where it is: a byte of a file, an entry of a folder.
+    position: u64,
+    append: bool,
+}
+
+struct Server {
+    /// The driver's window, where it was mapped here.
+    window: u64,
+    tag: u64,
+    blocks: u64,
+    inodes: usize,
+    table: Vec<u8>,
+    handles: Vec<Option<Handle>>,
+    // The writable layer.
+    nodes: Vec<Option<Upper>>,
+    free_nodes: Vec<usize>,
+    names: BTreeMap<Vec<u8>, usize>,
+    whiteouts: BTreeSet<Vec<u8>>,
+    next_page: u64,
+    /// Addresses of pages the layer let go, to take again (and the page tables under them).
+    free_pages: Vec<u64>,
+    layer_pages: u64,
+}
+
+struct Global(UnsafeCell<Option<Server>>);
+unsafe impl Sync for Global {}
+static SERVER: Global = Global(UnsafeCell::new(None));
+
+/// A path's parts, without empty ones and ".".
+fn parts(path: &[u8]) -> impl Iterator<Item = &[u8]> {
+    path.split(|&c| c == b'/').filter(|p| !p.is_empty() && *p != b".")
+}
+
+/// `path` with ".." taken lexically, absolute, no trailing slash ("/" for the root).
+fn normalize(path: &[u8]) -> Vec<u8> {
+    let mut stack: Vec<&[u8]> = Vec::new();
+    for part in parts(path) {
+        if part == b".." {
+            stack.pop();
+        } else {
+            stack.push(part);
+        }
+    }
+    let mut out = Vec::with_capacity(path.len() + 1);
+    for part in stack {
+        out.push(b'/');
+        out.extend_from_slice(part);
+    }
+    if out.is_empty() {
+        out.push(b'/');
+    }
+    out
+}
+
+fn join(dir: &[u8], name: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(dir.len() + 1 + name.len());
+    out.extend_from_slice(dir);
+    if dir != b"/" {
+        out.push(b'/');
+    }
+    out.extend_from_slice(name);
+    out
+}
+
+/// The folder a path is in, and its last part.
+fn split_last(path: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let path = normalize(path);
+    match path.iter().rposition(|&c| c == b'/') {
+        Some(0) => (b"/".to_vec(), path[1..].to_vec()),
+        Some(i) => (path[..i].to_vec(), path[i + 1..].to_vec()),
+        None => (b"/".to_vec(), path),
+    }
+}
+
 impl Server {
+    fn new() -> Self {
+        Server {
+            window: 0,
+            tag: 1,
+            blocks: 0,
+            inodes: 0,
+            table: Vec::new(),
+            handles: Vec::new(),
+            nodes: Vec::new(),
+            free_nodes: Vec::new(),
+            names: BTreeMap::new(),
+            whiteouts: BTreeSet::new(),
+            next_page: PAGES_BASE,
+            free_pages: Vec::new(),
+            layer_pages: 0,
+        }
+    }
+
+    // --- The disk ------------------------------------------------------------------------------
+
     fn inode(&self, n: u32) -> Option<Inode> {
         if n == 0 || n as usize > self.inodes {
             return None;
@@ -232,113 +365,488 @@ impl Server {
         Ok(done as usize)
     }
 
-    /// A folder's whole content, in `folder()`: its length.
-    fn read_folder(&mut self, inode: &Inode) -> Result<usize, i64> {
-        let buffer = folder();
-        if inode.size as usize > buffer.len() {
-            return Err(error::IO);
-        }
-        self.read(inode, 0, &mut buffer[..inode.size as usize])
+    /// The whole content of a disk inode.
+    fn read_all(&mut self, inode: &Inode) -> Result<Vec<u8>, i64> {
+        let mut out = vec![0u8; inode.size as usize];
+        let n = self.read(inode, 0, &mut out)?;
+        out.truncate(n);
+        Ok(out)
     }
 
-    /// The entry called `name` in the folder `dir`: its inode.
-    fn find(&mut self, dir: &Inode, name: &[u8]) -> Result<u32, i64> {
-        let size = self.read_folder(dir)?;
-        let content = &folder()[..size];
+    /// A disk folder's entries: (inode, kind of the disk, name).
+    fn lower_entries(&mut self, dir: u32) -> Result<Vec<(u32, u16, Vec<u8>)>, i64> {
+        let inode = self.inode(dir).ok_or(error::IO)?;
+        let content = self.read_all(&inode)?;
+        let mut out = Vec::new();
         let mut at = 0;
-        while at + 10 <= size {
-            let (number, len) = (u64_at(content, at), content[at + 9] as usize);
-            if &content[at + 10..at + 10 + len] == name {
-                return Ok(number as u32);
-            }
+        while at + 10 <= content.len() {
+            let (number, kind, len) = (u64_at(&content, at) as u32, content[at + 8] as u16, content[at + 9] as usize);
+            out.push((number, kind, content[at + 10..at + 10 + len].to_vec()));
             at += (10 + len).next_multiple_of(8);
         }
-        Err(error::NOT_FOUND)
+        Ok(out)
     }
 
-    /// The inode a path names, and its parent's.
-    fn look_up(&mut self, path: &[u8]) -> Result<(Inode, u32), i64> {
-        let mut here = self.inode(1).ok_or(error::IO)?;
-        let mut parent = 1;
-        for part in path.split(|&c| c == b'/').filter(|p| !p.is_empty()) {
+    /// The entry called `name` in the disk folder `dir`: its inode.
+    fn find(&mut self, dir: u32, name: &[u8]) -> Result<u32, i64> {
+        self.lower_entries(dir)?.into_iter().find(|(_, _, n)| n == name).map(|(i, _, _)| i).ok_or(error::NOT_FOUND)
+    }
+
+    // --- The layer, and both together ----------------------------------------------------------
+
+    fn upper(&self, id: usize) -> &Upper {
+        self.nodes[id].as_ref().expect("a node that is there")
+    }
+
+    fn upper_mut(&mut self, id: usize) -> &mut Upper {
+        self.nodes[id].as_mut().expect("a node that is there")
+    }
+
+    fn is_dir(&self, node: Node) -> bool {
+        match node {
+            Node::Lower(n) => self.inode(n).is_some_and(|i| i.kind == DIRECTORY),
+            Node::Upper(id) => self.upper(id).kind == Kind::Directory,
+        }
+    }
+
+    fn is_symlink(&self, node: Node) -> bool {
+        match node {
+            Node::Lower(n) => self.inode(n).is_some_and(|i| i.kind == SYMLINK),
+            Node::Upper(id) => self.upper(id).kind == Kind::Symlink,
+        }
+    }
+
+    fn target(&mut self, node: Node) -> Result<Vec<u8>, i64> {
+        match node {
+            Node::Lower(n) => {
+                let inode = self.inode(n).ok_or(error::IO)?;
+                self.read_all(&inode)
+            }
+            Node::Upper(id) => Ok(self.upper(id).target.clone()),
+        }
+    }
+
+    /// The entry `name` in the folder found as `dir`: the layer's first, then the disk's,
+    /// unless a whiteout hides it.
+    fn child(&mut self, dir: &Found, name: &[u8]) -> Result<(Node, Vec<u8>, Option<u32>), i64> {
+        let path = join(&dir.path, name);
+        let lower = if self.whiteouts.contains(&path) {
+            None
+        } else {
+            match dir.lower_dir {
+                Some(d) => self.find(d, name).ok(),
+                None => None,
+            }
+        };
+        let lower_dir = lower.filter(|&n| self.inode(n).is_some_and(|i| i.kind == DIRECTORY));
+        match self.names.get(&path) {
+            Some(&id) => {
+                let below = if self.upper(id).kind == Kind::Directory { lower_dir } else { None };
+                Ok((Node::Upper(id), path, below))
+            }
+            None => match lower {
+                Some(n) => Ok((Node::Lower(n), path, lower_dir)),
+                None => Err(error::NOT_FOUND),
+            },
+        }
+    }
+
+    /// What `path` (absolute) names, its links followed (the last one too, if `follow`).
+    fn resolve(&mut self, path: &[u8], follow: bool) -> Result<Found, i64> {
+        let mut todo: VecDeque<Vec<u8>> =
+            normalize(path).split(|&c| c == b'/').filter(|p| !p.is_empty()).map(|p| p.to_vec()).collect();
+        let mut here = Found { node: Node::Lower(1), path: b"/".to_vec(), lower_dir: Some(1) };
+        let mut hops = 0;
+        while let Some(part) = todo.pop_front() {
             if part.len() > 255 {
                 return Err(error::NAME_TOO_LONG);
             }
-            if here.kind != DIRECTORY {
+            if !self.is_dir(here.node) {
                 return Err(error::NOT_DIRECTORY);
             }
-            let next = self.find(&here, part)?;
-            parent = here.number;
-            here = self.inode(next).ok_or(error::IO)?;
+            let (node, next, lower_dir) = self.child(&here, &part)?;
+            if self.is_symlink(node) && (follow || !todo.is_empty()) {
+                hops += 1;
+                if hops > MAX_HOPS {
+                    return Err(error::LOOP);
+                }
+                let target = self.target(node)?;
+                let mut whole = if target.first() == Some(&b'/') { target } else { join(&here.path, &target) };
+                for rest in &todo {
+                    whole.push(b'/');
+                    whole.extend_from_slice(rest);
+                }
+                todo = normalize(&whole).split(|&c| c == b'/').filter(|p| !p.is_empty()).map(|p| p.to_vec()).collect();
+                here = Found { node: Node::Lower(1), path: b"/".to_vec(), lower_dir: Some(1) };
+                continue;
+            }
+            here = Found { node, path: next, lower_dir };
         }
-        Ok((here, parent))
+        Ok(here)
     }
 
-    fn handle(&mut self, n: u64, owner: u64) -> Result<&mut Handle, i64> {
-        self.handles.get_mut(n as usize).filter(|h| h.used && h.owner == owner).ok_or(error::BAD_HANDLE)
+    /// The folder `path` is in (followed), and `path`'s own last part.
+    fn parent_of(&mut self, path: &[u8]) -> Result<(Found, Vec<u8>), i64> {
+        let (dir, name) = split_last(path);
+        if name.is_empty() {
+            return Err(error::EXISTS); // the root
+        }
+        let found = self.resolve(&dir, true)?;
+        if !self.is_dir(found.node) {
+            return Err(error::NOT_DIRECTORY);
+        }
+        Ok((found, name))
     }
 
-    /// Writes the entries of the folder open as `h`, from where it is, as records that fit
-    /// in `room` bytes at `out`: how many bytes.
-    fn entries(&mut self, h: usize, out: &mut [u8]) -> Result<usize, i64> {
-        let Handle { inode, parent, position, .. } = self.handles[h];
-        let dir = self.inode(inode).ok_or(error::IO)?;
-        let size = self.read_folder(&dir)?;
-        let content = &folder()[..size];
-        let (mut index, mut at, mut written) = (0u64, 0usize, 0usize);
-        // "." and "..", then the folder's own.
-        loop {
-            let (number, kind, name): (u64, u8, &[u8]) = match index {
-                0 => (inode as u64, KIND_DIRECTORY, b"."),
-                1 => (parent as u64, KIND_DIRECTORY, b".."),
-                _ => {
-                    if at + 10 > size {
+    fn attributes(&mut self, node: Node) -> Result<Attributes, i64> {
+        match node {
+            Node::Lower(n) => Ok(self.inode(n).ok_or(error::IO)?.attributes()),
+            Node::Upper(id) => {
+                let u = self.upper(id);
+                let kind = match u.kind {
+                    Kind::File => MODE_FILE,
+                    Kind::Directory => MODE_DIRECTORY,
+                    Kind::Symlink => MODE_SYMLINK,
+                    Kind::Socket => MODE_SOCKET,
+                };
+                let size = match u.kind {
+                    Kind::File => u.size,
+                    Kind::Symlink => u.target.len() as u64,
+                    Kind::Directory => 4096,
+                    Kind::Socket => 0,
+                };
+                Ok(Attributes {
+                    inode: LAYER_INODES + id as u64,
+                    mode: kind | (u.mode as u32 & 0o7777),
+                    uid: OWNER,
+                    gid: OWNER,
+                    links: if u.kind == Kind::Directory { 2 } else { 1 },
+                    size,
+                    mtime: MTIME,
+                    mtime_ns: 0,
+                })
+            }
+        }
+    }
+
+    fn new_node(&mut self, kind: Kind, mode: u16) -> usize {
+        let node = Upper { kind, mode, size: 0, pages: Vec::new(), target: Vec::new(), named: true, open: 0 };
+        match self.free_nodes.pop() {
+            Some(id) => {
+                self.nodes[id] = Some(node);
+                id
+            }
+            None => {
+                self.nodes.push(Some(node));
+                self.nodes.len() - 1
+            }
+        }
+    }
+
+    /// A node with no name and no handle goes, with its pages.
+    fn maybe_free(&mut self, id: usize) {
+        let u = self.upper(id);
+        if u.named || u.open > 0 {
+            return;
+        }
+        let pages = core::mem::take(&mut self.upper_mut(id).pages);
+        for at in pages.into_iter().filter(|&a| a != 0) {
+            self.let_go_page(at);
+        }
+        self.nodes[id] = None;
+        self.free_nodes.push(id);
+    }
+
+    /// A fresh page of the layer, zeroed: its address here.
+    fn fresh_page(&mut self) -> Result<u64, i64> {
+        if self.layer_pages >= MAX_LAYER_PAGES {
+            return Err(error::NO_SPACE);
+        }
+        let (at, reused) = match self.free_pages.pop() {
+            Some(at) => (at, true),
+            None => (self.next_page, false),
+        };
+        if memory(at, 1) != 0 {
+            if reused {
+                self.free_pages.push(at);
+            }
+            return Err(error::NO_SPACE);
+        }
+        if !reused {
+            self.next_page += PAGE;
+        }
+        self.layer_pages += 1;
+        Ok(at)
+    }
+
+    fn let_go_page(&mut self, at: u64) {
+        unmap(at, 1);
+        self.free_pages.push(at);
+        self.layer_pages -= 1;
+    }
+
+    /// The layer file `id` has its pages up to `count`, made where missing (zeros).
+    fn ensure_pages(&mut self, id: usize, count: usize) -> Result<(), i64> {
+        if self.upper(id).pages.len() < count {
+            self.upper_mut(id).pages.resize(count, 0);
+        }
+        for i in 0..count {
+            if self.upper(id).pages[i] == 0 {
+                let at = self.fresh_page()?;
+                self.upper_mut(id).pages[i] = at;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_upper(&mut self, id: usize, position: u64, data: &[u8]) -> Result<usize, i64> {
+        let end = position.checked_add(data.len() as u64).ok_or(error::INVALID)?;
+        let first = (position / PAGE) as usize;
+        let last = end.div_ceil(PAGE) as usize;
+        if last > self.upper(id).pages.len() {
+            self.upper_mut(id).pages.resize(last, 0);
+        }
+        for i in first..last {
+            if self.upper(id).pages[i] == 0 {
+                let at = self.fresh_page()?;
+                self.upper_mut(id).pages[i] = at;
+            }
+        }
+        let mut done = 0;
+        while done < data.len() {
+            let at = position + done as u64;
+            let page = self.upper(id).pages[(at / PAGE) as usize];
+            let within = (at % PAGE) as usize;
+            let n = (PAGE as usize - within).min(data.len() - done);
+            unsafe { core::ptr::copy_nonoverlapping(data[done..].as_ptr(), (page as *mut u8).add(within), n) };
+            done += n;
+        }
+        let u = self.upper_mut(id);
+        u.size = u.size.max(end);
+        Ok(data.len())
+    }
+
+    fn read_upper(&self, id: usize, position: u64, out: &mut [u8]) -> usize {
+        let u = self.upper(id);
+        if position >= u.size {
+            return 0;
+        }
+        let wanted = (out.len() as u64).min(u.size - position) as usize;
+        let mut done = 0;
+        while done < wanted {
+            let at = position + done as u64;
+            let within = (at % PAGE) as usize;
+            let n = (PAGE as usize - within).min(wanted - done);
+            match u.pages.get((at / PAGE) as usize).copied().unwrap_or(0) {
+                0 => out[done..done + n].fill(0),
+                page => unsafe {
+                    core::ptr::copy_nonoverlapping((page as *const u8).add(within), out[done..].as_mut_ptr(), n)
+                },
+            }
+            done += n;
+        }
+        wanted
+    }
+
+    fn truncate_upper(&mut self, id: usize, size: u64) {
+        let keep = size.div_ceil(PAGE) as usize;
+        let u = self.upper_mut(id);
+        let gone: Vec<u64> = if u.pages.len() > keep { u.pages.split_off(keep) } else { Vec::new() };
+        // What is left of the last page past the end reads as zeros from now on.
+        if size % PAGE != 0
+            && let Some(&page) = u.pages.get(keep - 1)
+            && page != 0
+        {
+            unsafe {
+                core::ptr::write_bytes((page as *mut u8).add((size % PAGE) as usize), 0, (PAGE - size % PAGE) as usize)
+            };
+        }
+        u.size = size;
+        for at in gone.into_iter().filter(|&a| a != 0) {
+            self.let_go_page(at);
+        }
+    }
+
+    /// A disk file, link or folder at `path` becomes the layer's (its bytes copied up).
+    fn copy_up(&mut self, path: &[u8], n: u32) -> Result<usize, i64> {
+        let inode = self.inode(n).ok_or(error::IO)?;
+        let kind = match inode.kind {
+            DIRECTORY => Kind::Directory,
+            SYMLINK => Kind::Symlink,
+            _ => Kind::File,
+        };
+        let id = self.new_node(kind, inode.mode);
+        match kind {
+            Kind::File => {
+                let mut position = 0;
+                let mut chunk = vec![0u8; 65536];
+                while position < inode.size {
+                    let got = self.read(&inode, position, &mut chunk)?;
+                    if got == 0 {
                         break;
                     }
-                    let len = content[at + 9] as usize;
-                    let kind = if content[at + 8] == DIRECTORY as u8 { KIND_DIRECTORY } else { KIND_FILE };
-                    let entry = (u64_at(content, at), kind, &content[at + 10..at + 10 + len]);
-                    at += (10 + len).next_multiple_of(8);
-                    entry
+                    self.write_upper(id, position, &chunk[..got])?;
+                    position += got as u64;
                 }
-            };
-            if index >= position {
-                let length = entry_length(name.len());
-                if written + length > out.len() {
-                    if written == 0 {
-                        return Err(error::INVALID);
-                    }
-                    break;
-                }
-                let r = &mut out[written..written + length];
-                r.fill(0);
-                r[0..8].copy_from_slice(&number.to_le_bytes());
-                r[8..16].copy_from_slice(&(index + 1).to_le_bytes());
-                r[16..18].copy_from_slice(&(length as u16).to_le_bytes());
-                r[18] = kind;
-                r[19..19 + name.len()].copy_from_slice(name);
-                written += length;
-                self.handles[h].position = index + 1;
             }
+            Kind::Symlink => {
+                let target = self.read_all(&inode)?;
+                self.upper_mut(id).target = target;
+            }
+            _ => {}
+        }
+        self.names.insert(path.to_vec(), id);
+        Ok(id)
+    }
+
+    /// The folder found as `dir`, its entries merged: (inode, kind of the dirent, name), the
+    /// layer's over the disk's, the whiteouts hidden, in name order.
+    fn merged_entries(&mut self, dir: &Found) -> Result<Vec<(u64, u8, Vec<u8>)>, i64> {
+        let mut all: BTreeMap<Vec<u8>, (u64, u8)> = BTreeMap::new();
+        if let Some(d) = dir.lower_dir {
+            for (n, kind, name) in self.lower_entries(d)? {
+                if self.whiteouts.contains(&join(&dir.path, &name)) {
+                    continue;
+                }
+                let k = match kind {
+                    DIRECTORY => KIND_DIRECTORY,
+                    SYMLINK => KIND_SYMLINK,
+                    _ => KIND_FILE,
+                };
+                all.insert(name, (n as u64, k));
+            }
+        }
+        let prefix = join(&dir.path, b"");
+        for (path, &id) in self.names.range(prefix.clone()..) {
+            if !path.starts_with(&prefix) {
+                break;
+            }
+            let name = &path[prefix.len()..];
+            if name.is_empty() || name.contains(&b'/') {
+                continue;
+            }
+            let k = match self.upper(id).kind {
+                Kind::File => KIND_FILE,
+                Kind::Directory => KIND_DIRECTORY,
+                Kind::Symlink => KIND_SYMLINK,
+                Kind::Socket => KIND_SOCKET,
+            };
+            all.insert(name.to_vec(), (LAYER_INODES + id as u64, k));
+        }
+        Ok(all.into_iter().map(|(name, (n, k))| (n, k, name)).collect())
+    }
+
+    /// Removes the name `path` (found as `node`): the layer's name goes, and the disk's is
+    /// hidden by a whiteout.
+    fn remove_name(&mut self, path: &[u8], node: Node) {
+        if let Node::Upper(id) = node {
+            self.names.remove(path);
+            self.upper_mut(id).named = false;
+            self.maybe_free(id);
+        }
+        // A disk entry there (whether or not the layer had it above): hidden from now on.
+        let (dir, name) = split_last(path);
+        if let Ok(parent) = self.resolve(&dir, true)
+            && let Some(d) = parent.lower_dir
+            && self.find(d, &name).is_ok()
+        {
+            self.whiteouts.insert(path.to_vec());
+        }
+    }
+
+    fn new_handle(&mut self, h: Handle) -> Result<i64, i64> {
+        if let Node::Upper(id) = h.node {
+            self.upper_mut(id).open += 1;
+        }
+        if let Some(i) = self.handles.iter().position(|h| h.is_none()) {
+            self.handles[i] = Some(h);
+            return Ok(i as i64);
+        }
+        if self.handles.len() >= MAX_HANDLES {
+            if let Node::Upper(id) = h.node {
+                self.upper_mut(id).open -= 1;
+            }
+            return Err(error::TOO_MANY_OPEN);
+        }
+        self.handles.push(Some(h));
+        Ok(self.handles.len() as i64 - 1)
+    }
+
+    fn handle(&self, n: u64) -> Result<&Handle, i64> {
+        self.handles.get(n as usize).and_then(|h| h.as_ref()).ok_or(error::BAD_HANDLE)
+    }
+
+    fn close(&mut self, n: u64) -> Result<(), i64> {
+        let h = self.handles.get_mut(n as usize).and_then(|h| h.take()).ok_or(error::BAD_HANDLE)?;
+        if let Node::Upper(id) = h.node {
+            self.upper_mut(id).open -= 1;
+            self.maybe_free(id);
+        }
+        Ok(())
+    }
+
+    /// Writes the entries of the folder open as handle `h`, from where it is, as records that
+    /// fit in `out`: how many bytes. "." and "..", then the folder's own.
+    fn entries(&mut self, h: u64, out: &mut [u8]) -> Result<usize, i64> {
+        let handle = self.handle(h)?.clone();
+        let found = Found { node: handle.node, path: handle.path.clone(), lower_dir: handle.lower_dir };
+        let own = match found.node {
+            Node::Lower(n) => n as u64,
+            Node::Upper(id) => LAYER_INODES + id as u64,
+        };
+        let parent = {
+            let (dir, _) = split_last(&found.path);
+            match self.resolve(&dir, true) {
+                Ok(p) => self.attributes(p.node).map(|a| a.inode).unwrap_or(own),
+                Err(_) => own,
+            }
+        };
+        let mut list = vec![(own, KIND_DIRECTORY, b".".to_vec()), (parent, KIND_DIRECTORY, b"..".to_vec())];
+        list.extend(self.merged_entries(&found)?);
+        let mut written = 0;
+        let mut index = handle.position as usize;
+        while index < list.len() {
+            let (number, kind, name) = &list[index];
+            let length = entry_length(name.len());
+            if written + length > out.len() {
+                if written == 0 {
+                    return Err(error::INVALID);
+                }
+                break;
+            }
+            let r = &mut out[written..written + length];
+            r.fill(0);
+            r[0..8].copy_from_slice(&number.to_le_bytes());
+            r[8..16].copy_from_slice(&(index as u64 + 1).to_le_bytes());
+            r[16..18].copy_from_slice(&(length as u16).to_le_bytes());
+            r[18] = *kind;
+            r[19..19 + name.len()].copy_from_slice(name);
+            written += length;
             index += 1;
+        }
+        if let Some(Some(h)) = self.handles.get_mut(h as usize) {
+            h.position = index as u64;
         }
         Ok(written)
     }
 
-    /// Every inode's SHA-256 checked against its content, and one line per file written to
-    /// `out`: "<sha256> <path> ok|BAD". Every folder is checked too; a bad one makes the
-    /// answer an error.
+    /// Every file of the disk checked against the SHA-256 its inode keeps, and one line per
+    /// file written to `out`: "<sha256> <path> ok|BAD". Folders and links are checked too,
+    /// without a line; a bad folder makes the answer an error.
     fn verify(&mut self, out: &mut [u8]) -> Result<usize, i64> {
         let mut written = 0;
-        self.path_lengths[0] = 0;
+        let mut paths: Vec<Vec<u8>> = vec![Vec::new(); self.inodes + 1];
         let mut folders_ok = true;
         for n in 1..=self.inodes as u32 {
             let inode = self.inode(n).ok_or(error::IO)?;
             let mut sha = Sha256::new();
             let mut position = 0;
-            let mut chunk = [0u8; 4096];
+            let mut chunk = vec![0u8; 65536];
             while position < inode.size {
                 let got = self.read(&inode, position, &mut chunk)?;
+                if got == 0 {
+                    break;
+                }
                 sha.update(&chunk[..got]);
                 position += got as u64;
             }
@@ -346,25 +854,21 @@ impl Server {
             let good = digest == inode.sha256;
             if inode.kind == DIRECTORY {
                 folders_ok &= good;
-                // Its children's paths: its own, a slash and their names.
-                let size = self.read_folder(&inode)?;
-                let content = &folder()[..size];
-                let mut at = 0;
-                while at + 10 <= size {
-                    let (child, len) = (u64_at(content, at) as usize, content[at + 9] as usize);
-                    let base = self.path_lengths[n as usize - 1];
-                    if (1..=self.inodes).contains(&child) && base + 1 + len <= PATH {
-                        let mut path = self.paths[n as usize - 1];
-                        path[base] = b'/';
-                        path[base + 1..base + 1 + len].copy_from_slice(&content[at + 10..at + 10 + len]);
-                        self.paths[child - 1] = path;
-                        self.path_lengths[child - 1] = base + 1 + len;
+                for (child, _, name) in self.lower_entries(n)? {
+                    if (1..=self.inodes as u32).contains(&child) {
+                        let mut path = paths[n as usize].clone();
+                        path.push(b'/');
+                        path.extend_from_slice(&name);
+                        paths[child as usize] = path;
                     }
-                    at += (10 + len).next_multiple_of(8);
                 }
                 continue;
             }
-            let path = &self.paths[n as usize - 1][..self.path_lengths[n as usize - 1]];
+            if inode.kind == SYMLINK {
+                folders_ok &= good;
+                continue;
+            }
+            let path = &paths[n as usize];
             let verdict: &[u8] = if good { b" ok\n" } else { b" BAD\n" };
             let line = 64 + 1 + path.len() + verdict.len();
             if written + line > out.len() {
@@ -386,8 +890,8 @@ impl Server {
             fail("fs: cannot read the superblock");
         }
         let sb: [u8; 88] = self.window()[..88].try_into().unwrap();
-        if &sb[0..8] != b"HELIXFS\0" || u32_at(&sb, 8) != 0 || u32_at(&sb, 12) != BLOCK as u32 {
-            fail("fs: not helixfs version 0 with 4 KiB blocks");
+        if &sb[0..8] != b"HELIXFS\0" || u32_at(&sb, 8) > 1 || u32_at(&sb, 12) != BLOCK as u32 {
+            fail("fs: not helixfs version 0 or 1 with 4 KiB blocks");
         }
         let (blocks, inodes, first, table_blocks) =
             (u64_at(&sb, 16), u64_at(&sb, 24) as usize, u64_at(&sb, 32), u64_at(&sb, 40));
@@ -396,6 +900,7 @@ impl Server {
             fail("fs: an inode table this server cannot keep");
         }
         self.blocks = blocks;
+        self.table = vec![0u8; inodes * INODE];
         let mut done = 0;
         while done < table_blocks {
             let count = (table_blocks - done).min(WINDOW_PAGES);
@@ -409,28 +914,256 @@ impl Server {
             done += count;
         }
         self.inodes = inodes;
-        if sha256::hash(&self.table[..inodes * INODE]) != sb[56..88] {
+        if sha256::hash(&self.table) != sb[56..88] {
             fail("fs: the inode table does not match the SHA-256 its superblock keeps");
         }
     }
 
-    /// One request: its result, with whatever it writes in its slot.
-    fn serve(&mut self, r: &Request, from: u64) -> i64 {
-        if r.op == op::CLOSE_ALL {
-            for h in self.handles.iter_mut().filter(|h| h.used && h.owner == r.handle) {
-                h.used = false;
+    // --- Requests ------------------------------------------------------------------------------
+
+    fn open(&mut self, path: &[u8], must_be_folder: bool, page: &mut [u8]) -> Result<i64, i64> {
+        let found = self.resolve(path, true)?;
+        page[..ATTRIBUTES].copy_from_slice(&self.attributes(found.node)?.encode());
+        if must_be_folder && !self.is_dir(found.node) {
+            return Err(error::NOT_DIRECTORY);
+        }
+        self.new_handle(Handle {
+            node: found.node,
+            path: found.path,
+            lower_dir: found.lower_dir,
+            position: 0,
+            append: false,
+        })
+    }
+
+    /// CREATE: open to write, made if asked, emptied if asked; a disk file copied up first.
+    fn create(&mut self, path: &[u8], flags: u64, mode: u64, page: &mut [u8], hops: u32) -> Result<i64, i64> {
+        let (dir, name) = self.parent_of(path)?;
+        let follow = flags & O_NOFOLLOW == 0;
+        let existing = match self.child(&dir, &name) {
+            Ok((node, _, _)) if self.is_symlink(node) && follow => {
+                // Through the link: what it names (which may not be there yet, if O_CREAT).
+                if hops >= MAX_HOPS {
+                    return Err(error::LOOP);
+                }
+                let target = self.target(node)?;
+                let whole = if target.first() == Some(&b'/') { target } else { join(&dir.path, &target) };
+                return self.create(&normalize(&whole), flags, mode, page, hops + 1);
             }
-            return 0;
+            Ok((node, at, lower_dir)) => Some((node, at, lower_dir)),
+            Err(e) if e == error::NOT_FOUND => None,
+            Err(e) => return Err(e),
+        };
+        let writes = flags & O_ACCMODE != 0;
+        let (node, at, lower_dir) = match existing {
+            Some(_) if flags & O_CREAT != 0 && flags & O_EXCL != 0 => return Err(error::EXISTS),
+            Some((node, at, lower_dir)) => {
+                if self.is_dir(node) {
+                    if writes || flags & O_TRUNC != 0 {
+                        return Err(error::IS_DIRECTORY);
+                    }
+                } else if flags & O_DIRECTORY != 0 {
+                    return Err(error::NOT_DIRECTORY);
+                }
+                if self.is_symlink(node) {
+                    return Err(error::LOOP); // O_NOFOLLOW on a link, as Linux
+                }
+                let node = match node {
+                    Node::Lower(n) if !self.is_dir(node) && (writes || flags & O_TRUNC != 0) => {
+                        if flags & O_TRUNC != 0 {
+                            let inode = self.inode(n).ok_or(error::IO)?;
+                            let id = self.new_node(Kind::File, inode.mode);
+                            self.names.insert(at.clone(), id);
+                            Node::Upper(id)
+                        } else {
+                            Node::Upper(self.copy_up(&at, n)?)
+                        }
+                    }
+                    other => other,
+                };
+                if let Node::Upper(id) = node
+                    && flags & O_TRUNC != 0
+                    && self.upper(id).kind == Kind::File
+                {
+                    self.truncate_upper(id, 0);
+                }
+                (node, at, lower_dir)
+            }
+            None if flags & O_CREAT != 0 => {
+                if !self.is_dir(dir.node) {
+                    return Err(error::NOT_DIRECTORY);
+                }
+                let at = join(&dir.path, &name);
+                let id = self.new_node(Kind::File, (mode & 0o7777) as u16);
+                self.names.insert(at.clone(), id);
+                (Node::Upper(id), at, None)
+            }
+            None => return Err(error::NOT_FOUND),
+        };
+        page[..ATTRIBUTES].copy_from_slice(&self.attributes(node)?.encode());
+        self.new_handle(Handle { node, path: at, lower_dir, position: 0, append: flags & O_APPEND != 0 })
+    }
+
+    fn mkdir(&mut self, path: &[u8], mode: u64) -> Result<i64, i64> {
+        let (dir, name) = self.parent_of(path)?;
+        if self.child(&dir, &name).is_ok() {
+            return Err(error::EXISTS);
+        }
+        let at = join(&dir.path, &name);
+        let id = self.new_node(Kind::Directory, (mode & 0o7777) as u16);
+        self.names.insert(at, id);
+        Ok(0)
+    }
+
+    fn mksock(&mut self, path: &[u8], mode: u64, page: &mut [u8]) -> Result<i64, i64> {
+        let (dir, name) = self.parent_of(path)?;
+        if self.child(&dir, &name).is_ok() {
+            return Err(error::EXISTS);
+        }
+        let id = self.new_node(Kind::Socket, (mode & 0o7777) as u16);
+        self.names.insert(join(&dir.path, &name), id);
+        page[..ATTRIBUTES].copy_from_slice(&self.attributes(Node::Upper(id))?.encode());
+        Ok(0)
+    }
+
+    /// STATS: what the layer holds.
+    fn stats(&self, out: &mut [u8]) -> usize {
+        let nodes = self.nodes.len() - self.free_nodes.len();
+        let handles = self.handles.iter().filter(|h| h.is_some()).count();
+        let values =
+            [self.layer_pages, nodes as u64, handles as u64, self.names.len() as u64, self.whiteouts.len() as u64];
+        for (i, v) in values.iter().enumerate() {
+            out[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        values.len() * 8
+    }
+
+    fn symlink(&mut self, target: &[u8], path: &[u8]) -> Result<i64, i64> {
+        let (dir, name) = self.parent_of(path)?;
+        if self.child(&dir, &name).is_ok() {
+            return Err(error::EXISTS);
+        }
+        let id = self.new_node(Kind::Symlink, 0o777);
+        self.upper_mut(id).target = target.to_vec();
+        self.names.insert(join(&dir.path, &name), id);
+        Ok(0)
+    }
+
+    fn unlink(&mut self, path: &[u8], folder: bool) -> Result<i64, i64> {
+        let (dir, name) = self.parent_of(path)?;
+        let (node, at, lower_dir) = self.child(&dir, &name)?;
+        if folder {
+            if !self.is_dir(node) {
+                return Err(error::NOT_DIRECTORY);
+            }
+            let found = Found { node, path: at.clone(), lower_dir };
+            if !self.merged_entries(&found)?.is_empty() {
+                return Err(error::NOT_EMPTY);
+            }
+        } else if self.is_dir(node) {
+            return Err(error::IS_DIRECTORY);
+        }
+        self.remove_name(&at, node);
+        Ok(0)
+    }
+
+    fn rename(&mut self, from: &[u8], to: &[u8]) -> Result<i64, i64> {
+        let (from_dir, from_name) = self.parent_of(from)?;
+        let (node, from_at, from_lower) = self.child(&from_dir, &from_name)?;
+        let (to_dir, to_name) = self.parent_of(to)?;
+        let to_at = join(&to_dir.path, &to_name);
+        if from_at == to_at {
+            return Ok(0);
+        }
+        if to_at.starts_with(&from_at) && to_at.get(from_at.len()) == Some(&b'/') {
+            return Err(error::INVALID); // a folder into itself
+        }
+        let is_dir = self.is_dir(node);
+        if let Ok((old, _, old_lower)) = self.child(&to_dir, &to_name) {
+            match (is_dir, self.is_dir(old)) {
+                (false, true) => return Err(error::IS_DIRECTORY),
+                (true, false) => return Err(error::NOT_DIRECTORY),
+                (true, true) => {
+                    let found = Found { node: old, path: to_at.clone(), lower_dir: old_lower };
+                    if !self.merged_entries(&found)?.is_empty() {
+                        return Err(error::NOT_EMPTY);
+                    }
+                }
+                _ => {}
+            }
+            self.remove_name(&to_at, old);
+        }
+        let id = match node {
+            Node::Upper(id) => {
+                if is_dir && from_lower.is_some() {
+                    return Err(EXDEV); // a folder with the disk's under it, as overlayfs
+                }
+                self.names.remove(&from_at);
+                id
+            }
+            Node::Lower(n) => {
+                if is_dir {
+                    return Err(EXDEV);
+                }
+                let id = self.copy_up(&from_at, n)?;
+                self.names.remove(&from_at);
+                id
+            }
+        };
+        // A folder of the layer takes what is under it, names and whiteouts.
+        if is_dir {
+            let prefix = join(&from_at, b"");
+            let under: Vec<(Vec<u8>, usize)> = self
+                .names
+                .range(prefix.clone()..)
+                .take_while(|(p, _)| p.starts_with(&prefix))
+                .map(|(p, &i)| (p.clone(), i))
+                .collect();
+            for (path, child) in under {
+                self.names.remove(&path);
+                let mut moved = join(&to_at, b"");
+                moved.extend_from_slice(&path[prefix.len()..]);
+                self.names.insert(moved, child);
+            }
+            let hidden: Vec<Vec<u8>> =
+                self.whiteouts.range(prefix.clone()..).take_while(|p| p.starts_with(&prefix)).cloned().collect();
+            for path in hidden {
+                self.whiteouts.remove(&path);
+                let mut moved = join(&to_at, b"");
+                moved.extend_from_slice(&path[prefix.len()..]);
+                self.whiteouts.insert(moved);
+            }
+        }
+        self.names.insert(to_at, id);
+        // The disk's entry it came from, if any, is hidden now.
+        if let Some(d) = from_dir.lower_dir
+            && self.find(d, &from_name).is_ok()
+        {
+            self.whiteouts.insert(from_at);
+        }
+        Ok(0)
+    }
+
+    /// The layer node of `path` (followed), copied up from the disk if it was there.
+    fn upper_of_path(&mut self, path: &[u8]) -> Result<usize, i64> {
+        let found = self.resolve(path, true)?;
+        match found.node {
+            Node::Upper(id) => Ok(id),
+            Node::Lower(n) => {
+                let id = self.copy_up(&found.path, n)?;
+                Ok(id)
+            }
+        }
+    }
+
+    /// One request: its result, with whatever it writes in its slot.
+    fn serve(&mut self, r: &Request) -> i64 {
+        if r.op == op::CLOSE_ALL {
+            return 0; // every handle is the kernel's (hito N7): nothing goes with a task
         }
         // A close needs no slot: the kernel may send it without waiting (hito N7).
         if r.op == op::CLOSE {
-            return self.handle(r.handle, from).map_or_else(
-                |e| e,
-                |h| {
-                    h.used = false;
-                    0
-                },
-            );
+            return self.close(r.handle).map_or_else(|e| e, |_| 0);
         }
         if r.slot as usize >= SLOTS {
             return error::INVALID;
@@ -438,71 +1171,158 @@ impl Server {
         let slot = slot_at(r.slot as usize);
         let page = unsafe { core::slice::from_raw_parts_mut(slot as *mut u8, 4096) };
         let data = unsafe { core::slice::from_raw_parts_mut((slot + DATA_OFFSET as u64) as *mut u8, SLOT_DATA) };
+        let len = (r.path as usize).min(4095);
+        let path: Vec<u8> = page[..len].to_vec();
+        // Two paths in the slot, each with its ending 0 (RENAME, SYMLINK).
+        let two = || -> Result<(Vec<u8>, Vec<u8>), i64> {
+            let mut halves = path.splitn(2, |&c| c == 0);
+            let first = halves.next().ok_or(error::INVALID)?.to_vec();
+            let second = halves.next().ok_or(error::INVALID)?;
+            let second = second.split(|&c| c == 0).next().unwrap_or(&[]).to_vec();
+            if first.is_empty() || second.is_empty() { Err(error::NOT_FOUND) } else { Ok((first, second)) }
+        };
         let result = match r.op {
-            op::OPEN | op::LOOK_UP => {
-                let len = (r.path as usize).min(4095);
-                let mut path = [0u8; 4096];
-                path[..len].copy_from_slice(&page[..len]);
-                self.look_up(&path[..len]).and_then(|(inode, parent)| {
-                    page[..ATTRIBUTES].copy_from_slice(&inode.attributes().encode());
-                    if r.op == op::LOOK_UP {
-                        return Ok(0);
-                    }
-                    if r.length != 0 && inode.kind != DIRECTORY {
-                        return Err(error::NOT_DIRECTORY);
-                    }
-                    let h = self.handles.iter().position(|h| !h.used).ok_or(error::TOO_MANY_OPEN)?;
-                    self.handles[h] = Handle { used: true, owner: from, inode: inode.number, parent, position: 0 };
-                    Ok(h as i64)
-                })
-            }
-            op::READ | op::READ_AT => self.handle(r.handle, from).map(|h| *h).and_then(|h| {
-                let inode = self.inode(h.inode).ok_or(error::IO)?;
-                if inode.kind == DIRECTORY {
+            op::OPEN => self.open(&path, r.length != 0, page),
+            op::LOOK_UP => self.resolve(&path, r.position & NO_FOLLOW == 0).and_then(|found| {
+                page[..ATTRIBUTES].copy_from_slice(&self.attributes(found.node)?.encode());
+                Ok(0)
+            }),
+            op::READ | op::READ_AT | op::READ_INTO => self.handle(r.handle).cloned().and_then(|h| {
+                if self.is_dir(h.node) {
                     return Err(error::IS_DIRECTORY);
                 }
                 let position = if r.op == op::READ { h.position } else { r.position };
-                let n = self.read(&inode, position, &mut data[..(r.length as usize).min(SLOT_DATA)])?;
-                if r.op == op::READ {
-                    self.handles[r.handle as usize].position += n as u64;
+                let out = if r.op == op::READ_INTO {
+                    let length = r.length.min(LOAN_SIZE) as usize;
+                    unsafe { core::slice::from_raw_parts_mut(loan_at(r.slot as usize) as *mut u8, length) }
+                } else {
+                    &mut data[..(r.length as usize).min(SLOT_DATA)]
+                };
+                let n = match h.node {
+                    Node::Lower(n) => {
+                        let inode = self.inode(n).ok_or(error::IO)?;
+                        self.read(&inode, position, out)?
+                    }
+                    Node::Upper(id) => self.read_upper(id, position, out),
+                };
+                if r.op == op::READ
+                    && let Some(Some(h)) = self.handles.get_mut(r.handle as usize)
+                {
+                    h.position += n as u64;
                 }
                 Ok(n as i64)
             }),
-            // Straight into the pages the kernel lent for this request: no copy through the
-            // slot (hito N6, mmap of files and programs loaded from the disk).
-            op::READ_INTO => self.handle(r.handle, from).map(|h| *h).and_then(|h| {
-                let inode = self.inode(h.inode).ok_or(error::IO)?;
-                if inode.kind == DIRECTORY {
+            op::WRITE | op::WRITE_AT => self.handle(r.handle).cloned().and_then(|h| {
+                let Node::Upper(id) = h.node else { return Err(error::ACCESS) };
+                if self.upper(id).kind != Kind::File {
                     return Err(error::IS_DIRECTORY);
                 }
-                let length = r.length.min(LOAN_SIZE) as usize;
-                let loan = unsafe { core::slice::from_raw_parts_mut(loan_at(r.slot as usize) as *mut u8, length) };
-                self.read(&inode, r.position, loan).map(|n| n as i64)
+                let position = match r.op {
+                    op::WRITE_AT => r.position,
+                    _ if h.append => self.upper(id).size,
+                    _ => h.position,
+                };
+                let n = (r.length as usize).min(SLOT_DATA);
+                let wrote = self.write_upper(id, position, &data[..n])?;
+                if r.op == op::WRITE
+                    && let Some(Some(h)) = self.handles.get_mut(r.handle as usize)
+                {
+                    h.position = position + wrote as u64;
+                }
+                Ok(wrote as i64)
             }),
-            op::SEEK => self.handle(r.handle, from).map(|h| *h).and_then(|h| {
-                let inode = self.inode(h.inode).ok_or(error::IO)?;
+            op::SEEK => self.handle(r.handle).cloned().and_then(|h| {
+                let size = self.attributes(h.node)?.size;
                 let base = match r.length {
                     0 => 0,
                     1 => h.position as i64,
-                    _ => inode.size as i64,
+                    _ => size as i64,
                 };
                 let to = base.checked_add(r.position as i64).filter(|&t| t >= 0).ok_or(error::INVALID)?;
-                self.handles[r.handle as usize].position = to as u64;
+                if let Some(Some(h)) = self.handles.get_mut(r.handle as usize) {
+                    h.position = to as u64;
+                }
                 Ok(to)
             }),
-            op::ATTRIBUTES => self.handle(r.handle, from).map(|h| h.inode).and_then(|n| {
-                let inode = self.inode(n).ok_or(error::IO)?;
-                page[..ATTRIBUTES].copy_from_slice(&inode.attributes().encode());
+            op::ATTRIBUTES => self.handle(r.handle).map(|h| h.node).and_then(|node| {
+                page[..ATTRIBUTES].copy_from_slice(&self.attributes(node)?.encode());
                 Ok(0)
             }),
-            op::ENTRIES => self.handle(r.handle, from).map(|h| h.inode).and_then(|n| {
-                if self.inode(n).is_none_or(|i| i.kind != DIRECTORY) {
+            op::ENTRIES => self.handle(r.handle).map(|h| h.node).and_then(|node| {
+                if !self.is_dir(node) {
                     return Err(error::NOT_DIRECTORY);
                 }
                 let room = (r.length as usize).min(SLOT_DATA);
-                self.entries(r.handle as usize, &mut data[..room]).map(|n| n as i64)
+                self.entries(r.handle, &mut data[..room]).map(|n| n as i64)
             }),
             op::VERIFY => self.verify(data).map(|n| n as i64),
+            op::CREATE => self.create(&path, r.length, r.position, page, 0),
+            op::TRUNCATE => {
+                let id = if r.path == 0 {
+                    match self.handle(r.handle).map(|h| h.node) {
+                        Ok(Node::Upper(id)) => Ok(id),
+                        Ok(Node::Lower(_)) => Err(error::ACCESS),
+                        Err(e) => Err(e),
+                    }
+                } else {
+                    self.upper_of_path(&path)
+                };
+                id.and_then(|id| {
+                    if self.upper(id).kind != Kind::File {
+                        return Err(error::IS_DIRECTORY);
+                    }
+                    if r.position > self.upper(id).size {
+                        // Growing: the new bytes are zeros (pages made only when written).
+                        self.upper_mut(id).size = r.position;
+                    } else {
+                        self.truncate_upper(id, r.position);
+                    }
+                    Ok(0)
+                })
+            }
+            op::UNLINK => self.unlink(&path, r.length == 1),
+            op::MKDIR => self.mkdir(&path, r.position),
+            op::MKSOCK => self.mksock(&path, r.position, page),
+            op::STATS => Ok(self.stats(data) as i64),
+            op::RENAME => two().and_then(|(from, to)| self.rename(&from, &to)),
+            op::SYMLINK => two().and_then(|(target, at)| self.symlink(&target, &at)),
+            op::READLINK => self.resolve(&path, false).and_then(|found| {
+                if !self.is_symlink(found.node) {
+                    return Err(error::INVALID);
+                }
+                let target = self.target(found.node)?;
+                let n = target.len().min(SLOT_DATA);
+                data[..n].copy_from_slice(&target[..n]);
+                Ok(n as i64)
+            }),
+            op::CHMOD => {
+                let id = if r.path == 0 {
+                    match self.handle(r.handle).map(|h| (h.node, h.path.clone())) {
+                        Ok((Node::Upper(id), _)) => Ok(id),
+                        Ok((Node::Lower(n), at)) => self.copy_up(&at, n),
+                        Err(e) => Err(e),
+                    }
+                } else {
+                    self.upper_of_path(&path)
+                };
+                id.map(|id| {
+                    self.upper_mut(id).mode = (r.position & 0o7777) as u16;
+                    0
+                })
+            }
+            op::PAGES => self.handle(r.handle).map(|h| h.node).and_then(|node| {
+                let Node::Upper(id) = node else { return Err(error::INVALID) };
+                if self.upper(id).kind != Kind::File {
+                    return Err(error::INVALID);
+                }
+                let (first, count) = (r.position as usize, (r.length as usize).min(SLOT_DATA / 8));
+                self.ensure_pages(id, first + count)?;
+                for i in 0..count {
+                    let at = self.upper(id).pages[first + i];
+                    data[i * 8..i * 8 + 8].copy_from_slice(&at.to_le_bytes());
+                }
+                Ok(count as i64)
+            }),
             _ => Err(error::INVALID),
         };
         result.unwrap_or_else(|e| e)
@@ -512,6 +1332,8 @@ impl Server {
 #[unsafe(no_mangle)]
 pub extern "C" fn _start(_arg: u64) -> ! {
     let server = unsafe { &mut *SERVER.0.get() };
+    *server = Some(Server::new());
+    let server = server.as_mut().unwrap();
     server.wait_for_driver();
     server.mount();
     let mut m = [0u8; 64];
@@ -521,8 +1343,7 @@ pub extern "C" fn _start(_arg: u64) -> ! {
             continue;
         }
         let Some(request) = Request::decode(&m[..got.len as usize]) else { continue };
-        // Whose request it is: the task the kernel asks for, as it set the sender.
-        let result = server.serve(&request, got.from);
+        let result = server.serve(&request);
         let slot = if request.op == op::CLOSE_ALL { NO_SLOT } else { request.slot };
         send(ANSWERS, &Answer { tag: request.tag, slot, result }.encode());
     }

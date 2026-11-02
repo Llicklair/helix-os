@@ -397,6 +397,14 @@ extern "sysv64" fn trap_entry(frame: *mut TrapFrame) -> *mut TrapFrame {
         // A Linux task's stack grows down on its own, and its anonymous memory gets its pages
         // when first touched, as on Linux.
         14 if from_user && crate::linux::fault(arch::cr2(), f.error) => frame,
+        // A Linux task with a handler for the signal of its fault takes it (hito N9).
+        0 | 6 | 13 | 14
+            if from_user
+                && sched::current_personality() == sched::Personality::Linux
+                && crate::signals::fault(frame, f.vector, f.error, arch::cr2()) =>
+        {
+            frame
+        }
         // A task that faults is stopped there, and the others go on.
         v if from_user => sched::kill_current(v, f.error, f.rip, if v == 14 { arch::cr2() } else { 0 }),
         3 => {

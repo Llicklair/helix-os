@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Makes the disk of hitos N5 to N8 (docs/nucleo.md) in helixfs, Hélix's own disk format
+"""Makes the disk of hitos N5 to N9 (docs/nucleo.md) in helixfs, Hélix's own disk format
 (docs/helixfs.md), from a fixed tree: the same owner, modes and date for everything, so
 that the same image comes out every time, anywhere.
 
-    helixfs.py IMAGE [--file DEST=SOURCE ...] [--cpio FILE] [--tree DIR]
+    helixfs.py IMAGE [--file DEST=SOURCE ...] [--link DEST=TARGET ...] [--cpio FILE] [--tree DIR]
 
 The disk is the root of Linux tasks (hito N6): N5's tree is under /disk, and each --file
 puts SOURCE's bytes at DEST, as a program (0755): Ubuntu's loader, glibc and coreutils, which
@@ -12,6 +12,10 @@ tree as a newc cpio archive, for Linux's initramfs: Linux cannot read helixfs, a
 yardstick (it gets the same files, with the same owner, modes and dates). --tree writes the
 files to a folder, for the host to hash them with its own tools. Nothing here uses anything
 of Linux.
+
+Hito N9: version 1, with symbolic links (--link puts a link at DEST that points to TARGET),
+and /tmp, a folder anyone may write in (1777), where the file server's writable layer is
+used.
 """
 import argparse
 import hashlib
@@ -21,8 +25,8 @@ import struct
 BLOCK = 4096
 INODE = 128
 MAGIC = b"HELIXFS\0"
-VERSION = 0
-FILE, DIRECTORY = 1, 2
+VERSION = 1
+FILE, DIRECTORY, SYMLINK = 1, 2, 3
 OWNER = 1000
 # 2026-11-02 00:00:00 UTC.
 MTIME = 1793577600
@@ -65,9 +69,33 @@ class Program(bytes):
     """A file to be run: 0755, where a plain file is 0644."""
 
 
-def tree(extra=()):
+class Link(bytes):
+    """A symbolic link (hito N9): its content is where it points."""
+
+
+class Sticky(dict):
+    """A folder anyone may write in, where only a file's owner may remove it: 1777 (/tmp)."""
+
+
+def mode_of(content):
+    """The permissions of a node, as helixfs and the cpio archive keep them."""
+    if isinstance(content, Sticky):
+        return 0o1777
+    if isinstance(content, dict) or isinstance(content, Program):
+        return 0o755
+    if isinstance(content, Link):
+        return 0o777
+    return 0o644
+
+
+def kind_of(content):
+    return DIRECTORY if isinstance(content, dict) else SYMLINK if isinstance(content, Link) else FILE
+
+
+def tree(extra=(), links=()):
     """The fixed tree: {name: bytes} for a file, {name: dict} for a folder. N5's under /disk,
-    and each (path, bytes) of `extra` as a program."""
+    each (path, bytes) of `extra` as a program, and each (path, target) of `links` as a
+    symbolic link."""
     assert hashlib.sha256(OS_RELEASE).hexdigest() == OS_RELEASE_SHA256
     assert hashlib.sha256(LINES).hexdigest() == LINES_SHA256
     root = {
@@ -80,15 +108,16 @@ def tree(extra=()):
             },
         },
         "usr": {"share": {"helix": {"lines.txt": LINES}}},
+        "tmp": Sticky(),
     }
-    for path, data in extra:
+    for path, content in [(p, Program(d)) for p, d in extra] + [(p, Link(t)) for p, t in links]:
         *folders, name = [p for p in path.split("/") if p]
         here = root
         for folder in folders:
             here = here.setdefault(folder, {})
             assert isinstance(here, dict), f"{path}: a file is in the way"
         assert name not in here, f"{path}: twice"
-        here[name] = Program(data)
+        here[name] = content
     return root
 
 
@@ -126,8 +155,7 @@ def folder_data(node, by_path):
         child = by_path[prefix + name]
         raw = name.encode()
         assert 0 < len(raw) <= 255
-        kind = DIRECTORY if isinstance(child.content, dict) else FILE
-        entry = struct.pack("<QBB", child.number, kind, len(raw)) + raw
+        entry = struct.pack("<QBB", child.number, kind_of(child.content), len(raw)) + raw
         out += entry + b"\0" * (-len(entry) % 8)
     return bytes(out)
 
@@ -149,8 +177,8 @@ def build(root):
         links = 2 + sum(isinstance(c, dict) for c in node.content.values()) if is_dir else 1
         inode = struct.pack(
             "<HHIIIQqIIQQ32s",
-            DIRECTORY if is_dir else FILE,
-            0o755 if is_dir or isinstance(node.content, Program) else 0o644,
+            kind_of(node.content),
+            mode_of(node.content),
             OWNER,
             OWNER,
             links,
@@ -201,7 +229,8 @@ def cpio(nodes):
             continue  # the initramfs has its root already
         is_dir = isinstance(node.content, dict)
         links = 2 + sum(isinstance(c, dict) for c in node.content.values()) if is_dir else 1
-        mode = 0o040755 if is_dir else 0o100755 if isinstance(node.content, Program) else 0o100644
+        kind = 0o040000 if is_dir else 0o120000 if isinstance(node.content, Link) else 0o100000
+        mode = kind | mode_of(node.content)
         entry(node.path.lstrip("/"), mode, links, b"" if is_dir else node.data, 100000 + node.number)
     entry("TRAILER!!!", 0, 1, b"", 0)
     return bytes(out)
@@ -212,6 +241,8 @@ def write_tree(nodes, folder):
         path = os.path.join(folder, node.path.lstrip("/"))
         if isinstance(node.content, dict):
             os.makedirs(path, exist_ok=True)
+        elif isinstance(node.content, Link):
+            os.symlink(node.content.decode(), path)
         else:
             with open(path, "wb") as f:
                 f.write(node.data)
@@ -221,6 +252,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("image")
     ap.add_argument("--file", action="append", default=[], metavar="DEST=SOURCE")
+    ap.add_argument("--link", action="append", default=[], metavar="DEST=TARGET")
     ap.add_argument("--cpio")
     ap.add_argument("--tree")
     args = ap.parse_args()
@@ -229,7 +261,8 @@ def main():
         dest, source = spec.split("=", 1)
         with open(source, "rb") as f:
             extra.append((dest, f.read()))
-    image, nodes = build(tree(extra))
+    links = [tuple(spec.split("=", 1)) for spec in args.link]
+    image, nodes = build(tree(extra, [(dest, target.encode()) for dest, target in links]))
     with open(args.image, "wb") as f:
         f.write(image)
     if args.cpio:
@@ -237,8 +270,9 @@ def main():
             f.write(cpio(nodes))
     if args.tree:
         write_tree(nodes, args.tree)
-    files = sum(not isinstance(n.content, dict) for n in nodes)
-    print(f"helixfs: {args.image}: {len(image) // BLOCK} blocks of {BLOCK} bytes, {len(nodes)} inodes ({files} files)")
+    files = sum(kind_of(n.content) == FILE for n in nodes)
+    links = sum(kind_of(n.content) == SYMLINK for n in nodes)
+    print(f"helixfs: {args.image}: {len(image) // BLOCK} blocks of {BLOCK} bytes, {len(nodes)} inodes ({files} files, {links} links)")
 
 
 if __name__ == "__main__":

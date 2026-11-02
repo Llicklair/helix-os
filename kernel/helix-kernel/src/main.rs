@@ -40,6 +40,7 @@ mod tests5;
 mod tests6;
 mod tests7;
 mod tests8;
+mod tests9;
 mod trap;
 
 use helix_bootinfo::{BootInfo, MAGIC};

@@ -40,7 +40,7 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >   máquina en su primer arranque. Abre directamente el escritorio de Hélix y se
 >   **instala desde el arranque** en otro disco. Probado en una máquina virtual (hitos A-D).
 > - **El núcleo de Hélix** (`kernel/`, `docs/nucleo.md`): un microkernel propio en Rust,
->   con su propio cargador UEFI y **ningún paquete de fuera**. Hitos N1 a N8 cumplidos:
+>   con su propio cargador UEFI y **ningún paquete de fuera**. Hitos N1 a N9 cumplidos:
 >   - memoria, interrupciones y planificación con desalojo;
 >   - tareas aisladas en el anillo 3, con llamadas al sistema;
 >   - mensajes con capacidades, y la ley y el sistema inmune dentro del núcleo;
@@ -58,6 +58,11 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >   - **hilos y sockets locales de Linux**: el `sort` de Ubuntu ordena con varios hilos de la
 >     glibc, y los procesos se hablan por sockets `AF_UNIX`, pasándose descriptores. Da lo mismo
 >     que en Linux.
+>   - **lo que Wine pide a Linux**: ficheros escribibles en una capa del servidor de ficheros,
+>     encima del disco, con enlaces simbólicos, carpeta de trabajo, sockets con nombre y
+>     `MAP_SHARED`; la pila alternativa de las señales, el registro GS de cada hilo y
+>     `posix_spawn`. Y W^X también aquí: una página nunca es escribible y ejecutable a la vez, y
+>     solo un programa con permiso puede alternarla. Da lo mismo que en Linux.
 >
 >   En 11 294 líneas. Su objetivo es **la unificación de Linux, Windows y macOS**: sus
 >   programas y sus drivers sobre un solo núcleo y un solo modelo de seguridad (hitos N4 a

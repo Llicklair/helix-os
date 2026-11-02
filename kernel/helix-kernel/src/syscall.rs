@@ -27,6 +27,8 @@ const MAP_DEVICE: u64 = 9;
 const DMA: u64 = 10;
 const SHARE: u64 = 11;
 const UNMAP: u64 = 12;
+/// Hito N9: fresh pages for the task itself (the file server's memory).
+const MEMORY: u64 = 13;
 
 const NO_RIGHT: i64 = -1;
 const BAD_CAP: i64 = -9;
@@ -72,6 +74,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         DMA => dma(f.rdi, f.rsi, f.rdx, f.r10),
         SHARE => share(f),
         UNMAP => unmap(f.rdi, f.rsi),
+        MEMORY => memory_call(f.rdi, f.rsi),
         _ => NO_CALL,
     };
     f.rax = result as u64;
@@ -342,6 +345,35 @@ fn share(f: &TrapFrame) -> i64 {
 
 /// unmap(at, pages): the task lets go of its pages there; how many were mapped.
 #[inline(never)]
+/// memory(at, pages): `pages` fresh zeroed pages at `at`, the task's to read and write, never
+/// to run (W^X). Where something is mapped already, or past the task's half, INVALID; with
+/// no memory left, NO_ROOM, and nothing is mapped. At most 16 MiB at a time.
+fn memory_call(at: u64, pages: u64) -> i64 {
+    if at % PAGE != 0
+        || at < PAGE
+        || pages == 0
+        || pages > 4096
+        || at.checked_add(pages * PAGE).is_none_or(|e| e > USER_END)
+    {
+        return INVALID;
+    }
+    let root = sched::current_root();
+    if (0..pages).any(|p| memory::page(root, at + p * PAGE).is_some()) {
+        return INVALID;
+    }
+    for p in 0..pages {
+        let Some(frame) = memory::alloc_frame() else {
+            for q in 0..p {
+                memory::release(root, at + q * PAGE);
+            }
+            return NO_ROOM;
+        };
+        unsafe { core::ptr::write_bytes(memory::virt(frame), 0, PAGE as usize) };
+        memory::map(root, at + p * PAGE, frame, memory::USER | memory::WRITABLE | memory::NO_EXECUTE);
+    }
+    0
+}
+
 fn unmap(at: u64, pages: u64) -> i64 {
     if at % PAGE != 0 || pages > 1 << 20 || at.checked_add(pages * PAGE).is_none_or(|e| e > USER_END) {
         return INVALID;

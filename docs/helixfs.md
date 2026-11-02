@@ -1,9 +1,10 @@
 # helixfs · el formato de disco de Hélix
 
 helixfs es el formato de disco propio de Hélix (hito N5, [`nucleo.md`](nucleo.md)). Está
-diseñado aquí y no sale de ningún otro sistema. La versión 0 es de solo lectura: la imagen se
-hace de una vez, a partir de un árbol fijo, con `kernel/helixfs.py`, y el servidor de
-ficheros `fs` la lee.
+diseñado aquí y no sale de ningún otro sistema. La imagen se hace de una vez, a partir de un
+árbol fijo, con `kernel/helixfs.py`, y el servidor de ficheros `fs` la lee. La versión 1 (hito
+N9) añade los enlaces simbólicos. El disco sigue siendo de solo lectura: lo que se escribe va a
+una capa en la memoria del servidor, encima del disco (ver abajo).
 
 Su rasgo propio: **cada inodo guarda el SHA-256 de su contenido, y el superbloque el de la
 tabla de inodos.** Las carpetas también son contenido, con su SHA-256, así que todo el disco
@@ -25,7 +26,7 @@ Todo va en bloques de **4096 bytes**, y los números en *little endian*.
 | Byte | Tamaño | Campo |
 |---|---|---|
 | 0 | 8 | Firma: `HELIXFS\0` |
-| 8 | 4 | Versión: 0 |
+| 8 | 4 | Versión: 1 (el servidor lee también la 0, que no tiene enlaces) |
 | 12 | 4 | Tamaño de bloque: 4096 |
 | 16 | 8 | Bloques de la imagen |
 | 24 | 8 | Inodos |
@@ -40,7 +41,7 @@ El resto del bloque va a cero.
 
 | Byte | Tamaño | Campo |
 |---|---|---|
-| 0 | 2 | Tipo: 1 fichero, 2 carpeta |
+| 0 | 2 | Tipo: 1 fichero, 2 carpeta, 3 enlace simbólico (desde la versión 1) |
 | 2 | 2 | Permisos (los 12 bits de Unix, por ejemplo `0644`) |
 | 4 | 4 | Dueño |
 | 8 | 4 | Grupo |
@@ -71,6 +72,13 @@ Su contenido son sus entradas, **ordenadas por nombre** (byte a byte). Cada una:
 Cada entrada se rellena con ceros hasta un múltiplo de 8. `.` y `..` no se guardan: los pone
 el servidor, como hace Unix.
 
+### Un enlace simbólico (versión 1)
+
+Su contenido es la ruta a la que apunta, tal cual, sin byte 0 al final; su tamaño, la longitud
+de esa ruta. Tiene permisos `0777`, como en Unix, y su SHA-256 como cualquier contenido. Una
+ruta relativa se toma desde la carpeta del enlace. El servidor los sigue al resolver una ruta,
+como mucho 40 seguidos (después, `ELOOP`).
+
 ### Los números de inodo
 
 La raíz es el 1. Los demás se numeran recorriendo el árbol a lo ancho, con las entradas de
@@ -79,7 +87,7 @@ cada carpeta en orden de nombre. La misma entrada da siempre la misma imagen, by
 ## La herramienta
 
 ```bash
-python3 kernel/helixfs.py IMAGEN [--file DESTINO=ORIGEN ...] [--cpio FICHERO] [--tree CARPETA]
+python3 kernel/helixfs.py IMAGEN [--file DESTINO=ORIGEN ...] [--link DESTINO=OBJETIVO ...] [--cpio FICHERO] [--tree CARPETA]
 ```
 
 - Hace la imagen del árbol fijo de N5, que desde N6 está bajo `/disk`, porque el disco es la
@@ -92,8 +100,11 @@ python3 kernel/helixfs.py IMAGEN [--file DESTINO=ORIGEN ...] [--cpio FICHERO] [-
 - Cada `--file` pone los bytes de ORIGEN en DESTINO, como programa (`0755`). Así llegan en N6
   el cargador y la glibc de Ubuntu y sus coreutils. `kernel/run.sh` los saca de sus paquetes,
   con cada SHA-256 comprobado.
-- Todo con dueño y grupo 1000, permisos `0755` las carpetas y los programas y `0644` los
-  demás ficheros, y fecha 2026-11-02 00:00:00 UTC.
+- Cada `--link` pone en DESTINO un enlace simbólico a OBJETIVO (hito N9: `/bin/sh`, que apunta
+  al BusyBox del disco).
+- `/tmp` es una carpeta en la que todos pueden escribir (`1777`), y en el disco está vacía.
+- Todo con dueño y grupo 1000, permisos `0755` las carpetas y los programas, `0644` los demás
+  ficheros y `0777` los enlaces, y fecha 2026-11-02 00:00:00 UTC.
 - `--cpio` escribe el mismo árbol, desde la raíz, como archivo cpio (newc), con el mismo dueño,
   los mismos permisos y las mismas fechas. Es para el initramfs de Linux, la vara de medir,
   que no lee helixfs.
@@ -103,10 +114,27 @@ python3 kernel/helixfs.py IMAGEN [--file DESTINO=ORIGEN ...] [--cpio FICHERO] [-
 No usa nada de Linux: solo la biblioteca estándar de Python. Hecha en Windows y en el
 contenedor de Ubuntu, da la misma imagen, byte a byte.
 
-## Lo que la versión 0 no tiene
+## La capa escribible (hito N9)
 
-- **Escritura.** Escribir pide reservar bloques y mantener los SHA-256 al día hacia arriba,
-  hasta el superbloque. Es para una versión posterior.
-- **Enlaces simbólicos, ficheros especiales, atributos extendidos.**
-- **Un límite pensado.** El servidor de N5 guarda la tabla de inodos entera en memoria (hasta
-  256 inodos) y lee cada carpeta entera (hasta 64 KiB).
+El servidor `fs` pone encima del disco una capa que guarda en su memoria, como el `overlayfs`
+de Linux sobre un disco de solo lectura:
+
+- Lo que se crea (ficheros, carpetas, enlaces y nombres de sockets) vive en la capa.
+- Un fichero del disco que se abre para escribir se copia entero a la capa antes.
+- Un nombre del disco que se borra o se renombra queda tapado (*whiteout*). El disco no cambia
+  nunca, y sus SHA-256 siguen valiendo.
+- Una carpeta de la capa encima de una del disco muestra las dos juntas. Renombrar una carpeta
+  del disco da `EXDEV`, como en `overlayfs`.
+- Los inodos de la capa empiezan en 2³²; los del disco están por debajo.
+- Cada fichero de la capa guarda su contenido en páginas suyas, y el núcleo puede mapear esas
+  mismas páginas para un `MAP_SHARED`.
+
+Lo escrito se pierde al apagar.
+
+## Lo que la versión 1 no tiene
+
+- **Escritura en el disco.** Escribir pide reservar bloques y mantener los SHA-256 al día hacia
+  arriba, hasta el superbloque. Es para una versión posterior.
+- **Ficheros especiales y atributos extendidos.**
+- **Un límite pensado.** Desde N9, el servidor guarda la tabla de inodos entera en memoria
+  (hasta 2²⁰ inodos) y lee cada carpeta entera cada vez que la recorre.
