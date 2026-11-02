@@ -38,7 +38,7 @@ diseños incompatibles. Se toman sus ideas y se ejecutan sus programas.
 |---|---|---|
 | N1 | Arranca y se gobierna solo: memoria, interrupciones, temporizador, planificación | **cumplido** (2026-11-02) |
 | N2 | Tareas de usuario aisladas y llamadas al sistema; el núcleo, protegido contra sí mismo | **cumplido** (2026-11-02) |
-| N3 | Mensajes con capacidades entre tareas, y el sistema inmune dentro del núcleo | se fija antes de empezarlo |
+| N3 | Mensajes con capacidades entre tareas, y el sistema inmune dentro del núcleo | criterios abajo |
 | N4 | Personalidad Linux: un binario estático de Linux, sin modificar, se ejecuta | — |
 | N5 | Drivers fuera del núcleo (virtio), disco y sistema de ficheros | — |
 | N6 | Windows sobre la personalidad Linux (Wine); macOS (cargador Mach-O, como Darling) | — |
@@ -161,3 +161,41 @@ líneas.
 
 **Lo que N2 aún no tiene**: mitigaciones contra Spectre y Meltdown, varios procesadores,
 y que una tarea pueda pedir memoria o lanzar otra. Lo siguiente es N3.
+
+## Hito N3 · mensajes con capacidades y el sistema inmune dentro (fijado el 2026-11-02, antes de construirlo)
+
+**Diseño**:
+
+- **Canales.** El núcleo tiene canales de mensajes asíncronos, cada uno con una cola
+  acotada.
+- **Capacidades.**
+  - Cada tarea tiene su tabla de capacidades. Una capacidad es un canal y unos derechos:
+    enviar, recibir y ceder.
+  - Una tarea solo nombra un canal por el número de un hueco de su propia tabla. No hay
+    forma de nombrar un canal que no le han dado.
+  - Una capacidad se consigue de dos maneras: creando el canal, o recibiéndola en un
+    mensaje de quien la tiene con derecho a cederla. Se cede igual o con menos derechos,
+    nunca con más.
+- **Llamadas nuevas**: crear canal, enviar (con una capacidad cedida, si se quiere) y
+  recibir. Recibir duerme hasta que llega un mensaje.
+- **La ley.** Las reglas son las mismas de `helix-policy`: enviar al canal N es «conectar
+  al puerto N». Se comprueba antes de que el mensaje entre en la cola, y se audita.
+- **El sistema inmune, dentro del núcleo.**
+  - Es el mismo motor, `helix-immune`, y ve cada llamada al sistema de cada tarea
+    directamente, sin sensor.
+  - Para que entre en el anillo 0 sin código de fuera, `serde` y `libm` pasan a ser
+    opcionales. En el host siguen encendidos por defecto, así que todo lo medido antes no
+    cambia. El núcleo usa un `log2` propio.
+  - Una escalada a limitar le quita turnos a la tarea; a aislar, se los quita todos. Solo
+    endurece.
+
+En QEMU con OVMF, **en 3 arranques seguidos**:
+
+| # | Criterio |
+|---|---|
+| N3.1 | **Mensajes**: un cliente y un servidor se pasan 10 000 peticiones y sus respuestas por canales, en orden y sin perder ni duplicar ninguna |
+| N3.2 | **Capacidades**: enviar con un hueco vacío, fuera de rango o sin el derecho da error, y no llega nada. Una tarea que recibe una capacidad cedida puede usarla; ceder sin derecho a ceder, o ceder más derechos de los que se tienen, da error |
+| N3.3 | **La ley en el núcleo**: con la regla `<programa> cannot connect to port N`, los mensajes de ese programa al canal N se rechazan antes de entrar en la cola y quedan anotados; los de otro programa al mismo canal pasan |
+| N3.4 | **El sistema inmune dentro**: el núcleo aprende en el arranque lo propio de un servicio. Con la misma carga, el servicio normal no llega a limitar. Una variante con el mismo nombre que se sale de lo propio llega a aislar y deja de correr, con la explicación en el puerto serie, mientras el resto sigue |
+| N3.5 | **Ni una dependencia de fuera en el anillo 0** (N1.6 sigue), y el host saca exactamente lo mismo que antes: los JSON de `eval adfa --half dev` y `eval plaid --half dev`, idénticos byte a byte (el método de la mejora 4) |
+| N3.6 | **Medido**: lo que cuesta un mensaje de ida y vuelta entre dos tareas (ciclos), junto a una tubería de ida y vuelta entre dos procesos de Linux en la misma máquina virtual |
