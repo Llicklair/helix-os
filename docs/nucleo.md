@@ -1153,3 +1153,111 @@ En el anillo 0 siguen solo los 4 paquetes del repositorio.
   manejador de `SIGSEGV`. El núcleo para la tarea, como antes, y `wait4` dice `SIGSEGV`.
 - **`poll` que espera**: responde al momento.
 - **Escribir en el disco**: las redirecciones a ficheros no pueden crear nada.
+
+## Hito N8 · hilos y sockets locales de Linux (fijado el 2026-11-02, antes de construirlo)
+
+Hasta N7, un proceso de Linux en Hélix tiene un solo hilo, y dos procesos solo se hablan por
+tuberías. Casi todo programa de hoy usa hilos, y los servidores locales (y Wine, con su
+`wineserver`) se hablan por sockets `AF_UNIX`, pasándose descriptores. En N8, un proceso puede
+tener varios hilos, que comparten su memoria, sus descriptores y sus señales, y los procesos se
+hablan por sockets locales. Wine es N9.
+
+Antes de fijar esto se trazó en Linux, con una sola CPU, el `sort` de coreutils de Ubuntu con
+`--parallel=4` sobre 400 000 líneas (y los casos 1 a 3 de abajo: crean 3, 3 y 2 hilos, y en el 2
+y el 3 `SIGPIPE` termina `sort` con todos sus hilos cuando `head` ya tiene bastante). Crea 3 hilos con la glibc: `clone3` (que allí da `ENOSYS`,
+y la glibc pasa a `clone`), `clone` con `CLONE_VM | CLONE_THREAD | CLONE_SETTLS |
+CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID…`, pilas con `MAP_STACK`, `futex` (`WAIT_PRIVATE`,
+`WAKE_PRIVATE`, `WAIT_BITSET` con `CLOCK_REALTIME`), `set_robust_list`, `rseq` y `exit` en cada
+hilo. Ese `sort` pide además `libcrypto.so.3`, que solo depende de la glibc.
+
+**Diseño**:
+
+- **Hilos.** `clone` con `CLONE_VM` y `CLONE_THREAD` (más `CLONE_FS`, `CLONE_FILES`,
+  `CLONE_SIGHAND`, `CLONE_SYSVSEM`, `CLONE_SETTLS`, `CLONE_PARENT_SETTID`, `CLONE_CHILD_SETTID` y
+  `CLONE_CHILD_CLEARTID`) crea un hilo del mismo proceso. Cada hilo es una tarea de Hélix con su
+  número (`gettid`), su pila, sus registros, su puntero de hilo y su máscara de señales.
+  Comparten el espacio de direcciones, los descriptores, las acciones de las señales y el número
+  del proceso (`getpid`).
+- **Cómo termina un hilo.** `exit` termina un hilo; `exit_group`, o una señal que mata, todos.
+  Al terminar un hilo con `CLONE_CHILD_CLEARTID` (o `set_tid_address`), el núcleo escribe 0 en
+  esa dirección y despierta a quien espera en ella con `futex`, como hace `pthread_join`. El
+  proceso termina cuando termina su último hilo, y solo entonces lo sabe el padre.
+- **Procesos con hilos.** `fork` desde un hilo hace un hijo con un solo hilo, una copia de ese.
+  `execve` termina antes los demás hilos.
+- **Señales.** `kill` va al proceso: la toma un hilo que no la bloquee. `tgkill` y `tkill` van a
+  un hilo.
+- **`futex`**: `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_WAIT_BITSET`, `FUTEX_WAKE_BITSET`,
+  `FUTEX_REQUEUE` y `FUTEX_CMP_REQUEUE`, privados o no, con tiempo límite (relativo, o absoluto
+  con `CLOCK_REALTIME` o `CLOCK_MONOTONIC`). Una espera la corta una señal (`EINTR`).
+- **Sockets `AF_UNIX`**, de la personalidad:
+  - `socketpair`, y `SOCK_STREAM` y `SOCK_DGRAM`;
+  - nombres abstractos (los que empiezan por un 0): `bind`, `listen`, `connect`, `accept`,
+    `accept4`, `getsockname` y `getpeername`;
+  - `send`, `recv`, `sendto`, `recvfrom`, `sendmsg` y `recvmsg`, con `SCM_RIGHTS` para pasar
+    descriptores;
+  - `shutdown`, y `setsockopt`/`getsockopt` en lo básico;
+  - escribir a un socket cerrado da `EPIPE` y `SIGPIPE` (salvo con `MSG_NOSIGNAL`).
+- **`poll` y `ppoll` esperan**, sobre tuberías y sockets, con tiempo límite. Una señal las corta.
+- **Ningún permiso de más.** Un socket de otra familia (`AF_INET`, `AF_INET6`, `AF_NETLINK`…) da
+  `EAFNOSUPPORT`: no hay red hasta N11. Por un socket de Linux no se llega a nada de Hélix. Los
+  hilos de un proceso son tareas de su programa para la ley y para el sistema inmune: limitar o
+  congelar un proceso limita o congela todos sus hilos, también los que cree después.
+- **El disco** añade la `libcrypto.so.3` de Ubuntu (paquete `libssl3t64_3.0.13-0ubuntu3.16`, SHA-256
+  `219f43b1cd836a4da550938db5fda93160d269d39a4edcf1f1ce698a470db797`; el fichero,
+  `6866ed711dab8927e1bf82bf1cd30e828bdfc34f3cc1e83b1c9eb01ce6c37d9a`), `sort`
+  (`0052ad741146f4c344e61a9606b37209df7113ae9d569c620d1640e176d982d3`) y `sha256sum`
+  (`4d2db56c867e5324e0084c9e897f6360d37517de77ac96f2bd31494223d69a60`) del mismo paquete de
+  coreutils de N6; `linux-check`, el mismo fichero de N4, en `/usr/bin`; y
+  `/usr/share/helix/lines.txt`, fijo, con las 400 000 líneas de la traza: los números del 1 al
+  400 000, cada uno con su primera cifra pasada al final (SHA-256
+  `7c9d2033fb1ce8786ba8d0f571843e5a49dafe45003e46d64683a4f49d29c175`).
+
+**Los casos**, fijados ahora: `sh -c GUION`, como en N7 (el BusyBox de N4, `argv[0]` igual a `sh`,
+el entorno de N4 y sin entrada estándar). En los casos 4 y 5, `linux-check` (musl y la biblioteca
+estándar de Rust) dice en una línea por prueba lo que hizo, sin números de proceso ni tiempos.
+
+| Caso | Guion |
+|---|---|
+| 1 | `/usr/bin/sort --parallel=4 -S 64M /usr/share/helix/lines.txt \| /usr/bin/sha256sum` |
+| 2 | `/usr/bin/sort -n --parallel=4 -S 64M /usr/share/helix/lines.txt \| /usr/bin/head -n 4` |
+| 3 | `/usr/bin/sort -r --parallel=3 -S 64M /usr/share/helix/lines.txt \| /usr/bin/head -n 3` |
+| 4 | `/usr/bin/linux-check threads` |
+| 5 | `/usr/bin/linux-check sockets` |
+
+`linux-check threads` prueba: 8 hilos que suman sus partes; un `Mutex` que cuentan 8 hilos;
+un testigo que se pasan 8 hilos con un `Condvar`; una `Barrier`; un canal; variables propias de
+cada hilo; `futex` con tiempo límite (`ETIMEDOUT`); `tgkill` a un hilo, cuyo manejador se ejecuta
+en ese hilo; `fork` desde un hilo (el hijo va solo); `exit_group` desde un hilo, que termina el
+proceso con su código; y `SIGTERM` a un proceso con 4 hilos, que los termina todos.
+
+`linux-check sockets` prueba: `socketpair` de flujo (1 MiB entre dos hilos) y de datagramas (los
+mensajes no se mezclan); un servidor con nombre abstracto que acepta a 3 clientes (procesos de
+`fork`) y les devuelve lo que mandan; `getsockname`; `SCM_RIGHTS` (el extremo de lectura de una
+tubería, pasado a otro proceso, que lee de él); `poll` que espera a que el otro escriba;
+`shutdown`; `EPIPE`; `ECONNREFUSED` sin nadie que escuche; `EADDRINUSE` con el nombre ya cogido; y
+`EAFNOSUPPORT` para `AF_INET`.
+
+En QEMU con OVMF, **en 3 arranques seguidos**, y N1 a N7 (y la mejora 6) se siguen cumpliendo:
+
+| # | Criterio |
+|---|---|
+| N8.1 | **Hilos.** Los casos 1 a 3 crean hilos con la glibc de Ubuntu: el núcleo cuenta al menos uno en cada uno. El caso 4 los crea con musl. Ningún hilo queda vivo ni sin recoger al terminar cada caso |
+| N8.2 | **Lo mismo que Linux.** En los 5 casos, la misma salida estándar, el mismo error y el mismo código, byte a byte, que en Linux 6.8 con el mismo árbol |
+| N8.3 | **Sockets locales.** El caso 5 termina con 0 y dice que cada prueba salió |
+| N8.4 | **Ningún permiso de más.** (a) Congelar un proceso de 5 hilos que no paran de hacer llamadas los para a todos: en 50 tics no hace ninguno ni una llamada más. (b) Con «linux-check cannot read /disk/etc/os-release», un hilo que no es el principal recibe `EACCES`, y el bloqueo queda anotado. (c) `AF_INET` da `EAFNOSUPPORT` (caso 5) |
+| N8.5 | **Salud.** 100 ejecuciones seguidas del caso 4 dejan los marcos y el montón libres como al principio, y ninguna tarea de Linux viva ni sin recoger |
+| N8.6 | **Medido**, en la misma máquina emulada, en Hélix y en Linux: crear un hilo y esperarlo (musl, media de 1000); una ida y vuelta entre dos hilos por `futex` (10 000); una ida y vuelta de 8 bytes entre dos procesos por un `socketpair` (10 000, como la de tuberías de N2.6); y el caso 1 entero |
+
+N1.6 sigue: en el anillo 0 no entra código de fuera, ni de disco o ficheros, ni de red.
+
+**Lo que N8 no cubre, y se dice**:
+- `epoll`, `eventfd`, `signalfd` y `timerfd`.
+- Sockets con nombre en el disco (`/tmp/...`): hace falta un sistema de ficheros escribible. Wine
+  (N9) lo necesita para su prefijo y para el socket de `wineserver`, así que N9 lo tendrá que
+  traer.
+- `clone3`: da `ENOSYS`, y la glibc pasa a `clone` (lo mismo que hace cuando un contenedor lo
+  prohíbe).
+- `futex` entre procesos sobre memoria compartida: `fork` copia la memoria y no hay `mmap`
+  compartido anónimo.
+- Pila alternativa para las señales (`sigaltstack`), que Wine también usa: N9.
+- La red: N11.
