@@ -33,6 +33,8 @@ impl Report {
             "N6" => 30 + n - 1,
             "N7" => 42 + n - 1,
             "N8" => 48 + n - 1,
+            "N9" => 54 + n - 1,
+            "N10" => 59 + n - 1,
             _ => 36 + n - 1,
         };
         if ok {
@@ -163,6 +165,17 @@ pub fn run(info: &BootInfo) -> ! {
     screen::passed(5);
 
     SPIN.store(false, Ordering::Relaxed);
+    // A run for one hito while it is built (kernel/run.sh with ONLY=N10, a boot file `only`): the
+    // disk, then that hito alone. It is never a pass.
+    if crate::files::get("only").is_some() {
+        kprintln!("HELIX-KERNEL: only hito N10 (a run while it is built)");
+        match crate::storage::start() {
+            Ok(()) => crate::tests10::run(&mut r),
+            Err(why) => kprintln!("HELIX-KERNEL: the disk did not start: {why}"),
+        }
+        kprintln!("HELIX-KERNEL: ONLY {}", if r.failed { "FAIL" } else { "DONE" });
+        arch::exit(EXIT_FAIL);
+    }
     crate::tests2::run(&mut r);
     crate::tests3::run(&mut r);
     crate::tests4::run(&mut r);
@@ -171,6 +184,7 @@ pub fn run(info: &BootInfo) -> ! {
     crate::tests7::run(&mut r);
     crate::tests8::run(&mut r);
     crate::tests9::run(&mut r);
+    crate::tests10::run(&mut r);
     if r.failed {
         kprintln!("HELIX-KERNEL: FAIL");
         arch::exit(EXIT_FAIL);

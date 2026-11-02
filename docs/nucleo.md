@@ -100,7 +100,7 @@ derecho.
 | N7 | Procesos de Linux: `fork`, `execve`, `wait`, tuberías y señales; el `sh` de BusyBox ejecuta tuberías de programas del disco | **cumplido** (2026-11-02) |
 | N8 | Hilos y sockets locales de Linux: `clone` de hilos, `futex`, sockets `AF_UNIX` | **cumplido** (2026-11-02) |
 | N9 | Lo que Wine pide a Linux: ficheros escribibles, enlaces, carpeta de trabajo, sockets con nombre, `MAP_SHARED`, pila de señales, GS, y W^X con permiso de alternar | **cumplido** (2026-11-02) |
-| N10 | Personalidad Windows: programas PE de consola de Windows, sin tocar, sobre Wine y la personalidad Linux | — |
+| N10 | Personalidad Windows: programas PE de consola de Windows, sin tocar, sobre Wine y la personalidad Linux | **cumplido** (2026-11-02) |
 | N11 | Personalidad macOS: programas Mach-O de consola | — |
 | N12 | Pantalla, teclado, ratón y red: el escritorio de Hélix sobre el núcleo propio. **Se retira el andamio**: Hélix Live deja de necesitar Linux | — |
 | N13 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
@@ -1675,3 +1675,106 @@ escribible y ejecutable a la vez». Fallaba por dos supuestos equivocados sobre 
 - Hacer el prefijo en Hélix: `wineboot --init` escribe 690 MB, y la capa escribible vive en memoria
   (N9).
 - La red: N12.
+
+**Resultado (2026-11-02): cumplido**, los cinco criterios en **3 de 3 arranques**, y N1 a N9 (y
+las mejoras 5 y 6) se siguen cumpliendo en los tres. Lo comprueba `bash kernel/run.sh`. Los brutos
+están en [`evidence/nucleo-n10/`](evidence/nucleo-n10/). Las 12 líneas de Wine en Linux están en
+`windows-linux.txt`, y las de Windows 10 en `kernel/windows10.txt`: las tres fuentes dan lo mismo,
+byte a byte, en cada arranque.
+
+| # | Resultado |
+|---|---|
+| N10.1 | ✓ **Los 12 programas de Windows dan en Hélix lo mismo que en Windows 10 y que Wine en Linux 6.8, byte a byte, en los 3 arranques**: `windows-check.exe` (argumentos, entorno, entrada, 4 hilos, coma flotante, ficheros, carpetas, un error de fichero y un proceso hijo con `CreateProcess`) y once usos de busybox-w32, con tuberías entre procesos de Windows, una carpeta que se crea y se borra, y un error con su código |
+| N10.2 | ✓ Tras el calentamiento, la sesión son 25-30 tareas de Linux en el anillo 3: un `wineserver64` y 24-29 `wine64` (los servicios de la sesión, que Wine arranca él solo). Los 183 ficheros de Wine y de sus bibliotecas son los de sus 44 paquetes, cada uno con su SHA-256 comprobado (`kernel/wine-files.txt`); el prefijo, el que hizo `wineboot` (`kernel/wine-prefix.txt`). En el anillo 0 siguen solo los 4 paquetes del repositorio (N1.6) |
+| N10.3 | ✓ (a) Con «wineserver64 cannot read /disk/etc/os-release», `busybox.exe cat` dice «can't open '/disk/etc/os-release': Permission denied», termina con 1 y el bloqueo queda anotado (1). (b) Wine pidió **1204-1206 veces** memoria escribible y ejecutable a la vez, y la recibió con el permiso de alternar. El núcleo no tuvo que cambiar ninguna página, y **ninguna** fue nunca las dos cosas. `linux-check wx` sigue dando `EACCES` (termina con 0). (c) El `sh` de busybox-w32 en un bucle sin fin, congelado: 3756-3808 llamadas antes, las mismas 50 tics después |
+| N10.4 | ✓ Tras la segunda sesión entera, todo está como tras la primera: los marcos libres (217 783-217 784, igual en cada arranque), el montón (14 431 424 bytes) y la capa del servidor `fs` (439 páginas, 19 nodos, 0 handles, 19 nombres y 3 *whiteouts*: lo que el prefijo escribe en cada sesión). No queda ninguna tarea de Linux tras ninguna de las dos |
+| N10.5 | ✓ En la misma máquina emulada, y en el Windows 10 de esta máquina (abajo) |
+
+| Medido, en millones de ciclos | Hélix (3 arranques, las dos sesiones) | Linux 6.8 | Windows 10, de verdad (mediana de 20) |
+|---|---|---|---|
+| Empezar la sesión, la primera vez | 142 347 – 159 930 | 35 953 | |
+| Empezar la sesión, la segunda vez | 102 181 – 114 156 | | |
+| Caso 1, `windows-check.exe` | 9 604 – 10 501 | 4 799 | 31,1 ms |
+| Caso 2, `sha256sum` | 11 803 – 13 126 | 3 333 | 94,8 ms |
+| Caso 3, `sh` con una tubería | 39 994 – 43 015 | 10 353 | 62,5 ms |
+| Caso 4, `sh` con una tubería | 40 173 – 44 414 | 10 347 | 62,8 ms |
+| Caso 5, `ls` | 12 019 – 12 646 | 3 128 | 14,8 ms |
+| Caso 6, `printf` | 11 695 – 13 140 | 3 002 | 12,8 ms |
+| Caso 7, `sh` con cinco comandos | 45 861 – 50 730 | 11 039 | 75,7 ms |
+| Caso 8, `expr` | 11 655 – 13 255 | 3 114 | 12,7 ms |
+| Caso 9, `sh` con `$( )` | 23 128 – 25 151 | 6 089 | 55,7 ms |
+| Caso 10, `wc` | 11 394 – 12 935 | 3 108 | 12,9 ms |
+| Caso 11, `sh` con una tubería | 39 243 – 45 519 | 11 053 | 62,1 ms |
+| Caso 12, `cat` de un fichero que no existe | 11 442 – 12 870 | 3 080 | 12,8 ms |
+
+El núcleo tiene ya **13 257 líneas** de Rust, 2218 de ellas pruebas de arranque (12 599 en N9). El
+servidor de ficheros sigue en 1360. Lo nuevo del núcleo:
+- en `linux.rs`, lecturas y escrituras enteras, `mincore`, los enlaces de `/proc`, `mmap`,
+  `mprotect` y `munmap` por rangos, y la ley sobre la ruta resuelta;
+- en `task.rs`, los guiones (`#!`);
+- `trace.rs`, solo para el desarrollo (la *feature* `trace`, que ningún arranque que cuenta lleva):
+  cada llamada que le falla a Wine y cada fallo suyo, por el puerto serie.
+
+**Cómo hay que leer N10.5**:
+
+- **Un programa de Windows cuesta en Hélix unas 4 veces lo que en Linux** (de 3,5 a 4,6 veces; el
+  caso 1, 2 veces), y empezar la sesión, de 2,8 a 4,5 veces. Los programas de Linux de N6 y N7
+  cuestan lo mismo que en Linux (`/usr/bin/true`, 98 millones de ciclos en Hélix y 91 en Linux), así
+  que se va en algo que Wine hace mucho y los demás no. **No se ha medido en qué.** Lo que se sabe:
+  Wine lee las secciones de cada DLL con `pread`, y leer un fichero cuesta en Hélix 1,9 veces lo que
+  en Linux (N9.5); y cada proceso de Windows habla con `wineserver64` por un socket en cada paso. Es
+  lo primero que mirar cuando haga falta.
+- **La primera sesión es más cara** porque la mejora 6 guarda las páginas de los ficheros que se
+  leen: en la segunda ya están en la memoria. En Linux todo el árbol está en el initramfs, en la
+  memoria, desde el principio.
+- **Windows 10 no se compara**: es otra máquina (Intel Core i7-8700 de verdad, sin emular), y cada
+  caso es un proceso nativo de Windows, sin Wine. Se midió para tener la cifra, mientras el
+  ordenador emulaba Hélix en QEMU.
+- El Linux de la vara de medir arranca ahora sin SMAP (abajo), y sus cifras de los hitos anteriores
+  se movieron un poco: un fichero de 1 MiB, 55,5 millones de ciclos (60,5 en N9); una señal, 173 866
+  (198 144 en N9). Las de Hélix no cambiaron: el fichero 104-107 millones, la señal 28 572-29 232, la
+  llamada vacía 593-674 ciclos.
+
+**Lo que destapó**:
+
+1. **Wine lee cada sección de un DLL con un solo `pread`, y lo que le llega lo toma por todo.**
+   Hélix daba como mucho 64 KiB por lectura (una ranura): el resto del código se quedaba a cero, y el
+   manejador de Wine caía al escribir en `0x6db0`. Ahora una lectura o escritura de un fichero del
+   disco va en peticiones de 64 KiB, una tras otra, hasta acabar, como en Linux.
+2. **Wine se busca a sí mismo** con `realpath` de `/proc/self/exe` para encontrar `ntdll.so`, y
+   `realpath` lee cada enlace del camino. La personalidad da ahora `/proc/self`,
+   `/proc/thread-self` y `/proc/<pid>/exe` como enlaces, y `/proc` y `/proc/<pid>` como carpetas.
+3. **`wineserver` es un guion** (`#!/bin/sh`), como se vio en Linux: `execve` ejecuta su intérprete.
+   La primera versión miraba la primera línea por la ventana de carga del núcleo y no la cerraba
+   antes de seguir: el núcleo se paraba con «already mapped».
+4. **`wineserver64` vigila más de 64 descriptores** con `poll`, y Hélix daba `EINVAL` a partir de 64:
+   el servidor giraba sin fin. Ahora, hasta 1024.
+5. Wine mira con `mincore` qué páginas de su espacio existen, reserva zonas grandes y luego mapea,
+   protege y libera trozos que cruzan varias. `mmap`, `mprotect` y `munmap` trabajan ahora por
+   rangos, como Linux (`MAP_FIXED_NOREPLACE` encima de la pila da `EEXIST`).
+6. **La ley miraba la ruta tal como se pedía**, y Wine abre los ficheros por `dosdevices/z:`, un
+   enlace a `/`. Ahora `fs` devuelve, tras los atributos de OPEN y CREATE, la ruta con los enlaces
+   seguidos, y la ley mira también esa. Y quien abre no es `wine64` sino `wineserver64`, en nombre
+   del programa: por eso cambió N10.3 (arriba).
+7. **N6.4 dejó de cumplirse** en un arranque de desarrollo: el árbol de Wine traía otra copia de la
+   glibc, y la regla «cat cannot read /lib/x86_64-linux-gnu/libc.so.6» ya no tapaba la que el
+   cargador abría. La glibc y su cargador están ahora una sola vez en el disco, los de N6.
+8. **`zlib1.dll` no está en ningún paquete**: lo hace el `postinst` de `libwine` con el de
+   `libz-mingw-w64`. `kernel/wine-tree.sh` lo repite.
+9. **El Linux de la vara de medir mataba los procesos de Wine** con un oops («supervisor read access
+   in user mode») en el `iretq` con el que Wine vuelve de sus llamadas en el anillo 3. QEMU (TCG)
+   toma esas lecturas de pila por del núcleo, y con SMAP Linux las mata. Linux 6.8 ya no acepta
+   `nosmap` en x86: lo ignora sin decir nada, y el primer arreglo no sirvió. Ahora la CPU emulada de
+   Linux va sin SMAP (`-cpu max,-smap`). Hélix no activa SMAP.
+10. **Dos fallos de las pruebas, no de Hélix.** N10.4 falló por 128 bytes: la lista de los casos de
+    la segunda sesión crecía mientras se medía el montón. Ahora se reserva antes. Y dos
+    `kernel/run.sh` a la vez en la misma copia mezclaron sus registros y su disco: un error de uso,
+    que queda en `AGENTS.md`.
+
+**Lo que N10 aún no tiene**:
+
+- Además de lo que ya no cubría: lo que Wine escribe en su prefijo (439 páginas por sesión) vive en
+  la capa de la memoria y se pierde al apagar, como todo lo escrito hasta la mejora 7.
+- Las 26 llamadas que Hélix no tiene siguen dando `ENOSYS` (`epoll`, `eventfd`, `statx` y las
+  demás). Wine se las arregla sin ellas, pero no es el mismo camino que en Linux.
+- Se ha medido cuánto cuesta un programa de Windows, no en qué se va.

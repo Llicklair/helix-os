@@ -590,6 +590,15 @@ pub fn attributes(slot: u8) -> Attributes {
     Attributes::decode(page)
 }
 
+/// The path the server says a file it opened is, its links followed (OPEN and CREATE, hito
+/// N10): after the attributes in `slot`.
+pub fn resolved_path(slot: u8) -> Vec<u8> {
+    let Some(d) = disk() else { return Vec::new() };
+    let page = unsafe { core::slice::from_raw_parts(memory::virt(d.frames[slot as usize][0]), PAGE as usize) };
+    let rest = &page[ATTRIBUTES..];
+    rest[..rest.iter().position(|&c| c == 0).unwrap_or(0)].to_vec()
+}
+
 /// From a kernel thread: asks and waits for the answer. Gives (result, slot); the caller
 /// frees the slot.
 pub fn call(request: Request, path: Option<&[u8]>) -> Result<(i64, u8), &'static str> {

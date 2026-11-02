@@ -406,7 +406,11 @@ extern "sysv64" fn trap_entry(frame: *mut TrapFrame) -> *mut TrapFrame {
             frame
         }
         // A task that faults is stopped there, and the others go on.
-        v if from_user => sched::kill_current(v, f.error, f.rip, if v == 14 { arch::cr2() } else { 0 }),
+        v if from_user => {
+            #[cfg(feature = "trace")]
+            crate::trace::fault(f, if v == 14 { arch::cr2() } else { 0 });
+            sched::kill_current(v, f.error, f.rip, if v == 14 { arch::cr2() } else { 0 })
+        }
         3 => {
             BREAKPOINTS.fetch_add(1, Ordering::Relaxed);
             frame

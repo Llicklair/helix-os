@@ -514,6 +514,8 @@ pub fn wait(frame: *mut TrapFrame, retry: bool) -> *mut TrapFrame {
 /// A call of the running Linux task is done with `result`: it returns, after taking a signal
 /// if one is ready.
 pub fn done(frame: *mut TrapFrame, result: i64) -> *mut TrapFrame {
+    #[cfg(feature = "trace")]
+    crate::trace::done(unsafe { (*frame).rax }, unsafe { &*frame }, result);
     unsafe { (*frame).rax = result as u64 };
     match sched::linux_task() {
         Some(t) if ready(t) => deliver(frame),
@@ -664,6 +666,21 @@ pub fn fault(frame: *mut TrapFrame, vector: u64, error: u64, address: u64) -> bo
         return false;
     }
     let Effect::Handle(action) = t.actions.effect(sig) else { return false };
+    #[cfg(feature = "trace")]
+    {
+        let f = unsafe { &*frame };
+        let (id, name) = sched::current_task();
+        if name.starts_with("wine") {
+            kprintln!(
+                "T {id} {name} SIGNAL {sig} for vector {vector} error {error:#x} address {address:#x} at {:#x} rsp {:#x} rax {:#x} rcx {:#x} rdx {:#x}",
+                f.rip,
+                f.rsp,
+                f.rax,
+                f.rcx,
+                f.rdx
+            );
+        }
+    }
     let info = Info { code, pid: 0, status: 0 };
     let address = if vector == 14 { address } else { 0 };
     push_frame(t, frame, sig, action, info, Some((vector, error, address)))

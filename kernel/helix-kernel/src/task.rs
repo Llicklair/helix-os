@@ -294,6 +294,8 @@ pub struct Program {
     pub end: u64,
     pub stack_low: u64,
     pub name: &'static str,
+    /// The program file that runs, for /proc/self/exe (a script's interpreter, hito N10).
+    pub exe: Vec<u8>,
 }
 
 /// Starts a Linux program as a task named `name`, with the arguments `argv`, the
@@ -408,7 +410,7 @@ fn build_linux(
     write_into(root, strings_at, &strings);
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     write_into(root, sp, &bytes);
-    Ok(Program { root, start, sp, end: loaded.end, stack_low, name })
+    Ok(Program { root, start, sp, end: loaded.end, stack_low, name, exe: Vec::new() })
 }
 
 /// Where the kernel sees the files it loads from the disk, whole: two windows (a program and
@@ -467,7 +469,7 @@ pub fn spawn_from_disk_in(
     let image = load_from_disk(path, argv, envp).map_err(|(_, why)| why)?;
     let mut task = Box::new(Task::new(stdin, image.end, image.stack_low, image.root));
     task.cwd = dir.to_vec();
-    task.exe = path.to_vec(); // /proc/self/exe (hito N9)
+    task.exe = image.exe.clone(); // /proc/self/exe (hito N9)
     let id = sched::spawn_user(image.name, image.root, image.start, image.sp, 0, &[], Personality::Linux, Some(task))
         .ok_or("no free thread slot or kernel stack")?;
     if let Some(t) = sched::linux_of(id) {
@@ -508,21 +510,66 @@ pub fn load_from_disk(path: &[u8], argv: &[&[u8]], envp: &[&[u8]]) -> Result<Pro
     result
 }
 
+/// The longest first line of a script that is read (Linux's BINPRM_BUF_SIZE).
+const SCRIPT_LINE: usize = 256;
+
 fn load_locked(path: &[u8], argv: &[&[u8]], envp: &[&[u8]]) -> Result<Program, storage::FileError> {
     let (frames, attributes) = storage::read_file(path)?;
     if attributes.mode & 0o100 == 0 || attributes.uid as u64 != linux::UID {
         storage::drop_file(frames);
         return Err((EACCES, "its owner may not run it"));
     }
-    let name = program_name(path);
-    let loaded = window(0, &frames, attributes.size).map_err(errno).and_then(|elf| {
+    // Hito N10: a script (#!) runs its interpreter, with the script and its arguments, as
+    // Linux's binfmt_script: one level (the interpreter has to be a program, not a script). The
+    // task is named after the script.
+    let script = window(0, &frames, attributes.size).ok().filter(|b| b.starts_with(b"#!")).map(|b| {
+        let line = &b[2..b.len().min(SCRIPT_LINE)];
+        line[..line.iter().position(|&c| c == b'\n').unwrap_or(line.len())].to_vec()
+    });
+    close_window(0, frames.len());
+    if let Some(line) = script {
+        storage::drop_file(frames);
+        let line = line.trim_ascii();
+        let split = line.iter().position(|c| c.is_ascii_whitespace()).unwrap_or(line.len());
+        let (interp, arg) = (&line[..split], line[split..].trim_ascii());
+        if interp.is_empty() {
+            return Err((ENOEXEC, "a script that names no interpreter"));
+        }
+        let mut args: Vec<&[u8]> = alloc::vec![interp];
+        if !arg.is_empty() {
+            args.push(arg);
+        }
+        args.push(path);
+        args.extend(argv.iter().skip(1));
+        let (frames, attributes) = storage::read_file(interp)?;
+        if attributes.mode & 0o100 == 0 || attributes.uid as u64 != linux::UID {
+            storage::drop_file(frames);
+            return Err((EACCES, "its owner may not run its interpreter"));
+        }
+        return load_elf(interp, frames, attributes.size, &args, envp, program_name(path), path);
+    }
+    load_elf(path, frames, attributes.size, argv, envp, program_name(path), path)
+}
+
+/// The ELF program at `path` (its kept frames, `size` bytes) as a new image, named `name`, with
+/// AT_EXECFN `execfn`.
+fn load_elf(
+    path: &[u8],
+    frames: Vec<u64>,
+    size: u64,
+    argv: &[&[u8]],
+    envp: &[&[u8]],
+    name: &'static str,
+    execfn: &[u8],
+) -> Result<Program, storage::FileError> {
+    let loaded = window(0, &frames, size).map_err(errno).and_then(|elf| {
         let wanted = interpreter(elf).map_err(errno)?;
         let Some(interp_path) = wanted else {
-            return build_linux(name, elf, None, None, argv, envp, path).map_err(errno);
+            return build_linux(name, elf, None, None, argv, envp, execfn).map_err(errno);
         };
         let (interp_frames, interp_attributes) = storage::read_file(interp_path)?;
         let result = window(1, &interp_frames, interp_attributes.size)
-            .and_then(|interp| build_linux(name, elf, None, Some(interp), argv, envp, path))
+            .and_then(|interp| build_linux(name, elf, None, Some(interp), argv, envp, execfn))
             .map_err(errno);
         close_window(1, interp_frames.len());
         storage::drop_file(interp_frames);
@@ -530,7 +577,7 @@ fn load_locked(path: &[u8], argv: &[&[u8]], envp: &[&[u8]]) -> Result<Program, s
     });
     close_window(0, frames.len());
     storage::drop_file(frames);
-    loaded
+    loaded.map(|program| Program { exe: path.to_vec(), ..program })
 }
 
 /// The interpreter an ELF asks for (PT_INTERP), if any.

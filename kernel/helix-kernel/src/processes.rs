@@ -381,7 +381,8 @@ pub fn execve(frame: *mut TrapFrame) -> *mut TrapFrame {
     p.close_on_exec();
     p.actions.exec();
     p.signals.altstack = None;
-    p.exe = core::mem::take(&mut p.exec_path);
+    p.exe = image.exe;
+    p.exec_path = Vec::new();
     p.clear_tid = 0;
     immune::ended(id, Personality::Linux);
     immune::appears(id, image.name, Personality::Linux);

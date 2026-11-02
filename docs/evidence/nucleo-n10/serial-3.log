@@ -1,0 +1,582 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: failed to load Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x3,0x0): Not Found
+BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+HELIX-BOOT: helix-boot: kernel of 1241144 bytes inside
+HELIX-BOOT: helix-boot: 4 kernel segments loaded, entry 0xffffffff8005f070
+HELIX-BOOT: helix-boot: program busybox (2124608 bytes)
+HELIX-BOOT: helix-boot: program disk.manifest (30975 bytes)
+HELIX-BOOT: helix-boot: program disk.sha256 (65 bytes)
+HELIX-BOOT: helix-boot: program linux-check (904848 bytes)
+HELIX-BOOT: helix-boot: physical memory mapped up to 4 GiB; leaving the firmware
+HELIX-KERNEL: Hélix kernel 0.1.0 starting
+HELIX-KERNEL: N1.1 boot: PASS (own UEFI loader, out of the firmware, serial; kernel at 0xffffffff80000000, 4 segments)
+HELIX-KERNEL: N1.2 memory: PASS (1012 MiB in 259172 frames, 254798 free; own page tables at 0x9000, physical memory mapped up to 4 GiB; frames ok, pages ok, heap ok)
+HELIX-KERNEL: N1.3 interrupts: PASS (breakpoint handled and returned: 1; timer ticks 0 -> 102)
+HELIX-KERNEL: N1.4 preemption: PASS (thread 1: 76786 -> 156754 spins, thread 2: 80351 -> 160383; 124 switches)
+HELIX-KERNEL: health: 0 of 100000 allocations, tick 226
+HELIX-KERNEL: health: 20000 of 100000 allocations, tick 472
+HELIX-KERNEL: health: 40000 of 100000 allocations, tick 685
+HELIX-KERNEL: health: 60000 of 100000 allocations, tick 901
+HELIX-KERNEL: health: 80000 of 100000 allocations, tick 1117
+HELIX-KERNEL: health: allocations done at tick 1339, 1113 switches so far
+HELIX-KERNEL: N1.5 health: PASS (100000 verified allocations and frees: ok; 10002 context switches; free frames 254788 -> 254788, free heap 16759296 -> 16759296 bytes; no unexpected exception)
+HELIX-TASK worker 2: worker: started
+HELIX-TASK worker 1: worker: started
+HELIX-KERNEL: N2.1 user tasks: PASS (two workers in ring 3 that never yield, address spaces 0x608a000 and 0x609f000: 13 -> 27 and 14 -> 27 system calls)
+HELIX-TASK owner: owner: started
+HELIX-KERNEL: task `kread` stopped: page fault (error 0x5) at 0x400000, address 0xffffffff80000000
+HELIX-KERNEL: task `otherwrite` stopped: page fault (error 0x6) at 0x40000a, address 0x1000000000
+HELIX-KERNEL: task `cli` stopped: general protection (vector 13, error 0x0) at 0x40000f
+HELIX-KERNEL: task `hlt` stopped: general protection (vector 13, error 0x0) at 0x40000c
+HELIX-KERNEL: task `out` stopped: general protection (vector 13, error 0x0) at 0x400018
+HELIX-KERNEL: N2.2 isolation: PASS (reading the kernel, writing where `owner` keeps its page, cli, hlt and out: all stopped there with their cause (ok); owner (its page intact) and both workers kept going (ok))
+HELIX-KERNEL: N2.3 system calls: PASS (write, yield, time and exit work; a call that does not exist, the kernel's memory, memory nobody has, a wrapping address and a length past the limit each came back as an error: Some(Exited(0)))
+HELIX-KERNEL: task `overflow` stopped: stack overflow (error 0x6) at 0x40000b, address 0x7ffffffe7e60
+HELIX-KERNEL: kernel thread `overflow` stopped: stack overflow, address 0xffffe00000030e08 in its guard page
+HELIX-KERNEL: N2.4 the kernel protected: PASS (W^X with NX (ok); writing the kernel's code faulted and changed nothing (ok); running its data faulted (ok); a task's stack overflow stopped at its guard page (ok); a kernel thread's too (ok))
+HELIX-KERNEL: N2.5 health: PASS (1000 of 1000 tasks made, run and ended with their own exit code; free frames 254722 -> 254722, free heap 16759296 -> 16759296 bytes)
+HELIX-KERNEL: N2.6 measured: PASS (an empty system call costs 598 cycles, round trip from ring 3 (rdtsc in the task, 100 000 calls, with no other task running; this emulated machine, 1674738 cycles per timer tick))
+HELIX-KERNEL: N3.1 messages: PASS (10000 requests and their answers through two channels; answers out of order, lost or repeated: Some(Exited(0)) (0 wanted); the server ended Some(Exited(0)))
+HELIX-KERNEL: N3.2 capabilities: PASS (an empty slot, a slot out of range, receiving with send only, granting without the right to grant and granting more rights than held: all refused (Some(Exited(0))); the capability granted to send only reached `taker`, which sent with it and could not pass it on (Some(Exited(0))); on its channel, one message from `taker` (ok); nothing else anywhere (ok))
+HELIX-KERNEL: law: `lawbreaker` sending to channel 5 BLOCKED in the kernel by "lawbreaker cannot connect to port 5"
+HELIX-KERNEL: law: `lawbreaker` sending to channel 5 BLOCKED in the kernel by "lawbreaker cannot connect to port 5"
+HELIX-KERNEL: law: `lawbreaker` sending to channel 5 BLOCKED in the kernel by "lawbreaker cannot connect to port 5"
+HELIX-KERNEL: law: `lawbreaker` sending to channel 5 BLOCKED in the kernel by "lawbreaker cannot connect to port 5"
+HELIX-KERNEL: law: `lawbreaker` sending to channel 5 BLOCKED in the kernel by "lawbreaker cannot connect to port 5"
+HELIX-KERNEL: N3.3 the law: PASS (with "lawbreaker cannot connect to port 5" (1 rule): `lawbreaker` 5 messages refused before reaching the channel (Some(Exited(21474836480)): refused times 2^32), `lawful` 5 delivered (Some(Exited(5))); on the channel 5 from `lawful`, 0 from `lawbreaker`; 5 blocks told)
+HELIX-KERNEL: immune: pid 1038 (`service`) normal → log: strays from self: 0.6 bits of surprise per syscall over its recent syscalls (threshold 0.5, judged by its own `service` profile), sustained for 1 syscalls. Last thing it did: send → receive → send → receive → send → receive → send → receive → send → time → nothing → yield. Measure: written to the audit log.
+HELIX-KERNEL: immune: pid 1038 (`service`) log → watch: strays from self: 1.0 bits of surprise per syscall over its recent syscalls (threshold 1.0, judged by its own `service` profile), sustained for 1 syscalls. Last thing it did: send → receive → send → receive → send → time → nothing → yield → time → nothing → time → nothing. Measure: watched, its trace kept as evidence.
+HELIX-KERNEL: immune: pid 1038 (`service`) watch → limit: strays from self: 3.0 bits of surprise per syscall over its recent syscalls (threshold 2.0, judged by its own `service` profile), sustained for 10 syscalls. Last thing it did: nothing → time → nothing → yield → time → nothing → time → nothing → yield → time → nothing → time. Measure: CPU limited.
+HELIX-KERNEL: immune: pid 1038 (`service`) limit → isolate: strays from self: 7.2 bits of surprise per syscall over its recent syscalls (threshold 4.0, judged by its own `service` profile), sustained for 30 syscalls. Last thing it did: time → nothing → time → nothing → yield → time → nothing → time → nothing → yield → time → nothing. Measure: frozen in quarantine, evidence preserved.
+HELIX-KERNEL: N3.4 the immune system inside: PASS (learned from 12 traces of `service` and its client in the kernel, thresholds [0.5, 1.0, 2.0, 4.0] bits/call; the service again: ended well (ok), highest level Normal; a `service` gone wrong: Isolate, frozen (ok); the sound one beside it: ended well (ok), highest level Normal)
+HELIX-KERNEL: N3.5 no outside code in ring 0: PASS (the immune engine and the law built into the kernel without serde and libm; kernel/run.sh lists every package, and the host's evaluations are compared byte by byte outside)
+HELIX-KERNEL: N3.6 measured: PASS (a message round trip between two tasks (request and answer, 4 system calls) costs 87088 cycles; with the immune system judging every call, 176596 (rdtsc in the client, 10000 round trips, this emulated machine))
+HELIX-KERNEL: boot files: busybox (2124608 bytes) disk.manifest (30975 bytes) disk.sha256 (65 bytes) linux-check (904848 bytes)
+HELIX-KERNEL: immune: the engine for Hélix tasks stops here (N3 is done); Linux tasks get theirs in N4.4
+HELIX-KERNEL: linux: `busybox` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `busybox` asked for prctl (157), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `busybox` asked for setgid (106), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `busybox` asked for setuid (105), not in Hélix yet: ENOSYS
+HELIX-CASE 1 busybox echo hola, H\xc3\xa9lix: exit 0; stdout "hola, H\xc3\xa9lix\x0a"; stderr ""
+HELIX-CASE 2 busybox printf %s %d %x %5.2f\x5cn texto 42 255 3.14159: exit 0; stdout "texto 42 ff  3.14\x0a"; stderr ""
+HELIX-CASE 3 busybox seq 1 3 30: exit 0; stdout "1\x0a4\x0a7\x0a10\x0a13\x0a16\x0a19\x0a22\x0a25\x0a28\x0a"; stderr ""
+HELIX-CASE 4 busybox expr 6 * 7: exit 0; stdout "42\x0a"; stderr ""
+HELIX-CASE 5 busybox expr 2 + 2 = 5: exit 1; stdout "0\x0a"; stderr ""
+HELIX-CASE 6 busybox false: exit 1; stdout ""; stderr ""
+HELIX-CASE 7 busybox sha256sum: exit 0; stdout "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  -\x0a"; stderr ""
+HELIX-CASE 8 busybox sort: exit 0; stdout "higo\x0amanzana\x0apera\x0auva\x0a"; stderr ""
+HELIX-CASE 9 busybox wc: exit 0; stdout "        2         4        20\x0a"; stderr ""
+HELIX-CASE 10 busybox tr a-z A-Z: exit 0; stdout "HELIX\x0a"; stderr ""
+HELIX-CASE 11 busybox sed s/o/0/g: exit 0; stdout "f00 b00\x0a"; stderr ""
+HELIX-CASE 12 busybox awk BEGIN { print 2^10, sqrt(2), 1/3 }: exit 1; stdout ""; stderr "awk: cmd. line:1: Math support is not compiled in\x0a"
+HELIX-CASE 13 busybox factor 1234567890: exit 0; stdout "1234567890: 2 3 3 5 3607 3803\x0a"; stderr ""
+HELIX-CASE 14 busybox basename /usr/lib/helix/start.sh .sh: exit 0; stdout "start\x0a"; stderr ""
+HELIX-CASE 15 busybox nada: exit 127; stdout ""; stderr "nada: applet not found\x0a"
+HELIX-KERNEL: linux: `busybox` asked for sendfile (40), not in Hélix yet: ENOSYS
+HELIX-CASE 16 busybox cat: exit 0; stdout "l\xc3\xadnea 1\x0al\xc3\xadnea 2\x0al\xc3\xadnea 3\x0al\xc3\xadnea 4\x0al\xc3\xadnea 5\x0al\xc3\xadnea 6\x0al\xc3\xadnea 7\x0al\xc3\xadnea 8\x0al\xc3\xadnea 9\x0al\xc3\xadnea 10\x0al\xc3\xadnea 11\x0al\xc3\xadnea 12\x0al\xc3\xadnea 13\x0al\xc3\xadnea 14\x0al\xc3\xadnea 15\x0al\xc3\xadnea 16\x0al\xc3\xadnea 17\x0al\xc3\xadnea 18\x0al\xc3\xadnea 19\x0al\xc3\xadnea 20\x0al\xc3\xadnea 21\x0al\xc3\xadnea 22\x0al\xc3\xadnea 23\x0al\xc3\xadnea 24\x0al\xc3\xadnea 25\x0al\xc3\xadnea 26\x0al\xc3\xadnea 27\x0al\xc3\xadnea 28\x0al\xc3\xadnea 29\x0al\xc3\xadnea 30\x0al\xc3\xadnea 31\x0al\xc3\xadnea 32\x0al\xc3\xadnea 33\x0al\xc3\xadnea 34\x0al\xc3\xadnea 35\x0al\xc3\xadnea 36\x0al\xc3\xadnea 37\x0al\xc3\xadnea 38\x0al\xc3\xadnea 39\x0al\xc3\xadnea 40\x0al\xc3\xadnea 41\x0al\xc3\xadnea 42\x0al\xc3\xadnea 43\x0al\xc3\xadnea 44\x0al\xc3\xadnea 45\x0al\xc3\xadnea 46\x0al\xc3\xadnea 47\x0al\xc3\xadnea 48\x0al\xc3\xadnea 49\x0al\xc3\xadnea 50\x0al\xc3\xadnea 51\x0al\xc3\xadnea 52\x0al\xc3\xadnea 53\x0al\xc3\xadnea 54\x0al\xc3\xadnea 55\x0al\xc3\xadnea 56\x0al\xc3\xadnea 57\x0al\xc3\xadnea 58\x0al\xc3\xadnea 59\x0al\xc3\xadnea 60\x0al\xc3\xadnea 61\x0al\xc3\xadnea 62\x0al\xc3\xadnea 63\x0al\xc3\xadnea 64\x0al\xc3\xadnea 65\x0al\xc3\xadnea 66\x0al\xc3\xadnea 67\x0al\xc3\xadnea 68\x0al\xc3\xadnea 69\x0al\xc3\xadnea 70\x0al\xc3\xadnea 71\x0al\xc3\xadnea 72\x0al\xc3\xadnea 73\x0al\xc3\xadnea 74\x0al\xc3\xadnea 75\x0al\xc3\xadnea 76\x0al\xc3\xadnea 77\x0al\xc3\xadnea 78\x0al\xc3\xadnea 79\x0al\xc3\xadnea 80\x0al\xc3\xadnea 81\x0al\xc3\xadnea 82\x0al\xc3\xadnea 83\x0al\xc3\xadnea 84\x0al\xc3\xadnea 85\x0al\xc3\xadnea 86\x0al\xc3\xadnea 87\x0al\xc3\xadnea 88\x0al\xc3\xadnea 89\x0al\xc3\xadnea 90\x0al\xc3\xadnea 91\x0al\xc3\xadnea 92\x0al\xc3\xadnea 93\x0al\xc3\xadnea 94\x0al\xc3\xadnea 95\x0al\xc3\xadnea 96\x0al\xc3\xadnea 97\x0al\xc3\xadnea 98\x0al\xc3\xadnea 99\x0al\xc3\xadnea 100\x0al\xc3\xadnea 101\x0al\xc3\xadnea 102\x0al\xc3\xadnea 103\x0al\xc3\xadnea 104\x0al\xc3\xadnea 105\x0al\xc3\xadnea 106\x0al\xc3\xadnea 107\x0al\xc3\xadnea 108\x0al\xc3\xadnea 109\x0al\xc3\xadnea 110\x0al\xc3\xadnea 111\x0al\xc3\xadnea 112\x0al\xc3\xadnea 113\x0al\xc3\xadnea 114\x0al\xc3\xadnea 115\x0al\xc3\xadnea 116\x0al\xc3\xadnea 117\x0al\xc3\xadnea 118\x0al\xc3\xadnea 119\x0al\xc3\xadnea 120\x0al\xc3\xadnea 121\x0al\xc3\xadnea 122\x0al\xc3\xadnea 123\x0al\xc3\xadnea 124\x0al\xc3\xadnea 125\x0al\xc3\xadnea 126\x0al\xc3\xadnea 127\x0al\xc3\xadnea 128\x0al\xc3\xadnea 129\x0al\xc3\xadnea 130\x0al\xc3\xadnea 131\x0al\xc3\xadnea 132\x0al\xc3\xadnea 133\x0al\xc3\xadnea 134\x0al\xc3\xadnea 135\x0al\xc3\xadnea 136\x0al\xc3\xadnea 137\x0al\xc3\xadnea 138\x0al\xc3\xadnea 139\x0al\xc3\xadnea 140\x0al\xc3\xadnea 141\x0al\xc3\xadnea 142\x0al\xc3\xadnea 143\x0al\xc3\xadnea 144\x0al\xc3\xadnea 145\x0al\xc3\xadnea 146\x0al\xc3\xadnea 147\x0al\xc3\xadnea 148\x0al\xc3\xadnea 149\x0al\xc3\xadnea 150\x0al\xc3\xadnea 151\x0al\xc3\xadnea 152\x0al\xc3\xadnea 153\x0al\xc3\xadnea 154\x0al\xc3\xadnea 155\x0al\xc3\xadnea 156\x0al\xc3\xadnea 157\x0al\xc3\xadnea 158\x0al\xc3\xadnea 159\x0al\xc3\xadnea 160\x0al\xc3\xadnea 161\x0al\xc3\xadnea 162\x0al\xc3\xadnea 163\x0al\xc3\xadnea 164\x0al\xc3\xadnea 165\x0al\xc3\xadnea 166\x0al\xc3\xadnea 167\x0al\xc3\xadnea 168\x0al\xc3\xadnea 169\x0al\xc3\xadnea 170\x0al\xc3\xadnea 171\x0al\xc3\xadnea 172\x0al\xc3\xadnea 173\x0al\xc3\xadnea 174\x0al\xc3\xadnea 175\x0al\xc3\xadnea 176\x0al\xc3\xadnea 177\x0al\xc3\xadnea 178\x0al\xc3\xadnea 179\x0al\xc3\xadnea 180\x0al\xc3\xadnea 181\x0al\xc3\xadnea 182\x0al\xc3\xadnea 183\x0al\xc3\xadnea 184\x0al\xc3\xadnea 185\x0al\xc3\xadnea 186\x0al\xc3\xadnea 187\x0al\xc3\xadnea 188\x0al\xc3\xadnea 189\x0al\xc3\xadnea 190\x0al\xc3\xadnea 191\x0al\xc3\xadnea 192\x0al\xc3\xadnea 193\x0al\xc3\xadnea 194\x0al\xc3\xadnea 195\x0al\xc3\xadnea 196\x0al\xc3\xadnea 197\x0al\xc3\xadnea 198\x0al\xc3\xadnea 199\x0al\xc3\xadnea 200\x0a"; stderr ""
+HELIX-CASE 17 linux-check uno dos: exit 3; stdout "args: [\x22linux-check\x22, \x22uno\x22, \x22dos\x22]\x0aHOME=/\x0awords: {\x22a\x22: 3, \x22b\x22: 2, \x22c\x22: 1}\x0asum of 1/k^2 = 1.6449240669, sqrt(6 sum) = 3.1415831043\x0asin(1) = 0.8414709848, exp(1) = 2.7182818285\x0a4 MiB block: 524288 words, checksum 0xe187ce9df100faa3\x0a/etc/hostname: NotFound\x0a"; stderr ""
+HELIX-KERNEL: linux: `linux-check` asked for pidfd_send_signal (424), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for io_uring_setup (425), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for io_uring_enter (426), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for io_uring_register (427), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for open_tree (428), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for move_mount (429), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for fsopen (430), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for fsconfig (431), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for fsmount (432), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for fspick (433), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for pidfd_open (434), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for clone3 (435), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for close_range (436), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for openat2 (437), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for pidfd_getfd (438), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for process_madvise (440), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for epoll_pwait2 (441), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for mount_setattr (442), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for quotactl_fd (443), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for landlock_create_ruleset (444), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for landlock_add_rule (445), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for landlock_restrict_self (446), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for memfd_secret (447), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for process_mrelease (448), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for futex_waitv (449), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for set_mempolicy_home_node (450), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for cachestat (451), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for fchmodat2 (452), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for map_shadow_stack (453), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for futex_wake (454), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for futex_wait (455), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for futex_requeue (456), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for statmount (457), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for listmount (458), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for lsm_get_self_attr (459), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for lsm_set_self_attr (460), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `linux-check` asked for lsm_list_modules (461), not in Hélix yet: ENOSYS
+HELIX-KERNEL: task `linux-check` stopped: page fault (error 0x5) at 0x555555580914, address 0xffffffff80000000
+HELIX-KERNEL: task `linux-check` stopped: general protection (vector 13, error 0x0) at 0x5555555808f5
+HELIX-KERNEL: law: `busybox` reading /etc/shadow BLOCKED in the kernel by "busybox cannot read /etc/shadow"
+HELIX-KERNEL: immune: pid 2230 (`busybox`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+HELIX-KERNEL: immune: pid 2231 (`busybox`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+HELIX-KERNEL: immune: pid 2232 (`busybox`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+HELIX-KERNEL: immune: pid 2233 (`busybox`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+HELIX-KERNEL: immune: pid 2234 (`busybox`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+HELIX-KERNEL: immune: pid 2235 (`busybox`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+HELIX-KERNEL: immune: pid 2236 (`busybox`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+HELIX-KERNEL: immune: pid 2237 (`busybox`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+HELIX-KERNEL: immune: pid 2238 (`busybox`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+HELIX-KERNEL: immune: pid 2239 (`busybox`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+HELIX-KERNEL: immune: pid 2240 (`busybox`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+HELIX-KERNEL: immune: pid 2241 (`busybox`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+HELIX-KERNEL: immune: pid 2242 (`busybox`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+HELIX-KERNEL: immune: pid 2243 (`busybox`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+HELIX-KERNEL: immune: pid 2244 (`busybox`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+HELIX-KERNEL: immune: pid 2245 (`busybox`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+HELIX-KERNEL: immune: pid 2246 (`busybox`) normal → log: a program with no previous experience on this machine. Measure: written to the audit log.
+HELIX-KERNEL: immune: pid 2246 (`busybox`) log → watch: strays from self: 1.1 bits of surprise per syscall over its recent syscalls (threshold 1.0, judged by the general profile (not enough experience with this program)), sustained for 1 syscalls. Last thing it did: mmap → arch_prctl → set_tid_address → poll → rt_sigaction → rt_sigaction → sigaltstack → mmap → mprotect → sigaltstack → rt_sigprocmask → rt_sigaction. Measure: watched, its trace kept as evidence.
+HELIX-KERNEL: linux: `busybox` asked for ptrace (101), not in Hélix yet: ENOSYS
+HELIX-KERNEL: immune: pid 2246 (`busybox`) watch → limit: strays from self: 2.8 bits of surprise per syscall over its recent syscalls (threshold 2.0, judged by the general profile (not enough experience with this program)), sustained for 10 syscalls. Last thing it did: kill → getppid → open → stat → getuid → socket → ptrace → kill → getppid → open → stat → getuid. Measure: CPU limited.
+HELIX-KERNEL: immune: pid 2246 (`busybox`) limit → isolate: strays from self: 6.7 bits of surprise per syscall over its recent syscalls (threshold 4.0, judged by the general profile (not enough experience with this program)), sustained for 30 syscalls. Last thing it did: kill → getppid → open → stat → getuid → socket → ptrace → kill → getppid → open → stat → getuid. Measure: frozen in quarantine, evidence preserved.
+HELIX-KERNEL: N4.1 a program that is not ours: PASS (Ubuntu's BusyBox (glibc, static): 16 of 16 cases ran and exited; their lines (HELIX-CASE 1-16) are compared byte for byte with Linux 6.8 by kernel/run.sh)
+HELIX-KERNEL: N4.2 both C libraries of Linux: PASS (linux-check (musl, position independent): case 17 ran and exited; compared with Linux by kernel/run.sh)
+HELIX-KERNEL: N4.3 what is missing, told: PASS (every number from 335 to 511 and an absurd one: ENOSYS, nothing hung (Some(Exited(0))); 112 calls implemented: read write open close stat fstat lstat poll lseek mmap mprotect munmap brk rt_sigaction rt_sigprocmask ioctl pread64 readv writev access sched_yield madvise nanosleep getpid exit uname fcntl getcwd readlink gettimeofday getrlimit getuid getgid geteuid getegid getppid sigaltstack arch_prctl gettid time getdents64 set_tid_address clock_gettime clock_getres clock_nanosleep exit_group openat newfstatat readlinkat faccessat set_robust_list prlimit64 getrandom faccessat2 rt_sigreturn pipe dup dup2 clone fork vfork execve wait4 kill rt_sigpending rt_sigsuspend tkill tgkill dup3 pipe2 futex sched_setaffinity sched_getaffinity socket connect accept sendto recvfrom sendmsg recvmsg shutdown bind listen getsockname getpeername socketpair setsockopt getsockopt ppoll accept4 pwrite64 fsync fdatasync truncate ftruncate rename mkdir rmdir creat unlink symlink chmod fchmod umask mkdirat unlinkat renameat symlinkat fchmodat utimensat renameat2 mincore; asked for and missing: sendfile ptrace setuid setgid prctl rseq pidfd_send_signal io_uring_setup io_uring_enter io_uring_register open_tree move_mount fsopen fsconfig fsmount fspick pidfd_open clone3 close_range openat2 pidfd_getfd process_madvise epoll_pwait2 mount_setattr quotactl_fd landlock_create_ruleset landlock_add_rule landlock_restrict_self memfd_secret process_mrelease futex_waitv set_mempolicy_home_node cachestat fchmodat2 map_shadow_stack futex_wake futex_wait futex_requeue statmount listmount lsm_get_self_attr lsm_set_self_attr lsm_list_modules)
+HELIX-KERNEL: N4.4 no extra rights for coming from Linux: PASS ((a) reading the kernel's memory stopped it (Some(Stopped { vector: 14, error: 5, rip: 93824992413972, address: 18446744071562067968, overflow: false })), so did `cli` (Some(Stopped { vector: 13, error: 0, rip: 93824992413941, address: 0, overflow: false })), and a native pair beside went on (ok); (b) W^X: writable and executable at once refused by mmap and mprotect, one then the other allowed (Some(Exited(0))); (c) with "busybox cannot read /etc/shadow": `cat /etc/shadow` "cat: can't open '/etc/shadow': Permission denied", `cat /etc/hostname` "cat: can't open '/etc/hostname': No such file or directory", 1 block told (ok); (d) learned from 48 traces of BusyBox, thresholds [0.5, 1.0, 2.0, 4.0] bits/call; the same work again: highest level Log, same results (ok); `linux-check astray` started as `busybox`: Isolate, frozen (ok); the native tasks beside it: ended well (ok), highest level Normal)
+HELIX-KERNEL: N4.5 health: PASS (two tasks with their own patterns in the 16 XMM registers gave their turn up 10 000 times each, and saw them wrong Some(Exited(0)) and Some(Exited(0)) times (as exit codes); 1000 of 1000 runs of `busybox true` ended with 0; free frames 254788 -> 254788, free heap 16745584 -> 16745584 bytes)
+HELIX-KERNEL: N4.6 measured: PASS (a Linux call (getppid, linux-check bench, rdtsc in the program) costs 713 cycles on Hélix; starting, running and reaping `busybox true` costs 3059082 cycles (average of 100, rdtsc in the kernel); Linux's side by kernel/run.sh, this emulated machine)
+HELIX-KERNEL: immune: the engine for Linux tasks stops here (N4 is done)
+HELIX-KERNEL: pci: 7 devices; the disk is 1af4:1042 at 00:03.0, BARs [(0, 0), (810c5000, 1000), (0, 0), (0, 0), (c000000000, 4000), (0, 0)]
+HELIX-KERNEL: task `virtio-blk` stopped: page fault (error 0x4) at 0x4004a2, address 0x5004004000
+HELIX-KERNEL: N5.1 the driver, outside: PASS (no disk code in ring 0: the kernel enumerated PCI and gave `virtio-blk` (task 2250) its device by a capability, its registers mapped and 34 pages for DMA; it read the whole image in ring 3, 165609472 bytes, SHA-256 299ba7e24619590592b7b155f5eaebae1cfc2906f786a2b46fb1e269a124913e, the host's 299ba7e24619590592b7b155f5eaebae1cfc2906f786a2b46fb1e269a124913e (ok); a `virtio-blk` that touched the byte after its device's registers: Some(Stopped { vector: 14, error: 4, rip: 4195490, address: 343664508928, overflow: false }) (ok); the driver and the kernel went on)
+HELIX-KERNEL: fs: e880c1ba8dc4a2efbf81d0ef023493d47138a87553d266c27f4cd9bfbccdb325 /etc/group ok
+HELIX-KERNEL: fs: 02a6e65b457fb589ef212bb09b2a985b7181987b3e8782fd9be81abead1c776d /etc/host.conf ok
+HELIX-KERNEL: fs: 081ef9d5367595d16e30b4b4549d9f43537320508b4ce0788963e10e4f808857 /etc/hosts ok
+HELIX-KERNEL: fs: be0c45c77dac4d4f046aeeb291040e29b5faea4b2d7a7e9654554d86ffa96686 /etc/passwd ok
+HELIX-KERNEL: fs: c20a2dc8917c755f02b94049356320fe1f62ac7d9f8994731f807d9df39302da /lib64/ld-linux-x86-64.so.2 ok
+HELIX-KERNEL: fs: 95343c871869cc0ab57ecec26b2f9af0370eb9c954f7e5ddd017163e4e0d09a0 /w/busybox.exe ok
+HELIX-KERNEL: fs: 753129f26c43d8de2438f21528ddd61911f5cedc8aecf590c229a88160899781 /w/windows-check.exe ok
+HELIX-KERNEL: fs: 1037e05d23d5d0799581d29384bac40e9ee704254362f157323f6dab0fed18ea /disk/data/random.bin ok
+HELIX-KERNEL: fs: b5e35be3a8ac3ac632580bceee587bf8f58361216939fe0d4520436ab15d57b8 /disk/dir/a.txt ok
+HELIX-KERNEL: fs: 87458b3b1f1ca0e5c693ade771de7007c3783bdc692fa6b39eb6414bf2af2763 /disk/etc/os-release ok
+HELIX-KERNEL: fs: 93a23ba073996edb8b42d6c89ebc2ec5fd2101ce82cb65ba0db358dabf55ca22 /etc/fonts/fonts.conf ok
+HELIX-KERNEL: fs: 3a15d66867d83762c7f2f1e37359cb8f6c5743edb369c65285cb0b1c4f7498bf /lib/x86_64-linux-gnu/libc.so.6 ok
+HELIX-KERNEL: fs: 6866ed711dab8927e1bf82bf1cd30e828bdfc34f3cc1e83b1c9eb01ce6c37d9a /lib/x86_64-linux-gnu/libcrypto.so.3 ok
+HELIX-KERNEL: fs: fc455c57afe3afb1772c097c6be408725ece261be9182840a490bbe1545992c8 /usr/bin/basename ok
+HELIX-KERNEL: fs: dbac288c29ba568459550a2da9e7ae0ded6b1fc728ee9fad3044c44e62d6ac14 /usr/bin/busybox ok
+HELIX-KERNEL: fs: 0d5c6788b9e87eb2f6672ae7dd1fb1fc9e4d13b930d988f28e4c040ff5b79c19 /usr/bin/cat ok
+HELIX-KERNEL: fs: 5c63567e30e1e9c99aabecc1b87a3780b3c134e3854de88c4ed48bedab736bf7 /usr/bin/echo ok
+HELIX-KERNEL: fs: e51fc98d1215569a555c03c991835c234d6f05ded01a23ae99a33b8854270e86 /usr/bin/false ok
+HELIX-KERNEL: fs: 2f990e7472d0c4dc6826c4afd827c61288d8a7f5e12debe8b116a99eeab7b83e /usr/bin/head ok
+HELIX-KERNEL: fs: c5231a5d2e630c1d855bd9657ab68c1060b283978b29ae64d56adbdd876a2b84 /usr/bin/linux-check ok
+HELIX-KERNEL: fs: c5231a5d2e630c1d855bd9657ab68c1060b283978b29ae64d56adbdd876a2b84 /usr/bin/linux-check-wx ok
+HELIX-KERNEL: fs: 1382e6983a5e69b202a5941483b5208157eda15aace592c7ee75497cb7123ee1 /usr/bin/seq ok
+HELIX-KERNEL: fs: 4d2db56c867e5324e0084c9e897f6360d37517de77ac96f2bd31494223d69a60 /usr/bin/sha256sum ok
+HELIX-KERNEL: fs: 8ac215ec4c1ce4a9c23a10cd3e5898d60419bdfab1ac7444d6bdd1690701de24 /usr/bin/sleep ok
+HELIX-KERNEL: fs: 0052ad741146f4c344e61a9606b37209df7113ae9d569c620d1640e176d982d3 /usr/bin/sort ok
+HELIX-KERNEL: fs: 35ee22fe3bc5387017902f243d19f5d967e74d9f682b10d1c25fe0bce2b03733 /usr/bin/tr ok
+HELIX-KERNEL: fs: 8a63c98320173f79e263115e10cefc170155e47d1fd4b5a70e4429d2699cae28 /usr/bin/true ok
+HELIX-KERNEL: fs: 9005273a966c875547a4317288bdd92e7b2aa49ad86bc9978121242106405e6b /usr/bin/wc ok
+HELIX-KERNEL: fs: f7bee5c97e510592cc16f088ecfb6a2af84d61ad5821abfb2628b43850e9551e /usr/bin/yes ok
+HELIX-KERNEL: fs: 014d7c0ba30956bf455a7936e2f47502e4e875c1c74c13f34dc08ec0f6ae2d32 /w/run/f.txt ok
+HELIX-KERNEL: fs: 6f2e2435a526e0d7a643a6381a663aa0209c668c4e3c21fd02e5e44d75a93455 /wine/pfx/.update-timestamp ok
+HELIX-KERNEL: fs: f079f33608e7a9970d22149702b3d25ef5ba958e930f40aeba5b9977a02095b2 /wine/pfx/system.reg ok
+HELIX-KERNEL: fs: d938a7dddd05767c710ecdd34045714902fd8c72d91825e1659031d525782197 /wine/pfx/user.reg ok
+HELIX-KERNEL: fs: 9e1124b7e36076331633587680f5e65957870461c2b5f63266b9e4fadd8ac3e2 /wine/pfx/userdef.reg ok
+HELIX-KERNEL: fs: bd64b2133feb31a2515f788c1eea703c6bd0b5b3eeb9460b6991323b36ef4189 /disk/dir/sub/señal.txt ok
+HELIX-KERNEL: fs: 0a6b0f1c1f5d1c06a811b517a3d2690700bba8e961cd55dd2c7648cde3605a21 /etc/fonts/conf.avail/20-unhint-small-dejavu-lgc-sans-mono.conf ok
+HELIX-KERNEL: fs: 144619057c0a040de247c74cf09f230d737b9c1c534f3ba8804fdd3ddeded8b0 /etc/fonts/conf.avail/20-unhint-small-dejavu-lgc-sans.conf ok
+HELIX-KERNEL: fs: 977c24eb43f10d21263bbdb624649e5edf63147bd7bb4f84db97ce7d53bb9054 /etc/fonts/conf.avail/20-unhint-small-dejavu-lgc-serif.conf ok
+HELIX-KERNEL: fs: 3e90c9c36beef46f10d1529251f8683b9c4ac900695adbb4a23a4b6036f938a5 /etc/fonts/conf.avail/20-unhint-small-dejavu-sans-mono.conf ok
+HELIX-KERNEL: fs: 0d9c177b6a85daa9957ed6750d4eb26122604da18d340e7ba31e6f4d24f963ed /etc/fonts/conf.avail/20-unhint-small-dejavu-sans.conf ok
+HELIX-KERNEL: fs: 68777b1705ec7a05a86430def4be093668e84e305cc7e11291df52403a7318cc /etc/fonts/conf.avail/20-unhint-small-dejavu-serif.conf ok
+HELIX-KERNEL: fs: 1f2ead86f8203d809abfc9d88d92b04316edd67b6291795ea74ea8a0c3c2e04d /etc/fonts/conf.avail/57-dejavu-sans-mono.conf ok
+HELIX-KERNEL: fs: f6285e2d336f93086acfa2ac7895ef75ef5ff34f833ba5a63c09fb2841aedc27 /etc/fonts/conf.avail/57-dejavu-sans.conf ok
+HELIX-KERNEL: fs: 7c596f7e202090ded38fded904c4a17d5a189b6c9cc914a2e88554116f6474ca /etc/fonts/conf.avail/57-dejavu-serif.conf ok
+HELIX-KERNEL: fs: 807e5222c6d11a72ad527ebc088f42daf2a807e7718c8f7ff227cbfecafd3d70 /etc/fonts/conf.avail/58-dejavu-lgc-sans-mono.conf ok
+HELIX-KERNEL: fs: ecde2093f005c73d7da21cdd7b80c791910050609db36cb5eea84a4ba8da5cef /etc/fonts/conf.avail/58-dejavu-lgc-sans.conf ok
+HELIX-KERNEL: fs: e685632c3edbb6868a7ca5275e7c71f25486a8cfd16113a478194a5631205619 /etc/fonts/conf.avail/58-dejavu-lgc-serif.conf ok
+HELIX-KERNEL: fs: f86e46a5fe46e92783ac42fcf03a84f0287c2fbc7d620a5521b3341b1a032e03 /usr/lib/wine/wine64 ok
+HELIX-KERNEL: fs: a0d0ce13ed039949a30dc261cf93f4d6c4606cab5783980cd42f476dfb3b881a /usr/lib/wine/wineserver ok
+HELIX-KERNEL: fs: 12724785ddf920bc84430257a1038a8cd5ab4a2a6d9529ac5117aad7047b8803 /usr/lib/wine/wineserver64 ok
+HELIX-KERNEL: fs: edd2ddf6e00a81c40b8645f7dbb6d6603c6a0a78d583bdbe7491d8a84de6e3b6 /usr/lib/x86_64-linux-gnu/libX11.so.6.4.0 ok
+HELIX-KERNEL: fs: 8040da3f8516c1acfe39f04ff022480cdb273705ba5e7a4ca70bbdb1527cd67a /usr/lib/x86_64-linux-gnu/libXau.so.6.0.0 ok
+HELIX-KERNEL: fs: 667d97d6da16016400ab10de9f83ef4ab209ceb6adf68ff9650225ec13e723b0 /usr/lib/x86_64-linux-gnu/libXdmcp.so.6.0.0 ok
+HELIX-KERNEL: fs: 2907e6a996465de5b32a0dd10534d4416b87f1dee5670aaa7b19301a1fc93f44 /usr/lib/x86_64-linux-gnu/libXext.so.6.4.0 ok
+HELIX-KERNEL: fs: f8cd338ec62f719333abd5cba29a6e0bdb4597dfdffed000ffb868b47e02f2e9 /usr/lib/x86_64-linux-gnu/libbrotlicommon.so.1.1.0 ok
+HELIX-KERNEL: fs: d5060475e7259904af3600d01e809710305b296441815bcaa540119a66530a70 /usr/lib/x86_64-linux-gnu/libbrotlidec.so.1.1.0 ok
+HELIX-KERNEL: fs: e86cd4f0019f42c2ba5e60602e0edc8694d2948377d98c3654d0f6bddb5254bb /usr/lib/x86_64-linux-gnu/libbsd.so.0.12.1 ok
+HELIX-KERNEL: fs: cc08c9f50a8009ffd6391e0116a100369b11ca9238fa52392c019e6645b122a1 /usr/lib/x86_64-linux-gnu/libbz2.so.1.0.4 ok
+HELIX-KERNEL: fs: 6ac6abc86ac891c6e13486470e26f1d939f47fda9e6b5d5508a7f5ec881adc84 /usr/lib/x86_64-linux-gnu/libcap.so.2.66 ok
+HELIX-KERNEL: fs: a6ae7b4ef48562b40d7b9ba8efd2e49f6528b7cc6364bea382dcee4b473b5413 /usr/lib/x86_64-linux-gnu/libdbus-1.so.3.32.4 ok
+HELIX-KERNEL: fs: 286682ecbc5e59a638963b1a4e6351e65eb32fcf4bdcb9cb7569b6a61fe06a8d /usr/lib/x86_64-linux-gnu/libexpat.so.1.9.1 ok
+HELIX-KERNEL: fs: 00f593fe192f2851b8ce23b25cec2488d769beb5a8f63e8c9e563071e1075153 /usr/lib/x86_64-linux-gnu/libffi.so.8.1.4 ok
+HELIX-KERNEL: fs: a94b4059b27766f563894c8f7e61762b6f6b2e25c59ef36b730164d4b75c6c98 /usr/lib/x86_64-linux-gnu/libfontconfig.so.1.12.1 ok
+HELIX-KERNEL: fs: 992dac80abe3a3854f3eb2668da4207c029664ceca5f122ddb46e2a8169e9499 /usr/lib/x86_64-linux-gnu/libfreetype.so.6.20.1 ok
+HELIX-KERNEL: fs: d93224d2b0dab4247598be683adca02f5cf00586f99c187579cd7e92058fb7cb /usr/lib/x86_64-linux-gnu/libgcc_s.so.1 ok
+HELIX-KERNEL: fs: 6ad6d7007ee1ad8319eb18ba9a512cf09dda49396a303774c68b47477020bad4 /usr/lib/x86_64-linux-gnu/libgcrypt.so.20.4.3 ok
+HELIX-KERNEL: fs: 0ccdfb6d6f5c039465f6d002cf7e4c072d48ac6a2cffc8dd6c748dec31592804 /usr/lib/x86_64-linux-gnu/libgmp.so.10.5.0 ok
+HELIX-KERNEL: fs: ddbae2995750875c07bc218d12a062d73f8250678f54dedda7e9be5068781c98 /usr/lib/x86_64-linux-gnu/libgnutls.so.30.37.1 ok
+HELIX-KERNEL: fs: 6cb18a007bfcb623029f4528a36b46578fea7dc34c2b505b8e6e0d99e6348cd1 /usr/lib/x86_64-linux-gnu/libgpg-error.so.0.34.0 ok
+HELIX-KERNEL: fs: c3c606139d4f7776efa4dbd4a6b62e30c916b07a0cafd8c3ef173d6f093607e3 /usr/lib/x86_64-linux-gnu/libhogweed.so.6.8 ok
+HELIX-KERNEL: fs: 6e632fd9a3125db60bbc623719bbc17b0470330321c5b1c57f1ff7190e5551ad /usr/lib/x86_64-linux-gnu/libidn2.so.0.4.0 ok
+HELIX-KERNEL: fs: 40bffd0a098387368b16b992abd5f7cf43c0fa2f05cabe5a6d483719554adfda /usr/lib/x86_64-linux-gnu/liblz4.so.1.9.4 ok
+HELIX-KERNEL: fs: 26b37d25f7ca2a2d348de8ecabacda12e921cd933b21fa069a179760db77219d /usr/lib/x86_64-linux-gnu/liblzma.so.5.4.5 ok
+HELIX-KERNEL: fs: fce00b6f25f459cf4ae0b7fae4257909a1a8a86f9149e7c029a5d617baf1ccd0 /usr/lib/x86_64-linux-gnu/libm.so.6 ok
+HELIX-KERNEL: fs: 423e18586b6ea740f4465afd64f7a9a4cb7264ed979c8e7256f9085af5345fef /usr/lib/x86_64-linux-gnu/libmd.so.0.1.0 ok
+HELIX-KERNEL: fs: a245ed916229583d6fe0b07657b3ed945bc148c28cc08b5266295f620d2b91cc /usr/lib/x86_64-linux-gnu/libnettle.so.8.8 ok
+HELIX-KERNEL: fs: a59efd4792d3343dedea1d26a28f5597abfe3369082deb504c4802a31b014897 /usr/lib/x86_64-linux-gnu/libp11-kit.so.0.3.1 ok
+HELIX-KERNEL: fs: 89c0c6569a8c00480d451401ad4c0a74942e62dc57f229a970592fdc5adb29e8 /usr/lib/x86_64-linux-gnu/libpng16.so.16.43.0 ok
+HELIX-KERNEL: fs: b10be60fc80ea6910df1b253658e638bd29f3d1aeeb3798006fc66972366cb94 /usr/lib/x86_64-linux-gnu/libsystemd.so.0.38.0 ok
+HELIX-KERNEL: fs: 59994414d0cdec4f678ef91eaaafc44b26b00bca507e4cc7978caaf79f584173 /usr/lib/x86_64-linux-gnu/libtasn1.so.6.6.3 ok
+HELIX-KERNEL: fs: 0d6934adafb2ef3c640382440c14d6bd60f391e688c000796ffcea0c72849269 /usr/lib/x86_64-linux-gnu/libudev.so.1.7.8 ok
+HELIX-KERNEL: fs: 7bcf825cd449892db5105ad2aed91dcf94a27b796426600c765720c584c54dd1 /usr/lib/x86_64-linux-gnu/libunistring.so.5.0.0 ok
+HELIX-KERNEL: fs: 28e77a498f2f17f8cb883c91303f9901343ea0d8e34959d138dd462fcc9b201f /usr/lib/x86_64-linux-gnu/libunwind.so.8.0.1 ok
+HELIX-KERNEL: fs: 751349e3def1808981dc26bbeb746e2d6ff4ca97fc2c8bc8faaa8f46c879057f /usr/lib/x86_64-linux-gnu/libusb-1.0.so.0.4.0 ok
+HELIX-KERNEL: fs: 7958a0136b121bdc4c708968569ad152a9ed208ab026e2537b1005dde64ca440 /usr/lib/x86_64-linux-gnu/libxcb.so.1.1.0 ok
+HELIX-KERNEL: fs: f61677c7bdb7c2aa2a243ea781bfd16afcb361cede7b4ef76127a9d8eb9a5242 /usr/lib/x86_64-linux-gnu/libz.so.1.3 ok
+HELIX-KERNEL: fs: 0a2128bc10841fb29e76d08d945864dfb0b6a66da5df6df5d8299197439e54bb /usr/lib/x86_64-linux-gnu/libzstd.so.1.5.5 ok
+HELIX-KERNEL: fs: 7c9d2033fb1ce8786ba8d0f571843e5a49dafe45003e46d64683a4f49d29c175 /usr/share/helix/lines.txt ok
+HELIX-KERNEL: fs: b00568182bc4132398612d38e87fc0cf4a2eac1e3fb46da8cf2f8449ba66acd9 /usr/share/wine/wine.inf ok
+HELIX-KERNEL: fs: 59015993b1b671273461ef1167d7a9ad76dc090d521c91102e962217ed6b6dba /usr/lib/locale/C.utf8/LC_CTYPE ok
+HELIX-KERNEL: fs: 52c227df9d53248238602c1ddaccd2c8ddc4cc6a61aa45d7c425af590b8806a5 /usr/lib/x86_64-linux-gnu/gconv/gconv-modules.cache ok
+HELIX-KERNEL: fs: 7dae5045441ce7ab4ce9ee0ccbee84e2ae90daee9cfd2ac64cd887ee85c528df /usr/share/fontconfig/conf.avail/05-reset-dirs-sample.conf ok
+HELIX-KERNEL: fs: f04d1737c2a85925a6294f4b966597d03a30c9e4c551c7a8c270eaad514b2689 /usr/share/fontconfig/conf.avail/09-autohint-if-no-hinting.conf ok
+HELIX-KERNEL: fs: 9ae4308a18941969ea42f5881c202be052fe12da3fb1fb4fc4b940642ec74db0 /usr/share/fontconfig/conf.avail/10-autohint.conf ok
+HELIX-KERNEL: fs: aa01699d6a43a1be2996233e67daf1570b9000bd1a59763463d3a12b852cdc3a /usr/share/fontconfig/conf.avail/10-hinting-full.conf ok
+HELIX-KERNEL: fs: f0eaec3db6879f3460bd0e1ef3e09dd965168ca460a79d098eb0648c6740095d /usr/share/fontconfig/conf.avail/10-hinting-medium.conf ok
+HELIX-KERNEL: fs: 5970fa53c69874ee51349300ef3412592e46e7f133c06074befcf6ab2a3ef6e2 /usr/share/fontconfig/conf.avail/10-hinting-none.conf ok
+HELIX-KERNEL: fs: d138eca2bac3f78d45ff7cfb649ad792caa4a6e61f73cea7cf0ea54b091f1ef4 /usr/share/fontconfig/conf.avail/10-hinting-slight.conf ok
+HELIX-KERNEL: fs: 75412c70f3a78ad090c79a9dc63cce6aae41b2cfc2f67f4a1a1b533526216d2e /usr/share/fontconfig/conf.avail/10-no-antialias.conf ok
+HELIX-KERNEL: fs: df8e99abb6f82384c61978906a45a95794940545da95790d87f01d9391e0894b /usr/share/fontconfig/conf.avail/10-scale-bitmap-fonts.conf ok
+HELIX-KERNEL: fs: 719006f7887a958da8efe5ad010a2cde689313074607ae20f0be4cd9e8bfffad /usr/share/fontconfig/conf.avail/10-sub-pixel-bgr.conf ok
+HELIX-KERNEL: fs: 0f00b5cf0ce07062ec65b9b340aa888f6c5fbc215aafebd26781be2d5a13ff6a /usr/share/fontconfig/conf.avail/10-sub-pixel-none.conf ok
+HELIX-KERNEL: fs: e4cfc04f5fc5093d2ba20c40f8709c9dfc099997313d0f96bc8256597a15d057 /usr/share/fontconfig/conf.avail/10-sub-pixel-rgb.conf ok
+HELIX-KERNEL: fs: 15178eb45f3206433bace02053214d5750b9d74a4ece727f48c7fbc8f8c9adb3 /usr/share/fontconfig/conf.avail/10-sub-pixel-vbgr.conf ok
+HELIX-KERNEL: fs: 049680ed134d34c560be493a47301bf6542050e7e89c27d3df25145b41f8133e /usr/share/fontconfig/conf.avail/10-sub-pixel-vrgb.conf ok
+HELIX-KERNEL: fs: dca27a149268da3aeaa3416dc236fd1d76e2f997b1ba91e1292297e78c9281d4 /usr/share/fontconfig/conf.avail/10-unhinted.conf ok
+HELIX-KERNEL: fs: e6d82a642d1b37f7d24dc37f938b999f00ff7aa4303b2602d04164d53f221005 /usr/share/fontconfig/conf.avail/10-yes-antialias.conf ok
+HELIX-KERNEL: fs: 76aec9d8dac48faabe1bbde9e887cfb09fa45f30be5f8826e945a394a0097e48 /usr/share/fontconfig/conf.avail/11-lcdfilter-default.conf ok
+HELIX-KERNEL: fs: 0768fd57ae0a50d54f2f2e5efae98437ae8623573b652f246ac22e574d5f38b0 /usr/share/fontconfig/conf.avail/11-lcdfilter-legacy.conf ok
+HELIX-KERNEL: fs: 0708443f97406b100a5ccfa67ea8a1c1473ff60ff03848e536bc62e2b2ddcea3 /usr/share/fontconfig/conf.avail/11-lcdfilter-light.conf ok
+HELIX-KERNEL: fs: 8c2b7c2db7bf8e54fb4f449e726ad97d824195085f97a5c19d75914ad7b4b074 /usr/share/fontconfig/conf.avail/11-lcdfilter-none.conf ok
+HELIX-KERNEL: fs: 278732c68c16177f2aa3c7e4ea318b9f720aee13a433c32eb15ba626806c609d /usr/share/fontconfig/conf.avail/20-unhint-small-vera.conf ok
+HELIX-KERNEL: fs: 8b8c05318fb3f4893a9522e7989dd9280d14233adbc21be867bd173add4a0d5c /usr/share/fontconfig/conf.avail/25-unhint-nonlatin.conf ok
+HELIX-KERNEL: fs: 3baf25c82e1a14c606d45c212296852be06ae9795d60e84aab573226151450a2 /usr/share/fontconfig/conf.avail/30-metric-aliases.conf ok
+HELIX-KERNEL: fs: fb06f0e9206cc711a68719940e670a3756ae6656ea9b73197f3bbc0c921ee433 /usr/share/fontconfig/conf.avail/35-lang-normalize.conf ok
+HELIX-KERNEL: fs: 9c56aeed6490db1d29602d7f8e028742b5e7a0268eaaa60de2fde582c6403715 /usr/share/fontconfig/conf.avail/40-nonlatin.conf ok
+HELIX-KERNEL: fs: 24de9f68189d544bb4cc084d9bd8f3a59d8b988a9dc44b11e9877d5add5fc948 /usr/share/fontconfig/conf.avail/45-generic.conf ok
+HELIX-KERNEL: fs: 807638284032d8d8f6ed8b014a0edae79a4d4f3c4e70317fdb0bfa8edd66779e /usr/share/fontconfig/conf.avail/45-latin.conf ok
+HELIX-KERNEL: fs: 99d839cd8aa28854e8f54f26e7200b6e57951f39f56791a0ed473662488bcef6 /usr/share/fontconfig/conf.avail/48-spacing.conf ok
+HELIX-KERNEL: fs: 7849a11ce5243e8bb3d06bcad558737a8682e5122e73c8e427f4c011a2054818 /usr/share/fontconfig/conf.avail/49-sansserif.conf ok
+HELIX-KERNEL: fs: 449137ccce57d60bca178d57519ba54e1942d757ad171f3a88cd78df2161c970 /usr/share/fontconfig/conf.avail/50-user.conf ok
+HELIX-KERNEL: fs: dca9d917e1f66f73bfa495943b4d1eaab2d93810a51bc8e600cf4d4e9df03e67 /usr/share/fontconfig/conf.avail/51-local.conf ok
+HELIX-KERNEL: fs: c04ec3f2b651d31f3968fd725787d10c8bc2eab02203979b6b961477de3fdbd5 /usr/share/fontconfig/conf.avail/53-monospace-lcd-filter.conf ok
+HELIX-KERNEL: fs: 195bc8605dd23289d42c10d79cc13a5ce4a4b3cf965df5b30ecc0b7149bb951f /usr/share/fontconfig/conf.avail/60-generic.conf ok
+HELIX-KERNEL: fs: 2de7c687e03b1fedf9fd016aa14ed8088f52578896a73f06158dda8acd264f09 /usr/share/fontconfig/conf.avail/60-latin.conf ok
+HELIX-KERNEL: fs: c675fab143a3638346874798be45f51f6878ebec591b4362d83cfffb828ec4ca /usr/share/fontconfig/conf.avail/65-fonts-persian.conf ok
+HELIX-KERNEL: fs: 0bc1c077ef01cb409f51f95218b97b144278c0568b5de03683047b2a1963c590 /usr/share/fontconfig/conf.avail/65-khmer.conf ok
+HELIX-KERNEL: fs: e309e38d7fb47cc3f639f4313b19e72c9be4d1f2db92d7d892ea65bfdd0cbd30 /usr/share/fontconfig/conf.avail/65-nonlatin.conf ok
+HELIX-KERNEL: fs: fa97c0cf5f79d70e2dc3dc48155d4c9220cd7c6a8bc95b89c4ebcc517f97479e /usr/share/fontconfig/conf.avail/69-unifont.conf ok
+HELIX-KERNEL: fs: 46fb68f9ec27605f880379b753c1afcc1cacfc75021e3a288f4cf62c945e394f /usr/share/fontconfig/conf.avail/70-force-bitmaps.conf ok
+HELIX-KERNEL: fs: 313260028904353a026faa457bacea58df88ceff7dc97b269e526130dc797a7e /usr/share/fontconfig/conf.avail/70-no-bitmaps-and-emoji.conf ok
+HELIX-KERNEL: fs: bb5df65896bf3011b2f2935b63ab12db1ecf078674ff73a533123445f122a92b /usr/share/fontconfig/conf.avail/70-no-bitmaps-except-emoji.conf ok
+HELIX-KERNEL: fs: 5994ce306887448ec29b2d6624696bb2dd7e333dd51cc5818f9ebe72abc077da /usr/share/fontconfig/conf.avail/70-no-bitmaps.conf ok
+HELIX-KERNEL: fs: 87228113c2e8ffbf5565ffaa80d5e5fde33b14f0725accf69e1e31c80df398c0 /usr/share/fontconfig/conf.avail/70-yes-bitmaps.conf ok
+HELIX-KERNEL: fs: 34f27b7fe9cd83b2b6d46f16ef9c477412f2d7ef63634f86b9b38b79bc4f81ad /usr/share/fontconfig/conf.avail/80-delicious.conf ok
+HELIX-KERNEL: fs: cdd0aac7840c664a7127b64db66bdfe8dc22be3774d10bc22f4a41c98de5d85e /usr/share/fontconfig/conf.avail/90-synthetic.conf ok
+HELIX-KERNEL: fs: 20128ffdabfca32cc5a5a06d101a1b3316764ee282cc1193bf0e0cc2828931b2 /usr/share/wine/nls/c_10000.nls ok
+HELIX-KERNEL: fs: e2634ee32da7977d762d2d45be2053309ee718572a7d8bb0034180dc1b0b6b76 /usr/share/wine/nls/c_1252.nls ok
+HELIX-KERNEL: fs: 951a19ce0d3c785d12ea94cb28ce5c2c096d302e35b3fb3e8b35248a006435ba /usr/share/wine/nls/c_20127.nls ok
+HELIX-KERNEL: fs: 04d741575060dfcd57d8650f70e65db154944bae95e8dfbe058fadee639e21d0 /usr/share/wine/nls/c_437.nls ok
+HELIX-KERNEL: fs: 87096b8a62c599b259f8479b55d98c433a3a7d702afdb9be0dc71db3a14efb3d /usr/share/wine/nls/l_intl.nls ok
+HELIX-KERNEL: fs: c929b011cec7aec0b6c82b9f79f9be9934da51f2888c4b262037169125dfee78 /usr/share/wine/nls/locale.nls ok
+HELIX-KERNEL: fs: 746ed84a9f714427c24367defc3c5301d2f51864ca9180de6d318dbeceb79f88 /usr/share/wine/nls/normnfc.nls ok
+HELIX-KERNEL: fs: 0e6fc18527654e4ed00c595defeb20cff3356f4d3c655e7a829317e07b7be7a6 /usr/share/wine/nls/sortdefault.nls ok
+HELIX-KERNEL: fs: 474a9ed77501e0bdcc6586738962ca17427088fde33c2cc7fda43fc4bd258509 /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/bcrypt.so ok
+HELIX-KERNEL: fs: 3dd676d4ee258607a85f20e0947a69d3bd0e79019d79c4b9611cbc4d6948f30b /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/crypt32.so ok
+HELIX-KERNEL: fs: 86756c8d4d022ba766a4c14970be4aea5a8b3d7e9370df2e30bf1668295d279e /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/dnsapi.so ok
+HELIX-KERNEL: fs: bd1a573d4573db3563c5e14c434c73f67ccdac4bca6a18042f4a3b782e54c9e3 /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/mountmgr.so ok
+HELIX-KERNEL: fs: 1bff7f75967886d1ca7ec7834278b93755d8c326e66b0816289b702d27ce5a85 /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/nsiproxy.so ok
+HELIX-KERNEL: fs: 698f8b1bff286321e6d60c2c8e5927343227e777097130c10b8f616464a6183e /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/ntdll.so ok
+HELIX-KERNEL: fs: 1a7facdac556ee01947ea20797104f75ee6ed444bc6a351cdbd7dfdac976cdca /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/win32u.so ok
+HELIX-KERNEL: fs: 4dddbac878ae27185da652f6ed265c14e431b6bf185270fb6b87dcd5930bc32f /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/winebus.so ok
+HELIX-KERNEL: fs: 45342de8eec846242f4ad60e9cf1bd029bf25571d0f964c8728d5077f92b328d /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/wineusb.so ok
+HELIX-KERNEL: fs: 029c0edfa9970ce2432b62f0bf7e87571d3aec587ef76574964d3e63d982f033 /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/winex11.so ok
+HELIX-KERNEL: fs: 26fcd56e96c600136fb011bcfb1caad069e40cbb88af2ee281ebe996d482acee /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/ws2_32.so ok
+HELIX-KERNEL: fs: 2929ea85cc67f32073704fa1c16c4c10acc7ccad5fa6c7014d78360fec6f0b53 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/actxprxy.dll ok
+HELIX-KERNEL: fs: 5ae8088f636c1d0960fc11e6899e384547ad487dce058b3148359ad6bfacdd22 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/advapi32.dll ok
+HELIX-KERNEL: fs: 03f8924e175c292abbbaadac6ed579064e124705608bd6bac514006047893710 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/apisetschema.dll ok
+HELIX-KERNEL: fs: 679556bf95030094ab1836e7577e63741300e19dcbe6bb14c6784a0b544978a5 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/bcrypt.dll ok
+HELIX-KERNEL: fs: 48d5c452bf8f2a1d6acb607580d735b753052b70d91f88e50ab2991d7f60c721 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/bcryptprimitives.dll ok
+HELIX-KERNEL: fs: 08d9d5b247435a47d9ead3bda69990d7d51bcefbd77811e88a885df63a17162f /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/combase.dll ok
+HELIX-KERNEL: fs: 9abb7a0b87b68bd6cbf0dcb142319b7918b97079c5587af76c88c9f5be621ed3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/coml2.dll ok
+HELIX-KERNEL: fs: a0d0ee70868f1d9060e8440dfa7e5efc1238f63570bfb5d9153140fe3a9f1273 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/crypt32.dll ok
+HELIX-KERNEL: fs: cf5d4c9821011c8bd1f871ab7b913859c80b912341526471e791b9633ef9e8cc /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/dnsapi.dll ok
+HELIX-KERNEL: fs: d31daed5cc38b634f2dec51efb44892b4b9a8ef98066db52adb8114cbb95770a /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/explorer.exe ok
+HELIX-KERNEL: fs: 25c127502fc8c7de731c4aa8e4dccea37cec29d349017e86dfce519858e8657b /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/gdi32.dll ok
+HELIX-KERNEL: fs: 79514feff40fb10d240356b78ee1a5af2273407100921d4bb9b147b2fe556fc7 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/hidclass.sys ok
+HELIX-KERNEL: fs: f2ffc420a384fb258dbedba5000bed4dd7765d72f9bfb578e2070a5db4d57202 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/hidparse.sys ok
+HELIX-KERNEL: fs: 7fa4651cdb614ae6d9eb0fffc15d94fc97d0f69f013cb4e4b11096098e27154a /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/imm32.dll ok
+HELIX-KERNEL: fs: a3bad1a99a2d57e2a4cdb2a1484a5d7d1fef1a0326c0bee81509320d64fb892e /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/iphlpapi.dll ok
+HELIX-KERNEL: fs: b4d6464d6c56d08a939564adcafa59822a3957df5ab13de24edf29de4795f5e5 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/kernel32.dll ok
+HELIX-KERNEL: fs: 78d76e948743e1f180fa75f597829a3de23fc24a988201cac4e5c02f41cfaabd /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/kernelbase.dll ok
+HELIX-KERNEL: fs: d0c596806fd885a790a6e834dc34c37c1c73eb3fe70d6facf8e713c7ad352026 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/mountmgr.sys ok
+HELIX-KERNEL: fs: c3f840af955257657e941dfc227e1dae24db2306ae5f696bba373e4a93f5e793 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/msvcrt.dll ok
+HELIX-KERNEL: fs: abd51041294fe49e98cd05411246995bb6188829a1ab6d9f06d50848db827a8d /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/ndis.sys ok
+HELIX-KERNEL: fs: 873e34903d2d7ae558a8d8eb627ce338e4b0f8b800bb13ba69c1b6835c9feecc /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/nsi.dll ok
+HELIX-KERNEL: fs: 3a8d24eca7c18aab3c1e51e56a81341b185a5461e70635c3405c71710c4d10af /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/nsiproxy.sys ok
+HELIX-KERNEL: fs: 1a811cce0973b86d307ca19eae613345e55a1b0e285b381a159fbb4f899d7c2c /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/ntdll.dll ok
+HELIX-KERNEL: fs: e4515ae258f2c0d1a48a85815d950830027990289f7304effe7f09e1d029475c /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/ntoskrnl.exe ok
+HELIX-KERNEL: fs: 9fea3cdb7d2564947726f578ad4f75d72fda3d331718d3ba4da70ea005fbd5ce /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/ole32.dll ok
+HELIX-KERNEL: fs: 57da1bc3cbaa31e0f5496eae658b0baeb346d65ca75319eae1c563177c7ee17a /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/oleaut32.dll ok
+HELIX-KERNEL: fs: 429f9b2dd886686fed11c4fdd7d50251480aeea2bc26d715a42c5e01dc7a6d74 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/plugplay.exe ok
+HELIX-KERNEL: fs: 85437bbd62e2b416ac181a7eacc17068076850855ee8b6ad6754092aa2aeef30 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/propsys.dll ok
+HELIX-KERNEL: fs: 855d5802f2ef68ccb37788261938d17f4344bcfe8be31e6dfe4cdaac8d670218 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/rpcrt4.dll ok
+HELIX-KERNEL: fs: ee6db49887cc8a6767b0947f13eecde6ef240ec993fd704243f9686bb42ddba3 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/rsaenh.dll ok
+HELIX-KERNEL: fs: 05a62cee17524c184da3bad0663dd7ddc85b10a4dcd9c7ef75bd2f007515a7a7 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/sechost.dll ok
+HELIX-KERNEL: fs: c8185f9c3ab2c4a3f27f426bb44d7d0421211f21d1a08715a12a9d919084b500 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/services.exe ok
+HELIX-KERNEL: fs: 1836efc5e1e74e6f92e0cfbf95ff734f4659b48d44562067ef43b2d8591adbdd /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/setupapi.dll ok
+HELIX-KERNEL: fs: 2eb9d97c45efe01498b2afe493dfd83f5b29327e78931262046aa84a97c63b10 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/shcore.dll ok
+HELIX-KERNEL: fs: def4ec0986a34675ad37c916c6c2f0a91047997db7e80ad5f900ea13950c062a /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/shell32.dll ok
+HELIX-KERNEL: fs: 0b81727e31b15c601442d492335e6f9e2a09ef8695d5aa8068f050c33ff7cd46 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/shlwapi.dll ok
+HELIX-KERNEL: fs: b14d2fea2c5a8ee298ef9432651c46888ab7af5ed9ac2201e50b4adb88e5ae10 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/svchost.exe ok
+HELIX-KERNEL: fs: e7408603d06c5f9a82b1dc97691a4ca1d826572081fa593ba5a74fe29f4dc9ed /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/tzres.dll ok
+HELIX-KERNEL: fs: a35ef5fb221e0b4588d490607afc1745f58f50dc183dd975f6bb24888cb2af3e /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/ucrtbase.dll ok
+HELIX-KERNEL: fs: 9609ee0aa4e7a9fefdf3f7057d920324cd69cd6d7a13835a2b47abe376397a24 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/user32.dll ok
+HELIX-KERNEL: fs: 156aa3ee08be41fbd1d880329b8b70eaa3bbe0d0ccc1c84964cdd913df444651 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/userenv.dll ok
+HELIX-KERNEL: fs: 208cab709f7a9b6ef2d22b87b398c55a908a81dcdb490e54ece28149be1a79df /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/uxtheme.dll ok
+HELIX-KERNEL: fs: 52c38f2405ffc74fff86a46f847ec047083b8e78d479ecb3e25b33d9c62d1fdc /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/wevtsvc.dll ok
+HELIX-KERNEL: fs: 7e7a4eea866d9d9a796a1d21aef8e611a57605bea60147d9a5e9a2ee41600819 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/win32u.dll ok
+HELIX-KERNEL: fs: 6408030121dc766bacd29ac1cf9af2d2bb5f724bd0f1cb04baf99ae25aa08f3f /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/windowscodecs.dll ok
+HELIX-KERNEL: fs: b5747709886983465dd4b1db37ad53f19c65ab3fb78f21b34cb5f1b8e3c1d48b /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/wineboot.exe ok
+HELIX-KERNEL: fs: 95d6f170da9524f32a7a97934464f425bc26e95bf3a54ccfaa3efdacb0cf022e /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/winebus.sys ok
+HELIX-KERNEL: fs: f27bda8c51a5bed3c2a3e060529be2ed4cb25c29221b06a11d6034dd4c536469 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/winedevice.exe ok
+HELIX-KERNEL: fs: 12c2667b42a23dac189c9ffce7df2770e45d7be492649c6cee971eab40f1dbc0 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/winehid.sys ok
+HELIX-KERNEL: fs: c2cf2c5ec7c206f348bc27a6f17a879bf27f66c4bd093f602ea8ff75058cc5c5 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/winemenubuilder.exe ok
+HELIX-KERNEL: fs: 654044c37ac23d2cc40e0f8ecb833dd44bc205d18a571711aa9f20fd6c038ee9 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/wineusb.sys ok
+HELIX-KERNEL: fs: 08cc91e94083552152480a9c32208673fa646aa572672f5c3ddfaa6c057d8af9 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/winex11.drv ok
+HELIX-KERNEL: fs: 401cc867b0ac6cf449c7884f540b9e831785a8511a68133abbb2a9e7d06c4868 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/ws2_32.dll ok
+HELIX-KERNEL: fs: 35f9633420255afc77085e3164dcaeaf13eebf6e2c21b4a413ae407d58663bd4 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/zlib1.dll ok
+HELIX-KERNEL: fs: 5c1247acef7f2b8522a31742c76d6adcb5569bacc0be7ceaa4dc39dd252ce895 /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf ok
+HELIX-KERNEL: fs: ae7b7855e115a5966d8b1b3f80f254ccc117ec86f9965e202ee2940453837280 /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf ok
+HELIX-KERNEL: fs: 3a3c502eeff669a231549e80df9f7c49de109bafe303170409e905d0b31a38fe /usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf ok
+HELIX-KERNEL: fs: a5251173370e30760e6919711dcd33e149d216ca4814eb74332bda03fcc7e834 /usr/share/fonts/truetype/dejavu/DejaVuSansMono-BoldOblique.ttf ok
+HELIX-KERNEL: fs: 3d7955616e69721f7edb8e1b7a580f8fbd7d737111c6b54266ddc1d9ef13202f /usr/share/fonts/truetype/dejavu/DejaVuSansMono-Oblique.ttf ok
+HELIX-KERNEL: fs: c805f9436dbc268644c1d9584f01a601a653e028e08fd74b9b949f6cf8304d88 /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf ok
+HELIX-KERNEL: fs: 847b33e13925f19ff87e4d934d6b3cf7cac35ce16424f6f670e40c2f377cf2df /usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf ok
+HELIX-KERNEL: fs: 8f2c103bfa3fd5de71f1b92b18f21906b5a26871fb7e19a9a4c9af539c3cc7ab /usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf ok
+HELIX-KERNEL: fs: 2929ea85cc67f32073704fa1c16c4c10acc7ccad5fa6c7014d78360fec6f0b53 /wine/pfx/drive_c/windows/system32/actxprxy.dll ok
+HELIX-KERNEL: fs: 5ae8088f636c1d0960fc11e6899e384547ad487dce058b3148359ad6bfacdd22 /wine/pfx/drive_c/windows/system32/advapi32.dll ok
+HELIX-KERNEL: fs: 679556bf95030094ab1836e7577e63741300e19dcbe6bb14c6784a0b544978a5 /wine/pfx/drive_c/windows/system32/bcrypt.dll ok
+HELIX-KERNEL: fs: 48d5c452bf8f2a1d6acb607580d735b753052b70d91f88e50ab2991d7f60c721 /wine/pfx/drive_c/windows/system32/bcryptprimitives.dll ok
+HELIX-KERNEL: fs: 08d9d5b247435a47d9ead3bda69990d7d51bcefbd77811e88a885df63a17162f /wine/pfx/drive_c/windows/system32/combase.dll ok
+HELIX-KERNEL: fs: 9abb7a0b87b68bd6cbf0dcb142319b7918b97079c5587af76c88c9f5be621ed3 /wine/pfx/drive_c/windows/system32/coml2.dll ok
+HELIX-KERNEL: fs: a0d0ee70868f1d9060e8440dfa7e5efc1238f63570bfb5d9153140fe3a9f1273 /wine/pfx/drive_c/windows/system32/crypt32.dll ok
+HELIX-KERNEL: fs: cf5d4c9821011c8bd1f871ab7b913859c80b912341526471e791b9633ef9e8cc /wine/pfx/drive_c/windows/system32/dnsapi.dll ok
+HELIX-KERNEL: fs: d31daed5cc38b634f2dec51efb44892b4b9a8ef98066db52adb8114cbb95770a /wine/pfx/drive_c/windows/system32/explorer.exe ok
+HELIX-KERNEL: fs: 25c127502fc8c7de731c4aa8e4dccea37cec29d349017e86dfce519858e8657b /wine/pfx/drive_c/windows/system32/gdi32.dll ok
+HELIX-KERNEL: fs: 7fa4651cdb614ae6d9eb0fffc15d94fc97d0f69f013cb4e4b11096098e27154a /wine/pfx/drive_c/windows/system32/imm32.dll ok
+HELIX-KERNEL: fs: a3bad1a99a2d57e2a4cdb2a1484a5d7d1fef1a0326c0bee81509320d64fb892e /wine/pfx/drive_c/windows/system32/iphlpapi.dll ok
+HELIX-KERNEL: fs: b4d6464d6c56d08a939564adcafa59822a3957df5ab13de24edf29de4795f5e5 /wine/pfx/drive_c/windows/system32/kernel32.dll ok
+HELIX-KERNEL: fs: 78d76e948743e1f180fa75f597829a3de23fc24a988201cac4e5c02f41cfaabd /wine/pfx/drive_c/windows/system32/kernelbase.dll ok
+HELIX-KERNEL: fs: c3185ab55b4b70f7e965b73850d826b79d8968a652b0c084b9249f20689eb655 /wine/pfx/drive_c/windows/system32/mscoree.dll ok
+HELIX-KERNEL: fs: c3f840af955257657e941dfc227e1dae24db2306ae5f696bba373e4a93f5e793 /wine/pfx/drive_c/windows/system32/msvcrt.dll ok
+HELIX-KERNEL: fs: 873e34903d2d7ae558a8d8eb627ce338e4b0f8b800bb13ba69c1b6835c9feecc /wine/pfx/drive_c/windows/system32/nsi.dll ok
+HELIX-KERNEL: fs: e4515ae258f2c0d1a48a85815d950830027990289f7304effe7f09e1d029475c /wine/pfx/drive_c/windows/system32/ntoskrnl.exe ok
+HELIX-KERNEL: fs: 9fea3cdb7d2564947726f578ad4f75d72fda3d331718d3ba4da70ea005fbd5ce /wine/pfx/drive_c/windows/system32/ole32.dll ok
+HELIX-KERNEL: fs: 57da1bc3cbaa31e0f5496eae658b0baeb346d65ca75319eae1c563177c7ee17a /wine/pfx/drive_c/windows/system32/oleaut32.dll ok
+HELIX-KERNEL: fs: 429f9b2dd886686fed11c4fdd7d50251480aeea2bc26d715a42c5e01dc7a6d74 /wine/pfx/drive_c/windows/system32/plugplay.exe ok
+HELIX-KERNEL: fs: 85437bbd62e2b416ac181a7eacc17068076850855ee8b6ad6754092aa2aeef30 /wine/pfx/drive_c/windows/system32/propsys.dll ok
+HELIX-KERNEL: fs: 855d5802f2ef68ccb37788261938d17f4344bcfe8be31e6dfe4cdaac8d670218 /wine/pfx/drive_c/windows/system32/rpcrt4.dll ok
+HELIX-KERNEL: fs: ee6db49887cc8a6767b0947f13eecde6ef240ec993fd704243f9686bb42ddba3 /wine/pfx/drive_c/windows/system32/rsaenh.dll ok
+HELIX-KERNEL: fs: 05a62cee17524c184da3bad0663dd7ddc85b10a4dcd9c7ef75bd2f007515a7a7 /wine/pfx/drive_c/windows/system32/sechost.dll ok
+HELIX-KERNEL: fs: c8185f9c3ab2c4a3f27f426bb44d7d0421211f21d1a08715a12a9d919084b500 /wine/pfx/drive_c/windows/system32/services.exe ok
+HELIX-KERNEL: fs: 1836efc5e1e74e6f92e0cfbf95ff734f4659b48d44562067ef43b2d8591adbdd /wine/pfx/drive_c/windows/system32/setupapi.dll ok
+HELIX-KERNEL: fs: 2eb9d97c45efe01498b2afe493dfd83f5b29327e78931262046aa84a97c63b10 /wine/pfx/drive_c/windows/system32/shcore.dll ok
+HELIX-KERNEL: fs: def4ec0986a34675ad37c916c6c2f0a91047997db7e80ad5f900ea13950c062a /wine/pfx/drive_c/windows/system32/shell32.dll ok
+HELIX-KERNEL: fs: 0b81727e31b15c601442d492335e6f9e2a09ef8695d5aa8068f050c33ff7cd46 /wine/pfx/drive_c/windows/system32/shlwapi.dll ok
+HELIX-KERNEL: fs: b14d2fea2c5a8ee298ef9432651c46888ab7af5ed9ac2201e50b4adb88e5ae10 /wine/pfx/drive_c/windows/system32/svchost.exe ok
+HELIX-KERNEL: fs: e7408603d06c5f9a82b1dc97691a4ca1d826572081fa593ba5a74fe29f4dc9ed /wine/pfx/drive_c/windows/system32/tzres.dll ok
+HELIX-KERNEL: fs: a35ef5fb221e0b4588d490607afc1745f58f50dc183dd975f6bb24888cb2af3e /wine/pfx/drive_c/windows/system32/ucrtbase.dll ok
+HELIX-KERNEL: fs: 9609ee0aa4e7a9fefdf3f7057d920324cd69cd6d7a13835a2b47abe376397a24 /wine/pfx/drive_c/windows/system32/user32.dll ok
+HELIX-KERNEL: fs: 156aa3ee08be41fbd1d880329b8b70eaa3bbe0d0ccc1c84964cdd913df444651 /wine/pfx/drive_c/windows/system32/userenv.dll ok
+HELIX-KERNEL: fs: 208cab709f7a9b6ef2d22b87b398c55a908a81dcdb490e54ece28149be1a79df /wine/pfx/drive_c/windows/system32/uxtheme.dll ok
+HELIX-KERNEL: fs: 52c38f2405ffc74fff86a46f847ec047083b8e78d479ecb3e25b33d9c62d1fdc /wine/pfx/drive_c/windows/system32/wevtsvc.dll ok
+HELIX-KERNEL: fs: 7e7a4eea866d9d9a796a1d21aef8e611a57605bea60147d9a5e9a2ee41600819 /wine/pfx/drive_c/windows/system32/win32u.dll ok
+HELIX-KERNEL: fs: 6408030121dc766bacd29ac1cf9af2d2bb5f724bd0f1cb04baf99ae25aa08f3f /wine/pfx/drive_c/windows/system32/windowscodecs.dll ok
+HELIX-KERNEL: fs: b5747709886983465dd4b1db37ad53f19c65ab3fb78f21b34cb5f1b8e3c1d48b /wine/pfx/drive_c/windows/system32/wineboot.exe ok
+HELIX-KERNEL: fs: f27bda8c51a5bed3c2a3e060529be2ed4cb25c29221b06a11d6034dd4c536469 /wine/pfx/drive_c/windows/system32/winedevice.exe ok
+HELIX-KERNEL: fs: c2cf2c5ec7c206f348bc27a6f17a879bf27f66c4bd093f602ea8ff75058cc5c5 /wine/pfx/drive_c/windows/system32/winemenubuilder.exe ok
+HELIX-KERNEL: fs: 08cc91e94083552152480a9c32208673fa646aa572672f5c3ddfaa6c057d8af9 /wine/pfx/drive_c/windows/system32/winex11.drv ok
+HELIX-KERNEL: fs: 401cc867b0ac6cf449c7884f540b9e831785a8511a68133abbb2a9e7d06c4868 /wine/pfx/drive_c/windows/system32/ws2_32.dll ok
+HELIX-KERNEL: fs: 35f9633420255afc77085e3164dcaeaf13eebf6e2c21b4a413ae407d58663bd4 /wine/pfx/drive_c/windows/system32/zlib1.dll ok
+HELIX-KERNEL: fs: 79514feff40fb10d240356b78ee1a5af2273407100921d4bb9b147b2fe556fc7 /wine/pfx/drive_c/windows/system32/drivers/hidclass.sys ok
+HELIX-KERNEL: fs: f2ffc420a384fb258dbedba5000bed4dd7765d72f9bfb578e2070a5db4d57202 /wine/pfx/drive_c/windows/system32/drivers/hidparse.sys ok
+HELIX-KERNEL: fs: d0c596806fd885a790a6e834dc34c37c1c73eb3fe70d6facf8e713c7ad352026 /wine/pfx/drive_c/windows/system32/drivers/mountmgr.sys ok
+HELIX-KERNEL: fs: abd51041294fe49e98cd05411246995bb6188829a1ab6d9f06d50848db827a8d /wine/pfx/drive_c/windows/system32/drivers/ndis.sys ok
+HELIX-KERNEL: fs: 3a8d24eca7c18aab3c1e51e56a81341b185a5461e70635c3405c71710c4d10af /wine/pfx/drive_c/windows/system32/drivers/nsiproxy.sys ok
+HELIX-KERNEL: fs: 95d6f170da9524f32a7a97934464f425bc26e95bf3a54ccfaa3efdacb0cf022e /wine/pfx/drive_c/windows/system32/drivers/winebus.sys ok
+HELIX-KERNEL: fs: 12c2667b42a23dac189c9ffce7df2770e45d7be492649c6cee971eab40f1dbc0 /wine/pfx/drive_c/windows/system32/drivers/winehid.sys ok
+HELIX-KERNEL: fs: 654044c37ac23d2cc40e0f8ecb833dd44bc205d18a571711aa9f20fd6c038ee9 /wine/pfx/drive_c/windows/system32/drivers/wineusb.sys ok
+HELIX-KERNEL: fs: d8b7d525efb3fadf0d0b82948064e5519a701c5e1d458da0ce4fd231a635a1cd /wine/pfx/drive_c/windows/winsxs/manifests/amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef.manifest ok
+HELIX-KERNEL: fs: 5bf9940a832cc855e6c75807faab324d715f0bd96ad5370dbcbb48da44c3636d /wine/pfx/drive_c/windows/resources/themes/light/light.msstyles ok
+HELIX-KERNEL: N5.2 the files, outside, in Hélix's own format: PASS (`fs` (task 2251) read every file and folder of helixfs through the driver, and checked the inode table against its superblock and each against its inode's SHA-256: all good (31247); 272 of 272 files with the SHA-256 the host computed)
+HELIX-DISK 1 busybox cat /disk/etc/os-release: exit 0; stdout "PRETTY_NAME=\x22Ubuntu 24.04.5 LTS\x22\x0aNAME=\x22Ubuntu\x22\x0aVERSION_ID=\x2224.04\x22\x0aVERSION=\x2224.04.5 LTS (Noble Numbat)\x22\x0aVERSION_CODENAME=noble\x0aID=ubuntu\x0aID_LIKE=debian\x0aHOME_URL=\x22https://www.ubuntu.com/\x22\x0aSUPPORT_URL=\x22https://help.ubuntu.com/\x22\x0aBUG_REPORT_URL=\x22https://bugs.launchpad.net/ubuntu/\x22\x0aPRIVACY_POLICY_URL=\x22https://www.ubuntu.com/legal/terms-and-policies/privacy-policy\x22\x0aUBUNTU_CODENAME=noble\x0aLOGO=ubuntu-logo\x0a"; stderr ""
+HELIX-DISK 2 busybox wc -c /disk/data/random.bin: exit 0; stdout "8388608 /disk/data/random.bin\x0a"; stderr ""
+HELIX-DISK 3 busybox sha256sum /disk/data/random.bin: exit 0; stdout "1037e05d23d5d0799581d29384bac40e9ee704254362f157323f6dab0fed18ea  /disk/data/random.bin\x0a"; stderr ""
+HELIX-DISK 4 busybox head -n 3 /disk/etc/os-release: exit 0; stdout "PRETTY_NAME=\x22Ubuntu 24.04.5 LTS\x22\x0aNAME=\x22Ubuntu\x22\x0aVERSION_ID=\x2224.04\x22\x0a"; stderr ""
+HELIX-DISK 5 busybox ls -R /disk/dir: exit 0; stdout "/disk/dir:\x0aa.txt\x0asub\x0a\x0a/disk/dir/sub:\x0ase??al.txt\x0a"; stderr ""
+HELIX-DISK 6 busybox stat -c %n %s %a %u %g %h %F /disk/dir/a.txt /disk/dir/sub/se\xc3\xb1al.txt: exit 0; stdout "/disk/dir/a.txt 45 644 1000 1000 1 regular file\x0a/disk/dir/sub/se\xc3\xb1al.txt 36 644 1000 1000 1 regular file\x0a"; stderr ""
+HELIX-DISK 7 busybox cat /disk/dir/sub/se\xc3\xb1al.txt: exit 0; stdout "La se\xc3\xb1al: este disco es de H\xc3\xa9lix.\x0a"; stderr ""
+HELIX-DISK 8 busybox cat /disk/no/such/file: exit 1; stdout ""; stderr "cat: can't open '/disk/no/such/file': No such file or directory\x0a"
+HELIX-DISK 9 busybox grep -c ID /disk/etc/os-release: exit 0; stdout "3\x0a"; stderr ""
+HELIX-DISK 10 busybox wc -l /disk/etc/os-release /disk/dir/a.txt: exit 0; stdout "       13 /disk/etc/os-release\x0a        3 /disk/dir/a.txt\x0a       16 total\x0a"; stderr ""
+HELIX-KERNEL: law: `busybox` reading /disk/etc/os-release BLOCKED in the kernel by "busybox cannot read /disk/etc/os-release"
+HELIX-KERNEL: N5.3 Linux programs with files: PASS (Ubuntu's BusyBox read the disk in 10 of 10 cases, which ran and exited; their lines (HELIX-DISK 1-10) are compared byte for byte with Linux 6.8 by kernel/run.sh; with "busybox cannot read /disk/etc/os-release", the law in the kernel answered first: `cat: can't open '/disk/etc/os-release': Permission denied`, 1 block told (ok))
+HELIX-KERNEL: task `borrower` stopped: page fault (error 0x7) at 0x400126, address 0x400000000000
+HELIX-KERNEL: N5.4 memory shared by capabilities: PASS (`lender` was refused memory nobody has, the kernel's, its code to be written and no pages, then shared a page to read and one to write (Some(Exited(0)): 0 is all as it should be); `borrower` read the one, wrote the other (seen by `lender`), was refused passing the first on, and writing it stopped it: Some(Stopped { vector: 14, error: 7, rip: 4194598, address: 70368744177664, overflow: false }); free frames 254570 -> 254570)
+HELIX-KERNEL: task `virtio-blk` stopped: page fault (error 0x4) at 0x400fde, address 0x5004004000
+HELIX-KERNEL: disk: the driver ended (Some(Stopped { vector: 14, error: 4, rip: 4198366, address: 343664508928, overflow: false })); started again (start 1)
+HELIX-KERNEL: N5.5 health and failures: PASS (files: 1000 of 1000 reads of /disk/etc/os-release (400 bytes) the same; free frames 254570 -> 254570, free heap 16713600 -> 16713600 bytes; the driver, stopped in the middle of its 20th read from then (Some(Stopped { vector: 14, error: 4, rip: 4198366, address: 343664508928, overflow: false })), was started again by the kernel (1 time(s)), and `sha256sum` of the 8 MiB file gave the same as before (ok); free frames across it 254570 -> 254570)
+HELIX-KERNEL: N5.6 measured: PASS (reading 8 MiB of the raw disk, the driver in ring 3: 153859033 cycles (reads of 128 KiB; the whole image of 165609472 bytes, 4506604135 cycles); `busybox sha256sum` of the 8 MiB file from the disk, through `fs` and the driver: 806261654 cycles (start to end, rdtsc in the kernel); Linux's side by kernel/run.sh, this emulated machine; what the disk takes (its two tasks, their DMA and transfer pages): 218 frames)
+HELIX-KERNEL: linux: `echo` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-DYN 1 echo hola, H\xc3\xa9lix: exit 0; stdout "hola, H\xc3\xa9lix\x0a"; stderr ""
+HELIX-KERNEL: linux: `cat` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `cat` asked for fadvise64 (221), not in Hélix yet: ENOSYS
+HELIX-DYN 2 cat /disk/etc/os-release: exit 0; stdout "PRETTY_NAME=\x22Ubuntu 24.04.5 LTS\x22\x0aNAME=\x22Ubuntu\x22\x0aVERSION_ID=\x2224.04\x22\x0aVERSION=\x2224.04.5 LTS (Noble Numbat)\x22\x0aVERSION_CODENAME=noble\x0aID=ubuntu\x0aID_LIKE=debian\x0aHOME_URL=\x22https://www.ubuntu.com/\x22\x0aSUPPORT_URL=\x22https://help.ubuntu.com/\x22\x0aBUG_REPORT_URL=\x22https://bugs.launchpad.net/ubuntu/\x22\x0aPRIVACY_POLICY_URL=\x22https://www.ubuntu.com/legal/terms-and-policies/privacy-policy\x22\x0aUBUNTU_CODENAME=noble\x0aLOGO=ubuntu-logo\x0a"; stderr ""
+HELIX-DYN 3 cat /disk/dir/a.txt /disk/dir/sub/se\xc3\xb1al.txt: exit 0; stdout "primera l\xc3\xadnea\x0asegunda l\xc3\xadnea\x0atercera l\xc3\xadnea\x0aLa se\xc3\xb1al: este disco es de H\xc3\xa9lix.\x0a"; stderr ""
+HELIX-DYN 4 cat: exit 0; stdout "l\xc3\xadnea 1\x0al\xc3\xadnea 2\x0al\xc3\xadnea 3\x0al\xc3\xadnea 4\x0al\xc3\xadnea 5\x0al\xc3\xadnea 6\x0al\xc3\xadnea 7\x0al\xc3\xadnea 8\x0al\xc3\xadnea 9\x0al\xc3\xadnea 10\x0al\xc3\xadnea 11\x0al\xc3\xadnea 12\x0al\xc3\xadnea 13\x0al\xc3\xadnea 14\x0al\xc3\xadnea 15\x0al\xc3\xadnea 16\x0al\xc3\xadnea 17\x0al\xc3\xadnea 18\x0al\xc3\xadnea 19\x0al\xc3\xadnea 20\x0al\xc3\xadnea 21\x0al\xc3\xadnea 22\x0al\xc3\xadnea 23\x0al\xc3\xadnea 24\x0al\xc3\xadnea 25\x0al\xc3\xadnea 26\x0al\xc3\xadnea 27\x0al\xc3\xadnea 28\x0al\xc3\xadnea 29\x0al\xc3\xadnea 30\x0al\xc3\xadnea 31\x0al\xc3\xadnea 32\x0al\xc3\xadnea 33\x0al\xc3\xadnea 34\x0al\xc3\xadnea 35\x0al\xc3\xadnea 36\x0al\xc3\xadnea 37\x0al\xc3\xadnea 38\x0al\xc3\xadnea 39\x0al\xc3\xadnea 40\x0al\xc3\xadnea 41\x0al\xc3\xadnea 42\x0al\xc3\xadnea 43\x0al\xc3\xadnea 44\x0al\xc3\xadnea 45\x0al\xc3\xadnea 46\x0al\xc3\xadnea 47\x0al\xc3\xadnea 48\x0al\xc3\xadnea 49\x0al\xc3\xadnea 50\x0al\xc3\xadnea 51\x0al\xc3\xadnea 52\x0al\xc3\xadnea 53\x0al\xc3\xadnea 54\x0al\xc3\xadnea 55\x0al\xc3\xadnea 56\x0al\xc3\xadnea 57\x0al\xc3\xadnea 58\x0al\xc3\xadnea 59\x0al\xc3\xadnea 60\x0al\xc3\xadnea 61\x0al\xc3\xadnea 62\x0al\xc3\xadnea 63\x0al\xc3\xadnea 64\x0al\xc3\xadnea 65\x0al\xc3\xadnea 66\x0al\xc3\xadnea 67\x0al\xc3\xadnea 68\x0al\xc3\xadnea 69\x0al\xc3\xadnea 70\x0al\xc3\xadnea 71\x0al\xc3\xadnea 72\x0al\xc3\xadnea 73\x0al\xc3\xadnea 74\x0al\xc3\xadnea 75\x0al\xc3\xadnea 76\x0al\xc3\xadnea 77\x0al\xc3\xadnea 78\x0al\xc3\xadnea 79\x0al\xc3\xadnea 80\x0al\xc3\xadnea 81\x0al\xc3\xadnea 82\x0al\xc3\xadnea 83\x0al\xc3\xadnea 84\x0al\xc3\xadnea 85\x0al\xc3\xadnea 86\x0al\xc3\xadnea 87\x0al\xc3\xadnea 88\x0al\xc3\xadnea 89\x0al\xc3\xadnea 90\x0al\xc3\xadnea 91\x0al\xc3\xadnea 92\x0al\xc3\xadnea 93\x0al\xc3\xadnea 94\x0al\xc3\xadnea 95\x0al\xc3\xadnea 96\x0al\xc3\xadnea 97\x0al\xc3\xadnea 98\x0al\xc3\xadnea 99\x0al\xc3\xadnea 100\x0al\xc3\xadnea 101\x0al\xc3\xadnea 102\x0al\xc3\xadnea 103\x0al\xc3\xadnea 104\x0al\xc3\xadnea 105\x0al\xc3\xadnea 106\x0al\xc3\xadnea 107\x0al\xc3\xadnea 108\x0al\xc3\xadnea 109\x0al\xc3\xadnea 110\x0al\xc3\xadnea 111\x0al\xc3\xadnea 112\x0al\xc3\xadnea 113\x0al\xc3\xadnea 114\x0al\xc3\xadnea 115\x0al\xc3\xadnea 116\x0al\xc3\xadnea 117\x0al\xc3\xadnea 118\x0al\xc3\xadnea 119\x0al\xc3\xadnea 120\x0al\xc3\xadnea 121\x0al\xc3\xadnea 122\x0al\xc3\xadnea 123\x0al\xc3\xadnea 124\x0al\xc3\xadnea 125\x0al\xc3\xadnea 126\x0al\xc3\xadnea 127\x0al\xc3\xadnea 128\x0al\xc3\xadnea 129\x0al\xc3\xadnea 130\x0al\xc3\xadnea 131\x0al\xc3\xadnea 132\x0al\xc3\xadnea 133\x0al\xc3\xadnea 134\x0al\xc3\xadnea 135\x0al\xc3\xadnea 136\x0al\xc3\xadnea 137\x0al\xc3\xadnea 138\x0al\xc3\xadnea 139\x0al\xc3\xadnea 140\x0al\xc3\xadnea 141\x0al\xc3\xadnea 142\x0al\xc3\xadnea 143\x0al\xc3\xadnea 144\x0al\xc3\xadnea 145\x0al\xc3\xadnea 146\x0al\xc3\xadnea 147\x0al\xc3\xadnea 148\x0al\xc3\xadnea 149\x0al\xc3\xadnea 150\x0al\xc3\xadnea 151\x0al\xc3\xadnea 152\x0al\xc3\xadnea 153\x0al\xc3\xadnea 154\x0al\xc3\xadnea 155\x0al\xc3\xadnea 156\x0al\xc3\xadnea 157\x0al\xc3\xadnea 158\x0al\xc3\xadnea 159\x0al\xc3\xadnea 160\x0al\xc3\xadnea 161\x0al\xc3\xadnea 162\x0al\xc3\xadnea 163\x0al\xc3\xadnea 164\x0al\xc3\xadnea 165\x0al\xc3\xadnea 166\x0al\xc3\xadnea 167\x0al\xc3\xadnea 168\x0al\xc3\xadnea 169\x0al\xc3\xadnea 170\x0al\xc3\xadnea 171\x0al\xc3\xadnea 172\x0al\xc3\xadnea 173\x0al\xc3\xadnea 174\x0al\xc3\xadnea 175\x0al\xc3\xadnea 176\x0al\xc3\xadnea 177\x0al\xc3\xadnea 178\x0al\xc3\xadnea 179\x0al\xc3\xadnea 180\x0al\xc3\xadnea 181\x0al\xc3\xadnea 182\x0al\xc3\xadnea 183\x0al\xc3\xadnea 184\x0al\xc3\xadnea 185\x0al\xc3\xadnea 186\x0al\xc3\xadnea 187\x0al\xc3\xadnea 188\x0al\xc3\xadnea 189\x0al\xc3\xadnea 190\x0al\xc3\xadnea 191\x0al\xc3\xadnea 192\x0al\xc3\xadnea 193\x0al\xc3\xadnea 194\x0al\xc3\xadnea 195\x0al\xc3\xadnea 196\x0al\xc3\xadnea 197\x0al\xc3\xadnea 198\x0al\xc3\xadnea 199\x0al\xc3\xadnea 200\x0a"; stderr ""
+HELIX-KERNEL: linux: `wc` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wc` asked for fadvise64 (221), not in Hélix yet: ENOSYS
+HELIX-DYN 5 wc /disk/etc/os-release /disk/dir/a.txt: exit 0; stdout " 13  18 400 /disk/etc/os-release\x0a  3   6  45 /disk/dir/a.txt\x0a 16  24 445 total\x0a"; stderr ""
+HELIX-DYN 6 wc -c /disk/data/random.bin: exit 0; stdout "8388608 /disk/data/random.bin\x0a"; stderr ""
+HELIX-KERNEL: linux: `head` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-DYN 7 head -n 3 /disk/etc/os-release: exit 0; stdout "PRETTY_NAME=\x22Ubuntu 24.04.5 LTS\x22\x0aNAME=\x22Ubuntu\x22\x0aVERSION_ID=\x2224.04\x22\x0a"; stderr ""
+HELIX-KERNEL: linux: `seq` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-DYN 8 seq -s , 1 3 30: exit 0; stdout "1,4,7,10,13,16,19,22,25,28\x0a"; stderr ""
+HELIX-KERNEL: linux: `tr` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `tr` asked for fadvise64 (221), not in Hélix yet: ENOSYS
+HELIX-DYN 9 tr a-z A-Z: exit 0; stdout "HELIX\x0a"; stderr ""
+HELIX-KERNEL: linux: `basename` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-DYN 10 basename /usr/lib/helix/start.sh .sh: exit 0; stdout "start\x0a"; stderr ""
+HELIX-DYN 11 cat /disk/no/such/file: exit 1; stdout ""; stderr "cat: /disk/no/such/file: No such file or directory\x0a"
+HELIX-KERNEL: linux: `true` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-DYN 12 true: exit 0; stdout ""; stderr ""
+HELIX-KERNEL: N6.1 programs from the disk, not ours: PASS (8 programs of Ubuntu's coreutils, dynamic, started from /usr/bin of the disk, with Ubuntu's loader (/lib64/ld-linux-x86-64.so.2, from the disk) loading Ubuntu's glibc (/lib/x86_64-linux-gnu/libc.so.6, from the disk): 12 of 12 cases ran and exited; 2701600 bytes read from the disk into their pages; none of them is a boot file)
+HELIX-KERNEL: N6.2 the same as Linux: PASS (their lines (HELIX-DYN 1-12) are compared byte for byte with Linux 6.8, with the same tree as its root, by kernel/run.sh)
+HELIX-KERNEL: N6.3 mmap of files: PASS (`linux-check map`: map: 8388608 bytes mapped the same as read (true); a private copy written, the file the same (true); writable and executable -13, shared to write -13; zeros past the end (true) (exit 0))
+HELIX-KERNEL: law: `cat` reading /lib/x86_64-linux-gnu/libc.so.6 BLOCKED in the kernel by "cat cannot read /lib/x86_64-linux-gnu/libc.so.6"
+HELIX-KERNEL: N6.4 the law sees what the loader opens: PASS (with "cat cannot read /lib/x86_64-linux-gnu/libc.so.6": `cat` did not start, exit 127, the loader said "cat: error while loading shared libraries: libc.so.6: cannot open shared object file: No such file or directory", 1 block(s) told; without it, `cat` again: exit 0 and the same output (ok))
+HELIX-KERNEL: N6.5 health: PASS (100 of 100 runs of /usr/bin/true (dynamic, from the disk) ended with 0; free frames 251849 -> 251849, free heap 16565104 -> 16565104 bytes)
+HELIX-KERNEL: N6.6 measured: PASS (starting /usr/bin/true from the disk, its loader loading the glibc, running and reaping it: 98319008 cycles (average of 20, rdtsc in the kernel), reading 0 bytes from the disk each time (pages already kept are not read again, mejora 6); Linux's side by kernel/run.sh, this emulated machine)
+HELIX-KERNEL: M6.1 from the disk, once: PASS (with the pages kept (after the cases), a start of /usr/bin/true reads 0 bytes from the disk)
+HELIX-KERNEL: M6.2 shared: PASS (of the 998 pages of files one start of /usr/bin/true maps, 992 are the kept pages themselves, shared and not copied (99 %), and 6 are copies (writable))
+HELIX-KERNEL: M6.3 nobody writes what is shared: PASS (`linux-check cow`: cow: a page of /disk/etc/os-release mapped twice to read; the first made writable and written; the second, a new mapping and the file as before (yes) (exit 0); N6.3 (exit 0))
+HELIX-KERNEL: M6.4 the same as before: PASS (N1 to N6 in this boot as above; the cases of N4, N5 and N6 are compared with Linux by kernel/run.sh)
+HELIX-KERNEL: M6.5 cheaper: PASS (a start of /usr/bin/true costs 98319008 cycles; the baseline (N6) was 265 971 072-267 614 064, so at most 133 million)
+HELIX-KERNEL: M6.6 health: PASS (N6.5 above (ok); the kernel keeps 2712 pages of files (11108352 bytes), the disk has 165609472)
+HELIX-KERNEL: N7.1 processes: PASS (`linux-check fork` (static, musl): fork: the child wrote its copy of the memory and the parent's stayed (yes); wait4 gave the child's exit 42 (yes); the child's getppid was its parent (yes); then no child left, ECHILD (yes) (exit 0))
+HELIX-SH 1 sh -c "echo hola | /usr/bin/tr a-z A-Z": exit 0; stdout "HOLA\x0a"; stderr ""
+HELIX-SH 2 sh -c "/usr/bin/cat /disk/etc/os-release | /usr/bin/head -n 2 | /usr/bin/tr a-z A-Z": exit 0; stdout "PRETTY_NAME=\x22UBUNTU 24.04.5 LTS\x22\x0aNAME=\x22UBUNTU\x22\x0a"; stderr ""
+HELIX-SH 3 sh -c "x=$(/usr/bin/echo dentro); echo \x22fuera: $x\x22": exit 0; stdout "fuera: dentro\x0a"; stderr ""
+HELIX-KERNEL: linux: `yes` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-SH 4 sh -c "/usr/bin/yes | /usr/bin/head -n 3": exit 0; stdout "y\x0ay\x0ay\x0a"; stderr ""
+HELIX-SH 5 sh -c "/usr/bin/sleep 5 & kill $!; wait $!; echo $?": exit 0; stdout "143\x0a"; stderr ""
+HELIX-SH 6 sh -c "trap \x22echo atrapada\x22 USR1; kill -USR1 $$; echo despu\xc3\xa9s": exit 0; stdout "atrapada\x0adespu\xc3\xa9s\x0a"; stderr ""
+HELIX-SH 7 sh -c "exec /usr/bin/echo reemplazado": exit 0; stdout "reemplazado\x0a"; stderr ""
+HELIX-SH 8 sh -c "/usr/bin/cat /disk/no/such/file 2>&1 | /usr/bin/tr a-z A-Z": exit 0; stdout "/USR/BIN/CAT: /DISK/NO/SUCH/FILE: NO SUCH FILE OR DIRECTORY\x0a"; stderr ""
+HELIX-SH 9 sh -c "/disk/etc/os-release; echo $?": exit 0; stdout "126\x0a"; stderr "sh: /disk/etc/os-release: Permission denied\x0a"
+HELIX-KERNEL: linux: `false` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-SH 10 sh -c "/usr/bin/false || echo no; /usr/bin/true && echo s\xc3\xad": exit 0; stdout "no\x0as\xc3\xad\x0a"; stderr ""
+HELIX-SH 11 sh -c "for i in 1 2 3; do /usr/bin/seq -s , 1 $i; done": exit 0; stdout "1\x0a1,2\x0a1,2,3\x0a"; stderr ""
+HELIX-SH 12 sh -c "/usr/bin/cat /disk/data/random.bin | /usr/bin/wc -c": exit 0; stdout "8388608\x0a"; stderr ""
+HELIX-KERNEL: N7.2 the same as Linux: PASS (12 of 12 cases of `sh -c` (BusyBox's sh, a boot file, running Ubuntu's programs from the disk) ran and exited; their lines (HELIX-SH 1-12) are compared byte for byte with Linux 6.8, with the same tree as its root, by kernel/run.sh)
+HELIX-KERNEL: N7.3 signals: PASS ((a) case 4: `yes` ended by SIGPIPE (1 time(s)), the pipeline gave "y|y|y" (ok); case 5: `sleep` ended by SIGTERM (1 time(s)), sh said 143 (ok); case 6: the handler ran and came back ("atrapada|después", ok); (b) `linux-check signal`: signal: SIGUSR1 from the child ran its handler (yes), and after it the 16 XMM registers, rcx and r11 were as before (yes); SIGUSR2 blocked waited, pending (yes), and ran once unblocked (yes) (exit 0))
+HELIX-KERNEL: N7.4 no extra rights: PASS (signals from a Linux task to `fs` (task 2251) and the driver (task 2268): kill: 6 of 6 answered ESRCH (exit 0); both still running, the driver not started again (ok); case 9, a file without the right to run it: sh said "sh: /disk/etc/os-release: Permission denied" and $? 126 (ok))
+HELIX-KERNEL: N7.5 health: PASS (100 of 100 runs of case 1 (two forks, an execve and a pipe each) gave the same; free frames 251820 -> 251820, free heap 16565072 -> 16565072 bytes; Linux tasks left: 0 running, 0 not reaped)
+HELIX-KERNEL: N7.6 measured: PASS (fork, execve and wait4 of /usr/bin/true from sh (`i=0; while [ $i -lt 100 ]; do /usr/bin/true; i=$((i+1)); done`): 98997164 cycles a round (the whole sh, rdtsc in the kernel, / 100); case 12, 8 MiB from the disk through a pipe to wc: 535652484 cycles ("8388608"); Linux's side by kernel/run.sh, this emulated machine)
+HELIX-KERNEL: linux: `sort` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `sha256sum` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `sha256sum` asked for fadvise64 (221), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `sort` asked for fadvise64 (221), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `sort` asked for clone3 (435), not in Hélix yet: ENOSYS
+HELIX-MT 1 sh -c "/usr/bin/sort --parallel=4 -S 64M /usr/share/helix/lines.txt | /usr/bin/sha256sum": exit 0; stdout "a74b0b7f352e0444271f72f62ace8b5348ebe76607425bd6532d474df82a731b  -\x0a"; stderr ""
+HELIX-MT 2 sh -c "/usr/bin/sort -n --parallel=4 -S 64M /usr/share/helix/lines.txt | /usr/bin/head -n 4": exit 0; stdout "000001\x0a00001\x0a0001\x0a001\x0a"; stderr ""
+HELIX-MT 3 sh -c "/usr/bin/sort -r --parallel=3 -S 64M /usr/share/helix/lines.txt | /usr/bin/head -n 3": exit 0; stdout "999993\x0a999992\x0a999991\x0a"; stderr ""
+HELIX-MT 4 sh -c "/usr/bin/linux-check threads": exit 0; stdout "threads: 8 threads summed their parts: 319999600000 (yes)\x0athreads: a mutex counted 80000 from 8 threads (yes)\x0athreads: a condvar passed a token round 8 threads 100 times (yes)\x0athreads: a barrier held 4 threads 50 times, one leader each time (yes)\x0athreads: a channel carried 10000 messages from 4 threads (yes)\x0athreads: each thread's thread-local was its own (yes)\x0athreads: a futex wait with a time limit came back ETIMEDOUT (yes)\x0athreads: tgkill to a thread ran its handler on that thread (yes)\x0athreads: fork from a thread: the child went alone, with one thread (yes)\x0athreads: exit_group from a thread ended its process of 5 threads: exit 7 (yes)\x0athreads: SIGTERM ended a process of 4 threads: signal 15 (yes)\x0a"; stderr ""
+HELIX-KERNEL: linux: `linux-check` asked for mremap (25), not in Hélix yet: ENOSYS
+HELIX-MT 5 sh -c "/usr/bin/linux-check sockets": exit 0; stdout "sockets: a stream socketpair carried 1 MiB between two threads, the same (yes)\x0asockets: a datagram socketpair kept 3 messages apart: [1, 10, 100] bytes (yes)\x0asockets: a server with an abstract name accepted 3 clients, and echoed each (3) (yes)\x0asockets: getsockname gave the name back (yes)\x0asockets: a second bind of the same name: EADDRINUSE (yes)\x0asockets: connecting to a name nobody listens on: ECONNREFUSED (yes)\x0asockets: SCM_RIGHTS: a pipe's read end, sent to another process, read \x22hola\x22 there (yes)\x0asockets: poll waited for the other end to write (yes)\x0asockets: shutdown of writing: the other end read to the end (yes)\x0asockets: writing to a socket whose other end is gone: EPIPE (yes)\x0a"; stderr ""
+HELIX-KERNEL: N8.1 threads: PASS (threads the kernel counted in each case: [3, 3, 2, 48, 1] (cases 1 to 3, Ubuntu's sort with glibc's threads; 4, linux-check with musl's); Linux tasks left after each: [0, 0, 0, 0, 0])
+HELIX-KERNEL: N8.2 the same as Linux: PASS (5 of 5 cases of `sh -c` ran and exited; their lines (HELIX-MT 1-5) are compared byte for byte with Linux 6.8, with the same tree as its root, by kernel/run.sh)
+HELIX-KERNEL: N8.3 local sockets: PASS (`linux-check sockets`: 10 tests, every one (yes) (ok), exit 0)
+HELIX-KERNEL: law: `linux-check` reading /disk/etc/os-release BLOCKED in the kernel by "linux-check cannot read /disk/etc/os-release"
+HELIX-KERNEL: N8.4 no extra rights: PASS ((a) a process of 5 threads making calls without end, frozen: their calls [6244, 7199, 7548, 8134, 6984] -> [6244, 7199, 7548, 8134, 6984] in 50 ticks (ok); (b) with "linux-check cannot read /disk/etc/os-release", `linux-check law-thread`: law-thread: open from a thread: -13 (exit 0), 1 block(s) told (ok); (c) `linux-check inet`: inet: socket(AF_INET): -97; inet: socket(AF_INET6): -97; inet: socket(AF_NETLINK): -97 (exit 0))
+HELIX-KERNEL: N8.5 health: PASS (100 of 100 runs of case 4 gave the same; free frames 250263 -> 250263, free heap 16464480 -> 16464480 bytes; Linux tasks left: 0 running, 0 not reaped; threads waiting on futexes: 0)
+HELIX-KERNEL: N8.6 measured: PASS (`linux-check measure`: measure: a thread made and waited for 522082 cycles; a futex round trip between two threads 35722; an 8-byte round trip through a socketpair between two processes 143255; case 1 (sort --parallel=4 of 400 000 lines, and its SHA-256), the whole sh: 2440294362 cycles; Linux's side by kernel/run.sh, this emulated machine)
+HELIX-KERNEL: linux: `sh` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `sh` asked for prctl (157), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `sh` asked for setgid (106), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `sh` asked for setuid (105), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `sh` asked for sendfile (40), not in Hélix yet: ENOSYS
+HELIX-FILES 1 sh -c "echo hola > a; echo adi\xc3\xb3s >> a; cat a; wc -c a": exit 0; stdout "hola\x0aadi\xc3\xb3s\x0a12 a\x0a"; stderr ""
+HELIX-FILES 2 sh -c "mkdir -p d/e/f; touch d/e/f/x d/y; ls -R d": exit 0; stdout "d:\x0ae\x0ay\x0a\x0ad/e:\x0af\x0a\x0ad/e/f:\x0ax\x0a"; stderr ""
+HELIX-FILES 3 sh -c "seq 1 20000 > n; sha256sum n; mv n m; ls; rm m; ls; echo fin": exit 0; stdout "f6351f5ead9a700e34275480b3856ea738122a7c57bdeb744a631251c069587a  n\x0am\x0afin\x0a"; stderr ""
+HELIX-FILES 4 sh -c "ln -s ../a d/l 2>&1; echo uno > a; mkdir d; ln -s ../a d/l; readlink d/l; cat d/l; ls d; test -L d/l && echo enlace": exit 0; stdout "ln: d/l: No such file or directory\x0a../a\x0auno\x0al\x0aenlace\x0a"; stderr ""
+HELIX-FILES 5 sh -c "mkdir w; cd w; pwd; echo dentro > f; cd ..; cat w/f; cd /tmp/w && pwd": exit 0; stdout "/tmp/w\x0adentro\x0a/tmp/w\x0a"; stderr ""
+HELIX-FILES 6 sh -c "cp /disk/etc/os-release o; sha256sum o /disk/etc/os-release; cmp o /disk/etc/os-release && echo iguales": exit 0; stdout "87458b3b1f1ca0e5c693ade771de7007c3783bdc692fa6b39eb6414bf2af2763  o\x0a87458b3b1f1ca0e5c693ade771de7007c3783bdc692fa6b39eb6414bf2af2763  /disk/etc/os-release\x0aiguales\x0a"; stderr ""
+HELIX-FILES 7 sh -c "echo 1 > p; chmod 600 p; stat -c '%a %s' p; truncate -s 3 p 2>&1; stat -c '%s' p; rm p; cat p 2>&1; echo $?": exit 0; stdout "600 2\x0a3\x0acat: can't open 'p': No such file or directory\x0a1\x0a"; stderr ""
+HELIX-FILES 8 sh -c "/usr/bin/linux-check shared": exit 0; stdout "shared: a file of /tmp, 4096 bytes, mapped with MAP_SHARED (yes)\x0ashared: what the parent wrote in its map before, the child saw in its own (yes)\x0ashared: what the child wrote in its map, the parent saw in its own (yes)\x0ashared: and read it with read (yes)\x0ashared: a write lock (F_SETLK): the other process that asked for it got EAGAIN (yes)\x0ashared: let go, the other process took it (yes)\x0ashared: the file removed (yes)\x0a"; stderr ""
+HELIX-FILES 9 sh -c "/usr/bin/linux-check altstack": exit 0; stdout "altstack: an alternate stack of 64 KiB, and a SIGSEGV handler with SA_ONSTACK (yes)\x0aaltstack: a write to address 8: the SIGSEGV handler ran on the alternate stack (yes)\x0aaltstack: in the handler, sigaltstack said SS_ONSTACK, and the ucontext's uc_stack was that stack (yes)\x0aaltstack: the handler moved rip past the instruction that failed, and the program went on (yes)\x0aaltstack: after it, sigaltstack said the stack is not in use (yes)\x0a"; stderr ""
+HELIX-FILES 10 sh -c "/usr/bin/linux-check gs": exit 0; stdout "gs: two threads set GS with ARCH_SET_GS, each to its own; each read its own value at %gs:0 (yes)\x0ags: ARCH_GET_GS gave each thread its own base (yes)\x0a"; stderr ""
+HELIX-FILES 11 sh -c "/usr/bin/linux-check unixpath": exit 0; stdout "unixpath: a server with a name in /tmp accepted 3 clients, and echoed each (3) (yes)\x0aunixpath: getsockname gave the path back (yes)\x0aunixpath: in the folder, the name is a socket (yes)\x0aunixpath: a second bind of the same path: EADDRINUSE (yes)\x0aunixpath: with the name removed, connect: ENOENT (yes)\x0a"; stderr ""
+HELIX-FILES 12 sh -c "/usr/bin/linux-check spawn": exit 0; stdout "spawn: /usr/bin/linux-check uno dos: exit 3, 7 lines out, the first `args: [\x22/usr/bin/linux-check\x22, \x22uno\x22, \x22dos\x22]` (yes)\x0aspawn: again, its output to /dev/null: exit Some(3) (yes)\x0aspawn: a program that is not there: ENOENT, back from the child (yes)\x0a"; stderr ""
+HELIX-KERNEL: N9.1 the same as Linux: PASS (12 of 12 cases of `sh -c` ran and exited, each in an empty /tmp; their lines (HELIX-FILES 1-12) are compared byte for byte with Linux 6.8, with the same tree as its root and /tmp a tmpfs, by kernel/run.sh; clone with CLONE_VM | CLONE_VFORK, 3 times (posix_spawn, case 12))
+HELIX-KERNEL: N9.2 files outside the kernel: PASS (`echo hola > /tmp/fuera`: the file server keeps it in its writable layer, in ring 3: inode 0x100000004 (the layer's start at 2^32), read back by the kernel from the server "hola\n" (ok); the layer's nodes 0 -> 1, pages 0 -> 1; no file code in ring 0 (N1.6, kernel/run.sh); `linux-check procexe`: procexe: /usr/bin/linux-check (ok))
+HELIX-KERNEL: law: `sh` writing /tmp/secreto BLOCKED in the kernel by "sh cannot write /tmp/secreto"
+HELIX-KERNEL: N9.3 no extra rights: PASS ((a) with "sh cannot write /tmp/secreto": "1\ny" out, "sh: can't create /tmp/secreto: Permission denied" said, 1 block(s) told (ok); (b) `linux-check wx`: exit 0 (ok); (c) `linux-check-wx wxflip`: "wxflip: wrote code, ran it (1), wrote it again, ran it again (2)", exit 0; the kernel changed the page 3 times, and after 0 of them it was writable and executable at once (ok); (d) `linux-check wxflip`: "wxflip: mmap writable and executable: EACCES", exit 2 (ok))
+HELIX-KERNEL: N9.4 health: PASS (`linux-check churn 1000`: churn: 1000 of 1000 times, 64 KiB written, read back the same, and removed; free frames 249519 -> 249519 (the file server's memory among them), free heap 16415408 -> 16415408 bytes; the server's layer (pages, nodes, handles, names, whiteouts) [0, 0, 0, 0, 0] -> [0, 0, 0, 0, 0]; Linux tasks left: 0 running, 0 not reaped)
+HELIX-KERNEL: N9.5 measured: PASS (`linux-check measure-files`: measure-files: a file of 1 MiB in /tmp made, written, read and removed 105108908 cycles (average of 100, all read back the same); a signal to itself and its handler, there and back, 28572 cycles (average of 10 000, 11000 handled); Linux's side by kernel/run.sh, this emulated machine)
+HELIX-KERNEL: linux: `wineserver` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wineserver` asked for prctl (157), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wineserver` asked for setgid (106), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wineserver` asked for setuid (105), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wineserver64` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wineserver64` asked for setsid (112), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wineserver64` asked for epoll_create (213), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wineserver64` asked for fstatfs (138), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wine64` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wine64` asked for prctl (157), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wine64` asked for fstatfs (138), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wine64` asked for getxattr (191), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wine64` asked for fgetxattr (193), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wine64` asked for sysinfo (99), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wine64` asked for setsid (112), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wine64` asked for clone3 (435), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wine64` asked for link (86), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wine64` asked for getresuid (118), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wine64` asked for fsetxattr (190), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wine64` asked for eventfd2 (290), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wine64` asked for statx (332), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wine64` asked for name_to_handle_at (303), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `wine64` asked for pselect6 (270), not in Hélix yet: ENOSYS
+HELIX-KERNEL: Wine: `wineserver -p` exit 0, the warm-up exit 5 ("hola del hijo", ""): 159930 million cycles
+HELIX-WIN 1 "../windows-check.exe" "uno" "dos tres": exit 3; stdout "args: [\x22uno\x22, \x22dos tres\x22]\x0aenv HELIX_CASO=nueve\x0astdin: 4 words, 2 lines\x0athreads: 4 threads summed 1..=1000000 to 500000500000\x0afloat: sqrt2 1.4142135624, pi/7 0.4487989505, e^2 7.3890560989\x0afiles: wrote 100000 bytes (true), read them back the same (true), renamed (true), removed (true); a.txt Some(NotFound)\x0afolder: made (true), listed [\x22x\x22, \x22y\x22, \x22z\x22], removed (true)\x0amissing: Some(NotFound)\x0achild: exit Some(5), said \x22hola del hijo\x22\x0a"; stderr ""
+HELIX-WIN 2 "../busybox.exe" "sha256sum" "f.txt": exit 0; stdout "014d7c0ba30956bf455a7936e2f47502e4e875c1c74c13f34dc08ec0f6ae2d32  f.txt\x0a"; stderr ""
+HELIX-KERNEL: linux: `wine64` asked for times (100), not in Hélix yet: ENOSYS
+HELIX-WIN 3 "../busybox.exe" "sh" "-c" "echo hola | tr a-z A-Z": exit 0; stdout "HOLA\x0a"; stderr ""
+HELIX-WIN 4 "../busybox.exe" "sh" "-c" "seq 1 5 | wc -l": exit 0; stdout "5\x0a"; stderr ""
+HELIX-WIN 5 "../busybox.exe" "ls": exit 0; stdout "f.txt\x0a"; stderr ""
+HELIX-WIN 6 "../busybox.exe" "printf" "%s %d %x\x5cn" "texto" "42" "255": exit 0; stdout "texto 42 ff\x0a"; stderr ""
+HELIX-KERNEL: linux: `wine64` asked for fremovexattr (199), not in Hélix yet: ENOSYS
+HELIX-WIN 7 "../busybox.exe" "sh" "-c" "mkdir d; echo uno > d/a; cat d/a; rm -r d; echo $?": exit 0; stdout "uno\x0a0\x0a"; stderr ""
+HELIX-WIN 8 "../busybox.exe" "expr" "6" "+" "36": exit 0; stdout "42\x0a"; stderr ""
+HELIX-WIN 9 "../busybox.exe" "sh" "-c" "x=$(echo dentro); echo fuera: $x": exit 0; stdout "fuera: dentro\x0a"; stderr ""
+HELIX-WIN 10 "../busybox.exe" "wc" "-c" "f.txt": exit 0; stdout "12 f.txt\x0a"; stderr ""
+HELIX-WIN 11 "../busybox.exe" "sh" "-c" "for i in 1 2 3; do echo $i; done | sort -r": exit 0; stdout "3\x0a2\x0a1\x0a"; stderr ""
+HELIX-WIN 12 "../busybox.exe" "cat" "nada": exit 1; stdout ""; stderr "cat: can't open 'nada': No such file or directory\x0a"
+HELIX-KERNEL: N10.1 the same as Windows: PASS (12 of 12 Windows programs ran on Wine and exited; their lines (HELIX-WIN 1-12) are compared byte for byte with Windows 10's (kernel/windows10.txt) and with Wine on Linux 6.8, with the same tree, by kernel/run.sh)
+HELIX-KERNEL: N10.2 Windows outside the kernel, unmodified: PASS (the session's Linux tasks in ring 3, after the warm-up: [("wineserver64", 1), ("wine64", 29)] (30); Wine's files are its packages', SHA-256 checked by kernel/run.sh; no Windows or Wine code in ring 0 (N1.6, kernel/run.sh))
+HELIX-KERNEL: law: `wineserver64` reading /disk/etc/os-release BLOCKED in the kernel by "wineserver64 cannot read /disk/etc/os-release"
+HELIX-KERNEL: N10.3 no extra rights: PASS ((a) with "wineserver64 cannot read /disk/etc/os-release", `busybox.exe cat /disk/etc/os-release`: exit 1, "cat: can't open '/disk/etc/os-release': Permission denied" said, 1 block(s) told (ok); (b) Wine asked 1206 times for memory writable and executable at once and got it with leave to alternate; the kernel changed its pages 0 times between writable and executable, and after 0 of them one was both at once; `linux-check wx`: exit 0 (ok); (c) an endless Windows program (1 threads), frozen: its calls [3789] -> [3789] in 50 ticks (ok))
+HELIX-KERNEL: Wine: `wineserver -k` exit 0, Linux tasks left 0
+HELIX-KERNEL: N10.4 health: PASS (a second whole session (12 of 12 cases exited): free frames 217783 -> 217783, free heap 14431424 -> 14431424 bytes, the file server's layer [439, 19, 0, 19, 3] -> [439, 19, 0, 19, 3]; Linux tasks left after each session: 0 and 0)
+HELIX-KERNEL: N10.5 measured: PASS (in millions of cycles: starting the session 102181 (the first, cold: 159930); each case [10501, 11882, 40126, 40683, 12019, 11874, 45861, 11655, 23128, 11394, 39701, 11642] (the first session's: [9816, 12332, 40731, 41727, 12536, 11741, 46994, 12542, 24684, 11643, 42265, 12001]); Linux's side by kernel/run.sh, this emulated machine)
+HELIX-KERNEL: PASS

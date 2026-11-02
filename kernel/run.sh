@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the Hélix kernel and its UEFI loader, and boots them RUNS times (3 by default) in
-# QEMU with OVMF, in the Hélix Live builder container (docs/nucleo.md, hitos N1 to N9).
+# QEMU with OVMF, in the Hélix Live builder container (docs/nucleo.md, hitos N1 to N10).
 # Each boot has to end with "HELIX-KERNEL: PASS". The Linux programs of hito N4 go on the
 # boot partition, in \HELIX\PROGRAMS: BusyBox from Ubuntu's package (both SHA-256 checked)
 # and linux-check. Then Linux runs in the same emulated machine: its measurements (N2.6,
@@ -13,8 +13,11 @@
 # N4's, and so are hito N7's (BusyBox's sh, with sleep, yes and false on the disk too) and N8's
 # (Ubuntu's libcrypto, sort and sha256sum, and linux-check, on the disk), and N9's (helixfs
 # version 1: N4's BusyBox on the disk with /bin/sh a link to it, linux-check-wx, a copy of
-# linux-check with leave to alternate W and X, and /tmp; on Linux, /tmp is a tmpfs). Last, the
-# lines of code (N1.6).
+# linux-check with leave to alternate W and X, and /tmp; on Linux, /tmp is a tmpfs), and N10's
+# (Wine and its prefix, and two Windows programs: their lines are compared with Windows 10's,
+# kernel/windows10.txt, too). Last, the lines of code (N1.6).
+#   ONLY=N10 RUNS=1 bash kernel/run.sh   one boot of N10 alone, while it is built (never a pass)
+#   TRACE=1 ONLY=N10 RUNS=1 bash kernel/run.sh   the same, with the kernel's trace of Wine's calls
 #   bash kernel/run.sh        RUNS=1 bash kernel/run.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -37,7 +40,7 @@ echo "[kernel] build"
 # The user programs first (hito N2): for the lower half, so not with the kernel's code model.
 RUSTFLAGS="-C relocation-model=static" cargo build -q --release -p helix-user --target x86_64-unknown-none --target-dir target/user
 HELIX_USER_DIR="$HERE/target/user/x86_64-unknown-none/release" \
-  cargo build -q --release -p helix-kernel --target x86_64-unknown-none
+  cargo build -q --release -p helix-kernel --target x86_64-unknown-none ${TRACE:+--features trace}
 HELIX_KERNEL_ELF="$HERE/target/x86_64-unknown-none/release/helix-kernel" \
   cargo build -q --release -p helix-boot --target x86_64-unknown-uefi
 # Linux's side of N2.6: a static program that is the whole of a Linux system's userspace.
@@ -57,6 +60,29 @@ for deb in "glibc/$LIBC_DEB $LIBC_DEB_SHA256" "coreutils/$COREUTILS_DEB $COREUTI
   [ -f "$file" ] || curl -fsSL -o "$file" "http://archive.ubuntu.com/ubuntu/pool/main/${pool:0:1}/$pool"
   echo "$sha  $file" | sha256sum -c --quiet -
 done
+# Hito N10: Wine's packages (kernel/wine-debs.txt), busybox-w32, windows-check, and Wine's prefix,
+# made once by that same Wine's wineboot in a container (lab/wine/prefix.sh: Linux as a tool of
+# the development machine), kept in out/wine/prefix.tar.
+BUSYBOX_W32=busybox-w64-FRP-6354-g5f09fb446.exe
+BUSYBOX_W32_SHA256=95343c871869cc0ab57ecec26b2f9af0370eb9c954f7e5ddd017163e4e0d09a0
+mkdir -p out/wine
+grep -v '^#' wine-debs.txt | while read -r sha pool; do
+  file=out/packages/$(basename "$pool")
+  [ -f "$file" ] || curl -fsSL -o "$file" "http://archive.ubuntu.com/ubuntu/$pool"
+  echo "$sha  $file" | sha256sum -c --quiet -
+done
+[ -f out/wine/busybox.exe ] || curl -fsSL -o out/wine/busybox.exe "https://frippery.org/files/busybox/$BUSYBOX_W32"
+echo "$BUSYBOX_W32_SHA256  out/wine/busybox.exe" | sha256sum -c --quiet -
+cargo build -q --release -p windows-check --target x86_64-pc-windows-gnu
+cp target/x86_64-pc-windows-gnu/release/windows-check.exe out/wine/windows-check.exe
+if [ ! -f out/wine/prefix.tar ]; then
+  LAB=$(cd ../lab/wine && (pwd -W 2> /dev/null || pwd))
+  docker build -q -t helix-wine-ref -f ../lab/wine/Dockerfile ../lab/wine > /dev/null
+  MSYS_NO_PATHCONV=1 docker run --rm -v "$HERE/out/wine:/o" -v "$LAB:/l:ro" helix-wine-ref bash /l/prefix.sh
+fi
+# A run of one hito alone (ONLY=N10): a boot file says so to the kernel.
+rm -f out/esp/HELIX/PROGRAMS/only
+[ -n "${ONLY:-}" ] && echo "$ONLY" > out/esp/HELIX/PROGRAMS/only
 # Each file N6 puts on the disk: its SHA-256, where it is in its package, where it goes.
 cat > out/packages/files.txt << 'EOF'
 c20a2dc8917c755f02b94049356320fe1f62ac7d9f8994731f807d9df39302da usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 /lib64/ld-linux-x86-64.so.2
@@ -81,7 +107,7 @@ echo "[kernel] kernel $(wc -c < target/x86_64-unknown-none/release/helix-kernel)
 
 docker build -q -t helix-os-builder -f ../os/Dockerfile.builder ../os > /dev/null
 status=0
-MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA256="$BUSYBOX_SHA256" \
+MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e ONLY="${ONLY:-}" -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA256="$BUSYBOX_SHA256" \
   -e LIBC_DEB="$LIBC_DEB" -e COREUTILS_DEB="$COREUTILS_DEB" -e LIBSSL_DEB="$LIBSSL_DEB" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
   set -o pipefail
@@ -102,6 +128,9 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BUSYBOX_DEB="$BUSYBOX_DEB"
   # linux-check-wx, linux-check by another name.
   files+=(--file /usr/bin/busybox=/out/esp/HELIX/PROGRAMS/busybox --link /bin/sh=/usr/bin/busybox)
   files+=(--file /usr/bin/linux-check-wx=/out/esp/HELIX/PROGRAMS/linux-check)
+  # Hito N10: Wine and its prefix, and the Windows programs and their folder (kernel/wine-tree.sh).
+  bash /k/wine-tree.sh /out /tmp/wine || exit 1
+  files+=(--import /tmp/wine)
   # Hito N5: the disk, and what the host says of it, with its own tools.
   rm -rf /tmp/tree && python3 /k/helixfs.py /out/disk.img "${files[@]}" --cpio /out/disk.cpio --tree /tmp/tree || exit 1
   sha256sum /out/disk.img | cut -d" " -f1 > /out/esp/HELIX/PROGRAMS/disk.sha256
@@ -111,7 +140,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BUSYBOX_DEB="$BUSYBOX_DEB"
   for i in $(seq "$RUNS"); do
     cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/vars.fd
     # The boot test ends QEMU itself through isa-debug-exit: 33 is a pass, 35 a fail.
-    timeout 900 qemu-system-x86_64 -machine q35 -cpu max -m 1024 -no-reboot \
+    timeout 3600 qemu-system-x86_64 -machine q35 -cpu max -m 1024 -no-reboot \
       -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
       -drive if=pflash,format=raw,file=/tmp/vars.fd \
       -drive format=raw,file=fat:rw:/out/esp \
@@ -125,6 +154,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BUSYBOX_DEB="$BUSYBOX_DEB"
     [ "$code" = 33 ] && grep -aq "HELIX-KERNEL: PASS" /out/serial-$i.log && pass=$((pass + 1))
   done
   echo "[kernel] $pass of $RUNS boots passed"
+  [ -n "$ONLY" ] && exit 1
   bash /k/linux-bench/boot.sh /out/linux-bench /out /out/esp/HELIX/PROGRAMS/busybox /out/esp/HELIX/PROGRAMS/linux-check \
     /out/disk.img /out/disk.cpio
   # Every line that starts with $1 ($2 of them, criterion $3): the same on Linux and in every
@@ -150,7 +180,21 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BUSYBOX_DEB="$BUSYBOX_DEB"
   same_as_linux HELIX-SH 12 N7.2; n7=$?
   same_as_linux HELIX-MT 5 N8.2; n8=$?
   same_as_linux HELIX-FILES 12 N9.1; n9=$?
-  [ "$pass" = "$RUNS" ] && [ "$n4" = 0 ] && [ "$n5" = 0 ] && [ "$n6" = 0 ] && [ "$n7" = 0 ] && [ "$n8" = 0 ] && [ "$n9" = 0 ]' || status=$?
+  same_as_linux HELIX-WIN 12 N10.1; n10=$?
+  # Hito N10.1: the Windows lines, the same as Windows 10 too.
+  same=0
+  for i in $(seq "$RUNS"); do
+    grep -a "^HELIX-WIN " /out/serial-$i.log | tr -d "\r" > /tmp/helix-lines
+    if diff /k/windows10.txt /tmp/helix-lines > /tmp/diff; then
+      same=$((same + 1))
+    else
+      echo "[kernel] boot $i: the HELIX-WIN lines differ from Windows 10:"
+      sed "s/^/  /" /tmp/diff
+    fi
+  done
+  echo "[kernel] N10.1: the 12 cases identical to Windows 10 in $same of $RUNS boots"
+  [ "$same" = "$RUNS" ] || n10=1
+  [ "$pass" = "$RUNS" ] && [ "$n4" = 0 ] && [ "$n5" = 0 ] && [ "$n6" = 0 ] && [ "$n7" = 0 ] && [ "$n8" = 0 ] && [ "$n9" = 0 ] && [ "$n10" = 0 ]' || status=$?
 
 # N1.6: everything that runs in ring 0 is in this folder, and none of it comes from outside.
 echo "[kernel] lines of Rust: kernel $(cat helix-kernel/src/*.rs | wc -l) (its boot tests $(cat helix-kernel/src/tests*.rs | wc -l)), boot info $(cat helix-bootinfo/src/*.rs | wc -l), loader $(cat helix-boot/src/*.rs | wc -l), user programs $(cat helix-user/src/*.rs helix-user/src/bin/*.rs | wc -l) (the disk's driver $(wc -l < helix-user/src/bin/virtio-blk.rs), its file server $(wc -l < helix-user/src/bin/fs.rs)), shared protocols $(cat fs-protocol.rs block-protocol.rs | wc -l)"

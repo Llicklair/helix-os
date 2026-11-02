@@ -17,6 +17,7 @@
 //! frame is counted (`hold`, `let_go`) and freed when the last holder lets it go.
 
 use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
 
 use helix_bootinfo::{self as bi, BootInfo, MemoryDescriptor, PHYSICAL_OFFSET};
 
@@ -290,6 +291,37 @@ fn leaf(root: u64, virt_addr: u64) -> Option<&'static mut u64> {
         table = entry & ADDRESS;
     }
     Some(unsafe { &mut *(virt(table) as *mut u64).add(index(virt_addr, 0)) })
+}
+
+/// The pages mapped in [start, end) of `root`, in order (hito N10). The tables on the way that
+/// are not there are skipped whole, so that a large empty range (Wine reserves gigabytes) costs
+/// little.
+pub fn mapped_in(root: u64, start: u64, end: u64) -> Vec<u64> {
+    let mut out = Vec::new();
+    if start < end {
+        without_interrupts(|| mapped_below(root, 3, 0, start, end, &mut out));
+    }
+    out
+}
+
+fn mapped_below(table: u64, level: u32, base: u64, start: u64, end: u64, out: &mut Vec<u64>) {
+    let span = 1u64 << (12 + 9 * level);
+    let entries = unsafe { core::slice::from_raw_parts(virt(table) as *const u64, 512) };
+    let first = if start > base { ((start - base) / span) as usize } else { 0 };
+    for (i, &e) in entries.iter().enumerate().skip(first) {
+        let at = base + i as u64 * span;
+        if at >= end {
+            break;
+        }
+        if e & PRESENT == 0 {
+            continue;
+        }
+        if level == 0 {
+            out.push(at);
+        } else if e & HUGE == 0 {
+            mapped_below(e & ADDRESS, level - 1, at, start.max(at), end, out);
+        }
+    }
 }
 
 /// Unmaps the 4 KiB page at `virt_addr` and says which frame it had, and whether that

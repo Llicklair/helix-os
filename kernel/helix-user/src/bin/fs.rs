@@ -225,6 +225,14 @@ fn normalize(path: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The path a file is, its links followed, after its attributes in the slot's first page, with
+/// its ending 0 (OPEN and CREATE: the kernel's law looks at it, hito N10).
+fn put_path(page: &mut [u8], path: &[u8]) {
+    let n = path.len().min(page.len() - ATTRIBUTES - 1);
+    page[ATTRIBUTES..ATTRIBUTES + n].copy_from_slice(&path[..n]);
+    page[ATTRIBUTES + n] = 0;
+}
+
 fn join(dir: &[u8], name: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(dir.len() + 1 + name.len());
     out.extend_from_slice(dir);
@@ -924,6 +932,7 @@ impl Server {
     fn open(&mut self, path: &[u8], must_be_folder: bool, page: &mut [u8]) -> Result<i64, i64> {
         let found = self.resolve(path, true)?;
         page[..ATTRIBUTES].copy_from_slice(&self.attributes(found.node)?.encode());
+        put_path(page, &found.path);
         if must_be_folder && !self.is_dir(found.node) {
             return Err(error::NOT_DIRECTORY);
         }
@@ -1001,6 +1010,7 @@ impl Server {
             None => return Err(error::NOT_FOUND),
         };
         page[..ATTRIBUTES].copy_from_slice(&self.attributes(node)?.encode());
+        put_path(page, &at);
         self.new_handle(Handle { node, path: at, lower_dir, position: 0, append: flags & O_APPEND != 0 })
     }
 

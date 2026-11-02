@@ -44,8 +44,10 @@ INSTALL=1 bash os/os.sh                         # además, instala en un segundo
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" -v "$(pwd -W)/os/out:/out" ubuntu:24.04 bash /src/os/kiosk-try.sh
 
 python ui/test/desktop_test.py [OUT]           # el escritorio usado como una persona, en Edge sin pantalla (hito H)
-bash kernel/run.sh                              # el núcleo de Hélix (docs/nucleo.md): 3 arranques en QEMU, hitos N1 a N9, y Linux en la misma máquina
+bash kernel/run.sh                              # el núcleo de Hélix (docs/nucleo.md): 3 arranques en QEMU, hitos N1 a N10, y Linux en la misma máquina
 RUNS=1 bash kernel/run.sh                       # un solo arranque
+ONLY=N10 RUNS=1 bash kernel/run.sh              # desarrollo: un arranque que solo prueba N10 (nunca cuenta como pasada)
+TRACE=1 ONLY=N10 RUNS=1 bash kernel/run.sh      # lo mismo, y el núcleo escribe por el puerto serie cada llamada que le falla a Wine
 MSYS_NO_PATHCONV=1 python kernel/helixfs.py disk.img --tree out/   # la imagen helixfs (docs/helixfs.md) y su árbol; con --file DESTINO=ORIGEN, programas (N6)
 
 # helix-sensor (sensor/) y helix-enforcer (enforcer/), C + libbpf, se compilan en Linux
@@ -222,8 +224,10 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     mejora 6 (`storage::read_file` las olvida): cambian. Un `MAP_SHARED` de un fichero de la capa
     mapea las páginas del propio servidor (`PAGES`): su entrada pasa a `SHARED` y cada mapeo la
     sujeta (`hold`).
-  - Un `write` a un fichero manda como mucho 64 KiB por petición (una ranura): es una escritura
-    corta, y la biblioteca de C escribe el resto.
+  - Un `read` o `write` de un fichero del disco va en peticiones de 64 KiB (una ranura), una
+    tras otra hasta acabar (`p.disk_done`): nunca da una lectura o escritura corta antes del
+    final del fichero. Wine lee cada sección de un DLL con un solo `pread` y, si le llega
+    corto, deja el resto a cero (N10).
   - El `sh` de BusyBox ejecuta casi todos sus comandos con `execve("/proc/self/exe")`. El núcleo
     lo cambia por la ruta del programa del proceso (`linux::proc_exe`), y un fichero de
     arranque no tiene ruta. Por eso los casos de N9 corren `/bin/sh` del disco, un enlace al
@@ -239,6 +243,42 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     (`linux::alternate`). Para cualquier otro, pedirlo sigue dando `EACCES`.
   - El guion de `docker run ... bash -c '...'` de `kernel/run.sh` va entre comillas simples: un
     apóstrofo en uno de sus comentarios (como «N4's») lo corta.
+  - Nunca dos `kernel/run.sh` a la vez en la misma copia: comparten `kernel/out/` (los registros
+    del puerto serie y `disk.img`) y se mezclan. Y no edites `run.sh` ni `linux-bench/boot.sh`
+    mientras corre: bash y el contenedor los leen a medida que avanzan.
+  - N10, Wine. Sus ficheros salen de 44 paquetes de Ubuntu (`kernel/wine-debs.txt`, con su
+    SHA-256; caché en `kernel/out/wine/`) y `kernel/wine-tree.sh` hace el árbol: cada fichero con
+    su SHA-256 (`kernel/wine-files.txt`) y el prefijo (`kernel/wine-prefix.txt`). El prefijo lo
+    hace una vez el `wineboot` de ese Wine en un contenedor (`lab/wine/prefix.sh`, caché
+    `kernel/out/wine/prefix.tar`): es la herramienta del ordenador de desarrollo, no parte de
+    Hélix. Un arranque con N10 tarda: empezar la sesión son unos 100 000 millones de ciclos.
+  - `zlib1.dll` no está en ningún paquete: lo hace el `postinst` de `libwine` con el de
+    `libz-mingw-w64`, y `wine-tree.sh` lo repite.
+  - La glibc y su cargador están una sola vez en el disco (los de N6, en
+    `/lib/x86_64-linux-gnu` y `/lib64`): una regla de la ley sobre una ruta tiene que nombrar la
+    única copia. No metas otra en `wine-files.txt`.
+  - En Wine, los ficheros no los abre el programa de Windows (`wine64`) sino `wineserver64` en
+    su nombre, que le pasa el descriptor por el socket (`SCM_RIGHTS`). Y los abre por
+    `dosdevices/z:`, un enlace a `/`: por eso `fs` devuelve, tras los atributos de OPEN y
+    CREATE, la ruta con los enlaces seguidos (`storage::resolved_path`), y la ley mira también
+    esa.
+  - Wine busca `ntdll.so` haciendo `realpath` de su propio ejecutable: los enlaces de `/proc`
+    (`/proc/self`, `/proc/thread-self`, `/proc/self/exe`) los da `linux::proc_link`.
+  - `wineserver` es un guion (`#!/bin/sh`): `execve` ejecuta su intérprete, un nivel, como
+    `binfmt_script`. `task::load_locked` mira la primera línea por la ventana de carga y la
+    cierra siempre antes de seguir; si no, el núcleo se para con «already mapped».
+  - `wineserver64` vigila más de 64 descriptores: `poll` acepta hasta 1024.
+  - `/usr/lib/wine/wine64` está en `linux::MAY_ALTERNATE`: pide memoria escribible y
+    ejecutable al cargar cada DLL (`linux::BOTH_ASKED` lo cuenta), aunque luego no alterna.
+  - El Linux de la vara de medir arranca con la CPU emulada sin SMAP (`-cpu max,-smap`,
+    `linux-bench/boot.sh`): con SMAP, QEMU (TCG) toma las lecturas de pila de un `iretq` de
+    anillo 3 por del núcleo y Linux mata los procesos de Wine. Linux 6.8 ya no acepta `nosmap`
+    en x86 (lo ignora sin decir nada). Hélix no activa SMAP.
+  - `ONLY=N10` deja en la partición de arranque un fichero `only`: el núcleo arranca el disco,
+    corre solo `tests10` y termina con FAIL. `TRACE=1` compila el núcleo con la *feature*
+    `trace` (`helix-kernel/src/trace.rs`): cada llamada que falla a una tarea de Wine, cada
+    `execve`, `clone` y `exit`, y el volcado de cada fallo, por el puerto serie. Nunca en un
+    arranque que cuenta.
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).

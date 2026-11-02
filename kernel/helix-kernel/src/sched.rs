@@ -290,6 +290,11 @@ fn find(id: u64) -> Option<&'static mut Thread> {
     sched().slots.iter_mut().flatten().find(|t| t.id == id)
 }
 
+/// The name of task `id`, if it is there.
+pub fn name_of(id: u64) -> Option<&'static str> {
+    without_interrupts(|| find(id).map(|t| t.name))
+}
+
 /// The code running now becomes thread 0, the boot thread.
 pub fn init() {
     without_interrupts(|| {

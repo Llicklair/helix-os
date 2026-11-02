@@ -40,7 +40,7 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >   máquina en su primer arranque. Abre directamente el escritorio de Hélix y se
 >   **instala desde el arranque** en otro disco. Probado en una máquina virtual (hitos A-D).
 > - **El núcleo de Hélix** (`kernel/`, `docs/nucleo.md`): un microkernel propio en Rust,
->   con su propio cargador UEFI y **ningún paquete de fuera**. Hitos N1 a N9 cumplidos:
+>   con su propio cargador UEFI y **ningún paquete de fuera**. Hitos N1 a N10 cumplidos:
 >   - memoria, interrupciones y planificación con desalojo;
 >   - tareas aisladas en el anillo 3, con llamadas al sistema;
 >   - mensajes con capacidades, y la ley y el sistema inmune dentro del núcleo;
@@ -62,9 +62,12 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >     encima del disco, con enlaces simbólicos, carpeta de trabajo, sockets con nombre y
 >     `MAP_SHARED`; la pila alternativa de las señales, el registro GS de cada hilo y
 >     `posix_spawn`. Y W^X también aquí: una página nunca es escribible y ejecutable a la vez, y
->     solo un programa con permiso puede alternarla. Da lo mismo que en Linux.
+>     solo un programa con permiso puede alternarla. Da lo mismo que en Linux;
+>   - **programas de Windows, sin tocar**: un programa de Rust para Windows y busybox-w32, sobre
+>     el Wine de Ubuntu y la personalidad Linux, dan en el núcleo de Hélix la misma salida, byte
+>     a byte, que en Windows 10. Wine corre en el anillo 3, y la ley alcanza a lo que abre.
 >
->   En 11 294 líneas. Su objetivo es **la unificación de Linux, Windows y macOS**: sus
+>   En 13 257 líneas. Su objetivo es **la unificación de Linux, Windows y macOS**: sus
 >   programas y sus drivers sobre un solo núcleo y un solo modelo de seguridad (hitos N4 a
 >   N14).
 >

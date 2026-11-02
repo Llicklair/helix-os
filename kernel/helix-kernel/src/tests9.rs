@@ -87,7 +87,7 @@ fn request(op: u8, handle: u64, length: u64) -> Request {
 
 /// What the server's writable layer holds: its pages, nodes, open handles, names and
 /// whiteouts.
-fn layer() -> [u64; 5] {
+pub fn layer() -> [u64; 5] {
     let mut values = [0u64; 5];
     if let Ok((n, slot)) = storage::call(request(op::STATS, 0, 0), None) {
         let mut data = [0u8; 40];

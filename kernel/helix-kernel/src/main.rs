@@ -33,6 +33,7 @@ mod storage;
 mod syscall;
 mod task;
 mod tests;
+mod tests10;
 mod tests2;
 mod tests3;
 mod tests4;
@@ -41,6 +42,8 @@ mod tests6;
 mod tests7;
 mod tests8;
 mod tests9;
+#[cfg(feature = "trace")]
+mod trace;
 mod trap;
 
 use helix_bootinfo::{BootInfo, MAGIC};

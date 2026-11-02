@@ -28,7 +28,7 @@ pub fn init(info: &BootInfo) {
     }
 }
 
-pub const CHECKS: u32 = 54; // N1.1-N1.6 to N6.1-N6.6, mejora 6, N7.1-N7.6 and N8.1-N8.6
+pub const CHECKS: u32 = 64; // N1.1-N1.6 to N6.1-N6.6, mejora 6, N7.1-N7.6 to N10.1-N10.5
 
 pub fn passed(check: u32) {
     bar(check, ACCENT);

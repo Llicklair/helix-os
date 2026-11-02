@@ -58,6 +58,11 @@ El resto del bloque va a cero.
 El contenido de cada inodo ocupa bloques **seguidos**. En una imagen de solo lectura hecha de
 una vez, no hace falta más: no hay huecos ni fragmentación.
 
+**Lo que es igual se guarda una vez** (hito N10): dos inodos con el mismo SHA-256 apuntan a los
+mismos bloques. Los DLL del prefijo de Wine son copias de los de Wine, y así el disco no los
+lleva dos veces. El formato no cambia (sigue siendo la versión 1): un lector ya lee cada inodo
+por su primer bloque y su número de bloques, y nada le decía que no los compartiera con otro.
+
 ### Una carpeta
 
 Su contenido son sus entradas, **ordenadas por nombre** (byte a byte). Cada una:
@@ -102,6 +107,10 @@ python3 kernel/helixfs.py IMAGEN [--file DESTINO=ORIGEN ...] [--link DESTINO=OBJ
   con cada SHA-256 comprobado.
 - Cada `--link` pone en DESTINO un enlace simbólico a OBJETIVO (hito N9: `/bin/sh`, que apunta
   al BusyBox del disco).
+- `--import CARPETA` pone en la raíz del disco todo lo que hay en CARPETA: ficheros, carpetas y
+  enlaces, con sus nombres (hito N10: el árbol de Wine y su prefijo, que hace
+  `kernel/wine-tree.sh`). Un fichero con algún bit `x` es un programa (`0755`). Si una ruta ya
+  es una carpeta del árbol fijo y en CARPETA es un enlace, gana la carpeta.
 - `/tmp` es una carpeta en la que todos pueden escribir (`1777`), y en el disco está vacía.
 - Todo con dueño y grupo 1000, permisos `0755` las carpetas y los programas, `0644` los demás
   ficheros y `0777` los enlaces, y fecha 2026-11-02 00:00:00 UTC.

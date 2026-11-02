@@ -40,13 +40,18 @@ for name, path in (("busybox", sys.argv[3]), ("linux-check", sys.argv[4])):
 entry("TRAILER!!!", 0)
 open(sys.argv[2], "wb").write(out)
 EOF
-# Linux reads concatenated cpio archives one after another: the disk's tree goes after.
+# Linux reads concatenated cpio archives one after another, each compressed or not: the disk's
+# tree goes after, compressed (hito N10: with Wine it is 260 MB, in a machine of 1 GiB).
 DRIVE=()
 if [ -n "$DISK" ]; then
-  cat "$DISK_CPIO" >> /tmp/bench.cpio
+  gzip -1 -c "$DISK_CPIO" >> /tmp/bench.cpio
   DRIVE=(-drive "if=none,id=disk,format=raw,readonly=on,file=$DISK" -device virtio-blk-pci,drive=disk,disable-legacy=on)
 fi
-timeout 600 qemu-system-x86_64 -machine q35 -cpu max -m 1024 -no-reboot \
+# Without SMAP (hito N10): QEMU's emulation takes the stack reads of an iretq in ring 3 for the
+# kernel's, and with SMAP on, Linux kills the program (Wine returns from its system calls so).
+# Linux 6.8 no longer takes nosmap on x86, so the emulated CPU goes without it. Hélix does not
+# turn SMAP on.
+timeout 3600 qemu-system-x86_64 -machine q35 -cpu max,-smap -m 1024 -no-reboot \
   -kernel "$KERNEL" -initrd /tmp/bench.cpio -append "console=ttyS0 quiet loglevel=1 panic=-1" \
   "${DRIVE[@]}" -display none -vga none -serial file:"$OUT/linux.log" -monitor none
 grep -a "HELIX-LINUX" "$OUT/linux.log" | sed 's/\r//' || echo "[linux] the measurement did not come out: see $OUT/linux.log"

@@ -12,7 +12,9 @@
 //! and what fork, execve and wait4 cost from sh, and 8 MiB through a pipe. And hito N8's: the
 //! cases of thread-cases.rs (threads and local sockets), and what they cost. And hito N9's: the
 //! cases of file-cases.rs (BusyBox's sh at /bin/sh writing in /tmp, a tmpfs, and linux-check's
-//! modes of N9), and what writing a file and a signal cost.
+//! modes of N9), and what writing a file and a signal cost. And hito N10's: the cases of
+//! windows-cases.rs (Windows programs on Ubuntu's Wine, as user 1000, in a session), and what
+//! starting the session and each case cost.
 //! Says it all on the console and powers off.
 
 use std::arch::asm;
@@ -44,6 +46,10 @@ mod thread_cases {
 
 mod file_cases {
     include!("../../file-cases.rs");
+}
+
+mod windows_cases {
+    include!("../../windows-cases.rs");
 }
 
 const CALLS: u64 = 100_000;
@@ -167,6 +173,41 @@ fn run_in(dir: &str, program: &str, argv: &[&[u8]]) -> (u64, Vec<u8>, Vec<u8>) {
     let Ok(out) = child.wait_with_output() else { return (999, Vec::new(), Vec::new()) };
     let code = out.status.code().map_or(256 + out.status.signal().unwrap_or(0) as u64, |c| c as u64);
     (code, out.stdout, out.stderr)
+}
+
+/// `program` with `args` (argv[0] is the program), as user 1000, in windows-cases.rs's folder
+/// and with its environment, `stdin` as its input: its exit code, its output and its error, and
+/// the cycles it took. Its input, output and error are files in /tmp, as in the research
+/// (lab/wine/n10.sh): a process of the session that it starts and stays (Wine's services) would
+/// keep a pipe open.
+fn as_helix(program: &str, args: &[&str], stdin: &[u8]) -> (u64, Vec<u8>, Vec<u8>, u64) {
+    use std::os::unix::process::CommandExt as _;
+    let mut command = Command::new(program);
+    command.args(args).env_clear().current_dir(windows_cases::DIR).uid(1000).gid(1000);
+    for pair in windows_cases::ENV {
+        let at = pair.iter().position(|&b| b == b'=').unwrap();
+        command.env(OsStr::from_bytes(&pair[..at]), OsStr::from_bytes(&pair[at + 1..]));
+    }
+    let (input, output, error) = ("/tmp/n10-in", "/tmp/n10-out", "/tmp/n10-err");
+    let opened = std::fs::write(input, stdin).ok().and_then(|_| {
+        Some((
+            std::fs::File::open(input).ok()?,
+            std::fs::File::create(output).ok()?,
+            std::fs::File::create(error).ok()?,
+        ))
+    });
+    let Some((i, o, e)) = opened else { return (999, Vec::new(), Vec::new(), 0) };
+    let t0 = cycles();
+    let status = command.stdin(i).stdout(o).stderr(e).status();
+    let spent = cycles() - t0;
+    let Ok(status) = status else { return (999, Vec::new(), Vec::new(), 0) };
+    let code = status.code().map_or(256 + status.signal().unwrap_or(0) as u64, |c| c as u64);
+    (code, std::fs::read(output).unwrap_or_default(), std::fs::read(error).unwrap_or_default(), spent)
+}
+
+/// Wine's server with `arg`, as user 1000: its exit code.
+fn wine_server(arg: &str) -> u64 {
+    as_helix(windows_cases::SERVER, &[arg], b"").0
 }
 
 /// Everything in the folder `dir` goes (the folder stays).
@@ -376,6 +417,28 @@ fn main() {
         empty(file_cases::DIR);
         let (_, measured, _) = run_at("/usr/bin/linux-check", &[b"linux-check", b"measure-files"], b"");
         println!("HELIX-LINUX: Linux {release}: {}", String::from_utf8_lossy(&measured).trim());
+    }
+    // Hito N10: Windows programs on Wine, as user 1000, in a session: the server kept up, the
+    // warm-up, the cases, and the server stopped; and what it cost.
+    if std::path::Path::new(windows_cases::WINE).exists() {
+        let t0 = cycles();
+        let server = wine_server("-p");
+        let (warm, _, _, _) = as_helix(windows_cases::WINE, windows_cases::WARM_UP, b"");
+        let session = cycles() - t0;
+        let mut spent = Vec::new();
+        for (n, args) in windows_cases::CASES.iter().enumerate() {
+            let input: &[u8] = if n == 0 { windows_cases::INPUT } else { b"" };
+            let (code, stdout, stderr, cycles) = as_helix(windows_cases::WINE, args, input);
+            let mut line = String::new();
+            let _ = windows_cases::line(n + 1, code, &stdout, &stderr, &mut line);
+            println!("{line}");
+            spent.push(cycles / 1_000_000);
+        }
+        wine_server("-k");
+        println!(
+            "HELIX-LINUX: Linux {release}: Wine: `wineserver -p` exit {server}, the warm-up exit {warm}; starting the session {} million cycles; each case {spent:?} million",
+            session / 1_000_000
+        );
     }
     // reboot(LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2, LINUX_REBOOT_CMD_POWER_OFF)
     unsafe { syscall(169, 0xfee1_dead, 672_274_793, 0x4321_fedc, 0, 0) };

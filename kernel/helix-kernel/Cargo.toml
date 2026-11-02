@@ -10,3 +10,7 @@ helix-bootinfo = { path = "../helix-bootinfo" }
 # N3), and scoring in integers: the kernel has no floating point (docs/fase1.md, mejora 5).
 helix-immune = { path = "../../crates/helix-immune", default-features = false, features = ["fixed"] }
 helix-policy = { path = "../../crates/helix-policy" }
+
+[features]
+# A trace of Wine's calls on the serial port, while hito N10 is built (kernel/run.sh, TRACE=1).
+trace = []

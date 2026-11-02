@@ -35,7 +35,8 @@ pub fn loan_at(slot: usize) -> u64 {
 
 /// What is asked. `handle` is the server's number for an open file or folder.
 pub mod op {
-    /// The path in the slot: a handle (the result), and its attributes in the slot.
+    /// The path in the slot: a handle (the result), and its attributes in the slot; after them
+    /// (hito N10), the path it is, its links followed, with its ending 0 (the law looks at it).
     pub const OPEN: u8 = 1;
     /// Up to `length` bytes from where the handle is, which moves past them.
     pub const READ: u8 = 2;
@@ -68,7 +69,8 @@ pub mod op {
 
     /// Opens the path in the slot to write (and read), as `length` says with Unix's open
     /// flags (O_ACCMODE, O_CREAT, O_EXCL, O_TRUNC, O_APPEND, O_DIRECTORY, O_NOFOLLOW), making
-    /// it with `position` as its permissions if O_CREAT asks: a handle, and its attributes.
+    /// it with `position` as its permissions if O_CREAT asks: a handle, and its attributes, and
+    /// after them the path it is, as OPEN.
     pub const CREATE: u8 = 12;
     /// Writes the slot's first `length` data bytes where the handle is (at the end with
     /// O_APPEND), which moves past them: how many.

@@ -200,6 +200,9 @@ pub struct Task {
     filling: Option<Fill>,
     /// How much of the pipe or socket write it waits in went so far.
     written: u64,
+    /// How much of the read or write of a file of the disk it is in went so far (hito N10:
+    /// one request carries 64 KiB, and a file's read or write is whole, as on Linux).
+    disk_done: u64,
     /// The tick its sleep ends at (nanosleep).
     sleep_until: Option<u64>,
     /// The tick the poll it waits in gives up at, if it waits.
@@ -293,6 +296,7 @@ impl Task {
             waiting: None,
             filling: None,
             written: 0,
+            disk_done: 0,
             sleep_until: None,
             poll_until: None,
             execing: false,
@@ -531,6 +535,8 @@ const SYMLINKAT: u64 = 266;
 const FCHMODAT: u64 = 268;
 const UTIMENSAT: u64 = 280;
 const RENAMEAT2: u64 = 316;
+// Hito N10: what Wine asks for besides.
+const MINCORE: u64 = 27;
 
 /// Every call the personality answers (published with hito N4.3; hito N7's at the end).
 pub const IMPLEMENTED: &[u64] = &[
@@ -645,6 +651,7 @@ pub const IMPLEMENTED: &[u64] = &[
     FCHMODAT,
     UTIMENSAT,
     RENAMEAT2,
+    MINCORE,
 ];
 
 // Linux's error numbers, returned negated.
@@ -766,6 +773,8 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         CLOCK_GETTIME => clock(a, b, false),
         _ => return other(p, id, name, nr, frame),
     };
+    #[cfg(feature = "trace")]
+    crate::trace::done(nr, f, result);
     f.rax = result as u64;
     // A signal it has to take, on its way back (signals.rs).
     if signals::ready(p) {
@@ -844,6 +853,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         PIPE => pipe(p, a, 0),
         PIPE2 => pipe(p, a, b),
         MPROTECT => mprotect(p, a, b, c),
+        MINCORE => mincore(p, a, b, c),
         MUNMAP => munmap(p, a, b),
         BRK => brk(p, a),
         MADVISE => 0,
@@ -1439,9 +1449,19 @@ fn open(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, flags
         Err(step) => return step,
     };
     let attributes = storage::attributes(slot);
+    let resolved = storage::resolved_path(slot);
     storage::free(slot);
     if handle < 0 {
         return Step::Done(errno(handle));
+    }
+    // The law looks at what it opened, too, its links followed (hito N10: Wine opens its files
+    // through the prefix's dosdevices, a link to /).
+    if resolved != full
+        && let Ok(text) = core::str::from_utf8(&resolved)
+        && !immune::law_allows_file(id, program, text, writes)
+    {
+        storage::close_handle(handle as u64);
+        return Step::Done(-EACCES);
     }
     let open = Open::new(What::Disk {
         handle: handle as u64,
@@ -1518,66 +1538,119 @@ fn read_disk(p: &mut Task, id: u64, handle: u64, buffers: &[(u64, u64)], at: Opt
     if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
         return Step::Done(-EFAULT);
     }
-    let wanted = buffers.iter().map(|&(_, len)| len).sum::<u64>().min(SLOT_DATA as u64);
-    if wanted == 0 {
-        return Step::Done(0);
-    }
-    let asked = match at {
-        Some(position) => request(op::READ_AT, handle, position, wanted),
-        None => request(op::READ, handle, 0, wanted),
-    };
-    let (n, slot) = match ask(p, id, asked, None) {
-        Ok(answer) => answer,
-        Err(step) => return step,
-    };
-    if n > 0 {
-        let mut data = vec![0u8; n as usize];
-        storage::data(slot, 0, &mut data);
-        let mut done = 0;
-        for &(ptr, len) in buffers {
-            let k = (len as usize).min(data.len() - done);
-            copy_to_user(ptr, &data[done..done + k]);
-            done += k;
+    let total = buffers.iter().map(|&(_, len)| len).sum::<u64>();
+    // A request at a time, 64 KiB each, until all of it is read or the file ends (hito N10:
+    // Wine reads a DLL's section with one pread, and takes what it gets as all there is).
+    loop {
+        let done = p.disk_done;
+        let wanted = (total - done).min(SLOT_DATA as u64);
+        if wanted == 0 {
+            p.disk_done = 0;
+            return Step::Done(done as i64);
         }
+        let asked = match at {
+            Some(position) => request(op::READ_AT, handle, position + done, wanted),
+            None => request(op::READ, handle, 0, wanted),
+        };
+        let (n, slot) = match ask(p, id, asked, None) {
+            Ok(answer) => answer,
+            Err(step) => return step,
+        };
+        if n > 0 {
+            let mut data = vec![0u8; n as usize];
+            storage::data(slot, 0, &mut data);
+            scatter(buffers, done, &data);
+        }
+        storage::free(slot);
+        if n <= 0 || (n as u64) < wanted {
+            p.disk_done = 0;
+            let got = done + n.max(0) as u64;
+            return Step::Done(if n < 0 && done == 0 { errno(n) } else { got as i64 });
+        }
+        p.disk_done = done + n as u64;
     }
-    storage::free(slot);
-    Step::Done(if n < 0 { errno(n) } else { n })
 }
 
-/// write, writev and pwrite64 (at `at`) to a file of the disk: what fits in a slot (64 KiB)
-/// goes to the server, which keeps it in its writable layer (hito N9). A short write, as Linux
-/// may give; the C library writes the rest.
+/// Copies `data` to the buffers, from byte `skip` of them on.
+fn scatter(buffers: &[(u64, u64)], mut skip: u64, mut data: &[u8]) {
+    for &(ptr, len) in buffers {
+        if data.is_empty() {
+            return;
+        }
+        if skip >= len {
+            skip -= len;
+            continue;
+        }
+        let k = ((len - skip) as usize).min(data.len());
+        copy_to_user(ptr + skip, &data[..k]);
+        data = &data[k..];
+        skip = 0;
+    }
+}
+
+/// Bytes [skip, skip + n) of the buffers, or EFAULT.
+fn gather(buffers: &[(u64, u64)], mut skip: u64, n: usize) -> Result<Vec<u8>, i64> {
+    let mut data = Vec::with_capacity(n);
+    for &(ptr, len) in buffers {
+        if data.len() == n {
+            break;
+        }
+        if skip >= len {
+            skip -= len;
+            continue;
+        }
+        let k = ((len - skip) as usize).min(n - data.len());
+        let start = data.len();
+        data.resize(start + k, 0);
+        if !copy_from_user(ptr + skip, &mut data[start..]) {
+            return Err(-EFAULT);
+        }
+        skip = 0;
+    }
+    Ok(data)
+}
+
+/// write, writev and pwrite64 (at `at`) to a file of the disk: to the server, which keeps it
+/// in its writable layer (hito N9), 64 KiB a request (a slot), until all of it is written (hito
+/// N10: whole, as Linux writes a regular file).
 #[inline(never)]
 fn write_disk(p: &mut Task, id: u64, handle: u64, buffers: &[(u64, u64)], at: Option<u64>) -> Step {
-    let wanted = buffers.iter().map(|&(_, len)| len).sum::<u64>().min(SLOT_DATA as u64);
-    if wanted == 0 {
-        return Step::Done(0);
-    }
-    let mut data = Vec::new();
-    if p.waiting.is_none() {
-        data.reserve(wanted as usize);
-        for &(ptr, len) in buffers {
-            let k = len.min(wanted - data.len() as u64) as usize;
-            if k == 0 {
-                break;
-            }
-            let start = data.len();
-            data.resize(start + k, 0);
-            if !copy_from_user(ptr, &mut data[start..]) {
-                return Step::Done(-EFAULT);
-            }
+    let total = buffers.iter().map(|&(_, len)| len).sum::<u64>();
+    loop {
+        let done = p.disk_done;
+        let wanted = (total - done).min(SLOT_DATA as u64);
+        if wanted == 0 {
+            p.disk_done = 0;
+            return Step::Done(done as i64);
         }
+        // The bytes go in the slot with the request; a repeated call (the answer came) needs
+        // them no more.
+        let data = if p.waiting.is_none() {
+            match gather(buffers, done, wanted as usize) {
+                Ok(data) => data,
+                Err(e) => {
+                    p.disk_done = 0;
+                    return Step::Done(if done > 0 { done as i64 } else { e });
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let asked = match at {
+            Some(position) => request(op::WRITE_AT, handle, position + done, wanted),
+            None => request(op::WRITE, handle, 0, wanted),
+        };
+        let (n, slot) = match ask_with(p, id, asked, None, &data) {
+            Ok(answer) => answer,
+            Err(step) => return step,
+        };
+        storage::free(slot);
+        if n <= 0 || (n as u64) < wanted {
+            p.disk_done = 0;
+            return Step::Done(if n < 0 && done == 0 { errno(n) } else { (done + n.max(0) as u64) as i64 });
+        }
+        p.disk_done = done + n as u64;
     }
-    let asked = match at {
-        Some(position) => request(op::WRITE_AT, handle, position, wanted),
-        None => request(op::WRITE, handle, 0, wanted),
-    };
-    let (n, slot) = match ask_with(p, id, asked, None, &data) {
-        Ok(answer) => answer,
-        Err(step) => return step,
-    };
-    storage::free(slot);
-    Step::Done(errno(n))
 }
 
 #[inline(never)]
@@ -1739,15 +1812,21 @@ fn access(p: &mut Task, id: u64, dirfd: u64, at: u64, mode: u64) -> Step {
 /// bytes, with no ending 0, as Linux.
 #[inline(never)]
 fn readlink(p: &mut Task, id: u64, dirfd: u64, at: u64, buf: u64, size: u64) -> Step {
-    // /proc/self/exe and /proc/<pid>/exe (hito N9): the program a process runs.
+    // /proc/self/exe and /proc/<pid>/exe (hito N9): the program a process runs; and the links
+    // on the way to it (hito N10), for realpath.
     if let Ok(name) = path(at)
-        && let Some(exe) = proc_exe(p, &name)
+        && let Some(link) = proc_link(p, &name)
     {
         if (size as i64) <= 0 {
             return Step::Done(-EINVAL);
         }
-        let n = exe.len().min(size as usize);
-        return Step::Done(if copy_to_user(buf, &exe[..n]) { n as i64 } else { -EFAULT });
+        return Step::Done(match link {
+            Ok(target) => {
+                let n = target.len().min(size as usize);
+                if copy_to_user(buf, &target[..n]) { n as i64 } else { -EFAULT }
+            }
+            Err(e) => e,
+        });
     }
     if (size as i64) <= 0 {
         return Step::Done(-EINVAL);
@@ -1774,6 +1853,40 @@ fn readlink(p: &mut Task, id: u64, dirfd: u64, at: u64, buf: u64, size: u64) -> 
     };
     storage::free(slot);
     Step::Done(n)
+}
+
+/// The path of the file the running task's descriptor `fd` has open, if it is one of the disk.
+#[cfg(feature = "trace")]
+pub(crate) fn fd_path(fd: u64) -> Option<Vec<u8>> {
+    match sched::linux_task()?.what(fd)? {
+        What::Disk { path, .. } => Some(path.clone()),
+        _ => None,
+    }
+}
+
+/// What readlink says of a path of /proc (hito N10), if it is one the personality has: Hélix
+/// has no /proc of its own, only the way to the program a process runs, as realpath walks it
+/// (Wine finds itself so). /proc and /proc/<pid> are folders (EINVAL, not links); /proc/self
+/// points to the process's number, /proc/thread-self to its thread's; /proc/<pid>/exe to its
+/// program. Anything else of /proc is not there (the file server says so).
+fn proc_link(p: &Task, name: &[u8]) -> Option<Result<Vec<u8>, i64>> {
+    use alloc::format;
+    if let Some(exe) = proc_exe(p, name) {
+        return Some(Ok(exe));
+    }
+    let name = name.strip_suffix(b"/").unwrap_or(name);
+    if name == b"/proc" {
+        return Some(Err(-EINVAL));
+    }
+    let rest = name.strip_prefix(b"/proc/")?;
+    if rest == b"self" {
+        return Some(Ok(format!("{}", p.pid).into_bytes()));
+    }
+    if rest == b"thread-self" {
+        return Some(Ok(format!("{}/task/{}", p.pid, sched::current_task().0).into_bytes()));
+    }
+    let pid: u64 = core::str::from_utf8(rest).ok()?.parse().ok()?;
+    Some(if processes::threads(pid).is_empty() { Err(-ENOENT) } else { Err(-EINVAL) })
 }
 
 /// What /proc/self/exe or /proc/<pid>/exe points to, if `name` is one of them and the process
@@ -2038,7 +2151,7 @@ fn poll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
     }
     // Woken by any of them when it changes.
     let id = sched::current_task().0;
-    for i in 0..count.min(64) {
+    for i in 0..count.min(1024) {
         let mut pfd = [0u8; 8];
         if !copy_from_user(at + i * 8, &mut pfd) {
             break;
@@ -2057,7 +2170,7 @@ fn poll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
 }
 
 fn poll(p: &Task, at: u64, count: u64) -> i64 {
-    if count > 64 {
+    if count > 1024 {
         return -EINVAL;
     }
     let mut ready = 0;
@@ -2354,8 +2467,9 @@ fn page_flags(prot: u64) -> u64 {
 }
 
 /// The programs whose pages may alternate between writable and executable (hito N9), by
-/// path: a fixed list of the kernel. N10 adds Wine.
-const MAY_ALTERNATE: &[&[u8]] = &[b"/usr/bin/linux-check-wx"];
+/// path: a fixed list of the kernel. Hito N10: Wine, which loads Windows' code as data and then
+/// runs it.
+const MAY_ALTERNATE: &[&[u8]] = &[b"/usr/bin/linux-check-wx", b"/usr/lib/wine/wine64"];
 
 fn may_alternate(p: &Task) -> bool {
     MAY_ALTERNATE.contains(&p.exe.as_slice())
@@ -2365,6 +2479,9 @@ fn may_alternate(p: &Task) -> bool {
 /// a page was both at once (which has to stay 0).
 pub static ALTERNATIONS: AtomicU64 = AtomicU64::new(0);
 pub static BOTH_AT_ONCE: AtomicU64 = AtomicU64::new(0);
+/// Mappings and mprotects asked for writable and executable at once, given (with leave to
+/// alternate) as pages that are one or the other.
+pub static BOTH_ASKED: AtomicU64 = AtomicU64::new(0);
 
 /// W^X, with leave to alternate (hito N9). A page of a region asked for writable and
 /// executable, of a program on MAY_ALTERNATE, is one or the other, never both: running it
@@ -2413,8 +2530,32 @@ fn region_prot(p: &Task, at: u64) -> Option<u64> {
     p.regions.iter().find(|&&(start, end, _)| (start..end).contains(&at)).map(|&(_, _, prot)| prot)
 }
 
-fn in_regions(p: &Task, at: u64) -> bool {
-    region_prot(p, at).is_some()
+/// Whether some region mmap gave is in [start, end).
+fn overlaps(p: &Task, start: u64, end: u64) -> bool {
+    p.regions.iter().any(|&(s, e, _)| s < end && e > start)
+}
+
+/// The parts of [start, end) that no region mmap gave covers.
+fn uncovered(p: &Task, start: u64, end: u64) -> Vec<(u64, u64)> {
+    let mut inside: Vec<(u64, u64)> = p
+        .regions
+        .iter()
+        .filter(|&&(s, e, _)| s < end && e > start)
+        .map(|&(s, e, _)| (s.max(start), e.min(end)))
+        .collect();
+    inside.sort_unstable();
+    let mut gaps = Vec::new();
+    let mut at = start;
+    for (s, e) in inside {
+        if s > at {
+            gaps.push((at, s));
+        }
+        at = at.max(e);
+    }
+    if at < end {
+        gaps.push((at, end));
+    }
+    gaps
 }
 
 /// Takes [start, end) out of the regions mmap gave.
@@ -2508,8 +2649,11 @@ fn mmap(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, fd: u
     if prot & !7 != 0 || flags & (MAP_SHARED | MAP_PRIVATE) == 0 || len == 0 {
         return Step::Done(-EINVAL);
     }
-    if prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 && !may_alternate(p) {
-        return Step::Done(-EACCES); // W^X
+    if prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 {
+        if !may_alternate(p) {
+            return Step::Done(-EACCES); // W^X
+        }
+        BOTH_ASKED.fetch_add(1, Ordering::Relaxed);
     }
     if flags & MAP_ANONYMOUS == 0 {
         return map_file(p, id, hint, len, prot, flags, fd, offset);
@@ -2529,13 +2673,14 @@ fn place(p: &mut Task, hint: u64, len: u64, flags: u64) -> Result<u64, i64> {
     if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0 {
         let (start, end) = span(hint, size).ok_or(-EINVAL)?;
         if end > STACK_GUARD && start < STACK_TOP {
-            return Err(-ENOMEM); // the stack's place
+            // The stack's place: something is there, as Linux says for MAP_FIXED_NOREPLACE.
+            return Err(if flags & MAP_FIXED_NOREPLACE != 0 { -EEXIST } else { -ENOMEM });
         }
-        let taken = (start..end).step_by(PAGE as usize).any(|a| memory::page(root, a).is_some() || in_regions(p, a));
-        if taken && flags & MAP_FIXED_NOREPLACE != 0 {
+        let mapped = memory::mapped_in(root, start, end);
+        if (!mapped.is_empty() || overlaps(p, start, end)) && flags & MAP_FIXED_NOREPLACE != 0 {
             return Err(-EEXIST);
         }
-        for a in (start..end).step_by(PAGE as usize) {
+        for a in mapped {
             release(root, a);
         }
         forget(p, start, end);
@@ -2547,7 +2692,7 @@ fn place(p: &mut Task, hint: u64, len: u64, flags: u64) -> Result<u64, i64> {
             return Err(-ENOMEM);
         }
         p.mmap_next = start;
-        if !(start..start + size).step_by(PAGE as usize).any(|a| memory::page(root, a).is_some() || in_regions(p, a)) {
+        if memory::mapped_in(root, start, start + size).is_empty() && !overlaps(p, start, start + size) {
             return Ok(start);
         }
     }
@@ -2750,23 +2895,30 @@ fn mprotect(p: &mut Task, at: u64, len: u64, prot: u64) -> i64 {
     if prot & !7 != 0 || at % PAGE != 0 {
         return -EINVAL;
     }
-    if prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 && !may_alternate(p) {
-        return -EACCES; // W^X
+    if prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 {
+        if !may_alternate(p) {
+            return -EACCES; // W^X
+        }
+        BOTH_ASKED.fetch_add(1, Ordering::Relaxed);
     }
     if len == 0 {
         return 0;
     }
     let Some((start, end)) = span(at, len) else { return -ENOMEM };
     let root = sched::current_root();
-    // All of it has to be the task's, as on Linux.
-    for a in (start..end).step_by(PAGE as usize) {
-        let stack = (STACK_LOWEST..STACK_TOP).contains(&a);
-        if memory::page(root, a).is_none() && !in_regions(p, a) && !stack {
+    // All of it has to be the task's, as on Linux: in a region mmap gave, the stack, or mapped
+    // (a program's own segments).
+    let mapped = memory::mapped_in(root, start, end);
+    for (s, e) in uncovered(p, start, end) {
+        let (s, e) = if e > STACK_LOWEST && s < STACK_TOP { (s, e.min(STACK_LOWEST)) } else { (s, e) };
+        let here = mapped.partition_point(|&a| a < s);
+        let there = mapped.partition_point(|&a| a < e);
+        if s < e && (there - here) as u64 != (e - s) / PAGE {
             return -ENOMEM;
         }
     }
     let flags = page_flags(prot);
-    for a in (start..end).step_by(PAGE as usize) {
+    for a in mapped {
         match memory::page(root, a) {
             // A borrowed page asked to be writable becomes the task's own copy.
             Some((frame, old)) if old & BORROWED != 0 && prot & PROT_WRITE != 0 => {
@@ -2788,10 +2940,35 @@ fn mprotect(p: &mut Task, at: u64, len: u64, prot: u64) -> i64 {
     0
 }
 
+/// mincore(at, len, vec): which pages of [at, at + len) are there now (1) or not yet (0), one
+/// byte each in `vec`. ENOMEM if a page is not the task's at all (no region, no stack, not
+/// mapped), as on Linux.
+fn mincore(p: &mut Task, at: u64, len: u64, vec: u64) -> i64 {
+    if at % PAGE != 0 {
+        return -EINVAL;
+    }
+    let Some((start, end)) = span(at, len) else { return -ENOMEM };
+    let root = sched::current_root();
+    let mapped = memory::mapped_in(root, start, end);
+    let mut out = vec![0u8; ((end - start) / PAGE) as usize];
+    for &a in &mapped {
+        out[((a - start) / PAGE) as usize] = 1;
+    }
+    for (s, e) in uncovered(p, start, end) {
+        for a in (s..e).step_by(PAGE as usize) {
+            let stack = (STACK_LOWEST..STACK_TOP).contains(&a);
+            if out[((a - start) / PAGE) as usize] == 0 && !stack {
+                return -ENOMEM;
+            }
+        }
+    }
+    if copy_to_user(vec, &out) { 0 } else { -EFAULT }
+}
+
 fn munmap(p: &mut Task, at: u64, len: u64) -> i64 {
     let Some((start, end)) = span(at, len) else { return -EINVAL };
     let root = sched::current_root();
-    for a in (start..end).step_by(PAGE as usize) {
+    for a in memory::mapped_in(root, start, end) {
         release(root, a);
     }
     forget(p, start, end);

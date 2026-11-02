@@ -3,7 +3,8 @@
 (docs/helixfs.md), from a fixed tree: the same owner, modes and date for everything, so
 that the same image comes out every time, anywhere.
 
-    helixfs.py IMAGE [--file DEST=SOURCE ...] [--link DEST=TARGET ...] [--cpio FILE] [--tree DIR]
+    helixfs.py IMAGE [--file DEST=SOURCE ...] [--link DEST=TARGET ...] [--import DIR ...]
+               [--cpio FILE] [--tree DIR]
 
 The disk is the root of Linux tasks (hito N6): N5's tree is under /disk, and each --file
 puts SOURCE's bytes at DEST, as a program (0755): Ubuntu's loader, glibc and coreutils, which
@@ -16,6 +17,12 @@ of Linux.
 Hito N9: version 1, with symbolic links (--link puts a link at DEST that points to TARGET),
 and /tmp, a folder anyone may write in (1777), where the file server's writable layer is
 used.
+
+Hito N10: --import puts a whole folder of this machine into the tree, at the same paths (Wine,
+from its packages, and its prefix): programs (any x bit) 0755, other files 0644, links as they
+are. What the tree has already has to be the same, but a folder wins over a link (Ubuntu's /lib
+is a link to usr/lib; here it is a folder). And identical contents are kept once: inodes with
+the same SHA-256 share their blocks (the prefix's DLLs are copies of Wine's).
 """
 import argparse
 import hashlib
@@ -121,6 +128,35 @@ def tree(extra=(), links=()):
     return root
 
 
+def import_tree(root, folder):
+    """Every folder, file and link under `folder` (of this machine) into `root`, at the same
+    paths."""
+    for here_path, folders, files in os.walk(folder):
+        rel = os.path.relpath(here_path, folder)
+        here = root
+        for part in [] if rel == "." else rel.split(os.sep):
+            here = here.setdefault(part, {})
+            assert isinstance(here, dict), f"{here_path}: a file is in the way"
+        for name in sorted(folders + files):
+            full = os.path.join(here_path, name)
+            if os.path.islink(full):
+                content = Link(os.readlink(full).encode())
+            elif os.path.isdir(full):
+                assert isinstance(here.setdefault(name, {}), dict), f"{full}: a file is in the way"
+                continue
+            else:
+                with open(full, "rb") as f:
+                    data = f.read()
+                content = Program(data) if os.stat(full).st_mode & 0o111 else data
+            if name in here:
+                old = here[name]
+                if isinstance(old, dict) and isinstance(content, Link):
+                    continue  # a folder here wins over a link there
+                assert type(old) is type(content) and old == content, f"{full}: not what the tree has"
+                continue
+            here[name] = content
+
+
 class Node:
     def __init__(self, path, content):
         self.path = path
@@ -168,11 +204,16 @@ def build(root):
     table_blocks = -(-len(nodes) * INODE // BLOCK)
     next_block = 1 + table_blocks
     table = bytearray()
+    stored = {}  # SHA-256 -> first block: identical contents are kept once
     for node in nodes:
         is_dir = isinstance(node.content, dict)
         blocks = -(-len(node.data) // BLOCK)
-        first = next_block if blocks else 0
-        next_block += blocks
+        digest = hashlib.sha256(node.data).digest()
+        node.written = blocks and digest not in stored
+        if node.written:
+            stored[digest] = next_block
+            next_block += blocks
+        first = stored[digest] if blocks else 0
         node.first = first
         links = 2 + sum(isinstance(c, dict) for c in node.content.values()) if is_dir else 1
         inode = struct.pack(
@@ -188,7 +229,7 @@ def build(root):
             0,
             first,
             blocks,
-            hashlib.sha256(node.data).digest(),
+            digest,
         )
         table += inode + b"\0" * (INODE - len(inode))
     image = bytearray(next_block * BLOCK)
@@ -207,7 +248,7 @@ def build(root):
     image[: len(superblock)] = superblock
     image[BLOCK : BLOCK + len(table)] = table
     for node in nodes:
-        if node.data:
+        if node.written:
             image[node.first * BLOCK : node.first * BLOCK + len(node.data)] = node.data
     return bytes(image), nodes
 
@@ -253,6 +294,7 @@ def main():
     ap.add_argument("image")
     ap.add_argument("--file", action="append", default=[], metavar="DEST=SOURCE")
     ap.add_argument("--link", action="append", default=[], metavar="DEST=TARGET")
+    ap.add_argument("--import", dest="imports", action="append", default=[], metavar="DIR")
     ap.add_argument("--cpio")
     ap.add_argument("--tree")
     args = ap.parse_args()
@@ -262,7 +304,10 @@ def main():
         with open(source, "rb") as f:
             extra.append((dest, f.read()))
     links = [tuple(spec.split("=", 1)) for spec in args.link]
-    image, nodes = build(tree(extra, [(dest, target.encode()) for dest, target in links]))
+    root = tree(extra, [(dest, target.encode()) for dest, target in links])
+    for folder in args.imports:
+        import_tree(root, folder)
+    image, nodes = build(root)
     with open(args.image, "wb") as f:
         f.write(image)
     if args.cpio:
