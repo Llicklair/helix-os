@@ -1234,8 +1234,8 @@ proceso con su código; y `SIGTERM` a un proceso con 4 hilos, que los termina to
 mensajes no se mezclan); un servidor con nombre abstracto que acepta a 3 clientes (procesos de
 `fork`) y les devuelve lo que mandan; `getsockname`; `SCM_RIGHTS` (el extremo de lectura de una
 tubería, pasado a otro proceso, que lee de él); `poll` que espera a que el otro escriba;
-`shutdown`; `EPIPE`; `ECONNREFUSED` sin nadie que escuche; `EADDRINUSE` con el nombre ya cogido; y
-`EAFNOSUPPORT` para `AF_INET`.
+`shutdown`; `EPIPE`; `ECONNREFUSED` sin nadie que escuche; y `EADDRINUSE` con el nombre ya
+cogido.
 
 En QEMU con OVMF, **en 3 arranques seguidos**, y N1 a N7 (y la mejora 6) se siguen cumpliendo:
 
@@ -1244,11 +1244,17 @@ En QEMU con OVMF, **en 3 arranques seguidos**, y N1 a N7 (y la mejora 6) se sigu
 | N8.1 | **Hilos.** Los casos 1 a 3 crean hilos con la glibc de Ubuntu: el núcleo cuenta al menos uno en cada uno. El caso 4 los crea con musl. Ningún hilo queda vivo ni sin recoger al terminar cada caso |
 | N8.2 | **Lo mismo que Linux.** En los 5 casos, la misma salida estándar, el mismo error y el mismo código, byte a byte, que en Linux 6.8 con el mismo árbol |
 | N8.3 | **Sockets locales.** El caso 5 termina con 0 y dice que cada prueba salió |
-| N8.4 | **Ningún permiso de más.** (a) Congelar un proceso de 5 hilos que no paran de hacer llamadas los para a todos: en 50 tics no hace ninguno ni una llamada más. (b) Con «linux-check cannot read /disk/etc/os-release», un hilo que no es el principal recibe `EACCES`, y el bloqueo queda anotado. (c) `AF_INET` da `EAFNOSUPPORT` (caso 5) |
+| N8.4 | **Ningún permiso de más.** (a) Congelar un proceso de 5 hilos que no paran de hacer llamadas los para a todos: en 50 tics no hace ninguno ni una llamada más. (b) Con «linux-check cannot read /disk/etc/os-release», un hilo que no es el principal recibe `EACCES`, y el bloqueo queda anotado. (c) `linux-check inet`, solo en Hélix: `socket` con `AF_INET`, `AF_INET6` y `AF_NETLINK` da `EAFNOSUPPORT` |
 | N8.5 | **Salud.** 100 ejecuciones seguidas del caso 4 dejan los marcos y el montón libres como al principio, y ninguna tarea de Linux viva ni sin recoger |
 | N8.6 | **Medido**, en la misma máquina emulada, en Hélix y en Linux: crear un hilo y esperarlo (musl, media de 1000); una ida y vuelta entre dos hilos por `futex` (10 000); una ida y vuelta de 8 bytes entre dos procesos por un `socketpair` (10 000, como la de tuberías de N2.6); y el caso 1 entero |
 
 N1.6 sigue: en el anillo 0 no entra código de fuera, ni de disco o ficheros, ni de red.
+
+**Cambio antes de medir (2026-11-02).** Los criterios de arriba pedían que el caso 5 comprobara que
+`AF_INET` da `EAFNOSUPPORT` y, a la vez, que diera lo mismo que Linux. Linux sí tiene red: allí
+`AF_INET` funciona, y las dos cosas no podían cumplirse a la vez. Se vio al escribir `linux-check`,
+antes de medir nada de N8. `AF_INET` sale del caso 5 y lo comprueba aparte `linux-check inet`, solo
+en Hélix (N8.4 c), con `AF_INET6` y `AF_NETLINK` además.
 
 **Lo que N8 no cubre, y se dice**:
 - `epoll`, `eventfd`, `signalfd` y `timerfd`.
