@@ -3,8 +3,9 @@
 helixfs es el formato de disco propio de Hélix (hito N5, [`nucleo.md`](nucleo.md)). Está
 diseñado aquí y no sale de ningún otro sistema. La imagen se hace de una vez, a partir de un
 árbol fijo, con `kernel/helixfs.py`, y el servidor de ficheros `fs` la lee. La versión 1 (hito
-N9) añade los enlaces simbólicos. El disco sigue siendo de solo lectura: lo que se escribe va a
-una capa en la memoria del servidor, encima del disco (ver abajo).
+N9) añade los enlaces simbólicos. Lo que se escribe va a una capa en la memoria del servidor,
+encima del disco (ver abajo). Desde la versión 2 (mejora 7), `sync` y `fsync` guardan esa capa
+en el disco, con copia en escritura; las versiones 0 y 1 siguen siendo de solo lectura.
 
 Su rasgo propio: **cada inodo guarda el SHA-256 de su contenido, y el superbloque el de la
 tabla de inodos.** Las carpetas también son contenido, con su SHA-256, así que todo el disco
@@ -26,7 +27,7 @@ Todo va en bloques de **4096 bytes**, y los números en *little endian*.
 | Byte | Tamaño | Campo |
 |---|---|---|
 | 0 | 8 | Firma: `HELIXFS\0` |
-| 8 | 4 | Versión: 1 (el servidor lee también la 0, que no tiene enlaces) |
+| 8 | 4 | Versión: 1 (el servidor lee también la 0, que no tiene enlaces, y la 2, que se escribe) |
 | 12 | 4 | Tamaño de bloque: 4096 |
 | 16 | 8 | Bloques de la imagen |
 | 24 | 8 | Inodos |
@@ -84,6 +85,39 @@ como mucho 40 seguidos (después, `ELOOP`).
 La raíz es el 1. Los demás se numeran recorriendo el árbol a lo ancho, con las entradas de
 cada carpeta en orden de nombre. La misma entrada da siempre la misma imagen, byte a byte.
 
+### La versión 2 (mejora 7): un disco que se escribe
+
+| Bloques | Qué |
+|---|---|
+| 0 y 1 | Los dos superbloques |
+| 2 … | La tabla de inodos y los contenidos, como en la versión 1, al hacer la imagen |
+| después | Bloques libres (`--free-mib`) |
+
+Cada superbloque tiene los campos de la versión 1 (con la versión 2 y el primer bloque de la
+tabla donde esté), y además:
+
+| Byte | Tamaño | Campo |
+|---|---|---|
+| 88 | 8 | Generación: 1 la de la imagen, una más en cada commit |
+| 96 | 32 | SHA-256 de los bytes 0 a 95 de este superbloque |
+
+- **Vale el superbloque bueno de generación mayor.** Uno a medio escribir no cuadra con su
+  SHA-256 y no vale. La imagen nueva lleva la generación 1 en el bloque 0, y el bloque 1 a ceros.
+- **Un commit nunca escribe un bloque vivo.** Los contenidos nuevos y una tabla entera nueva van
+  a bloques libres; después, `FLUSH`; después, el superbloque con la generación siguiente, en el
+  hueco del que no vale ahora; después, `FLUSH`.
+- **El espacio libre no se guarda**: son los bloques que no usan los dos superbloques, la tabla ni
+  el contenido de ningún inodo en uso. Se calcula de la tabla al montar y tras cada commit.
+- **Un inodo libre** tiene sus 128 bytes a cero. Los libres del final de la tabla no se guardan.
+- **Los números se mantienen**: un fichero cambiado conserva el suyo, y uno borrado lo deja para
+  otro.
+
+`helixfs.py --check IMAGEN [--tree CARPETA]` lee una imagen de cualquier versión como la monta el
+servidor y la comprueba entera: el superbloque que vale, la tabla contra su SHA-256, cada inodo al
+que se llega desde la raíz contra el suyo (una sola vez cada uno, sin huérfanos), las entradas de
+cada carpeta en orden, y ningún contenido fuera de la imagen ni encima de otro (salvo el mismo
+contenido compartido). Con `--tree`, saca los ficheros.
+
 ## La herramienta
 
 ```bash
@@ -110,6 +144,9 @@ python3 kernel/helixfs.py IMAGEN [--file DESTINO=ORIGEN ...] [--link DESTINO=OBJ
   que no lee helixfs.
 - `--tree` escribe los ficheros en una carpeta, para que el host calcule sus SHA-256 con sus
   propias herramientas (`sha256sum`).
+- Mejora 7: `--version 2 --free-mib N` hace un disco de la versión 2 con N MiB libres, y
+  `--check` lee y comprueba una imagen en vez de hacerla (arriba). Sin `--version`, la imagen es
+  la de la versión 1, byte a byte la de antes.
 
 No usa nada de Linux: solo la biblioteca estándar de Python. Hecha en Windows y en el
 contenedor de Ubuntu, da la misma imagen, byte a byte.
@@ -129,7 +166,8 @@ de Linux sobre un disco de solo lectura:
 - Cada fichero de la capa guarda su contenido en páginas suyas, y el núcleo puede mapear esas
   mismas páginas para un `MAP_SHARED`.
 
-Lo escrito se pierde al apagar.
+En un disco de las versiones 0 y 1, lo escrito se pierde al apagar. En uno de la versión 2 que se
+puede escribir, `sync`, `fsync`, `fdatasync` y `syncfs` lo guardan (mejora 7, abajo).
 
 ## Lo que la versión 1 no tiene
 
@@ -242,3 +280,107 @@ N1.6 sigue: en el anillo 0 no entra código de fuera ni código de disco o de fi
 - **Los nombres de los sockets**, que siguen solo en la capa, y las fechas, que siguen fijas.
 - Un fichero abierto durante un commit tiene el número de inodo de la capa hasta que se cierra;
   después, el del disco.
+
+**Cómo se construyó**:
+
+- **El driver** (`virtio-blk.rs`, 409 líneas) acepta `VIRTIO_BLK_F_FLUSH` si el dispositivo lo
+  ofrece, y entonces QEMU guarda en caché lo escrito y lo lleva al fichero de la imagen con cada
+  `FLUSH`. Su `READY` dice en un byte si el dispositivo es de solo lectura y si tiene caché.
+  `FAIL_AFTER` cuenta ahora todas las peticiones (lecturas, escrituras y `FLUSH`), y con 0 se
+  retira.
+- **El commit** (`helix-user/src/bin/fs/commit.rs`) se hace en dos pasos:
+  - **El plan**, sin escribir nada. Cada nodo de la capa recibe su número: el del inodo del disco
+    del que salió o como el que se guardó, o el libre más bajo. Se rehacen solo las carpetas
+    donde hay un nombre de la capa o un *whiteout*, y una carpeta cuyas entradas no cambian no se
+    reescribe. Lo que ninguna carpeta lista ya se libera, con todo lo que tiene debajo. Los
+    bloques salen del primer hueco que cabe, así que el mismo disco y la misma capa dan siempre
+    el mismo plan.
+  - **La escritura**: los contenidos y la tabla nueva por la ventana del driver (32 bloques por
+    petición), `FLUSH`, el superbloque y `FLUSH`. Si una petición falla o el driver vuelve a
+    arrancar, el commit se para (`stopped`): ya no sale nada más de él, ni hacia el driver nuevo.
+    Después, `fs` lee los dos superbloques (`reconcile`): si el nuevo llegó, el commit vale; si
+    no, el disco es el de antes y la capa lo guarda todo para el siguiente.
+- **Tras el commit**, los nombres y los *whiteouts* de la capa se van. Los manejadores abiertos de
+  sus carpetas pasan a ser del disco. Un fichero abierto se queda, ya guardado, y sale de la capa
+  al cerrarse si no cambió. Uno que se borró estando abierto se copia antes a la capa, sin nombre,
+  y su número no se reutiliza mientras corre el servidor.
+- **El núcleo** recuerda qué pidió cada ranura. Cuando llega la respuesta de un `SYNC`, olvida las
+  páginas guardadas (mejora 6) de los inodos que lista (`storage::forget_changed`). La
+  personalidad Linux manda `fsync`, `fdatasync` y `syncfs` de un fichero del disco, y `sync`,
+  como `SYNC`.
+- **`CHECK`** monta en frío: lee los dos superbloques, la tabla y todo el contenido, y lo comprueba
+  todo sin tocar lo montado. **`VERIFY`** recorre ahora el árbol desde la raíz: un inodo puede ir
+  antes que su carpeta, y un inodo en uso al que no se llega es un error.
+- **La prueba** (`tests_m7.rs`, `kernel/m7.sh`): en los arranques de la cadena, el núcleo solo
+  arranca el disco y hace la prueba de la mejora. Para C3 (b), el guardián del driver apaga la
+  máquina (`storage::cut_power`) en vez de volver a arrancarlo. La imagen `m7.img` y la de ext4
+  de Linux viven en el `/tmp` del contenedor, no en la carpeta que comparte con Windows: así sus
+  `FLUSH` llegan al disco de Linux de WSL2 igual para los dos.
+
+**Resultado (2026-11-02): cumplida**, los seis criterios. Lo comprueba `bash kernel/run.sh`: los 3
+arranques de siempre y la cadena P1, P2 y P3. Los brutos están en
+[`evidence/mejora7/`](evidence/mejora7/): `run.log` es la pasada entera; `m7-serial-1.log` a
+`m7-serial-3.log`, los arranques de la cadena; `keep-p1.txt` a `keep-p3.txt`, lo que dijo el
+guion de mirar en cada uno; y `fsync-linux.txt`, la medida de Linux.
+
+| # | Resultado |
+|---|---|
+| C1 | ✓ **P2 ve al empezar lo mismo que P1 al terminar, byte a byte** (36 líneas del guion de mirar), **y P3 lo mismo que P2** (32 líneas). Entre ellas: la copia de BusyBox (2 124 608 bytes, `chmod 700`), los 1 228 800 bytes de `random.bin` con 5 bloques cambiados por `dd conv=notrunc` en P2, el nombre `vacío`, el enlace `d/l` (hasta que P2 borra `d`), `os-release` movido a `/keep`, y `a.txt` con una línea más en cada arranque. El driver leyó al empezar los 47 751 168 bytes de la imagen, y su SHA-256 fue el del host en los 3 arranques |
+| C2 | ✓ (a) La lectura en frío dio todo bueno y el mismo estado que el servidor tenía montado tras los 6 guiones, tras los 18 intentos de C3 (a) y tras los 200 commits de C5. (b) `VERIFY` dio los 7, 13 y 13 ficheros que el host sacó de la imagen antes de cada arranque, con el SHA-256 de `sha256sum`. (c) `helixfs.py --check` dio la imagen por buena 4 veces (antes de cada arranque y después del último), y cada vez con la generación y la tabla que había guardado el arranque anterior: 241, 242 y 243 |
+| C3 | ✓ (a) El commit del cambio X, cortado tras su petición j para j = 1 a 17: **16 veces el disco de antes** (generación 7, entero) **y 1 el de después** (generación 8, entero; el corte tras la 17.ª, el último `FLUSH`, cuando el superbloque nuevo ya estaba escrito). **Ninguna mezcla.** Con j = 18 el commit ya no se corta, y guarda X. El servidor siguió sirviendo tras cada corte. (b) P2 apagó la máquina a mitad del commit del cambio C, tras su petición 5. P3 encontró la generación 242 con la tabla que P2 había guardado (`996ad048…`): sin `/keep/c.txt` y con `/keep/bb`, que C borraba. El host también |
+| C4 | ✓ N1 a N9 en 3 de 3 arranques, con los casos de N4 a N9 idénticos a Linux en los tres, y el SHA-256 del disco de solo lectura igual al del host (N5.1). En los tres, `sync` y `linux-check fsync` sobre `/tmp` dieron 0, `/tmp/s` y `/tmp/f` siguieron en la capa de la memoria, y no hubo ningún commit |
+| C5 | ✓ 200 commits seguidos: marcos libres 254 514 → 254 514, montón 16 706 160 → 16 706 160 bytes, la capa [0, 0, 0, 0, 0] → [0, 0, 0, 0, 0]; en el disco, 7166 → 7166 bloques libres y 32 → 32 inodos en la tabla (31 en uso). La lectura en frío, después, todo bueno |
+| C6 | ✓ En la misma máquina emulada (abajo). El commit de 1 MiB mandó al driver **14 peticiones** (2 lecturas de carpetas, 8 escrituras de 128 KiB, la tabla, el superbloque y 2 `FLUSH`) y escribió **258 bloques**: el MiB, la tabla y el superbloque (umbral, 264) |
+
+| Medido (media de 20) | Hélix | Linux 6.8, ext4 |
+|---|---|---|
+| Escribir 1 MiB en un fichero y guardarlo con `fsync`: solo el `fsync` | 74,3 millones de ciclos | 29,3 millones |
+| La vuelta entera (crear, escribir, `fsync` y cerrar) | 89,3 millones | 67,5 millones |
+
+En una pasada anterior de la cadena, con el mismo código, Hélix dio 76,6 y 91,7 millones.
+
+Con la mejora, el núcleo tiene **13 152 líneas** de Rust, 2418 de ellas pruebas de arranque (en
+N9, 12 599 y 1942). El servidor de ficheros pasa de 1350 a 2383 líneas, el driver de 350 a 409, y
+los protocolos de 403 a 548. En el anillo 0 no entró nada de disco ni de ficheros: el núcleo solo
+pasa el `SYNC` y olvida las páginas que le dicen. El camino de las llamadas no cambió: la llamada
+vacía da 606-650 ciclos (N9, 620-636) y `getppid` en `linux-check` 648-736 (N9, 641-752).
+
+**Cómo hay que leerlo**:
+
+- **El `fsync` de Hélix cuesta 2,5 veces el de ext4, y la vuelta entera 1,3 veces.** Lo que Hélix
+  hace y ext4 no: calcula en el anillo 3 el SHA-256 del MiB entero (el árbol de Merkle), copia el
+  MiB de las páginas de la capa a la ventana del driver, y manda las 8 escrituras una detrás de
+  otra, esperando cada respuesta. Cuánto pesa cada cosa no se midió por separado. Escribir el MiB
+  antes del `fsync` cuesta menos en Hélix (15 millones, frente a 38), porque se queda en las
+  páginas del servidor.
+- **Lo que se ve de los cortes es lo que QEMU deja en el fichero.** Cortado tras la escritura del
+  superbloque (la petición 16), el disco fue el de antes: el driver se paró con la escritura ya
+  pedida, y el dispositivo se paró y se reinició antes de hacerla. Cortado tras el último `FLUSH`,
+  el de después. Las dos cosas valen: el paso de uno a otro es esa sola escritura.
+- **La cadena es reproducible**: dos pasadas dieron las mismas generaciones, el mismo SHA-256 de
+  la tabla en cada una y el mismo SHA-256 de la imagen tras P1. Los bloques se reparten siempre
+  igual.
+- La máquina es emulada, como en los hitos, y otra sesión usaba QEMU en el mismo ordenador a la vez.
+
+**Lo que destapó**:
+
+1. **La primera pasada de la cadena se paró en P1, en el guion 3**, por un fallo mío en `fs`: al
+   copiar a la capa un fichero del disco (`copy_up`), el nodo nuevo se hacía sin nombre
+   (`copy_of`) y no se marcaba con él. El primer `close` lo liberaba aunque su nombre seguía en la
+   capa, y la siguiente búsqueda paraba el servidor. Habría pasado igual en el disco de N9 con
+   cualquier fichero del disco abierto para escribir. Arreglado antes de medir; los criterios no
+   cambiaron.
+2. **Repasando el código antes de la segunda pasada salió otro**: si el driver volvía a arrancar
+   durante una de las lecturas del plan, la carpeta que se leía se saltaba y el resto del commit
+   seguía con el driver nuevo, así que se habría guardado un commit a medias. Ahora un commit
+   parado no manda nada más (`stopped`), y solo se salta lo que de verdad ya no está. Los primeros
+   cortes de C3 (a) caen justo en esas lecturas.
+3. **El manejador de pánico de los programas del anillo 3 solo decía «panic».** Ahora dice el
+   fichero, la línea y el mensaje (`helix-user/src/lib.rs`).
+
+**Lo que la mejora 7 aún no tiene**, además de lo que no cubría:
+
+- Un fichero mapeado con `MAP_SHARED` se queda en la capa y se reescribe entero en cada commit,
+  porque el servidor no ve lo que se escribe en el mapa.
+- Volver a arrancar `fs`: si para, lo no guardado se pierde, y el disco queda en su último commit.
+- Una caché de las carpetas del disco: cada commit vuelve a leer las que cambian.

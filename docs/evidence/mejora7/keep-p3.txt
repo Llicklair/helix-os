@@ -1,0 +1,68 @@
+HELIX-KEEP start /disk/dir directory 755
+HELIX-KEEP start /disk/dir/a.txt regular file 644
+HELIX-KEEP start /disk/dir/sub directory 755
+HELIX-KEEP start /disk/etc directory 755
+HELIX-KEEP start /keep directory 755
+HELIX-KEEP start /keep/a.txt regular file 644
+HELIX-KEEP start /keep/bb regular file 700
+HELIX-KEEP start /keep/f.bin regular file 644
+HELIX-KEEP start /keep/n.txt regular file 644
+HELIX-KEEP start /keep/os-release regular file 644
+HELIX-KEEP start /keep/r.bin regular file 644
+HELIX-KEEP start /keep/y directory 755
+HELIX-KEEP start /keep/y/x.txt regular file 644
+HELIX-KEEP start /keep/y/z regular file 644
+HELIX-KEEP start /disk/dir/a.txt 54
+HELIX-KEEP start /keep/a.txt 17
+HELIX-KEEP start /keep/bb 2124608
+HELIX-KEEP start /keep/f.bin 70000
+HELIX-KEEP start /keep/n.txt 168894
+HELIX-KEEP start /keep/os-release 400
+HELIX-KEEP start /keep/r.bin 1228800
+HELIX-KEEP start /keep/y/x.txt 588895
+HELIX-KEEP start /keep/y/z 2
+HELIX-KEEP start 34a0472800aa0c87e1f5f149c0c387505c7ae7747414b54da87a18ed2e22f7c4  /disk/dir/a.txt
+HELIX-KEEP start c6e6da5d670f1fd69eae55226e765dab4bea151c6e0fb3548b6946c29e744cfa  /keep/a.txt
+HELIX-KEEP start dbac288c29ba568459550a2da9e7ae0ded6b1fc728ee9fad3044c44e62d6ac14  /keep/bb
+HELIX-KEEP start 425e712ed3d06889bc29d98dd3bffea5e7457fe366023c873fa2e056a61788cb  /keep/f.bin
+HELIX-KEEP start 5bc81dbc42fe0b86fd1c103f37dfa3de5bd7e8a1767fd1bd4a2471aa8be7a06e  /keep/n.txt
+HELIX-KEEP start 87458b3b1f1ca0e5c693ade771de7007c3783bdc692fa6b39eb6414bf2af2763  /keep/os-release
+HELIX-KEEP start ce3bba08a220c5662212c759b2c30f0035fce4169ae486440e2e7fc932fa939a  /keep/r.bin
+HELIX-KEEP start b2bc7d3f8b652d2ec96865b68ad8f80e22cca174abe1aed7889e242a747d590f  /keep/y/x.txt
+HELIX-KEEP start 3bb2abb69ebb27fbfe63c7639624c6ec5e331b841a5bc8c3ebc10b9285e90877  /keep/y/z
+HELIX-KEEP end /disk/dir directory 755
+HELIX-KEEP end /disk/dir/a.txt regular file 644
+HELIX-KEEP end /disk/dir/sub directory 755
+HELIX-KEEP end /disk/etc directory 755
+HELIX-KEEP end /keep directory 755
+HELIX-KEEP end /keep/a.txt regular file 644
+HELIX-KEEP end /keep/bb regular file 700
+HELIX-KEEP end /keep/f.bin regular file 644
+HELIX-KEEP end /keep/n.txt regular file 644
+HELIX-KEEP end /keep/os-release regular file 644
+HELIX-KEEP end /keep/r.bin regular file 644
+HELIX-KEEP end /keep/y directory 755
+HELIX-KEEP end /keep/y/x.txt regular file 644
+HELIX-KEEP end /keep/y/z regular file 644
+HELIX-KEEP end /keep/z directory 755
+HELIX-KEEP end /keep/z/z regular file 644
+HELIX-KEEP end /disk/dir/a.txt 54
+HELIX-KEEP end /keep/a.txt 22
+HELIX-KEEP end /keep/bb 2124608
+HELIX-KEEP end /keep/f.bin 70000
+HELIX-KEEP end /keep/n.txt 168894
+HELIX-KEEP end /keep/os-release 400
+HELIX-KEEP end /keep/r.bin 1228800
+HELIX-KEEP end /keep/y/x.txt 588895
+HELIX-KEEP end /keep/y/z 2
+HELIX-KEEP end /keep/z/z 2
+HELIX-KEEP end 34a0472800aa0c87e1f5f149c0c387505c7ae7747414b54da87a18ed2e22f7c4  /disk/dir/a.txt
+HELIX-KEEP end ae644e24ca61e4aff8a81791617ee8f8e3de4aa0c334915dc9e96a8c1db1468c  /keep/a.txt
+HELIX-KEEP end dbac288c29ba568459550a2da9e7ae0ded6b1fc728ee9fad3044c44e62d6ac14  /keep/bb
+HELIX-KEEP end 425e712ed3d06889bc29d98dd3bffea5e7457fe366023c873fa2e056a61788cb  /keep/f.bin
+HELIX-KEEP end 5bc81dbc42fe0b86fd1c103f37dfa3de5bd7e8a1767fd1bd4a2471aa8be7a06e  /keep/n.txt
+HELIX-KEEP end 87458b3b1f1ca0e5c693ade771de7007c3783bdc692fa6b39eb6414bf2af2763  /keep/os-release
+HELIX-KEEP end ce3bba08a220c5662212c759b2c30f0035fce4169ae486440e2e7fc932fa939a  /keep/r.bin
+HELIX-KEEP end b2bc7d3f8b652d2ec96865b68ad8f80e22cca174abe1aed7889e242a747d590f  /keep/y/x.txt
+HELIX-KEEP end 3bb2abb69ebb27fbfe63c7639624c6ec5e331b841a5bc8c3ebc10b9285e90877  /keep/y/z
+HELIX-KEEP end 3bb2abb69ebb27fbfe63c7639624c6ec5e331b841a5bc8c3ebc10b9285e90877  /keep/z/z
