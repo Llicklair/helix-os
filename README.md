@@ -40,7 +40,7 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >   máquina en su primer arranque. Abre directamente el escritorio de Hélix y se
 >   **instala desde el arranque** en otro disco. Probado en una máquina virtual (hitos A-D).
 > - **El núcleo de Hélix** (`kernel/`, `docs/nucleo.md`): un microkernel propio en Rust,
->   con su propio cargador UEFI y **ningún paquete de fuera**. Hitos N1 a N7 cumplidos:
+>   con su propio cargador UEFI y **ningún paquete de fuera**. Hitos N1 a N8 cumplidos:
 >   - memoria, interrupciones y planificación con desalojo;
 >   - tareas aisladas en el anillo 3, con llamadas al sistema;
 >   - mensajes con capacidades, y la ley y el sistema inmune dentro del núcleo;
@@ -54,9 +54,12 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >     las páginas de los ficheros y las comparte entre programas: arrancar uno cuesta lo
 >     mismo que en Linux;
 >   - **procesos de Linux**: el `sh` de BusyBox lanza programas del disco (`fork`, `execve`,
->     `wait`), los une con tuberías y les manda señales, y da lo mismo que en Linux.
+>     `wait`), los une con tuberías y les manda señales, y da lo mismo que en Linux;
+>   - **hilos y sockets locales de Linux**: el `sort` de Ubuntu ordena con varios hilos de la
+>     glibc, y los procesos se hablan por sockets `AF_UNIX`, pasándose descriptores. Da lo mismo
+>     que en Linux.
 >
->   En 9091 líneas. Su objetivo es **la unificación de Linux, Windows y macOS**: sus
+>   En 11 294 líneas. Su objetivo es **la unificación de Linux, Windows y macOS**: sus
 >   programas y sus drivers sobre un solo núcleo y un solo modelo de seguridad (hitos N4 a
 >   N13).
 >

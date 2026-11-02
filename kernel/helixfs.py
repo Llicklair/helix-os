@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Makes the disk of hitos N5 and N6 (docs/nucleo.md) in helixfs, Hélix's own disk format
+"""Makes the disk of hitos N5 to N8 (docs/nucleo.md) in helixfs, Hélix's own disk format
 (docs/helixfs.md), from a fixed tree: the same owner, modes and date for everything, so
 that the same image comes out every time, anywhere.
 
@@ -45,6 +45,11 @@ OS_RELEASE = (
 )
 OS_RELEASE_SHA256 = "87458b3b1f1ca0e5c693ade771de7007c3783bdc692fa6b39eb6414bf2af2763"
 
+# Hito N8: the numbers from 1 to 400 000, one a line, each with its first digit moved to its end
+# (what sort --parallel sorts), outside /disk.
+LINES = "".join(f"{str(i)[1:]}{str(i)[0]}\n" for i in range(1, 400001)).encode()
+LINES_SHA256 = "7c9d2033fb1ce8786ba8d0f571843e5a49dafe45003e46d64683a4f49d29c175"
+
 
 def random_bytes(size, seed=b"helixfs random.bin"):
     """`size` pseudo-random bytes from a fixed seed: SHA-256 of the seed and a counter."""
@@ -64,6 +69,7 @@ def tree(extra=()):
     """The fixed tree: {name: bytes} for a file, {name: dict} for a folder. N5's under /disk,
     and each (path, bytes) of `extra` as a program."""
     assert hashlib.sha256(OS_RELEASE).hexdigest() == OS_RELEASE_SHA256
+    assert hashlib.sha256(LINES).hexdigest() == LINES_SHA256
     root = {
         "disk": {
             "etc": {"os-release": OS_RELEASE},
@@ -73,6 +79,7 @@ def tree(extra=()):
                 "sub": {"señal.txt": "La señal: este disco es de Hélix.\n".encode()},
             },
         },
+        "usr": {"share": {"helix": {"lines.txt": LINES}}},
     }
     for path, data in extra:
         *folders, name = [p for p in path.split("/") if p]

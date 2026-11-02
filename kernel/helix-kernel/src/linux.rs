@@ -33,7 +33,8 @@ use alloc::collections::BTreeSet;
 use alloc::rc::Rc;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::cell::{Cell, RefCell};
+use core::cell::{Cell, RefCell, UnsafeCell};
+use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use helix_immune::Abi;
@@ -42,8 +43,9 @@ use helix_immune::syscalls::name as call_name;
 use crate::arch::Global;
 use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, USER, USER_END, WRITABLE};
 use crate::pipes::Pipe;
-use crate::sched::{self, Personality};
-use crate::signals::{self, Info, SI_USER, SIGPIPE, Signals};
+use crate::sched::{self, Ending, Personality};
+use crate::signals::{self, Actions, Info, Mask, SI_USER, SIGPIPE};
+use crate::sockets::{self, Extra, Got, Socket};
 use crate::storage::protocol::{Attributes, Request, SLOT_DATA, op};
 use crate::storage::{self, NotSent, Pages};
 use crate::syscall::{copy_from_user, copy_to_user, copy_user};
@@ -75,12 +77,12 @@ pub type Sink = RefCell<Vec<u8>>;
 /// makes and by the processes fork makes, with where it is. It closes when the last of
 /// them lets it go.
 pub struct Open {
-    what: What,
+    pub(crate) what: What,
     /// O_NONBLOCK, as pipe2 or fcntl left it.
-    nonblocking: Cell<bool>,
+    pub(crate) nonblocking: Cell<bool>,
 }
 
-enum What {
+pub(crate) enum What {
     /// The standard input the kernel gave the program, and how much has been read.
     Input(RefCell<(Vec<u8>, usize)>),
     /// Its standard output or error.
@@ -99,10 +101,12 @@ enum What {
     Writes(Rc<RefCell<Pipe>>),
     /// /dev/null, opened with these access flags (O_RDONLY, O_WRONLY or O_RDWR).
     Null(u64),
+    /// An AF_UNIX socket (sockets.rs, hito N8).
+    Socket(Rc<RefCell<Socket>>),
 }
 
 impl Open {
-    fn new(what: What) -> Rc<Open> {
+    pub(crate) fn new(what: What) -> Rc<Open> {
         Rc::new(Open { what, nonblocking: Cell::new(false) })
     }
 }
@@ -120,12 +124,14 @@ impl Drop for Open {
 
 /// A file descriptor: its open file, and whether execve closes it (O_CLOEXEC).
 #[derive(Clone)]
-struct Fd {
-    open: Rc<Open>,
-    cloexec: bool,
+pub(crate) struct Fd {
+    pub(crate) open: Rc<Open>,
+    pub(crate) cloexec: bool,
 }
 
-/// What a Linux task has besides what every task has.
+/// What a Linux process has (hito N8: shared by its threads, each one a task of its own):
+/// its memory, its descriptors, its signals' actions, its parent. It owns its address space,
+/// which goes when the process does: when its last thread is freed.
 pub struct Process {
     /// What it wrote to its standard output and error, once it is freed: what the outputs
     /// it was started with gathered (those of a process fork made are its parent's).
@@ -135,28 +141,78 @@ pub struct Process {
     /// The program break: where it starts (the page after the program) and where it is.
     brk_start: u64,
     brk: u64,
-    /// What mmap gave out and has not been taken back (start, end), and where it goes next.
-    regions: Vec<(u64, u64)>,
+    /// What mmap gave out and has not been taken back (start, end, protection), and where it
+    /// goes next. Anonymous memory gets its pages when they are first touched (hito N8).
+    regions: Vec<(u64, u64, u64)>,
     mmap_next: u64,
-    /// The lowest page of its stack mapped so far.
+    /// The lowest page of its first thread's stack mapped so far.
     stack_low: u64,
     /// Its file descriptors, by number; `None` is a closed one.
     fds: Vec<Option<Fd>>,
+    /// Hito N7: its parent (0: the kernel started it; processes::ORPHAN: it ended), the
+    /// signal it sends its parent when it ends, and its signals' actions.
+    pub parent: u64,
+    pub exit_signal: u8,
+    pub actions: Actions,
+    /// Hito N8: its number (getpid), its first thread's; its address space; and how it ended
+    /// (exit_group or a signal, for all its threads), or how its first thread did.
+    pub pid: u64,
+    pub root: u64,
+    pub status: Option<Ending>,
+    pub first_ended: Option<Ending>,
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        if self.root != 0 {
+            memory::destroy_address_space(self.root);
+        }
+    }
+}
+
+/// What a Linux task has besides what every task has: one thread of a process (hito N8).
+/// Its process's fields are its own to use (`Deref`): only one thread runs at a time, and
+/// none is ever in the middle of a call when another runs.
+pub struct Task {
+    process: Rc<UnsafeCell<Process>>,
     /// The transfer slot of the file request it waits for (storage.rs).
     waiting: Option<u8>,
     /// The file mapping the server is filling for it (`map_file`).
     filling: Option<Fill>,
-    /// Hito N7: its parent (0: the kernel started it; processes::ORPHAN: it ended), the
-    /// signal it sends its parent when it ends, and its signals.
-    pub parent: u64,
-    pub exit_signal: u8,
-    pub signals: Signals,
-    /// How much of the pipe write it waits in went so far.
+    /// How much of the pipe or socket write it waits in went so far.
     written: u64,
     /// The tick its sleep ends at (nanosleep).
     sleep_until: Option<u64>,
+    /// The tick the poll it waits in gives up at, if it waits.
+    poll_until: Option<Option<u64>>,
     /// It waits for the keeper to load the program of its execve (processes.rs).
     pub execing: bool,
+    /// Its signal mask, and what is pending for it alone.
+    pub signals: Mask,
+    /// Where its thread number is cleared, and whoever waits there woken, when it ends
+    /// (CLONE_CHILD_CLEARTID, set_tid_address).
+    pub clear_tid: u64,
+    /// The futex it waits on (futex.rs).
+    pub futex: Option<crate::futex::Waiting>,
+}
+
+impl Deref for Task {
+    type Target = Process;
+    fn deref(&self) -> &Process {
+        unsafe { &*self.process.get() }
+    }
+}
+
+impl DerefMut for Task {
+    fn deref_mut(&mut self) -> &mut Process {
+        unsafe { &mut *self.process.get() }
+    }
+}
+
+/// What a process wrote, for whoever started it (sched::wait_full).
+pub struct Output {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
 }
 
 /// A file mapping waiting for its pages to be kept (hito N6, mejora 6): where it goes, how
@@ -172,11 +228,13 @@ struct Fill {
 pub static FILE_PAGES_SHARED: AtomicU64 = AtomicU64::new(0);
 pub static FILE_PAGES_COPIED: AtomicU64 = AtomicU64::new(0);
 
-impl Process {
-    pub fn new(stdin: Vec<u8>, program_end: u64, stack_low: u64) -> Self {
+impl Task {
+    /// The first thread of a new process, in the address space `root` (it is the process's
+    /// from now on), with `stdin` as all of its standard input.
+    pub fn new(stdin: Vec<u8>, program_end: u64, stack_low: u64, root: u64) -> Self {
         let (out, err) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
         let fd = |what| Some(Fd { open: Open::new(what), cloexec: false });
-        let mut p = Process {
+        let mut process = Process {
             stdout: Vec::new(),
             stderr: Vec::new(),
             fds: vec![
@@ -190,19 +248,66 @@ impl Process {
             regions: Vec::new(),
             mmap_next: MMAP_TOP,
             stack_low,
-            waiting: None,
-            filling: None,
             parent: 0,
             exit_signal: 0,
-            signals: Signals::new(),
-            written: 0,
-            sleep_until: None,
-            execing: false,
+            actions: Actions::new(),
+            pid: 0,
+            root,
+            status: None,
+            first_ended: None,
         };
-        p.start_image(program_end, stack_low);
-        p
+        process.start_image(program_end, stack_low);
+        Task::of(Rc::new(UnsafeCell::new(process)), Mask::new())
     }
 
+    fn of(process: Rc<UnsafeCell<Process>>, signals: Mask) -> Self {
+        Task {
+            process,
+            waiting: None,
+            filling: None,
+            written: 0,
+            sleep_until: None,
+            poll_until: None,
+            execing: false,
+            signals,
+            clear_tid: 0,
+            futex: None,
+        }
+    }
+
+    /// The first thread of the child fork makes of this one's process: a process of its own,
+    /// in `root` (a copy of the memory), with its memory as it is, its open files (shared), its
+    /// signals' actions (nothing pending), this thread's mask, and `parent`.
+    pub fn forked(&self, parent: u64, root: u64) -> Task {
+        let p: &Task = self;
+        let process = Process {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            sinks: None,
+            brk_start: p.brk_start,
+            brk: p.brk,
+            regions: p.regions.clone(),
+            mmap_next: p.mmap_next,
+            stack_low: p.stack_low,
+            fds: p.fds.clone(),
+            parent,
+            exit_signal: 0,
+            actions: p.actions.forked(),
+            pid: 0,
+            root,
+            status: None,
+            first_ended: None,
+        };
+        Task::of(Rc::new(UnsafeCell::new(process)), self.signals.forked())
+    }
+
+    /// Another thread of this one's process (clone with CLONE_THREAD), with its mask.
+    pub fn thread(&self) -> Task {
+        Task::of(self.process.clone(), self.signals.forked())
+    }
+}
+
+impl Process {
     /// Its memory as a new program starts with it (a start, or execve).
     pub fn start_image(&mut self, program_end: u64, stack_low: u64) {
         self.brk_start = program_end.div_ceil(PAGE) * PAGE;
@@ -210,30 +315,6 @@ impl Process {
         self.regions.clear();
         self.mmap_next = MMAP_TOP;
         self.stack_low = stack_low;
-    }
-
-    /// What the child fork makes of it has: its memory as it is, its open files (shared),
-    /// its signals' actions and mask (nothing pending), and `parent`.
-    pub fn forked(&self, parent: u64) -> Process {
-        Process {
-            stdout: Vec::new(),
-            stderr: Vec::new(),
-            sinks: None,
-            brk_start: self.brk_start,
-            brk: self.brk,
-            regions: self.regions.clone(),
-            mmap_next: self.mmap_next,
-            stack_low: self.stack_low,
-            fds: self.fds.clone(),
-            waiting: None,
-            filling: None,
-            parent,
-            exit_signal: 0,
-            signals: self.signals.forked(),
-            written: 0,
-            sleep_until: None,
-            execing: false,
-        }
     }
 
     /// execve: the descriptors with O_CLOEXEC close.
@@ -259,7 +340,7 @@ impl Process {
     }
 
     /// The open file of descriptor `fd`.
-    fn file(&self, fd: u64) -> Option<Rc<Open>> {
+    pub(crate) fn file(&self, fd: u64) -> Option<Rc<Open>> {
         Some(self.fds.get(fd as usize)?.as_ref()?.open.clone())
     }
 
@@ -280,16 +361,23 @@ impl Process {
     }
 
     /// The lowest closed descriptor from `from`, below 1024 (RLIMIT_NOFILE).
-    fn free_fd(&self, from: u64) -> Option<u64> {
+    pub(crate) fn free_fd(&self, from: u64) -> Option<u64> {
         (from..1024).find(|&n| !self.open(n))
     }
 
     /// Descriptor `fd` is `entry` from now on (what it was closes).
-    fn put(&mut self, fd: u64, entry: Fd) {
+    pub(crate) fn put(&mut self, fd: u64, entry: Fd) {
         if fd as usize >= self.fds.len() {
             self.fds.resize_with(fd as usize + 1, || None);
         }
         self.fds[fd as usize] = Some(entry);
+    }
+
+    /// Descriptor `fd` closes.
+    pub(crate) fn close_fd(&mut self, fd: u64) {
+        if let Some(slot) = self.fds.get_mut(fd as usize) {
+            *slot = None;
+        }
     }
 }
 
@@ -322,6 +410,21 @@ const DUP: u64 = 32;
 const DUP2: u64 = 33;
 const NANOSLEEP: u64 = 35;
 const GETPID: u64 = 39;
+const SOCKET: u64 = 41;
+const CONNECT: u64 = 42;
+const ACCEPT: u64 = 43;
+const SENDTO: u64 = 44;
+const RECVFROM: u64 = 45;
+const SENDMSG: u64 = 46;
+const RECVMSG: u64 = 47;
+const SHUTDOWN: u64 = 48;
+const BIND: u64 = 49;
+const LISTEN: u64 = 50;
+const GETSOCKNAME: u64 = 51;
+const GETPEERNAME: u64 = 52;
+const SOCKETPAIR: u64 = 53;
+const SETSOCKOPT: u64 = 54;
+const GETSOCKOPT: u64 = 55;
 const CLONE: u64 = 56;
 const FORK: u64 = 57;
 const VFORK: u64 = 58;
@@ -347,6 +450,9 @@ const ARCH_PRCTL: u64 = 158;
 const GETTID: u64 = 186;
 const TKILL: u64 = 200;
 const TIME: u64 = 201;
+const FUTEX: u64 = 202;
+const SCHED_SETAFFINITY: u64 = 203;
+const SCHED_GETAFFINITY: u64 = 204;
 const GETDENTS64: u64 = 217;
 const SET_TID_ADDRESS: u64 = 218;
 const CLOCK_GETTIME: u64 = 228;
@@ -357,8 +463,10 @@ const TGKILL: u64 = 234;
 const OPENAT: u64 = 257;
 const NEWFSTATAT: u64 = 262;
 const READLINKAT: u64 = 267;
+const PPOLL: u64 = 271;
 const FACCESSAT: u64 = 269;
 const SET_ROBUST_LIST: u64 = 273;
+const ACCEPT4: u64 = 288;
 const DUP3: u64 = 292;
 const PIPE2: u64 = 293;
 const PRLIMIT64: u64 = 302;
@@ -437,6 +545,26 @@ pub const IMPLEMENTED: &[u64] = &[
     TGKILL,
     DUP3,
     PIPE2,
+    FUTEX,
+    SCHED_SETAFFINITY,
+    SCHED_GETAFFINITY,
+    SOCKET,
+    CONNECT,
+    ACCEPT,
+    SENDTO,
+    RECVFROM,
+    SENDMSG,
+    RECVMSG,
+    SHUTDOWN,
+    BIND,
+    LISTEN,
+    GETSOCKNAME,
+    GETPEERNAME,
+    SOCKETPAIR,
+    SETSOCKOPT,
+    GETSOCKOPT,
+    PPOLL,
+    ACCEPT4,
 ];
 
 // Linux's error numbers, returned negated.
@@ -460,6 +588,7 @@ const EPIPE: i64 = 32;
 const ERANGE: i64 = 34;
 const ENAMETOOLONG: i64 = 36;
 const ENOSYS: i64 = 38;
+const ENOTSOCK: i64 = 88;
 
 /// The directory a path is taken from when it does not start with `/` and names no folder:
 /// the task's own, `/`.
@@ -485,6 +614,27 @@ pub fn name_of(nr: u64) -> &'static str {
     u16::try_from(nr).ok().and_then(|nr| call_name(Abi::X86_64, nr)).unwrap_or("(not a Linux call)")
 }
 
+/// A call (or an operation of one) the personality does not have, for the running task.
+pub fn not_here_now(nr: u64) -> i64 {
+    not_here(sched::current_name(), nr)
+}
+
+/// The tick a timespec at `at` says: from now (relative), or since boot (`absolute`: the
+/// clocks all start at boot here).
+pub fn deadline(at: u64, absolute: bool) -> Result<u64, i64> {
+    let mut ts = [0u8; 16];
+    if !copy_from_user(at, &mut ts) {
+        return Err(-EFAULT);
+    }
+    let (s, n) = (u64::from_le_bytes(ts[..8].try_into().unwrap()), u64::from_le_bytes(ts[8..].try_into().unwrap()));
+    if n >= 1_000_000_000 || (s as i64) < 0 {
+        return Err(-EINVAL);
+    }
+    let ns = s.saturating_mul(1_000_000_000).saturating_add(n);
+    let now = TICKS.load(Ordering::Relaxed);
+    Ok(if absolute { ns.div_ceil(NS_PER_TICK) } else { now + ns.div_ceil(NS_PER_TICK) })
+}
+
 fn not_here(program: &'static str, nr: u64) -> i64 {
     if unsafe { (*MISSING.get()).insert((program, nr)) }
         && u16::try_from(nr).is_ok_and(|n| call_name(Abi::X86_64, n).is_some())
@@ -494,8 +644,10 @@ fn not_here(program: &'static str, nr: u64) -> i64 {
     -ENOSYS
 }
 
-/// A system call of the running Linux task. Interrupts are off (as for every call).
-#[unsafe(link_section = ".text.warm")]
+/// A system call of the running Linux task (from trap.rs). Interrupts are off (as for every
+/// call).
+#[inline(never)]
+#[unsafe(link_section = ".text.hot.1")]
 pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     let f = unsafe { &mut *frame };
     let (id, name) = sched::current_task();
@@ -503,8 +655,8 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     if sched::count_syscall() {
         immune::syscall(id, name, nr, Personality::Linux);
     }
-    let Some(p) = sched::linux_process() else { return sched::exit_current(255) };
-    let (a, b, c, d) = (f.rdi, f.rsi, f.rdx, f.r10);
+    let Some(p) = sched::linux_task() else { return sched::exit_current(255) };
+    let (a, b) = (f.rdi, f.rsi);
     let result = match nr {
         // A call on files: done, or the task waits for the file server's answer (and makes
         // this same call again), tries again later (every transfer slot is in use), or waits
@@ -519,7 +671,46 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
                 Step::Wrote(n) => return written_so_far(p, frame, n),
             }
         }
-        POLL => poll(p, a, b),
+        GETPID => p.pid as i64,
+        GETTID => id as i64,
+        GETPPID if p.parent == processes::ORPHAN => 0,
+        GETPPID => p.parent as i64,
+        GETUID | GETGID | GETEUID | GETEGID => UID as i64,
+        CLOCK_GETTIME => clock(a, b, false),
+        _ => return other(p, id, name, nr, frame),
+    };
+    f.rax = result as u64;
+    // A signal it has to take, on its way back (signals.rs).
+    if signals::ready(p) {
+        return signals::deliver(frame);
+    }
+    frame
+}
+
+/// The calls that are not on the way of every one (`dispatch` has to stay small, as
+/// syscall.rs's): out of line.
+#[inline(never)]
+fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFrame) -> *mut TrapFrame {
+    let f = unsafe { &mut *frame };
+    let (a, b, c, d) = (f.rdi, f.rsi, f.rdx, f.r10);
+    let result = match nr {
+        POLL | PPOLL => return poll_wait(p, frame, nr),
+        SOCKET => sockets::socket(p, a, b, c),
+        SOCKETPAIR => sockets::socketpair(p, a, b, c, d),
+        BIND => sockets::bind(p, a, b, c),
+        LISTEN => sockets::listen(p, a),
+        CONNECT => sockets::connect(p, a, b, c),
+        SHUTDOWN => sockets::shutdown(p, a, b),
+        GETSOCKNAME => sockets::name(p, a, b, c, false),
+        GETPEERNAME => sockets::name(p, a, b, c, true),
+        SETSOCKOPT => sockets::setsockopt(p, a, b, c),
+        GETSOCKOPT => sockets::getsockopt(p, a, b, c, d, f.r8),
+        ACCEPT | ACCEPT4 | SENDTO | RECVFROM | SENDMSG | RECVMSG => match net(p, id, nr, f) {
+            Step::Done(result) => result,
+            Step::Block => return signals::block(frame, true),
+            Step::Wrote(n) => return written_so_far(p, frame, n),
+            Step::Wait | Step::Retry => -EIO,
+        },
         IOCTL => {
             if p.open(a) {
                 -ENOTTY
@@ -538,13 +729,14 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         MUNMAP => munmap(p, a, b),
         BRK => brk(p, a),
         MADVISE => 0,
-        RT_SIGACTION => signals::action(&mut p.signals, a, b, c, d),
-        RT_SIGPROCMASK => signals::mask(&mut p.signals, a, b, c, d),
-        RT_SIGPENDING => signals::pending(&p.signals, a, b),
+        RT_SIGACTION => signals::action(p, a, b, c, d),
+        RT_SIGPROCMASK => signals::mask(p, a, b, c, d),
+        RT_SIGPENDING => signals::pending(p, a, b),
         RT_SIGSUSPEND => return signals::suspend(frame),
         RT_SIGRETURN => return signals::sigreturn(frame),
-        KILL | TKILL => return signals::kill(frame, id, a, b),
-        TGKILL => return signals::kill(frame, id, b, c),
+        KILL => return signals::kill(frame, id, a, b),
+        TKILL => return signals::tgkill(frame, id, None, a, b),
+        TGKILL => return signals::tgkill(frame, id, Some(a), b, c),
         CLONE | FORK | VFORK => processes::fork(p, f, nr == CLONE),
         EXECVE => return processes::execve(frame),
         WAIT4 => return processes::wait4(frame),
@@ -564,10 +756,10 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
                 2
             }
         }
-        GETPID | GETTID | SET_TID_ADDRESS => id as i64,
-        GETPPID if p.parent == processes::ORPHAN => 0,
-        GETPPID => p.parent as i64,
-        GETUID | GETGID | GETEUID | GETEGID => UID as i64,
+        SET_TID_ADDRESS => {
+            p.clear_tid = a;
+            id as i64
+        }
         SET_ROBUST_LIST => {
             if b == 24 {
                 0
@@ -579,7 +771,6 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         GETRLIMIT => limits(0, a, 0, b),
         PRLIMIT64 => limits(a, b, c, d),
         GETRANDOM => random(a, b),
-        CLOCK_GETTIME => clock(a, b, false),
         CLOCK_GETRES => clock(a, b, true),
         GETTIMEOFDAY => {
             let ns = now_ns();
@@ -598,23 +789,31 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             f.rax = 0;
             return sched::yield_now(frame);
         }
-        EXIT | EXIT_GROUP => return sched::exit_current(a & 0xff),
+        EXIT => return processes::exit_thread(a & 0xff),
+        EXIT_GROUP => return processes::exit_group(a & 0xff),
+        FUTEX => return crate::futex::futex(frame),
+        SCHED_SETAFFINITY => 0,
+        SCHED_GETAFFINITY => {
+            // One CPU, the first.
+            if b < 8 {
+                -EINVAL
+            } else if !copy_to_user(c, &1u64.to_le_bytes()) {
+                -EFAULT
+            } else {
+                8
+            }
+        }
         _ => not_here(name, nr),
     };
-    f.rax = result as u64;
-    // A signal it has to take, on its way back (signals.rs).
-    if p.signals.ready() {
-        return signals::deliver(frame);
-    }
-    frame
+    signals::done(frame, result)
 }
 
 /// A pipe write that waits for room has written `n` bytes: a signal cuts it short with that
 /// much, if it is something; otherwise it waits, as any.
 #[inline(never)]
-fn written_so_far(p: &mut Process, frame: *mut TrapFrame, n: u64) -> *mut TrapFrame {
+fn written_so_far(p: &mut Task, frame: *mut TrapFrame, n: u64) -> *mut TrapFrame {
     p.written = n;
-    if n > 0 && p.signals.ready() {
+    if n > 0 && signals::ready(p) {
         p.written = 0;
         return signals::done(frame, n as i64);
     }
@@ -624,7 +823,7 @@ fn written_so_far(p: &mut Process, frame: *mut TrapFrame, n: u64) -> *mut TrapFr
 /// nanosleep and clock_nanosleep: until the time asked for, or a signal (EINTR, and what was
 /// left, for a relative one).
 #[inline(never)]
-fn nanosleep(p: &mut Process, frame: *mut TrapFrame) -> *mut TrapFrame {
+fn nanosleep(p: &mut Task, frame: *mut TrapFrame) -> *mut TrapFrame {
     let f = unsafe { &mut *frame };
     let (request, absolute, left) =
         if f.rax == NANOSLEEP { (f.rdi, false, f.rsi) } else { (f.rdx, f.rsi & 1 != 0, f.r10) };
@@ -654,7 +853,7 @@ fn nanosleep(p: &mut Process, frame: *mut TrapFrame) -> *mut TrapFrame {
         p.sleep_until = None;
         return signals::done(frame, 0);
     }
-    if p.signals.ready() {
+    if signals::cut_short() {
         p.sleep_until = None;
         let rest = (until - now) * NS_PER_TICK;
         if !absolute && left != 0 {
@@ -668,7 +867,7 @@ fn nanosleep(p: &mut Process, frame: *mut TrapFrame) -> *mut TrapFrame {
 
 /// The calls on files: standard input and output, or the disk's, through the file server.
 #[inline(never)]
-fn files(p: &mut Process, id: u64, name: &'static str, nr: u64, f: &TrapFrame) -> Step {
+fn files(p: &mut Task, id: u64, name: &'static str, nr: u64, f: &TrapFrame) -> Step {
     let (a, b, c, d) = (f.rdi, f.rsi, f.rdx, f.r10);
     match nr {
         READ => read(p, id, a, &[(b, c)], None),
@@ -709,6 +908,105 @@ fn files(p: &mut Process, id: u64, name: &'static str, nr: u64, f: &TrapFrame) -
     }
 }
 
+/// The calls on sockets that may wait: accept, and sending and receiving.
+#[inline(never)]
+fn net(p: &mut Task, id: u64, nr: u64, f: &TrapFrame) -> Step {
+    let (a, b, c, d) = (f.rdi, f.rsi, f.rdx, f.r10);
+    if nr == ACCEPT || nr == ACCEPT4 {
+        return sockets::accept(p, id, a, b, c, if nr == ACCEPT4 { d } else { 0 });
+    }
+    let Some(open) = p.file(a) else { return Step::Done(-EBADF) };
+    let What::Socket(socket) = &open.what else { return Step::Done(-ENOTSOCK) };
+    let socket = socket.clone();
+    let nonblocking = open.nonblocking.get();
+    match nr {
+        SENDTO | SENDMSG => {
+            let (buffers, flags, extra) = if nr == SENDTO {
+                let to = match sockets::destination(f.r8, f.r9) {
+                    Ok(to) => to,
+                    Err(e) => return Step::Done(e),
+                };
+                (vec![(b, c)], d, Extra { to, fds: Vec::new() })
+            } else {
+                let h = match sockets::header(b) {
+                    Ok(h) => h,
+                    Err(e) => return Step::Done(e),
+                };
+                let buffers = match iovecs(h.iov, h.iov_len) {
+                    Ok(v) => v,
+                    Err(e) => return Step::Done(e),
+                };
+                let to = match sockets::destination(h.name, h.name_len) {
+                    Ok(to) => to,
+                    Err(e) => return Step::Done(e),
+                };
+                let fds = match sockets::rights(p, &h) {
+                    Ok(fds) => fds,
+                    Err(e) => return Step::Done(e),
+                };
+                (buffers, c, Extra { to, fds })
+            };
+            if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, false, |_, _, _| {})) {
+                return Step::Done(-EFAULT);
+            }
+            let done = p.written;
+            match sockets::send(p, id, &socket, nonblocking, &buffers, flags, extra, done) {
+                Step::Done(n) => {
+                    p.written = 0;
+                    Step::Done(n)
+                }
+                step => step,
+            }
+        }
+        RECVFROM => {
+            if !copy_user(b, c, true, |_, _, _| {}) {
+                return Step::Done(-EFAULT);
+            }
+            let mut got = Got { from: None, fds: Vec::new(), truncated: false };
+            let step = sockets::recv(id, &socket, nonblocking, &[(b, c)], d, &mut got);
+            if let Step::Done(n) = step
+                && n >= 0
+                && f.r8 != 0
+            {
+                let mut a = vec![1u8, 0];
+                if let Some(name) = &got.from {
+                    a.push(0);
+                    a.extend_from_slice(name);
+                }
+                let mut room = [0u8; 4];
+                if copy_from_user(f.r9, &mut room) {
+                    let k = (u32::from_le_bytes(room) as usize).min(a.len());
+                    copy_to_user(f.r8, &a[..k]);
+                    copy_to_user(f.r9, &(a.len() as u32).to_le_bytes());
+                }
+            }
+            step
+        }
+        _ => {
+            // RECVMSG
+            let h = match sockets::header(b) {
+                Ok(h) => h,
+                Err(e) => return Step::Done(e),
+            };
+            let buffers = match iovecs(h.iov, h.iov_len) {
+                Ok(v) => v,
+                Err(e) => return Step::Done(e),
+            };
+            if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
+                return Step::Done(-EFAULT);
+            }
+            let mut got = Got { from: None, fds: Vec::new(), truncated: false };
+            match sockets::recv(id, &socket, nonblocking, &buffers, c, &mut got) {
+                Step::Done(n) if n >= 0 => match sockets::finish_recvmsg(p, b, &h, got, c) {
+                    Ok(()) => Step::Done(n),
+                    Err(e) => Step::Done(e),
+                },
+                step => step,
+            }
+        }
+    }
+}
+
 /// (address, length) pairs of an iovec array.
 fn iovecs(at: u64, count: u64) -> Result<Vec<(u64, u64)>, i64> {
     if count > 1024 {
@@ -727,11 +1025,18 @@ fn iovecs(at: u64, count: u64) -> Result<Vec<(u64, u64)>, i64> {
 
 /// read, readv and pread64 (from `at`): standard input, a file of the disk, or a pipe.
 #[inline(never)]
-fn read(p: &mut Process, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>) -> Step {
+fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>) -> Step {
     let Some(open) = p.file(fd) else { return Step::Done(-EBADF) };
     let input = match &open.what {
         What::Null(access) if access & 3 != 1 => return Step::Done(0),
-        What::Input(_) | What::Reads(_) if at.is_some() => return Step::Done(-ESPIPE),
+        What::Input(_) | What::Reads(_) | What::Socket(_) if at.is_some() => return Step::Done(-ESPIPE),
+        What::Socket(socket) => {
+            if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
+                return Step::Done(-EFAULT);
+            }
+            let mut got = Got { from: None, fds: Vec::new(), truncated: false };
+            return sockets::recv(id, socket, open.nonblocking.get(), buffers, 0, &mut got);
+        }
         What::Input(input) => input,
         What::Disk { handle, .. } => return read_disk(p, id, *handle, buffers, at),
         What::Reads(pipe) => {
@@ -757,10 +1062,24 @@ fn read(p: &mut Process, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u6
 
 /// write and writev: standard output or error, or a pipe.
 #[inline(never)]
-fn write(p: &mut Process, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
+fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
     let Some(open) = p.file(fd) else { return Step::Done(-EBADF) };
     match &open.what {
         What::Output(sink) => Step::Done(write_out(sink, buffers)),
+        What::Socket(socket) => {
+            if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, false, |_, _, _| {})) {
+                return Step::Done(-EFAULT);
+            }
+            let done = p.written;
+            let extra = Extra { to: None, fds: Vec::new() };
+            match sockets::send(p, id, socket, open.nonblocking.get(), buffers, 0, extra, done) {
+                Step::Done(n) => {
+                    p.written = 0;
+                    Step::Done(n)
+                }
+                step => step,
+            }
+        }
         // /dev/null takes it all, and keeps nothing.
         What::Null(access) if access & 3 != 0 => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, false, |_, _, _| {})) {
@@ -781,7 +1100,7 @@ fn write(p: &mut Process, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
                 Err(done) => {
                     // Nobody can read it: EPIPE, and SIGPIPE, which ends the writer by default.
                     p.written = 0;
-                    signals::send(id, SIGPIPE, Info { code: SI_USER, pid: id as u32, status: 0 });
+                    signals::send_thread(id, SIGPIPE, Info { code: SI_USER, pid: p.pid as u32, status: 0 });
                     Step::Done(if done > 0 { done as i64 } else { -EPIPE })
                 }
             }
@@ -830,7 +1149,7 @@ pub fn path(at: u64) -> Result<Vec<u8>, i64> {
 // function (`files`): the way of every Linux call goes through `dispatch`, which has to stay
 // small (as syscall.rs's).
 
-/// A step of a call that asks the file server, or waits for a pipe.
+/// A step of a call that asks the file server, or waits for a pipe or a socket.
 pub enum Step {
     Done(i64),
     /// It waits for the file server's answer.
@@ -846,7 +1165,7 @@ pub enum Step {
 /// The file server's answer to this very call, if the task asked it before and the answer
 /// has come; otherwise the request goes now, and the task waits. Gives (result, slot): the
 /// caller frees the slot.
-fn ask(p: &mut Process, id: u64, request: Request, path: Option<&[u8]>) -> Result<(i64, u8), Step> {
+fn ask(p: &mut Task, id: u64, request: Request, path: Option<&[u8]>) -> Result<(i64, u8), Step> {
     if let Some(slot) = p.waiting {
         return match storage::collect(slot) {
             Some(result) => {
@@ -878,7 +1197,7 @@ fn errno(result: i64) -> i64 {
 /// `name` as an absolute path, from the folder `dirfd` (or `/`, where every Linux task is,
 /// for AT_FDCWD), with `.`, `..` and repeated `/` taken out; and whether it has to be a
 /// folder (it ended in `/`).
-pub fn absolute(p: &Process, dirfd: u64, name: &[u8]) -> Result<(Vec<u8>, bool), i64> {
+pub fn absolute(p: &Task, dirfd: u64, name: &[u8]) -> Result<(Vec<u8>, bool), i64> {
     if name.is_empty() {
         return Err(-ENOENT);
     }
@@ -922,7 +1241,7 @@ fn on_disk(path: &[u8]) -> Option<&[u8]> {
 /// open and openat: the law first (it reads it as reading or writing that path); then, under
 /// /disk, the file server opens it; anything else is not there.
 #[inline(never)]
-fn open(p: &mut Process, id: u64, program: &'static str, dirfd: u64, at: u64, flags: u64) -> Step {
+fn open(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, flags: u64) -> Step {
     let name = match path(at) {
         Ok(name) => name,
         Err(e) => return Step::Done(e),
@@ -979,7 +1298,7 @@ fn open(p: &mut Process, id: u64, program: &'static str, dirfd: u64, at: u64, fl
 /// close: the descriptor goes; its file closes when no descriptor of any process has it
 /// (a disk file's handle goes back to the server then, without waiting, storage.rs).
 #[inline(never)]
-fn close(p: &mut Process, _id: u64, fd: u64) -> Step {
+fn close(p: &mut Task, _id: u64, fd: u64) -> Step {
     if !p.open(fd) {
         return Step::Done(-EBADF);
     }
@@ -989,7 +1308,7 @@ fn close(p: &mut Process, _id: u64, fd: u64) -> Step {
 
 /// dup, dup2 and dup3: descriptor `to` (or the lowest closed one) is `fd`'s open file too.
 #[inline(never)]
-fn dup(p: &mut Process, fd: u64, to: Option<u64>, cloexec: bool) -> i64 {
+fn dup(p: &mut Task, fd: u64, to: Option<u64>, cloexec: bool) -> i64 {
     let Some(open) = p.file(fd) else { return -EBADF };
     let to = match to {
         Some(to) if to >= 1024 => return -EBADF,
@@ -1010,7 +1329,7 @@ static PIPES: AtomicU64 = AtomicU64::new(0x1000);
 /// pipe and pipe2: a new pipe, its read end and its write end, in the two lowest closed
 /// descriptors.
 #[inline(never)]
-fn pipe(p: &mut Process, at: u64, flags: u64) -> i64 {
+fn pipe(p: &mut Task, at: u64, flags: u64) -> i64 {
     if flags & !(O_CLOEXEC | O_NONBLOCK) != 0 {
         return -EINVAL;
     }
@@ -1034,7 +1353,7 @@ fn pipe(p: &mut Process, at: u64, flags: u64) -> i64 {
 }
 
 #[inline(never)]
-fn read_disk(p: &mut Process, id: u64, handle: u64, buffers: &[(u64, u64)], at: Option<u64>) -> Step {
+fn read_disk(p: &mut Task, id: u64, handle: u64, buffers: &[(u64, u64)], at: Option<u64>) -> Step {
     // The buffers first: a read the task cannot take is not asked for.
     if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
         return Step::Done(-EFAULT);
@@ -1066,7 +1385,7 @@ fn read_disk(p: &mut Process, id: u64, handle: u64, buffers: &[(u64, u64)], at: 
 }
 
 #[inline(never)]
-fn seek(p: &mut Process, id: u64, handle: u64, offset: u64, whence: u64) -> Step {
+fn seek(p: &mut Task, id: u64, handle: u64, offset: u64, whence: u64) -> Step {
     if whence > 2 {
         return Step::Done(-EINVAL);
     }
@@ -1080,7 +1399,7 @@ fn seek(p: &mut Process, id: u64, handle: u64, offset: u64, whence: u64) -> Step
 
 /// getdents64: the folder's next entries, in the server's records (the same layout).
 #[inline(never)]
-fn entries(p: &mut Process, id: u64, fd: u64, at: u64, count: u64) -> Step {
+fn entries(p: &mut Task, id: u64, fd: u64, at: u64, count: u64) -> Step {
     let handle = match p.disk(fd) {
         Some((handle, true)) => handle,
         Some((_, false)) => return Step::Done(-ENOTDIR),
@@ -1129,7 +1448,7 @@ const DISK_DEVICE: u64 = 0x4801;
 
 /// The attributes of the path at `at` (from `dirfd`), from the server; for the caller to
 /// use while the slot is held.
-fn look_up(p: &mut Process, id: u64, dirfd: u64, at: u64) -> Result<Attributes, Step> {
+fn look_up(p: &mut Task, id: u64, dirfd: u64, at: u64) -> Result<Attributes, Step> {
     let name = path(at).map_err(Step::Done)?;
     let (full, folder) = absolute(p, dirfd, &name).map_err(Step::Done)?;
     let Some(disk_path) = on_disk(&full) else { return Err(Step::Done(-ENOENT)) };
@@ -1148,7 +1467,7 @@ fn look_up(p: &mut Process, id: u64, dirfd: u64, at: u64) -> Result<Attributes, 
 /// stat, lstat and newfstatat: what the server says of the path. There are no links on the
 /// disk, so lstat is stat.
 #[inline(never)]
-fn stat_path(p: &mut Process, id: u64, dirfd: u64, at: u64, out: u64) -> Step {
+fn stat_path(p: &mut Task, id: u64, dirfd: u64, at: u64, out: u64) -> Step {
     match look_up(p, id, dirfd, at) {
         Ok(a) => Step::Done(if copy_to_user(out, &stat_of(&a)) { 0 } else { -EFAULT }),
         Err(step) => step,
@@ -1158,7 +1477,7 @@ fn stat_path(p: &mut Process, id: u64, dirfd: u64, at: u64, out: u64) -> Step {
 /// Standard input, output and error look like pipes, as they are on Linux when a program's
 /// output is taken, and pipes are; a file of the disk is what the server says.
 #[inline(never)]
-fn fstat(p: &mut Process, id: u64, fd: u64, at: u64) -> Step {
+fn fstat(p: &mut Task, id: u64, fd: u64, at: u64) -> Step {
     if let Some((handle, _)) = p.disk(fd) {
         let (result, slot) = match ask(p, id, request(op::ATTRIBUTES, handle, 0, 0), None) {
             Ok(answer) => answer,
@@ -1182,14 +1501,15 @@ fn fstat(p: &mut Process, id: u64, fd: u64, at: u64) -> Step {
         st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
         return Step::Done(if copy_to_user(at, &st) { 0 } else { -EFAULT });
     }
-    let inode = match what {
-        What::Reads(pipe) | What::Writes(pipe) => pipe.borrow().number,
-        _ => fd + 1,
+    let (inode, mode) = match what {
+        What::Reads(pipe) | What::Writes(pipe) => (pipe.borrow().number, 0o010600u32),
+        What::Socket(socket) => (socket.borrow().number, 0o140777), // a socket, rwxrwxrwx
+        _ => (fd + 1, 0o010600),
     };
     let mut st = [0u8; 144];
     st[8..16].copy_from_slice(&inode.to_le_bytes()); // st_ino
     st[16..24].copy_from_slice(&1u64.to_le_bytes()); // st_nlink
-    st[24..28].copy_from_slice(&0o010600u32.to_le_bytes()); // st_mode: a pipe, rw-------
+    st[24..28].copy_from_slice(&mode.to_le_bytes()); // st_mode: a pipe, rw-------, or a socket
     st[28..32].copy_from_slice(&(UID as u32).to_le_bytes());
     st[32..36].copy_from_slice(&(UID as u32).to_le_bytes());
     st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
@@ -1200,7 +1520,7 @@ fn fstat(p: &mut Process, id: u64, fd: u64, at: u64) -> Step {
 /// its owner's bits (every Linux task is its owner, 1000). Nothing on the disk can be
 /// written.
 #[inline(never)]
-fn access(p: &mut Process, id: u64, dirfd: u64, at: u64, mode: u64) -> Step {
+fn access(p: &mut Task, id: u64, dirfd: u64, at: u64, mode: u64) -> Step {
     if mode > 7 {
         return Step::Done(-EINVAL);
     }
@@ -1216,14 +1536,86 @@ fn access(p: &mut Process, id: u64, dirfd: u64, at: u64, mode: u64) -> Step {
 
 /// readlink and readlinkat: there are no links on the disk.
 #[inline(never)]
-fn readlink(p: &mut Process, id: u64, dirfd: u64, at: u64) -> Step {
+fn readlink(p: &mut Task, id: u64, dirfd: u64, at: u64) -> Step {
     match look_up(p, id, dirfd, at) {
         Ok(_) => Step::Done(-EINVAL),
         Err(step) => step,
     }
 }
 
-fn poll(p: &Process, at: u64, count: u64) -> i64 {
+/// poll(fds, n, timeout) and ppoll(fds, n, timeout, mask, size): what is ready now; if
+/// nothing, the thread waits (hito N8) until something is, its time runs out, or a signal
+/// cuts it short (EINTR). ppoll's mask is the thread's while it waits.
+#[inline(never)]
+fn poll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
+    let f = unsafe { &mut *frame };
+    let (at, count) = (f.rdi, f.rsi);
+    let now = TICKS.load(Ordering::Relaxed);
+    let masked = nr == PPOLL && f.r10 != 0;
+    let until = match p.poll_until {
+        Some(until) => until,
+        None => {
+            let until = if nr == POLL {
+                let ms = f.rdx as i32;
+                (ms >= 0).then(|| now + (ms as u64 * 1_000_000).div_ceil(NS_PER_TICK))
+            } else if f.rdx == 0 {
+                None
+            } else {
+                match deadline(f.rdx, false) {
+                    Ok(until) => Some(until),
+                    Err(e) => return signals::done(frame, e),
+                }
+            };
+            if masked {
+                let mut m = [0u8; 8];
+                if f.r8 != 8 {
+                    return signals::done(frame, -EINVAL);
+                }
+                if !copy_from_user(f.r10, &mut m) {
+                    return signals::done(frame, -EFAULT);
+                }
+                signals::swap_mask(p, u64::from_le_bytes(m));
+            }
+            p.poll_until = Some(until);
+            until
+        }
+    };
+    let ready = poll(p, at, count);
+    let finish = |p: &mut Task, frame: *mut TrapFrame, result: i64| {
+        p.poll_until = None;
+        if masked {
+            signals::restore_mask(p);
+        }
+        signals::done(frame, result)
+    };
+    if ready != 0 || until.is_some_and(|u| now >= u) {
+        return finish(p, frame, ready);
+    }
+    if signals::cut_short() {
+        p.poll_until = None;
+        return signals::interrupted(frame, false);
+    }
+    // Woken by any of them when it changes.
+    let id = sched::current_task().0;
+    for i in 0..count.min(64) {
+        let mut pfd = [0u8; 8];
+        if !copy_from_user(at + i * 8, &mut pfd) {
+            break;
+        }
+        let fd = i32::from_le_bytes(pfd[..4].try_into().unwrap());
+        match p.what(fd as u64) {
+            Some(What::Reads(pipe) | What::Writes(pipe)) => pipe.borrow_mut().wait(id),
+            Some(What::Socket(socket)) => socket.borrow_mut().wait(id),
+            _ => {}
+        }
+    }
+    match until {
+        Some(until) => sched::wait_until(until, frame),
+        None => sched::wait_for_answer(frame),
+    }
+}
+
+fn poll(p: &Task, at: u64, count: u64) -> i64 {
     if count > 64 {
         return -EINVAL;
     }
@@ -1242,6 +1634,7 @@ fn poll(p: &Process, at: u64, count: u64) -> i64 {
             Some(What::Disk { .. }) => events & 5, // a file is always ready, as on Linux
             Some(What::Output(_)) => events & 4,   // POLLOUT
             Some(What::Null(_)) => events & 5,     // always ready, as on Linux
+            Some(What::Socket(socket)) => socket.borrow().events(events),
             // A pipe, as Linux says: POLLIN with bytes, POLLHUP with no writers; POLLOUT with
             // room, POLLERR with no readers.
             Some(What::Reads(pipe)) => {
@@ -1263,7 +1656,7 @@ fn poll(p: &Process, at: u64, count: u64) -> i64 {
 }
 
 #[inline(never)]
-fn fcntl(p: &mut Process, fd: u64, cmd: u64, arg: u64) -> i64 {
+fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
     let Some(open) = p.file(fd) else { return -EBADF };
     match cmd {
         // F_DUPFD and F_DUPFD_CLOEXEC: the lowest closed descriptor from `arg`.
@@ -1295,6 +1688,7 @@ fn fcntl(p: &mut Process, fd: u64, cmd: u64, arg: u64) -> i64 {
                 What::Input(_) | What::Reads(_) => 0,
                 What::Disk { .. } => 0o100000,
                 What::Null(access) => (*access as i64) | 0o100000,
+                What::Socket(_) => 2, // O_RDWR
                 What::Output(_) | What::Writes(_) => 1,
             };
             mode | if open.nonblocking.get() { O_NONBLOCK as i64 } else { 0 }
@@ -1419,26 +1813,83 @@ fn release(root: u64, at: u64) {
     memory::release(root, at);
 }
 
-fn in_regions(p: &Process, at: u64) -> bool {
-    p.regions.iter().any(|&(start, end)| (start..end).contains(&at))
+/// The protection of the region mmap gave that `at` is in, if any.
+fn region_prot(p: &Task, at: u64) -> Option<u64> {
+    p.regions.iter().find(|&&(start, end, _)| (start..end).contains(&at)).map(|&(_, _, prot)| prot)
+}
+
+fn in_regions(p: &Task, at: u64) -> bool {
+    region_prot(p, at).is_some()
 }
 
 /// Takes [start, end) out of the regions mmap gave.
-fn forget(p: &mut Process, start: u64, end: u64) {
+fn forget(p: &mut Task, start: u64, end: u64) {
     let mut kept = Vec::with_capacity(p.regions.len() + 1);
-    for &(s, e) in &p.regions {
+    for &(s, e, prot) in &p.regions {
         if e <= start || s >= end {
-            kept.push((s, e));
+            kept.push((s, e, prot));
             continue;
         }
         if s < start {
-            kept.push((s, start));
+            kept.push((s, start, prot));
         }
         if e > end {
-            kept.push((end, e));
+            kept.push((end, e, prot));
         }
     }
     p.regions = kept;
+}
+
+/// The parts of [start, end) in regions mmap gave have protection `prot` from now on.
+fn set_prot(p: &mut Task, start: u64, end: u64, prot: u64) {
+    let inside: Vec<(u64, u64)> = p
+        .regions
+        .iter()
+        .filter(|&&(s, e, _)| s < end && e > start)
+        .map(|&(s, e, _)| (s.max(start), e.min(end)))
+        .collect();
+    for (s, e) in inside {
+        forget(p, s, e);
+        p.regions.push((s, e, prot));
+    }
+}
+
+/// A page of the running Linux task's memory at `at` that is not there yet, to be read (or
+/// written, `write`): a fresh zero page if a region mmap gave allows it, or the stack growing
+/// to it (hito N8: anonymous memory, thread stacks included, gets its pages when first
+/// touched, by the task or by the kernel for it). Whether it is there now.
+pub fn demand(at: u64, write: bool) -> bool {
+    if sched::current_personality() != Personality::Linux {
+        return false;
+    }
+    let Some(p) = sched::linux_task() else { return false };
+    let page = at & !(PAGE - 1);
+    let root = sched::current_root();
+    if memory::page(root, page).is_some() {
+        return false;
+    }
+    match region_prot(p, page) {
+        Some(prot) if prot & (PROT_READ | PROT_WRITE | PROT_EXEC) != 0 && (!write || prot & PROT_WRITE != 0) => {
+            fresh(root, page, page_flags(prot))
+        }
+        Some(_) => false,
+        None => grow_stack(page, 0),
+    }
+}
+
+/// A page fault of the running task at `address` (`error` as the CPU gave it): a Linux task's
+/// page that is not there yet but may be (`demand`). Whether it goes on.
+pub fn fault(address: u64, error: u64) -> bool {
+    if error & 1 != 0 {
+        return false; // the page is there: what it did is not allowed
+    }
+    if error & 0x10 != 0
+        && let Some(p) = sched::linux_task()
+        && region_prot(p, address).is_some_and(|prot| prot & PROT_EXEC == 0)
+    {
+        return false; // running what is not code
+    }
+    demand(address, error & 2 != 0)
 }
 
 /// Page-aligned [start, end) of a call's address and length, inside the task's half.
@@ -1455,7 +1906,7 @@ const MAP_FIXED_NOREPLACE: u64 = 0x10_0000;
 
 /// mmap: memory of its own (anonymous), or a private copy of a file of the disk.
 #[allow(clippy::too_many_arguments)]
-fn mmap(p: &mut Process, id: u64, hint: u64, len: u64, prot: u64, flags: u64, fd: u64, offset: u64) -> Step {
+fn mmap(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, fd: u64, offset: u64) -> Step {
     if p.filling.is_some() {
         return map_file(p, id, hint, len, prot, flags, fd, offset); // a fill this same call began
     }
@@ -1472,12 +1923,12 @@ fn mmap(p: &mut Process, id: u64, hint: u64, len: u64, prot: u64, flags: u64, fd
         Ok(start) => start,
         Err(e) => return Step::Done(e),
     };
-    Step::Done(fill_fresh(p, start, len, prot, 0))
+    Step::Done(reserve(p, start, len, prot))
 }
 
 /// Where a mapping of `len` bytes goes, as `flags` say: at `hint` (fixed; what was there goes),
 /// or the next place down that nothing has (a fixed mapping may have taken some).
-fn place(p: &mut Process, hint: u64, len: u64, flags: u64) -> Result<u64, i64> {
+fn place(p: &mut Task, hint: u64, len: u64, flags: u64) -> Result<u64, i64> {
     let size = len.checked_add(PAGE - 1).map(|l| l & !(PAGE - 1)).ok_or(-ENOMEM)?;
     let root = sched::current_root();
     if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0 {
@@ -1507,22 +1958,11 @@ fn place(p: &mut Process, hint: u64, len: u64, flags: u64) -> Result<u64, i64> {
     }
 }
 
-/// Fresh zeroed pages for [start, start + len), with `prot` (none for PROT_NONE) and `extra`
-/// flags; the region is the task's from now on. Gives `start`, or ENOMEM.
-fn fill_fresh(p: &mut Process, start: u64, len: u64, prot: u64, extra: u64) -> i64 {
-    let root = sched::current_root();
+/// [start, start + len) is the task's from now on, with `prot`: its pages are fresh zero pages,
+/// each given when first touched (`demand`). Gives `start`.
+fn reserve(p: &mut Task, start: u64, len: u64, prot: u64) -> i64 {
     let end = start + len.div_ceil(PAGE) * PAGE;
-    if prot != 0 {
-        for a in (start..end).step_by(PAGE as usize) {
-            if !fresh(root, a, page_flags(prot) | extra) {
-                for b in (start..a).step_by(PAGE as usize) {
-                    release(root, b);
-                }
-                return -ENOMEM;
-            }
-        }
-    }
-    p.regions.push((start, end));
+    p.regions.push((start, end, prot));
     start as i64
 }
 
@@ -1534,7 +1974,7 @@ fn fill_fresh(p: &mut Process, start: u64, len: u64, prot: u64, extra: u64) -> i
 /// Pages wholly past the end of the file are fresh zero pages, not kept.
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
-fn map_file(p: &mut Process, id: u64, hint: u64, len: u64, prot: u64, flags: u64, fd: u64, offset: u64) -> Step {
+fn map_file(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, fd: u64, offset: u64) -> Step {
     let (handle, inode, file_size) = match p.what(fd) {
         Some(What::Disk { handle, directory: false, inode, size, .. }) => (*handle, *inode, *size),
         Some(_) => return Step::Done(-ENODEV), // a folder, standard input, output and error, a pipe
@@ -1555,7 +1995,7 @@ fn map_file(p: &mut Process, id: u64, hint: u64, len: u64, prot: u64, flags: u64
                 Err(e) => return Step::Done(e),
             };
             if prot == 0 {
-                return Step::Done(fill_fresh(p, start, len, 0, 0));
+                return Step::Done(reserve(p, start, len, 0));
             }
             Fill { start, size: len.div_ceil(PAGE) * PAGE, offset }
         }
@@ -1603,7 +2043,7 @@ fn map_file(p: &mut Process, id: u64, hint: u64, len: u64, prot: u64, flags: u64
 
 /// Maps a file mapping whose pages are all kept: shared if read-only, copied if writable, and
 /// fresh zero pages past the file. Gives its start, or ENOMEM.
-fn map_kept(p: &mut Process, fill: Fill, prot: u64, inode: u64, first: u64, in_file: u64) -> i64 {
+fn map_kept(p: &mut Task, fill: Fill, prot: u64, inode: u64, first: u64, in_file: u64) -> i64 {
     let root = sched::current_root();
     let flags = page_flags(prot);
     let writable = prot & PROT_WRITE != 0;
@@ -1635,11 +2075,11 @@ fn map_kept(p: &mut Process, fill: Fill, prot: u64, inode: u64, first: u64, in_f
             return -ENOMEM;
         }
     }
-    p.regions.push((fill.start, fill.start + fill.size));
+    p.regions.push((fill.start, fill.start + fill.size, prot));
     fill.start as i64
 }
 
-fn mprotect(p: &mut Process, at: u64, len: u64, prot: u64) -> i64 {
+fn mprotect(p: &mut Task, at: u64, len: u64, prot: u64) -> i64 {
     if prot & !7 != 0 || at % PAGE != 0 {
         return -EINVAL;
     }
@@ -1673,18 +2113,15 @@ fn mprotect(p: &mut Process, at: u64, len: u64, prot: u64) -> i64 {
             Some((frame, old)) => {
                 memory::remap(root, a, frame, flags | (old & (BORROWED | memory::SHARED)));
             }
-            None if prot != 0 => {
-                if !fresh(root, a, flags) {
-                    return -ENOMEM;
-                }
-            }
+            // Not touched yet: it gets its page, with `prot`, when it is.
             None => {}
         }
     }
+    set_prot(p, start, end, prot);
     0
 }
 
-fn munmap(p: &mut Process, at: u64, len: u64) -> i64 {
+fn munmap(p: &mut Task, at: u64, len: u64) -> i64 {
     let Some((start, end)) = span(at, len) else { return -EINVAL };
     let root = sched::current_root();
     for a in (start..end).step_by(PAGE as usize) {
@@ -1695,7 +2132,7 @@ fn munmap(p: &mut Process, at: u64, len: u64) -> i64 {
 }
 
 /// The program break: brk(0), or one it cannot have, says where it is.
-fn brk(p: &mut Process, to: u64) -> i64 {
+fn brk(p: &mut Task, to: u64) -> i64 {
     if to < p.brk_start || to > p.brk_start + BRK_MAX {
         return p.brk as i64;
     }
@@ -1721,14 +2158,14 @@ fn brk(p: &mut Process, to: u64) -> i64 {
     to as i64
 }
 
-/// A page fault of the running task at `address` (`error` as the CPU gave it): if it is a
-/// Linux task touching the page below its stack, within 8 MiB, the stack grows to it and
-/// the task goes on.
-pub fn grow_stack(address: u64, error: u64) -> bool {
+/// The running task touched `address` (`error` as the CPU gave it): if it is a Linux task
+/// touching the page below its stack, within 8 MiB, the stack grows to it and the task goes
+/// on.
+fn grow_stack(address: u64, error: u64) -> bool {
     if sched::current_personality() != Personality::Linux || error & 1 != 0 {
         return false;
     }
-    let Some(p) = sched::linux_process() else { return false };
+    let Some(p) = sched::linux_task() else { return false };
     if !(STACK_LOWEST..p.stack_low).contains(&address) {
         return false;
     }

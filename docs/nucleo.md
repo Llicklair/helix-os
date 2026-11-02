@@ -98,7 +98,7 @@ derecho.
 | N5 | El disco y los ficheros, fuera del núcleo: el driver virtio y el sistema de ficheros como procesos, y los programas de Linux leen ficheros | **cumplido** (2026-11-02) |
 | N6 | Programas de Linux dinámicos, desde el disco: el cargador y la glibc de Ubuntu, sin tocar | **cumplido** (2026-11-02) |
 | N7 | Procesos de Linux: `fork`, `execve`, `wait`, tuberías y señales; el `sh` de BusyBox ejecuta tuberías de programas del disco | **cumplido** (2026-11-02) |
-| N8 | Hilos y sockets locales de Linux: `clone` de hilos, `futex`, sockets `AF_UNIX` | — |
+| N8 | Hilos y sockets locales de Linux: `clone` de hilos, `futex`, sockets `AF_UNIX` | **cumplido** (2026-11-02) |
 | N9 | Personalidad Windows: programas PE de consola (Wine sobre la personalidad Linux) | — |
 | N10 | Personalidad macOS: programas Mach-O de consola | — |
 | N11 | Pantalla, teclado, ratón y red: el escritorio de Hélix sobre el núcleo propio. **Se retira el andamio**: Hélix Live deja de necesitar Linux | — |
@@ -1267,3 +1267,81 @@ en Hélix (N8.4 c), con `AF_INET6` y `AF_NETLINK` además.
   compartido anónimo.
 - Pila alternativa para las señales (`sigaltstack`), que Wine también usa: N9.
 - La red: N11.
+
+**Resultado (2026-11-02): cumplido**, los seis criterios en **3 de 3 arranques**, y N1 a N7 (y la
+mejora 6) se siguen cumpliendo en los tres. Lo comprueba `bash kernel/run.sh`. Los brutos están en
+[`evidence/nucleo-n8/`](evidence/nucleo-n8/). Las 5 líneas de Linux están en `mt-linux.txt`,
+idénticas byte a byte a las de cada arranque de Hélix, y en `packages.txt` cada fichero de los
+paquetes con su SHA-256.
+
+| # | Resultado |
+|---|---|
+| N8.1 | ✓ El núcleo cuenta los hilos de cada caso: 3, 3 y 2 en los `sort` (los mismos que en la traza de Linux), 48 en `linux-check threads` y 1 en `linux-check sockets`. Tras cada caso no queda ninguna tarea de Linux viva ni sin recoger |
+| N8.2 | ✓ **Los 5 casos dan en Hélix lo mismo que en Linux 6.8, byte a byte, en los 3 arranques.** Los tres `sort` con 4 y 3 hilos de la glibc, también cuando `head` corta la salida y `SIGPIPE` termina `sort` con todos sus hilos. Y las 11 pruebas de hilos y las 10 de sockets de `linux-check` |
+| N8.3 | ✓ `linux-check sockets` termina con 0, y sus 10 pruebas salen |
+| N8.4 | ✓ (a) Un proceso de 5 hilos que no paran de hacer llamadas, congelado: en 50 tics, ni una llamada más en ninguno. (b) Con «linux-check cannot read /disk/etc/os-release», el hilo que abre el fichero (no el principal) recibe `EACCES` (-13), y el bloqueo queda anotado. (c) `linux-check inet`: `AF_INET`, `AF_INET6` y `AF_NETLINK` dan `EAFNOSUPPORT` (-97) |
+| N8.5 | ✓ 100 ejecuciones del caso 4 dan lo mismo. Marcos libres 250 366 → 250 366 y montón 16 466 368 → 16 466 368 bytes en los tres arranques. Ninguna tarea de Linux viva ni sin recoger, y ningún hilo esperando en un `futex` |
+| N8.6 | ✓ En la misma máquina emulada (abajo) |
+
+| Medido | Hélix (3 arranques) | Linux 6.8 |
+|---|---|---|
+| Crear un hilo y esperarlo (musl, media de 1000) | 707 611 – 727 902 ciclos | 2 485 917 |
+| Ida y vuelta entre dos hilos por `futex` (10 000) | 32 086 – 34 871 | 108 656 |
+| Ida y vuelta de 8 bytes entre dos procesos por un `socketpair` (10 000) | 131 231 – 133 696 | 828 908 |
+| El caso 1 entero: `sort --parallel=4` de 400 000 líneas y su SHA-256 | 2 419 – 2 452 millones | 4 028 millones |
+
+El núcleo tiene ya **11 294 líneas** de Rust, 1713 de ellas pruebas de arranque (9091 en N7). Lo
+nuevo:
+- `futex.rs`: las colas de los `futex`.
+- `sockets.rs`: los sockets `AF_UNIX`.
+- En `processes.rs`, los hilos.
+- En `linux.rs`, el proceso, que comparten sus hilos, y la memoria anónima, que se da al
+  tocarla.
+
+En el anillo 0 siguen solo los 4 paquetes del repositorio, y nada de red.
+
+**Cómo hay que leer N8.6**:
+
+- **En esta máquina emulada, Hélix hace las cuatro cosas con menos ciclos que Linux.** Un `futex` o
+  un `socketpair` en Hélix es un mensaje y poco más. En Linux pasa por mucho más código, y bajo
+  emulación cada instrucción cuesta igual. **La proporción no tiene por qué ser la misma en una
+  máquina de verdad**, y no se ha medido allí.
+- **Crear un hilo cuesta sobre todo la pila**: la de musl, 2 MiB de Rust, que Hélix da página a
+  página según se toca, como Linux.
+- **El caso 1 es casi todo `sort`**: leer 2,7 MB, ordenar con 4 hilos y escribirlos por una
+  tubería.
+
+**Lo que destapó**:
+
+1. **Los criterios pedían dos cosas que no podían cumplirse a la vez** (`AF_INET` en el caso 5,
+   que tenía que dar lo mismo que Linux, que sí tiene red). Se vio al escribir `linux-check`, antes
+   de medir, y se cambió con su commit (201ecf9).
+2. **`linux-check` se probó primero en Linux**, y allí salieron dos fallos suyos, no de Hélix:
+   instalaba mal un manejador (le faltaba el tamaño de la máscara), y en la medida del
+   `socketpair` el hijo guardaba su copia del otro extremo y no veía nunca el final.
+3. **El camino de las llamadas se movió, y volvió**. Con las llamadas nuevas dentro de
+   `linux::dispatch` (2199 bytes), `getppid` pasó de ~735 a 816 ciclos. Sacarlas a una función
+   aparte lo subió a 989: la llamada saltaba ahora cuatro veces de página de código. Se arregló
+   con dos cambios:
+   - `trap_entry` manda las llamadas de Linux directas a su `dispatch`;
+   - el camino caliente va en un orden fijo por nombre de sección.
+
+   Así la llamada cabe en una página, y `getppid` queda en **650-662 ciclos, menos que con el
+   núcleo de `main` (724-738)**. La llamada vacía de Hélix da 597-614 (`main`, 587-591) y la ida y
+   vuelta de un mensaje 91 299-93 622 (`main`, 85 151-89 022; en la mejora 6, 85 462-94 304).
+4. **La primera pasada completa ya cumplió los seis criterios**, y los 5 casos dieron lo mismo
+   que Linux.
+
+**Lo que N8 aún no tiene**:
+
+- `epoll`, `eventfd`, `signalfd` y `timerfd`.
+- **Sockets con nombre en el disco**. Y un sistema de ficheros escribible, que Wine (N9) necesita
+  para su prefijo y para el socket de `wineserver`.
+- `clone3`: da `ENOSYS`, y la glibc pasa a `clone`.
+- `futex` entre procesos sobre memoria compartida, y `mmap` compartido anónimo.
+- `sigaltstack`, que Wine usa.
+- Un `execve` desde un hilo que no es el principal deja el número del proceso como estaba, pero
+  el hilo sigue con el suyo (en Linux, el hilo toma el del proceso).
+- Hilos que no compartan los descriptores (`clone` con `CLONE_THREAD` y sin `CLONE_FILES`), y
+  procesos que compartan la memoria con su padre (`CLONE_VM` sin `CLONE_THREAD`, como hace
+  `posix_spawn`): `ENOSYS`.

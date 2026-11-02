@@ -15,7 +15,11 @@
 //! - `fork`: a child that writes its copy of the memory, and its parent's wait4 (hito N7.1);
 //! - `signal`: a handler that interrupts a loop with the 16 XMM registers full, and a signal
 //!   that waits while it is blocked (hito N7.3);
-//! - `kill <pid>...`: signals to Hélix's own tasks, which must not be there for it (N7.4).
+//! - `kill <pid>...`: signals to Hélix's own tasks, which must not be there for it (N7.4);
+//! - hito N8 (n8.rs): `threads` and `sockets` (said the same on Hélix and Linux), `inet`,
+//!   `spin`, `law-thread` and `measure`.
+
+mod n8;
 
 use std::arch::asm;
 use std::collections::BTreeMap;
@@ -57,6 +61,12 @@ fn main() {
         Some("fork") => fork(),
         Some("signal") => signal(),
         Some("kill") => kill(&args[2..]),
+        Some("threads") => n8::threads(),
+        Some("sockets") => n8::sockets(),
+        Some("inet") => n8::inet(),
+        Some("spin") => n8::spin(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(4)),
+        Some("law-thread") => n8::law_thread(),
+        Some("measure") => n8::measure(),
         _ => plain(&args),
     }
 }

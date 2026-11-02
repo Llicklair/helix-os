@@ -44,7 +44,7 @@ INSTALL=1 bash os/os.sh                         # además, instala en un segundo
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" -v "$(pwd -W)/os/out:/out" ubuntu:24.04 bash /src/os/kiosk-try.sh
 
 python ui/test/desktop_test.py [OUT]           # el escritorio usado como una persona, en Edge sin pantalla (hito H)
-bash kernel/run.sh                              # el núcleo de Hélix (docs/nucleo.md): 3 arranques en QEMU, hitos N1 a N7, y Linux en la misma máquina
+bash kernel/run.sh                              # el núcleo de Hélix (docs/nucleo.md): 3 arranques en QEMU, hitos N1 a N8, y Linux en la misma máquina
 RUNS=1 bash kernel/run.sh                       # un solo arranque
 MSYS_NO_PATHCONV=1 python kernel/helixfs.py disk.img --tree out/   # la imagen helixfs (docs/helixfs.md) y su árbol; con --file DESTINO=ORIGEN, programas (N6)
 
@@ -112,6 +112,13 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `llvm-nm -C -S -n` sobre `target/x86_64-unknown-none/release/helix-kernel` en el
     contenedor `helix-lab-base`, y compara con el núcleo anterior arrancado en la misma
     máquina el mismo día.
+  - Desde N8, el orden del camino caliente es fijo, por nombre de sección (`linker.ld`,
+    `SORT(.text.hot.*)`): `.text.hot.0` la entrada (`trap_common`, los stubs,
+    `syscall_entry`, `trap_entry`), `.text.hot.1` `linux::dispatch` y `.text.hot.2`
+    `syscall::dispatch`. Una llamada de Linux cabe así en la primera página. `trap_entry`
+    manda las de Linux directas a `linux::dispatch`. Ese `dispatch` lleva solo lo más común;
+    lo demás va en `linux::other`, fuera de línea. Con las llamadas de N8 dentro, `getppid`
+    pasó de ~735 a 816 ciclos; sacarlas sin fijar el orden, a 989; con las dos cosas, 648.
   - La personalidad Linux (N4) está en `helix-kernel/src/linux.rs`. Los programas de Linux
     llegan como ficheros de la partición de arranque (`\HELIX\PROGRAMS`, `files.rs`), no
     dentro del núcleo. Sus páginas de solo lectura son las del fichero, prestadas
@@ -125,7 +132,7 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `linux-bench`: están fijados por los criterios y no se tocan. BusyBox se baja del
     paquete de Ubuntu con sus dos SHA-256 fijados en `kernel/run.sh` (caché en
     `kernel/out/busybox/`). Los casos de N5 (`kernel/disk-cases.rs`), N6
-    (`kernel/dynamic-cases.rs`) y N7 (`kernel/sh-cases.rs`), igual.
+    (`kernel/dynamic-cases.rs`), N7 (`kernel/sh-cases.rs`) y N8 (`kernel/thread-cases.rs`), igual.
   - El disco (N5) no tiene código en el anillo 0. `storage.rs` arranca dos tareas,
     `virtio-blk` (el driver) y `fs` (el servidor de ficheros), y pasa mensajes. Lo que se
     dicen va en `kernel/fs-protocol.rs` (núcleo y `fs`) y `kernel/block-protocol.rs`
@@ -194,6 +201,20 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
   - `execve` lo carga el hilo `linux keeper` (`processes.rs`): el proceso espera y repite la
     llamada, y el programa viejo sigue hasta que el nuevo está listo, para poder devolver el
     error.
+  - N8: un hilo de Linux es un `linux::Task`; el `Process` lo comparten sus hilos (`Rc`), y
+    cada `Task` deja ver sus campos (`Deref`). El espacio de direcciones es del `Process`: se
+    libera al soltarlo el último hilo (`Drop`), nunca en `sched` (que solo libera el de las
+    tareas de Hélix). El primer hilo de un proceso no se libera hasta que se recoge el
+    proceso; los demás, al terminar, los libera el guardián.
+  - La memoria anónima de un proceso de Linux no se da al hacer `mmap` ni `mprotect`: se da
+    al tocarla, por un fallo de página o por el núcleo al copiar a ella (`linux::demand`,
+    desde `syscall::copy_user`). Las pilas de los hilos (8 MiB en la glibc) costarían si no
+    lo que cuesta ponerlas a cero.
+  - Una espera en un `futex` recuerda si la despertaron (`futex::Waiting::woken`): la
+    llamada se repite al despertar, y repetirla sin eso volvería a esperar.
+  - Los sockets son de la personalidad (`sockets.rs`), y solo con nombres abstractos. Con un
+    nombre del disco, `bind` da `EROFS` y `connect` `ENOENT`: hace falta un sistema de
+    ficheros escribible.
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).

@@ -49,7 +49,7 @@ pub struct TrapFrame {
 // made every interrupt and system call dearer (hito N5: the empty call went from ~590 to
 // ~730 cycles when the code before it shrank).
 core::arch::global_asm!(
-    ".pushsection .text.hot, \"ax\"",
+    ".pushsection .text.hot.0, \"ax\"",
     ".balign 256",
     ".global trap_common",
     "trap_common:",
@@ -126,7 +126,7 @@ core::arch::global_asm!(
 macro_rules! stubs {
     ($(($vector:literal, $error:literal)),* $(,)?) => {
         core::arch::global_asm!(concat!(
-            ".pushsection .text.hot, \"ax\"\n",
+            ".pushsection .text.hot.0, \"ax\"\n",
             $(
                 "trap_stub_", stringify!($vector), ":\n",
                 ".if ", stringify!($error), " == 0\n push 0\n.endif\n",
@@ -253,7 +253,7 @@ static SYSCALL_USER_RSP: AtomicU64 = AtomicU64::new(0);
 // task's kernel stack, then the same frame an interrupt from ring 3 would leave, so that
 // the way back (iretq) and switching tasks are the same as for interrupts.
 core::arch::global_asm!(
-    ".pushsection .text.hot, \"ax\"",
+    ".pushsection .text.hot.0, \"ax\"",
     ".balign 64", // it is ~40 bytes: within one page, as trap_common
     ".global syscall_entry",
     "syscall_entry:",
@@ -376,7 +376,7 @@ pub const NAMES: [&str; 32] = [
 ];
 
 #[unsafe(no_mangle)]
-#[unsafe(link_section = ".text.hot")]
+#[unsafe(link_section = ".text.hot.0")]
 extern "sysv64" fn trap_entry(frame: *mut TrapFrame) -> *mut TrapFrame {
     let f = unsafe { &mut *frame };
     let from_user = f.cs & 3 == 3;
@@ -386,13 +386,17 @@ extern "sysv64" fn trap_entry(frame: *mut TrapFrame) -> *mut TrapFrame {
             apic::end_of_interrupt();
             sched::tick(frame)
         }
+        // A Linux task's call goes straight to its personality: the way of a call stays on one
+        // page of code (trap_common, trap_entry, linux::dispatch), which matters under emulation.
+        SYSCALL if sched::current_personality() == sched::Personality::Linux => crate::linux::dispatch(frame),
         SYSCALL => syscall::dispatch(frame),
         39 | 47 | SPURIOUS => frame, // spurious: nothing happened, and no end of interrupt
         YIELD if !from_user => sched::tick(frame),
         // A task's first use of the floating point or SSE registers (sched.rs).
         7 if from_user && sched::fpu_first_use() => frame,
-        // A Linux task's stack grows down on its own, as on Linux.
-        14 if from_user && crate::linux::grow_stack(arch::cr2(), f.error) => frame,
+        // A Linux task's stack grows down on its own, and its anonymous memory gets its pages
+        // when first touched, as on Linux.
+        14 if from_user && crate::linux::fault(arch::cr2(), f.error) => frame,
         // A task that faults is stopped there, and the others go on.
         v if from_user => sched::kill_current(v, f.error, f.rip, if v == 14 { arch::cr2() } else { 0 }),
         3 => {

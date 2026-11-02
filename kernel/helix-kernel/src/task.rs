@@ -17,7 +17,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::Global;
 use crate::ipc::Cap;
-use crate::linux::{self, Process};
+use crate::linux::{self, Task};
 use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, USER, USER_END, WRITABLE};
 use crate::sched::{self, Personality};
 use crate::{arch, immune, storage};
@@ -312,9 +312,12 @@ pub fn spawn_linux(
 ) -> Result<u64, &'static str> {
     let execfn = argv.first().copied().unwrap_or(name.as_bytes());
     let image = build_linux(name, elf, file, interp, argv, envp, execfn)?;
-    let process = Box::new(Process::new(stdin, image.end, image.stack_low));
-    let id = sched::spawn_user(name, image.root, image.start, image.sp, 0, &[], Personality::Linux, Some(process))
+    let task = Box::new(Task::new(stdin, image.end, image.stack_low, image.root));
+    let id = sched::spawn_user(name, image.root, image.start, image.sp, 0, &[], Personality::Linux, Some(task))
         .ok_or("no free thread slot or kernel stack")?;
+    if let Some(t) = sched::linux_of(id) {
+        t.pid = id;
+    }
     immune::appears(id, name, Personality::Linux);
     Ok(id)
 }
@@ -451,10 +454,12 @@ fn program_name(path: &[u8]) -> &'static str {
 /// for the server. The task is named after the file.
 pub fn spawn_from_disk(path: &[u8], argv: &[&[u8]], envp: &[&[u8]], stdin: Vec<u8>) -> Result<u64, &'static str> {
     let image = load_from_disk(path, argv, envp).map_err(|(_, why)| why)?;
-    let process = Box::new(Process::new(stdin, image.end, image.stack_low));
-    let id =
-        sched::spawn_user(image.name, image.root, image.start, image.sp, 0, &[], Personality::Linux, Some(process))
-            .ok_or("no free thread slot or kernel stack")?;
+    let task = Box::new(Task::new(stdin, image.end, image.stack_low, image.root));
+    let id = sched::spawn_user(image.name, image.root, image.start, image.sp, 0, &[], Personality::Linux, Some(task))
+        .ok_or("no free thread slot or kernel stack")?;
+    if let Some(t) = sched::linux_of(id) {
+        t.pid = id;
+    }
     immune::appears(id, image.name, Personality::Linux);
     Ok(id)
 }

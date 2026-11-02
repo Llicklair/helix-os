@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the Hélix kernel and its UEFI loader, and boots them RUNS times (3 by default) in
-# QEMU with OVMF, in the Hélix Live builder container (docs/nucleo.md, hitos N1 to N7).
+# QEMU with OVMF, in the Hélix Live builder container (docs/nucleo.md, hitos N1 to N8).
 # Each boot has to end with "HELIX-KERNEL: PASS". The Linux programs of hito N4 go on the
 # boot partition, in \HELIX\PROGRAMS: BusyBox from Ubuntu's package (both SHA-256 checked)
 # and linux-check. Then Linux runs in the same emulated machine: its measurements (N2.6,
@@ -10,8 +10,9 @@
 # disk.manifest); both machines get the image as their virtio-blk disk, and Linux the same
 # tree in its initramfs. Hito N6: Ubuntu's glibc loader, glibc and coreutils go on the disk,
 # out of their packages, with every SHA-256 checked. The N5 and N6 cases are compared as
-# N4's, and so are hito N7's (BusyBox's sh, with sleep, yes and false on the disk too). Last,
-# the lines of code (N1.6).
+# N4's, and so are hito N7's (BusyBox's sh, with sleep, yes and false on the disk too) and N8's
+# (Ubuntu's libcrypto, sort and sha256sum, and linux-check, on the disk). Last, the lines of
+# code (N1.6).
 #   bash kernel/run.sh        RUNS=1 bash kernel/run.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -26,6 +27,9 @@ LIBC_DEB=libc6_2.39-0ubuntu8.9_amd64.deb
 LIBC_DEB_SHA256=ff5557d99b51f761c4b7c92368b9cc45565eda17df9bf9eb4b134d09825008be
 COREUTILS_DEB=coreutils_9.4-3ubuntu6.3_amd64.deb
 COREUTILS_DEB_SHA256=e1e9a17892be0cc83b7cea747edf331ffeb6d6c010b4db296e60d888e8e9274c
+# Hito N8: the libcrypto Ubuntu's sort and sha256sum need.
+LIBSSL_DEB=libssl3t64_3.0.13-0ubuntu3.16_amd64.deb
+LIBSSL_DEB_SHA256=219f43b1cd836a4da550938db5fda93160d269d39a4edcf1f1ce698a470db797
 
 echo "[kernel] build"
 # The user programs first (hito N2): for the lower half, so not with the kernel's code model.
@@ -44,7 +48,8 @@ if [ ! -f "out/busybox/$BUSYBOX_DEB" ]; then
   curl -fsSL -o "out/busybox/$BUSYBOX_DEB" "http://archive.ubuntu.com/ubuntu/pool/main/b/busybox/$BUSYBOX_DEB"
 fi
 echo "$BUSYBOX_DEB_SHA256  out/busybox/$BUSYBOX_DEB" | sha256sum -c --quiet -
-for deb in "glibc/$LIBC_DEB $LIBC_DEB_SHA256" "coreutils/$COREUTILS_DEB $COREUTILS_DEB_SHA256"; do
+for deb in "glibc/$LIBC_DEB $LIBC_DEB_SHA256" "coreutils/$COREUTILS_DEB $COREUTILS_DEB_SHA256" \
+  "openssl/$LIBSSL_DEB $LIBSSL_DEB_SHA256"; do
   read -r pool sha <<< "$deb"
   file=out/packages/$(basename "$pool")
   [ -f "$file" ] || curl -fsSL -o "$file" "http://archive.ubuntu.com/ubuntu/pool/main/${pool:0:1}/$pool"
@@ -65,6 +70,9 @@ fc455c57afe3afb1772c097c6be408725ece261be9182840a490bbe1545992c8 usr/bin/basenam
 8ac215ec4c1ce4a9c23a10cd3e5898d60419bdfab1ac7444d6bdd1690701de24 usr/bin/sleep /usr/bin/sleep
 f7bee5c97e510592cc16f088ecfb6a2af84d61ad5821abfb2628b43850e9551e usr/bin/yes /usr/bin/yes
 e51fc98d1215569a555c03c991835c234d6f05ded01a23ae99a33b8854270e86 usr/bin/false /usr/bin/false
+6866ed711dab8927e1bf82bf1cd30e828bdfc34f3cc1e83b1c9eb01ce6c37d9a usr/lib/x86_64-linux-gnu/libcrypto.so.3 /lib/x86_64-linux-gnu/libcrypto.so.3
+0052ad741146f4c344e61a9606b37209df7113ae9d569c620d1640e176d982d3 usr/bin/sort /usr/bin/sort
+4d2db56c867e5324e0084c9e897f6360d37517de77ac96f2bd31494223d69a60 usr/bin/sha256sum /usr/bin/sha256sum
 EOF
 cp target/x86_64-unknown-uefi/release/helix-boot.efi out/esp/EFI/BOOT/BOOTX64.EFI
 echo "[kernel] kernel $(wc -c < target/x86_64-unknown-none/release/helix-kernel) bytes, loader with it inside $(wc -c < out/esp/EFI/BOOT/BOOTX64.EFI) bytes"
@@ -72,19 +80,22 @@ echo "[kernel] kernel $(wc -c < target/x86_64-unknown-none/release/helix-kernel)
 docker build -q -t helix-os-builder -f ../os/Dockerfile.builder ../os > /dev/null
 status=0
 MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA256="$BUSYBOX_SHA256" \
-  -e LIBC_DEB="$LIBC_DEB" -e COREUTILS_DEB="$COREUTILS_DEB" \
+  -e LIBC_DEB="$LIBC_DEB" -e COREUTILS_DEB="$COREUTILS_DEB" -e LIBSSL_DEB="$LIBSSL_DEB" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
   set -o pipefail
   dpkg-deb --fsys-tarfile "/out/busybox/$BUSYBOX_DEB" | tar -xO ./usr/bin/busybox > /out/esp/HELIX/PROGRAMS/busybox
   echo "$BUSYBOX_SHA256  /out/esp/HELIX/PROGRAMS/busybox" | sha256sum -c --quiet - || exit 1
   # Hito N6: the glibc and coreutils out of their packages, each file checked, for the disk.
   rm -rf /tmp/pk && mkdir /tmp/pk
-  dpkg-deb -x "/out/packages/$LIBC_DEB" /tmp/pk && dpkg-deb -x "/out/packages/$COREUTILS_DEB" /tmp/pk || exit 1
+  dpkg-deb -x "/out/packages/$LIBC_DEB" /tmp/pk && dpkg-deb -x "/out/packages/$COREUTILS_DEB" /tmp/pk \
+    && dpkg-deb -x "/out/packages/$LIBSSL_DEB" /tmp/pk || exit 1
   files=()
   while read -r sha from to; do
     echo "$sha  /tmp/pk/$from" | sha256sum -c --quiet - || exit 1
     files+=(--file "$to=/tmp/pk/$from")
   done < /out/packages/files.txt
+  # Hito N8: linux-check, the same file as on the boot partition, on the disk too.
+  files+=(--file /usr/bin/linux-check=/out/esp/HELIX/PROGRAMS/linux-check)
   # Hito N5: the disk, and what the host says of it, with its own tools.
   rm -rf /tmp/tree && python3 /k/helixfs.py /out/disk.img "${files[@]}" --cpio /out/disk.cpio --tree /tmp/tree || exit 1
   sha256sum /out/disk.img | cut -d" " -f1 > /out/esp/HELIX/PROGRAMS/disk.sha256
@@ -131,7 +142,8 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BUSYBOX_DEB="$BUSYBOX_DEB"
   same_as_linux HELIX-DISK 10 N5.3; n5=$?
   same_as_linux HELIX-DYN 12 N6.2; n6=$?
   same_as_linux HELIX-SH 12 N7.2; n7=$?
-  [ "$pass" = "$RUNS" ] && [ "$n4" = 0 ] && [ "$n5" = 0 ] && [ "$n6" = 0 ] && [ "$n7" = 0 ]' || status=$?
+  same_as_linux HELIX-MT 5 N8.2; n8=$?
+  [ "$pass" = "$RUNS" ] && [ "$n4" = 0 ] && [ "$n5" = 0 ] && [ "$n6" = 0 ] && [ "$n7" = 0 ] && [ "$n8" = 0 ]' || status=$?
 
 # N1.6: everything that runs in ring 0 is in this folder, and none of it comes from outside.
 echo "[kernel] lines of Rust: kernel $(cat helix-kernel/src/*.rs | wc -l) (its boot tests $(cat helix-kernel/src/tests*.rs | wc -l)), boot info $(cat helix-bootinfo/src/*.rs | wc -l), loader $(cat helix-boot/src/*.rs | wc -l), user programs $(cat helix-user/src/*.rs helix-user/src/bin/*.rs | wc -l) (the disk's driver $(wc -l < helix-user/src/bin/virtio-blk.rs), its file server $(wc -l < helix-user/src/bin/fs.rs)), shared protocols $(cat fs-protocol.rs block-protocol.rs | wc -l)"

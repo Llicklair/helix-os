@@ -1,4 +1,4 @@
-//! The boot test of hitos N1 to N7 (docs/nucleo.md; N2 to N7 in tests2.rs to tests7.rs): each check says
+//! The boot test of hitos N1 to N8 (docs/nucleo.md; N2 to N8 in tests2.rs to tests8.rs): each check says
 //! PASS or FAIL on the serial port as `HELIX-KERNEL: N1.x ...`, and the last line is the
 //! verdict. Any unexpected
 //! exception stops the kernel on the spot (trap.rs), so getting to the end is part of it.
@@ -32,6 +32,7 @@ impl Report {
             "N5" => 24 + n - 1,
             "N6" => 30 + n - 1,
             "N7" => 42 + n - 1,
+            "N8" => 48 + n - 1,
             _ => 36 + n - 1,
         };
         if ok {
@@ -168,6 +169,7 @@ pub fn run(info: &BootInfo) -> ! {
     crate::tests5::run(&mut r);
     crate::tests6::run(&mut r);
     crate::tests7::run(&mut r);
+    crate::tests8::run(&mut r);
     if r.failed {
         kprintln!("HELIX-KERNEL: FAIL");
         arch::exit(EXIT_FAIL);

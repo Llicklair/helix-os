@@ -9,7 +9,8 @@
 //! (/dev/vda, without its cache). And hito N6's: the cases of dynamic-cases.rs, Ubuntu's
 //! coreutils from /usr/bin with Ubuntu's glibc, and what a dynamic program's whole life costs.
 //! And hito N7's: the cases of sh-cases.rs, BusyBox's sh running pipelines of those programs,
-//! and what fork, execve and wait4 cost from sh, and 8 MiB through a pipe.
+//! and what fork, execve and wait4 cost from sh, and 8 MiB through a pipe. And hito N8's: the
+//! cases of thread-cases.rs (threads and local sockets), and what they cost.
 //! Says it all on the console and powers off.
 
 use std::arch::asm;
@@ -33,6 +34,10 @@ mod dynamic_cases {
 
 mod sh_cases {
     include!("../../sh-cases.rs");
+}
+
+mod thread_cases {
+    include!("../../thread-cases.rs");
 }
 
 const CALLS: u64 = 100_000;
@@ -293,6 +298,25 @@ fn main() {
             sh_cases::LOOP,
             sh_cases::LOOPS,
             String::from_utf8_lossy(&out).trim()
+        );
+    }
+    // Hito N8: threads and local sockets; and what they cost.
+    if std::path::Path::new("/usr/bin/sort").exists() && std::path::Path::new("/usr/bin/linux-check").exists() {
+        assert_eq!(thread_cases::ENV, cases::ENV);
+        let sh = |script: &str| run_at("/busybox", &[b"sh", b"-c", script.as_bytes()], b"");
+        for (n, script) in thread_cases::SCRIPTS.iter().enumerate() {
+            let (code, stdout, stderr) = sh(script);
+            let mut line = String::new();
+            let _ = thread_cases::line(n + 1, code, &stdout, &stderr, &mut line);
+            println!("{line}");
+        }
+        let (_, measured, _) = run_at("/usr/bin/linux-check", &[b"linux-check", b"measure"], b"");
+        let t0 = cycles();
+        sh(thread_cases::SCRIPTS[0]);
+        let sorted = cycles() - t0;
+        println!(
+            "HELIX-LINUX: Linux {release}: {}; case 1 (sort --parallel=4 of 400 000 lines, and its SHA-256), the whole sh, {sorted} cycles",
+            String::from_utf8_lossy(&measured).trim()
         );
     }
     // reboot(LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2, LINUX_REBOOT_CMD_POWER_OFF)

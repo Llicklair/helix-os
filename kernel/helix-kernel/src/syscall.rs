@@ -2,7 +2,7 @@
 //! Everything a task hands over is checked against its own page tables before the kernel
 //! touches it, so a bad pointer is an error for the task and never a fault in the kernel.
 //! Every call also goes to the immune system (immune.rs), before it is carried out. A
-//! Linux task's calls are Linux's, and go to linux.rs.
+//! Linux task's calls are Linux's, and go to linux.rs (from trap.rs).
 
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
@@ -43,11 +43,9 @@ const MAX_WRITE: u64 = 4096;
 /// No capability given with a message (helix-user's NONE).
 const NONE: u64 = u64::MAX;
 
-#[unsafe(link_section = ".text.hot")]
+#[inline(never)]
+#[unsafe(link_section = ".text.hot.2")]
 pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
-    if sched::current_personality() == Personality::Linux {
-        return linux::dispatch(frame);
-    }
     let f = unsafe { &mut *frame };
     // A receive that waited and runs again is not a new call: not counted twice.
     if sched::count_syscall() {
@@ -109,7 +107,16 @@ pub fn copy_user(ptr: u64, len: u64, write: bool, mut each: impl FnMut(usize, u6
     let root = sched::current_root();
     let mut at = ptr;
     while at < end {
-        let Some(phys) = memory::user_page(root, at & !(PAGE - 1), write) else { return false };
+        let page = at & !(PAGE - 1);
+        // A Linux task's memory that is not touched yet gets its page now (hito N8).
+        let phys = match memory::user_page(root, page, write) {
+            Some(phys) => phys,
+            None if linux::demand(page, write) => match memory::user_page(root, page, write) {
+                Some(phys) => phys,
+                None => return false,
+            },
+            None => return false,
+        };
         let n = ((at & !(PAGE - 1)) + PAGE).min(end) - at;
         each((at - ptr) as usize, phys + (at & (PAGE - 1)), n as usize);
         at += n;
@@ -117,7 +124,9 @@ pub fn copy_user(ptr: u64, len: u64, write: bool, mut each: impl FnMut(usize, u6
     true
 }
 
-/// Writes the task's text to the console, one line per call, after the task's name.
+/// Writes the task's text to the console, one line per call, after the task's name. Out of
+/// line: not on the way of a message.
+#[inline(never)]
 fn write(ptr: u64, len: u64) -> i64 {
     if len > MAX_WRITE {
         return INVALID;
@@ -134,6 +143,7 @@ fn write(ptr: u64, len: u64) -> i64 {
 }
 
 /// A new channel, and a capability for it with every right, in a free slot.
+#[inline(never)]
 fn channel() -> i64 {
     let Some(channel) = ipc::create() else { return NO_ROOM };
     match sched::add_cap(Cap { channel, rights: ipc::ALL }) {

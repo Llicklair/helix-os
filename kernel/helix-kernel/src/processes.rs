@@ -1,17 +1,22 @@
 //! Processes of the Linux personality (hito N7): fork (and clone and vfork as fork), execve
 //! and wait4; what a process leaves when it ends; and the personality's keeper, a kernel
 //! thread that loads the programs execve asks for from the disk, and frees the processes
-//! nobody is left to wait for.
+//! nobody is left to wait for. Hito N8: the threads of a process.
 //!
 //! - fork copies the process: its memory (memory::fork_space), its descriptors (the files
-//!   are shared, with their positions), its signals' actions and mask.
+//!   are shared, with their positions), its signals' actions, and the mask of the thread that
+//!   forks, which is the child's only thread.
+//! - clone with CLONE_THREAD makes another thread of the same process: the same memory,
+//!   descriptors and signals' actions, a mask of its own.
 //! - execve keeps the process (its number, its parent, its descriptors but those with
 //!   O_CLOEXEC) and changes its program, read from the disk as hito N6 starts one, by the
 //!   keeper: the process waits meanwhile, and the old program stays until the new one is
-//!   loaded, so an error comes back to it.
-//! - When a process ends, everything it had open closes at once (the other end of a pipe
-//!   sees it), its parent gets SIGCHLD and is woken, and its children are the keeper's.
-//!   wait4 gives the parent its child's end and frees it.
+//!   loaded, so an error comes back to it. Its other threads end then.
+//! - exit ends a thread; exit_group, or a signal that ends the process, all of them. A thread
+//!   that ends clears its CLONE_CHILD_CLEARTID word and wakes whoever waits on it (pthread_join).
+//! - A process ends when its last thread does: everything it had open closes at once (the
+//!   other end of a pipe sees it), its parent gets SIGCHLD and is woken, and its children are
+//!   the keeper's. wait4 gives the parent its child's end and frees it, all its threads.
 
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
@@ -19,27 +24,34 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::{Global, without_interrupts};
-use crate::linux::{self, Process};
+use crate::linux::{self, Output, Task};
 use crate::memory;
 use crate::sched::{self, Ending, Personality};
 use crate::signals::{self, CLD_EXITED, CLD_KILLED, Info, SIGCHLD, SIGKILL, SIGSEGV};
 use crate::syscall::{copy_from_user, copy_to_user, copy_user};
 use crate::task::{self, Program};
 use crate::trap::TrapFrame;
-use crate::{immune, storage};
+use crate::{futex, immune, storage};
 
 /// The parent of a process whose parent ended: the keeper frees it when it ends.
 pub const ORPHAN: u64 = u64::MAX;
 
 const CLONE_VM: u64 = 0x100;
+const CLONE_FS: u64 = 0x200;
+const CLONE_FILES: u64 = 0x400;
+const CLONE_SIGHAND: u64 = 0x800;
 const CLONE_VFORK: u64 = 0x4000;
+const CLONE_THREAD: u64 = 0x1_0000;
+const CLONE_SYSVSEM: u64 = 0x4_0000;
+const CLONE_SETTLS: u64 = 0x8_0000;
 const CLONE_PARENT_SETTID: u64 = 0x10_0000;
 const CLONE_CHILD_CLEARTID: u64 = 0x20_0000;
+const CLONE_DETACHED: u64 = 0x40_0000;
 const CLONE_CHILD_SETTID: u64 = 0x100_0000;
 
 const WNOHANG: u64 = 1;
 /// The options of wait4 taken: WNOHANG, and those that change nothing without stopped
-/// processes or threads (WUNTRACED, WCONTINUED, __WNOTHREAD, __WALL, __WCLONE).
+/// processes (WUNTRACED, WCONTINUED, __WNOTHREAD, __WALL, __WCLONE).
 const WAIT_OPTIONS: u64 = 1 | 2 | 8 | 0x2000_0000 | 0x4000_0000 | 0x8000_0000;
 
 const E2BIG: i64 = 7;
@@ -52,27 +64,52 @@ const EFAULT: i64 = 14;
 const EINVAL: i64 = 22;
 const ENOSYS: i64 = 38;
 
-/// fork, vfork, and clone without CLONE_VM (threads are hito N8): the child's number, to the
-/// parent; the child starts as the parent goes on, with 0.
-pub fn fork(p: &mut Process, frame: &TrapFrame, clone: bool) -> i64 {
-    let (flags, stack, parent_tid, child_tid) =
-        if clone { (frame.rdi, frame.rsi, frame.rdx, frame.r10) } else { (SIGCHLD as u64, 0, 0, 0) };
+/// Threads made by clone with CLONE_THREAD so far (hito N8.1).
+pub static THREADS_MADE: AtomicU64 = AtomicU64::new(0);
+
+/// The threads of process `pid` that have not ended.
+pub fn threads(pid: u64) -> Vec<u64> {
+    let mut v = Vec::new();
+    sched::each_linux(|id, ended, t| {
+        if t.pid == pid && !ended {
+            v.push(id);
+        }
+    });
+    v
+}
+
+/// fork, vfork, and clone: a child process (without CLONE_VM), or a thread of this process
+/// (CLONE_THREAD). The child's number, to the parent; the child starts as the parent goes
+/// on, with 0.
+pub fn fork(p: &mut Task, frame: &TrapFrame, clone: bool) -> i64 {
+    let (flags, stack, parent_tid, child_tid, tls) =
+        if clone { (frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8) } else { (SIGCHLD as u64, 0, 0, 0, 0) };
+    if flags & CLONE_THREAD != 0 {
+        return clone_thread(p, frame, flags, stack, parent_tid, child_tid, tls);
+    }
     let known = 0xff | CLONE_VFORK | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID;
     if flags & CLONE_VM != 0 || flags & !known != 0 {
-        return -ENOSYS;
+        return -ENOSYS; // a process sharing memory with its parent (posix_spawn's way): not yet
     }
     let (me, name) = sched::current_task();
     if !keeper_started() {
         return -EAGAIN;
     }
     let Some(root) = memory::fork_space(sched::current_root()) else { return -ENOMEM };
-    let mut child = Box::new(p.forked(me));
+    let mut child = Box::new(p.forked(p.pid, root));
     child.exit_signal = (flags & 0xff) as u8;
+    if flags & CLONE_CHILD_CLEARTID != 0 {
+        child.clear_tid = child_tid;
+    }
     let mut registers = *frame;
     if stack != 0 {
         registers.rsp = stack;
     }
+    let _ = me;
     let Some(id) = sched::fork_current(&registers, root, child) else { return -EAGAIN };
+    if let Some(c) = sched::linux_of(id) {
+        c.pid = id;
+    }
     immune::appears(id, name, Personality::Linux);
     let tid = (id as u32).to_le_bytes();
     if flags & CLONE_CHILD_SETTID != 0 && child_tid != 0 {
@@ -80,6 +117,63 @@ pub fn fork(p: &mut Process, frame: &TrapFrame, clone: bool) -> i64 {
     }
     if flags & CLONE_PARENT_SETTID != 0 && parent_tid != 0 {
         copy_to_user(parent_tid, &tid);
+    }
+    id as i64
+}
+
+/// clone with CLONE_THREAD: another thread of the running one's process (hito N8), on `stack`,
+/// with `tls` as its thread pointer (CLONE_SETTLS). Its number goes to `parent_tid` and
+/// `child_tid` as the flags ask, and `child_tid` is cleared when it ends (CLONE_CHILD_CLEARTID).
+#[allow(clippy::too_many_arguments)]
+fn clone_thread(
+    p: &mut Task,
+    frame: &TrapFrame,
+    flags: u64,
+    stack: u64,
+    parent_tid: u64,
+    child_tid: u64,
+    tls: u64,
+) -> i64 {
+    // A thread shares the memory and the signals' actions, as Linux asks.
+    if flags & (CLONE_VM | CLONE_SIGHAND) != CLONE_VM | CLONE_SIGHAND {
+        return -EINVAL;
+    }
+    let known = CLONE_VM
+        | CLONE_FS
+        | CLONE_FILES
+        | CLONE_SIGHAND
+        | CLONE_THREAD
+        | CLONE_SYSVSEM
+        | CLONE_SETTLS
+        | CLONE_PARENT_SETTID
+        | CLONE_CHILD_CLEARTID
+        | CLONE_DETACHED
+        | CLONE_CHILD_SETTID;
+    if flags & CLONE_FILES == 0 || flags & !known != 0 {
+        return -ENOSYS; // a thread with descriptors of its own: not yet
+    }
+    if !keeper_started() {
+        return -EAGAIN;
+    }
+    let name = sched::current_name();
+    let mut thread = Box::new(p.thread());
+    if flags & CLONE_CHILD_CLEARTID != 0 {
+        thread.clear_tid = child_tid;
+    }
+    let mut registers = *frame;
+    if stack != 0 {
+        registers.rsp = stack;
+    }
+    let fs = if flags & CLONE_SETTLS != 0 { tls } else { sched::fs_base() };
+    let Some(id) = sched::spawn_thread(&registers, fs, thread) else { return -EAGAIN };
+    THREADS_MADE.fetch_add(1, Ordering::Relaxed);
+    immune::appears(id, name, Personality::Linux);
+    let tid = (id as u32).to_le_bytes();
+    if flags & CLONE_PARENT_SETTID != 0 && parent_tid != 0 {
+        copy_to_user(parent_tid, &tid);
+    }
+    if flags & CLONE_CHILD_SETTID != 0 && child_tid != 0 {
+        copy_to_user(child_tid, &tid);
     }
     id as i64
 }
@@ -92,6 +186,33 @@ fn write_in(root: u64, at: u64, bytes: &[u8]) {
             unsafe { *memory::virt(phys + (a & (memory::PAGE - 1))) = byte };
         }
     }
+}
+
+/// Every thread of process `pid` but the running one ends with `ending`, which is the
+/// process's end from now on (exit_group, or a signal that ends it).
+pub fn end_group(pid: u64, ending: Ending) {
+    if let Some(t) = sched::linux_of(pid).or_else(|| threads(pid).first().and_then(|&id| sched::linux_of(id))) {
+        t.status.get_or_insert(ending);
+    }
+    let me = sched::current_task().0;
+    for id in threads(pid) {
+        if id != me {
+            sched::end_thread(id, ending);
+        }
+    }
+}
+
+/// exit: the running thread ends (its process too, if it was its last).
+pub fn exit_thread(code: u64) -> *mut TrapFrame {
+    sched::exit_current(code)
+}
+
+/// exit_group: the running thread's process ends with `code`, all its threads.
+pub fn exit_group(code: u64) -> *mut TrapFrame {
+    if let Some(t) = sched::linux_task() {
+        end_group(t.pid, Ending::Exited(code));
+    }
+    sched::exit_current(code)
 }
 
 /// An execve the keeper is to load: whose, the program, and its arguments and environment.
@@ -107,7 +228,8 @@ static EXECS: Global<VecDeque<Exec>> = Global::new(VecDeque::new());
 /// Linux's error number.
 static LOADED: Global<BTreeMap<u64, Result<Program, i64>>> = Global::new(BTreeMap::new());
 static KEEPER: AtomicU64 = AtomicU64::new(0);
-/// An orphan ended: the keeper has someone to free.
+/// A task ended that nobody will wait for (an orphan, a thread): the keeper has someone to
+/// free.
 static TO_FREE: AtomicBool = AtomicBool::new(false);
 
 /// The strings of a null-ended array of pointers (argv, envp).
@@ -137,11 +259,11 @@ fn strings(at: u64) -> Result<Vec<Vec<u8>>, i64> {
 }
 
 /// execve(path, argv, envp): the first time, the keeper is asked to load the program and the
-/// process waits; when it is loaded (or could not be), the same call again takes it.
+/// thread waits; when it is loaded (or could not be), the same call again takes it.
 pub fn execve(frame: *mut TrapFrame) -> *mut TrapFrame {
     let f = unsafe { &mut *frame };
     let (id, name) = sched::current_task();
-    let Some(p) = sched::linux_process() else { return frame };
+    let Some(p) = sched::linux_task() else { return frame };
     if !p.execing {
         let asked = linux::path(f.rdi).and_then(|path| {
             let (full, _) = linux::absolute(p, linux::AT_FDCWD as u64, &path)?;
@@ -174,11 +296,21 @@ pub fn execve(frame: *mut TrapFrame) -> *mut TrapFrame {
         Ok(image) => image,
         Err(errno) => return signals::done(frame, -errno),
     };
-    // From here on there is no going back: the old program goes.
+    // From here on there is no going back: the other threads end, and the old program goes.
+    let pid = p.pid;
+    for other in threads(pid) {
+        if other != id {
+            sched::end_thread(other, Ending::Ended);
+        }
+    }
+    let old = p.root;
+    p.root = image.root;
     sched::replace_image(image.root, image.name);
+    memory::destroy_address_space(old);
     p.start_image(image.end, image.stack_low);
     p.close_on_exec();
-    p.signals.exec();
+    p.actions.exec();
+    p.clear_tid = 0;
     immune::ended(id, Personality::Linux);
     immune::appears(id, image.name, Personality::Linux);
     *f = TrapFrame {
@@ -226,21 +358,29 @@ fn wake_keeper_to_free() {
     }
 }
 
-/// The keeper: frees the processes that ended with no parent to wait for them, and loads the
-/// programs execve asks for, one at a time.
+/// The keeper: frees the processes that ended with no parent to wait for them, and the
+/// threads that ended (but a process's first one, which is the process until it is freed);
+/// and loads the programs execve asks for, one at a time.
 extern "sysv64" fn keeper(_: u64) -> ! {
     loop {
         if TO_FREE.swap(false, Ordering::Relaxed) {
-            let mut orphans = Vec::new();
+            let (mut threads_ended, mut orphans) = (Vec::new(), Vec::new());
             without_interrupts(|| {
-                sched::each_linux(|id, ended, p| {
-                    if ended && p.parent == ORPHAN {
+                sched::each_linux(|id, ended, t| {
+                    if ended && id != t.pid {
+                        threads_ended.push(id);
+                    } else if ended && t.parent == ORPHAN {
                         orphans.push(id);
                     }
                 })
             });
-            for id in orphans {
+            for id in threads_ended {
                 sched::reap(id);
+            }
+            for id in orphans {
+                if without_interrupts(|| threads(id).is_empty()) {
+                    sched::reap(id);
+                }
             }
         }
         if let Some(exec) = without_interrupts(|| unsafe { (*EXECS.get()).pop_front() }) {
@@ -263,30 +403,29 @@ extern "sysv64" fn keeper(_: u64) -> ! {
     }
 }
 
-/// wait4(pid, status, options, rusage): a child that ended (any, for a pid of -1, 0 or a
-/// group's: there are no groups), freed, and how it ended; or it waits for one.
+/// wait4(pid, status, options, rusage): a child process that ended (any, for a pid of -1, 0
+/// or a group's: there are no groups), freed with all its threads, and how it ended; or the
+/// thread waits for one.
 pub fn wait4(frame: *mut TrapFrame) -> *mut TrapFrame {
     let f = unsafe { &mut *frame };
-    let me = sched::current_task().0;
+    let Some(me) = sched::linux_task().map(|t| t.pid) else { return frame };
     let (pid, status_at, options, usage_at) = (f.rdi as i64, f.rsi, f.rdx, f.r10);
     if options & !WAIT_OPTIONS != 0 {
         return signals::done(frame, -EINVAL);
     }
-    let (mut any, mut first) = (false, None::<u64>);
+    let mut children = Vec::new();
     without_interrupts(|| {
-        sched::each_linux(|id, ended, c| {
-            if c.parent == me && (pid <= 0 || id == pid as u64) {
-                any = true;
-                if ended && first.is_none_or(|oldest| id < oldest) {
-                    first = Some(id); // the oldest, as Linux takes them
-                }
+        sched::each_linux(|id, _, c| {
+            if id == c.pid && c.parent == me && (pid <= 0 || id == pid as u64) {
+                children.push(id);
             }
         })
     });
-    if !any {
+    if children.is_empty() {
         return signals::done(frame, -ECHILD);
     }
-    let Some(child) = first else {
+    // The oldest that ended, as Linux takes them.
+    let Some(child) = children.iter().copied().filter(|&c| sched::ended(c) && threads(c).is_empty()).min() else {
         if options & WNOHANG != 0 {
             return signals::done(frame, 0);
         }
@@ -330,18 +469,43 @@ pub fn ended_by(sig: u8) -> u64 {
     SIGNALED[sig as usize].load(Ordering::Relaxed)
 }
 
-/// Linux task `id` ended (sched.rs, the moment it did): what it had open closes, its children
-/// are the keeper's, and its parent gets SIGCHLD and runs (its wait4).
+/// Linux thread `id` ended (sched.rs, the moment it did): its CLONE_CHILD_CLEARTID word is
+/// cleared and whoever waits on it woken. If it was its process's last thread, the process
+/// ends: what it had open closes, its children are the keeper's, and its parent gets SIGCHLD
+/// and runs (its wait4).
 pub fn ended(id: u64, ending: Ending) {
-    let Some(p) = sched::linux_of(id) else { return };
-    if let Ending::Signaled(sig) = ending {
+    let Some(t) = sched::linux_of(id) else { return };
+    futex::forget(id);
+    if t.clear_tid != 0 {
+        let at = t.clear_tid;
+        t.clear_tid = 0;
+        write_in(t.root, at, &[0; 4]);
+        futex::wake(t.root, at, 1, u32::MAX);
+    }
+    let pid = t.pid;
+    if id == pid && t.first_ended.is_none() {
+        t.first_ended = Some(ending);
+    }
+    if !threads(pid).is_empty() {
+        if id != pid {
+            wake_keeper_to_free(); // a thread that is not the first: nobody waits for it
+        }
+        return;
+    }
+    // Its last thread: the process ends.
+    let status = t.status.or(t.first_ended).unwrap_or(ending);
+    t.status = Some(status);
+    if let Ending::Signaled(sig) = status {
         SIGNALED[sig as usize % 65].fetch_add(1, Ordering::Relaxed);
     }
-    p.close_all();
-    let (parent, exit_signal) = (p.parent, p.exit_signal);
+    t.close_all();
+    let (parent, exit_signal) = (t.parent, t.exit_signal);
+    if id != pid {
+        wake_keeper_to_free();
+    }
     let mut orphans_ended = false;
-    sched::each_linux(|_, ended, c| {
-        if c.parent == id {
+    sched::each_linux(|cid, ended, c| {
+        if c.parent == pid && cid == c.pid {
             c.parent = ORPHAN;
             orphans_ended |= ended;
         }
@@ -349,35 +513,65 @@ pub fn ended(id: u64, ending: Ending) {
     if orphans_ended {
         wake_keeper_to_free();
     }
+    sched::wake_waiter(pid);
     if parent == 0 {
         return;
     }
-    let ignored = sched::linux_of(parent).is_none_or(|pp| pp.signals.ignores_children());
+    let ignored = sched::linux_of(parent).is_none_or(|pp| pp.actions.ignores_children());
     if parent == ORPHAN || ignored {
-        if let Some(p) = sched::linux_of(id) {
-            p.parent = ORPHAN;
+        if let Some(t) = sched::linux_of(id) {
+            t.parent = ORPHAN;
         }
         wake_keeper_to_free();
         return;
     }
-    let (code, status) = match ending {
+    let (code, status) = match status {
         Ending::Exited(code) => (CLD_EXITED, (code & 0xff) as i32),
         Ending::Signaled(sig) => (CLD_KILLED, sig as i32),
         Ending::Stopped { vector, .. } => (CLD_KILLED, fault_signal(vector) as i32),
         Ending::Ended => (CLD_KILLED, SIGKILL as i32),
     };
     if exit_signal != 0 {
-        signals::send(parent, exit_signal, Info { code, pid: id as u32, status });
+        signals::send_process(parent, exit_signal, Info { code, pid: pid as u32, status });
     }
-    sched::wake_task(parent);
+    for waiter in threads(parent) {
+        sched::wake_task(waiter);
+    }
 }
 
-/// Linux task `id` was freed: what it wrote is gathered, and a program loaded for it that it
-/// never took goes.
-pub fn reaped(id: u64, p: &mut Process) {
-    p.take_output();
+/// Whether thread `id` (its Linux part `t`) can be freed: it ended (sched.rs knows), and if
+/// it is its process's first thread, every other one has too.
+pub fn reapable(id: u64, t: &Task) -> bool {
+    id != t.pid || threads(t.pid).is_empty()
+}
+
+/// How the process ended, for its first thread's end.
+pub fn status(id: u64, t: &Task) -> Option<Ending> {
+    if id == t.pid { t.status } else { None }
+}
+
+/// Linux thread `id` was freed. If it was its process's first one, the process goes: what it
+/// wrote is gathered (for whoever started it), its other threads are freed too, and a program
+/// loaded for it that it never took goes.
+pub fn reaped(id: u64, t: &mut Task) -> Option<Output> {
     let left = without_interrupts(|| unsafe { (*LOADED.get()).remove(&id) });
     if let Some(Ok(image)) = left {
         memory::destroy_address_space(image.root);
     }
+    if id != t.pid {
+        return None;
+    }
+    let mut others = Vec::new();
+    without_interrupts(|| {
+        sched::each_linux(|other, _, o| {
+            if other != id && o.pid == id {
+                others.push(other);
+            }
+        })
+    });
+    for other in others {
+        sched::reap(other);
+    }
+    t.take_output();
+    Some(Output { stdout: core::mem::take(&mut t.stdout), stderr: core::mem::take(&mut t.stderr) })
 }

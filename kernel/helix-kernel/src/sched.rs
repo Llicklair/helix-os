@@ -25,7 +25,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use crate::arch::{self, Global, without_interrupts};
 use crate::gdt::{self, KERNEL_CS, KERNEL_DS};
 use crate::ipc::{self, Cap};
-use crate::linux::Process;
+use crate::linux::{Output, Task};
 use crate::memory;
 use crate::trap::{NAMES, SYSCALL_KERNEL_RSP, TICKS, TrapFrame};
 
@@ -87,14 +87,17 @@ struct Thread {
     fs_base: u64,
     /// It has used the floating point or SSE registers: they are kept for it.
     fpu_user: bool,
-    /// What a Linux task has besides (linux.rs).
-    linux: Option<Box<Process>>,
+    /// What a Linux task has besides (linux.rs): one thread of a process.
+    linux: Option<Box<Task>>,
     /// Where the next pages shared with it go (syscall.rs, receive).
     received_at: u64,
     /// A thread to wake when this one ends (its keeper, storage.rs).
     keeper: u64,
     /// A Linux task with a signal to take when it next gets the CPU (signals.rs).
     signal_ready: bool,
+    /// It waits on a channel until this tick at most (a futex or poll with a time limit, hito
+    /// N8); 0 for no limit.
+    deadline: u64,
 }
 
 /// Pages shared with a task are mapped from here up, never twice at the same place.
@@ -127,6 +130,7 @@ impl Thread {
             received_at: RECEIVED_BASE,
             keeper: 0,
             signal_ready: false,
+            deadline: 0,
         }
     }
 }
@@ -371,7 +375,7 @@ fn new_kernel_thread(
 /// Starts a program in ring 3 in the address space `root` (task.rs made it), at `rip`,
 /// with its stack at `rsp` and the capabilities `caps` in its first slots, as a task of
 /// `personality` (with what a Linux one has besides, `linux`). The thread owns the
-/// address space from here on.
+/// address space from here on; a Linux task's process owns it (linux::Process).
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_user(
     name: &'static str,
@@ -381,10 +385,13 @@ pub fn spawn_user(
     arg: u64,
     caps: &[Cap],
     personality: Personality,
-    linux: Option<Box<Process>>,
+    linux: Option<Box<Task>>,
 ) -> Option<u64> {
+    let owns_root = linux.is_none();
     let Some((slot, top)) = memory::alloc_kernel_stack() else {
-        memory::destroy_address_space(root);
+        if owns_root {
+            memory::destroy_address_space(root);
+        }
         return None;
     };
     let mut thread = Thread::new(name, first_frame(top, rip, Some(rsp), arg), root, Some((slot, top)));
@@ -397,7 +404,9 @@ pub fn spawn_user(
     let id = insert(thread);
     if id.is_none() {
         memory::free_kernel_stack(slot);
-        memory::destroy_address_space(root);
+        if owns_root {
+            memory::destroy_address_space(root);
+        }
     }
     id
 }
@@ -405,15 +414,27 @@ pub fn spawn_user(
 /// A copy of the running Linux task (fork, hito N7): in the address space `root` (a copy of
 /// its own, memory::fork_space), with `linux`, its registers as in `frame` but rax 0, its
 /// floating point registers and its thread pointer. It is limited if the running one is:
-/// making a child never escapes a measure. The new thread owns `root`.
-pub fn fork_current(frame: &TrapFrame, root: u64, linux: Box<Process>) -> Option<u64> {
-    let (name, fs_base, limited) = current().map(|t| (t.name, t.fs_base, t.limited))?;
+/// making a child never escapes a measure. The new process owns `root` (dropping `linux`
+/// frees it, if the thread cannot be made).
+pub fn fork_current(frame: &TrapFrame, root: u64, linux: Box<Task>) -> Option<u64> {
+    let fs_base = current()?.fs_base;
+    new_linux_thread(frame, root, fs_base, linux)
+}
+
+/// Another thread of the running Linux task's process (clone with CLONE_THREAD, hito N8): in
+/// the same address space, with its registers as in `frame` but rax 0, its floating point
+/// registers, `fs_base` as its thread pointer, and `linux`. It is limited if the running one
+/// is.
+pub fn spawn_thread(frame: &TrapFrame, fs_base: u64, linux: Box<Task>) -> Option<u64> {
+    let root = current()?.root;
+    new_linux_thread(frame, root, fs_base, linux)
+}
+
+fn new_linux_thread(frame: &TrapFrame, root: u64, fs_base: u64, linux: Box<Task>) -> Option<u64> {
+    let (name, limited) = current().map(|t| (t.name, t.limited))?;
     let mut registers = [0u8; 512];
     fpu_state(&mut registers);
-    let Some((slot, top)) = memory::alloc_kernel_stack() else {
-        memory::destroy_address_space(root);
-        return None;
-    };
+    let (slot, top) = memory::alloc_kernel_stack()?;
     let at = ((top - 8 - size_of::<TrapFrame>() as u64) & !0xf) as *mut TrapFrame;
     unsafe { at.write(TrapFrame { rax: 0, ..*frame }) };
     let mut thread = Thread::new(name, at, root, Some((slot, top)));
@@ -425,7 +446,6 @@ pub fn fork_current(frame: &TrapFrame, root: u64, linux: Box<Process>) -> Option
     thread.fpu_user = current().is_some_and(|t| t.fpu_user);
     let Some((id, i)) = insert_at(thread) else {
         memory::free_kernel_stack(slot);
-        memory::destroy_address_space(root);
         return None;
     };
     unsafe { (*FPU.get())[i].0.copy_from_slice(&registers) };
@@ -433,18 +453,16 @@ pub fn fork_current(frame: &TrapFrame, root: u64, linux: Box<Process>) -> Option
 }
 
 /// The running task runs another program from now on (execve, hito N7): the address space
-/// `root` instead of its own, which goes; its name, `name`; no thread pointer, and clean
-/// floating point registers.
+/// `root` instead of its own (its process frees the old one); its name, `name`; no thread
+/// pointer, and clean floating point registers.
 pub fn replace_image(root: u64, name: &'static str) {
     let s = sched();
     let i = s.current;
     let t = s.slots[i].as_mut().expect("a task runs another program");
-    let old = t.root;
     t.root = root;
     t.name = name;
     t.fs_base = 0;
     unsafe { arch::set_cr3(root) };
-    memory::destroy_address_space(old);
     arch::wrmsr(arch::FS_BASE, 0);
     unsafe { *FS_NOW.get() = 0 };
     t.fpu_user = false;
@@ -481,8 +499,16 @@ fn switch_once() -> *mut TrapFrame {
     for step in 1..=MAX_THREADS {
         let i = (from + step) % MAX_THREADS;
         let Some(t) = s.slots[i].as_mut() else { continue };
-        if t.ending.is_some() || t.idle || t.wake_at > now || t.blocked_on.is_some() || t.frozen {
+        if t.ending.is_some() || t.idle || t.wake_at > now || t.frozen {
             continue;
+        }
+        if t.blocked_on.is_some() {
+            // Waiting, unless its time limit has come.
+            if t.deadline == 0 || t.deadline > now {
+                continue;
+            }
+            t.blocked_on = None;
+            t.deadline = 0;
         }
         if t.limited {
             t.passed_over += 1;
@@ -603,7 +629,16 @@ pub fn wait_for_answer(frame: *mut TrapFrame) -> *mut TrapFrame {
 pub fn wake_task(id: u64) {
     if let Some(t) = find(id) {
         t.blocked_on = None;
+        t.deadline = 0;
     }
+}
+
+/// The running task waits as `wait_for_answer`, but no later than tick `until` (hito N8).
+pub fn wait_until(until: u64, frame: *mut TrapFrame) -> *mut TrapFrame {
+    if let Some(t) = current() {
+        t.deadline = until.max(1);
+    }
+    wait_for_answer(frame)
 }
 
 /// The running task makes the same system call again later: it gives its turn up now.
@@ -659,6 +694,7 @@ pub fn interrupt(id: u64) {
     if let Some(t) = find(id) {
         t.signal_ready = true;
         t.blocked_on = None;
+        t.deadline = 0;
         t.wake_at = 0;
     }
 }
@@ -670,13 +706,13 @@ pub fn set_signal_ready(ready: bool) {
     }
 }
 
-/// What Linux task `id` has as a Linux program, while it is not freed (also once it ended).
-pub fn linux_of(id: u64) -> Option<&'static mut Process> {
+/// What Linux task `id` has as a Linux thread, while it is not freed (also once it ended).
+pub fn linux_of(id: u64) -> Option<&'static mut Task> {
     find(id)?.linux.as_deref_mut()
 }
 
 /// Each Linux task that is not freed: its id, whether it ended, and what it has.
-pub fn each_linux(mut f: impl FnMut(u64, bool, &mut Process)) {
+pub fn each_linux(mut f: impl FnMut(u64, bool, &mut Task)) {
     for t in sched().slots.iter_mut().flatten() {
         let ended = t.ending.is_some();
         if let Some(p) = t.linux.as_deref_mut() {
@@ -730,8 +766,8 @@ pub fn current_personality() -> Personality {
     current().map_or(Personality::Helix, |t| t.personality)
 }
 
-/// What the running task has as a Linux program, if it is one.
-pub fn linux_process() -> Option<&'static mut Process> {
+/// What the running task has as a Linux thread, if it is one.
+pub fn linux_task() -> Option<&'static mut Task> {
     current()?.linux.as_deref_mut()
 }
 
@@ -770,21 +806,29 @@ pub fn add_cap(cap: Cap) -> Option<usize> {
     Some(slot)
 }
 
-/// The immune system's measures: they only ever tighten.
+/// The immune system's measures: they only ever tighten. On a Linux task they reach every
+/// thread of its process (hito N8): another thread never escapes them, and a new one is
+/// limited if the one that makes it is.
 pub fn limit(id: u64) {
-    without_interrupts(|| {
-        if let Some(t) = find(id) {
-            t.limited = true;
-        }
-    })
+    without_interrupts(|| each_of_process(id, |t| t.limited = true))
 }
 
 pub fn freeze(id: u64) {
-    without_interrupts(|| {
-        if let Some(t) = find(id) {
-            t.frozen = true;
+    without_interrupts(|| each_of_process(id, |t| t.frozen = true))
+}
+
+/// `f` for thread `id`, and for every other thread of its process if it is a Linux task.
+fn each_of_process(id: u64, mut f: impl FnMut(&mut Thread)) {
+    let pid = find(id).and_then(|t| t.linux.as_deref().map(|l| l.pid));
+    for t in sched().slots.iter_mut().flatten() {
+        let same = match (pid, t.linux.as_deref()) {
+            (Some(pid), Some(l)) => l.pid == pid,
+            _ => t.id == id,
+        };
+        if same {
+            f(t);
         }
-    })
+    }
 }
 
 pub fn frozen(id: u64) -> bool {
@@ -829,13 +873,28 @@ pub fn signaled_current(signal: u8) -> *mut TrapFrame {
     end_current(Ending::Signaled(signal))
 }
 
-/// Linux task `id`, which is not the one running, ends as a signal does it.
-pub fn signal_end(id: u64, signal: u8) {
+/// Linux thread `id`, which is not the one running, ends with `ending` (its process's
+/// exit_group, a signal, or another thread's execve).
+pub fn end_thread(id: u64, ending: Ending) {
     without_interrupts(|| {
         if let Some(t) = find(id).filter(|t| t.ending.is_none()) {
-            mark_ended(t, Ending::Signaled(signal));
+            mark_ended(t, ending);
         }
     })
+}
+
+/// The process `pid` ended (its last thread): if the boot thread waits for it, it runs.
+pub fn wake_waiter(pid: u64) {
+    if pid == WAITED.load(Ordering::Relaxed)
+        && let Some(boot) = sched().slots[0].as_mut()
+    {
+        boot.wake_at = 0;
+    }
+}
+
+/// Whether thread `id` has ended (and is not freed yet).
+pub fn ended(id: u64) -> bool {
+    without_interrupts(|| find(id).is_some_and(|t| t.ending.is_some()))
 }
 
 /// The running task ends, as a signal does it, from where it is about to run (switch): the
@@ -900,8 +959,8 @@ pub fn wait(id: u64) -> Option<Ending> {
     wait_full(id).map(|(ending, _)| ending)
 }
 
-/// As `wait`, and gives back what the task had as a Linux program (its output).
-pub fn wait_full(id: u64) -> Option<(Ending, Option<Box<Process>>)> {
+/// As `wait`, and gives back what the task wrote, if it was a Linux process.
+pub fn wait_full(id: u64) -> Option<(Ending, Option<Output>)> {
     reap_or_wait(id, true)
 }
 
@@ -920,14 +979,19 @@ pub fn linux_tasks() -> (usize, usize) {
     })
 }
 
-fn reap_or_wait(id: u64, wait: bool) -> Option<(Ending, Option<Box<Process>>)> {
+fn reap_or_wait(id: u64, wait: bool) -> Option<(Ending, Option<Output>)> {
     loop {
         let done = without_interrupts(|| {
             let s = sched();
             let Some(i) = s.slots.iter().position(|t| t.as_ref().is_some_and(|t| t.id == id)) else {
                 return Some(None);
             };
-            let Some(ending) = s.slots[i].as_ref().and_then(|t| t.ending) else {
+            // A Linux process's first thread is freed with the process: once every other
+            // thread has ended too (processes.rs).
+            let ended = s.slots[i].as_ref().and_then(|t| t.ending).filter(|_| {
+                s.slots[i].as_ref().and_then(|t| t.linux.as_deref()).is_none_or(|l| crate::processes::reapable(id, l))
+            });
+            let Some(ending) = ended else {
                 if !wait {
                     return Some(None);
                 }
@@ -942,8 +1006,8 @@ fn reap_or_wait(id: u64, wait: bool) -> Option<(Ending, Option<Box<Process>>)> {
             if let Some((slot, _)) = t.stack {
                 memory::free_kernel_stack(slot);
             }
-            if t.user {
-                memory::destroy_address_space(t.root);
+            if t.user && t.linux.is_none() {
+                memory::destroy_address_space(t.root); // a Linux process frees its own
             }
             // Its registers do not stay in the CPU for the next one.
             if unsafe { *FPU_OWNER.get() } == i {
@@ -958,11 +1022,15 @@ fn reap_or_wait(id: u64, wait: bool) -> Option<(Ending, Option<Box<Process>>)> {
         match done {
             Some(Some((ending, personality, mut linux))) => {
                 crate::immune::ended(id, personality);
-                if let Some(p) = linux.as_deref_mut() {
+                let mut output = None;
+                let mut ending = ending;
+                if let Some(l) = linux.as_deref_mut() {
                     crate::storage::ended(id);
-                    crate::processes::reaped(id, p);
+                    ending = crate::processes::status(id, l).unwrap_or(ending);
+                    output = crate::processes::reaped(id, l);
                 }
-                return Some((ending, linux));
+                drop(linux);
+                return Some((ending, output));
             }
             Some(None) => return None,
             None => unsafe { core::arch::asm!("int 0x81") },

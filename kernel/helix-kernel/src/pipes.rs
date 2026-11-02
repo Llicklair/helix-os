@@ -38,7 +38,7 @@ impl Pipe {
         }
     }
 
-    fn wait(&mut self, id: u64) {
+    pub fn wait(&mut self, id: u64) {
         if !self.waiting.contains(&id) {
             self.waiting.push(id);
         }

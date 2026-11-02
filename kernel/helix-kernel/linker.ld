@@ -8,9 +8,11 @@ SECTIONS
     . = 0xffffffff80000000;
     /* The way every interrupt and system call takes (.text.hot) comes first, all together:
        under emulation, a jump to another page of code costs a lookup, and without this the
-       cost of a system call moved with wherever unrelated code landed. Linux's calls
-       (.text.warm) right after. */
-    .text : ALIGN(4K) { *(.text.hot) *(.text.warm) *(.text .text.*) }
+       cost of a system call moved with wherever unrelated code landed. In this order, by
+       name (hito N8): the entry (.text.hot.0: trap_common, the stubs, syscall_entry,
+       trap_entry), Linux's calls (.text.hot.1) and Hélix's (.text.hot.2), so that a Linux
+       call stays on the first page; then the rest of .text.hot, and .text.warm. */
+    .text : ALIGN(4K) { *(SORT(.text.hot.*)) *(.text.hot) *(.text.warm) *(.text .text.*) }
     /* .extable: (where a fault may happen, where to go on) pairs for the kernel's own
        tests that fault on purpose (trap.rs). */
     .rodata : ALIGN(4K) {
