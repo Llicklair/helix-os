@@ -1645,14 +1645,31 @@ cumpliendo:
 |---|---|
 | N10.1 | **Lo mismo que Windows.** En los 12 casos, la misma salida estándar, el mismo error y el mismo código, byte a byte, que en Windows 10 (`kernel/windows10.txt`) y que Wine en Linux 6.8 con el mismo árbol |
 | N10.2 | **Windows, fuera del núcleo y sin tocar.** Los ficheros de Wine y de sus bibliotecas son los de sus paquetes (SHA-256 comprobados), y corren en el anillo 3 como programas de Linux. En el núcleo no entra código de Windows ni de Wine (N1.6) |
-| N10.3 | **Ningún permiso de más.** (a) Con «wine64 cannot read /disk/etc/os-release», `busybox.exe cat /disk/etc/os-release` no puede leerlo, y el bloqueo queda anotado. (b) Las páginas de Wine alternan entre escribibles y ejecutables (N9): el núcleo cuenta los cambios, y tras ninguno queda una página escribible y ejecutable a la vez. `linux-check wx` sigue dando `EACCES`. (c) Un programa de Windows que no para (`busybox.exe sh -c "while true; do echo x; done"`), congelado, no hace ni una llamada más en 50 tics |
+| N10.3 | **Ningún permiso de más.** (a) Con «wineserver64 cannot read /disk/etc/os-release», `busybox.exe cat /disk/etc/os-release` no puede leerlo, y el bloqueo queda anotado. (b) Wine pide memoria escribible y ejecutable a la vez y la recibe con el permiso de alternar (N9): el núcleo cuenta cuántas veces, y en ningún momento queda una página escribible y ejecutable a la vez. `linux-check wx` sigue dando `EACCES`. (c) Un programa de Windows que no para (`busybox.exe sh -c "while true; do echo x; done"`), congelado, no hace ni una llamada más en 50 tics |
 | N10.4 | **Salud.** Dos sesiones enteras (el servidor, el calentamiento, los 12 casos y `wineserver -k`): tras la segunda, los marcos libres, el montón y la capa del servidor `fs` están como tras la primera, y no queda ninguna tarea de Linux |
 | N10.5 | **Medido**, en la misma máquina emulada, en Hélix y en Linux: empezar la sesión (el servidor y el calentamiento) y cada caso. Y, de verdad, cada caso en el Windows 10 de esta máquina (no se compara: es otra máquina) |
 
 N1.6 sigue: en el anillo 0 no entra código de fuera, ni de Windows, ni de Wine, ni de disco o
 ficheros, ni de red.
 
+**N10.3 cambió el 2026-11-02, antes de la medición final**, con el permiso de Marcos y en un commit
+aparte. Se vio en los arranques de desarrollo, cuando los 12 casos ya daban lo mismo que Windows 10.
+Antes decía: «(a) Con "wine64 cannot read /disk/etc/os-release" […]. (b) Las páginas de Wine alternan
+entre escribibles y ejecutables (N9): el núcleo cuenta los cambios, y tras ninguno queda una página
+escribible y ejecutable a la vez». Fallaba por dos supuestos equivocados sobre Wine:
+
+- **(a)** En Wine no abre los ficheros el programa de Windows (el proceso `wine64`), sino
+  `wineserver64` en su nombre, que le pasa el descriptor por un socket. La regla sobre `wine64` no
+  bloqueaba nada. Ahora apunta a quien abre: la ley alcanza a todos los programas de Windows a la
+  vez, no a uno solo (se dice en lo que no cubre).
+- **(b)** Wine pide memoria escribible y ejecutable al cargar cada DLL, pero después pone a cada
+  sección sus permisos y nunca ejecuta una página mientras es escribible. El núcleo contó 0 cambios:
+  W^X se cumple sin que haga falta alternar. Ahora se exige lo que de verdad protege: que lo pida y
+  se le dé con el permiso, y que ninguna página sea nunca las dos cosas.
+
 **Lo que N10 no cubre, y se dice**:
+- Una ley para un solo programa de Windows: en Wine, los ficheros los abre `wineserver64` para
+  todos.
 - Programas con ventanas: necesitan pantalla (N12).
 - Programas de Windows de 32 bits (WoW64), .NET y los instaladores (`msiexec`).
 - Hacer el prefijo en Hélix: `wineboot --init` escribe 690 MB, y la capa escribible vive en memoria
