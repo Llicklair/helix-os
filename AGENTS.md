@@ -43,6 +43,7 @@ INSTALL=1 bash os/os.sh                         # además, instala en un segundo
 # la sesión de escritorio (cage + WebKitGTK) sin máquina virtual, en una salida sin pantalla:
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" -v "$(pwd -W)/os/out:/out" ubuntu:24.04 bash /src/os/kiosk-try.sh
 
+python ui/test/desktop_test.py [OUT]           # el escritorio usado como una persona, en Edge sin pantalla (hito H)
 bash kernel/run.sh                              # el núcleo de Hélix (docs/nucleo.md): 3 arranques en QEMU, hitos N1 a N4, y Linux en la misma máquina
 RUNS=1 bash kernel/run.sh                       # un solo arranque
 
@@ -116,6 +117,13 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `linux-bench`: están fijados por los criterios y no se tocan. BusyBox se baja del
     paquete de Ubuntu con sus dos SHA-256 fijados en `kernel/run.sh` (caché en
     `kernel/out/busybox/`).
+- El escritorio (`ui/`):
+  - El servidor de la shell (`ui/serve.py`) no ejecuta programas, y no debe poder hacerlo:
+    la prueba del hito H lo comprueba buscando en su código.
+  - Mientras el escritorio está bloqueado, el servidor responde 423 a todo salvo a
+    `/lock` y `/unlock`. Un endpoint nuevo pasa por `locked_out` como los demás.
+  - Lo que el escritorio guarda en la máquina vive en la carpeta de estado del servidor
+    (`--state-dir`): ficheros, composición, cerradura, reloj y notificaciones.
 - Hélix Live (`os/`):
   - **QEMU en Docker no tiene KVM** en Windows 10, porque WSL2 no da virtualización
     anidada: la máquina se emula por software y arrancar tarda minutos.

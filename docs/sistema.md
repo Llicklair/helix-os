@@ -382,3 +382,74 @@ Lo que hay hoy, y le falta:
   desbloquear los vuelve a dar.
 - **Lo de antes sigue.** `bash os/os.sh` tiene que seguir cumpliendo C, D y G en sus tres
   arranques.
+
+**Cómo está hecho**:
+
+- **H1, el bloqueo** (`ui/serve.py`, `ui/session.js`).
+  - El servidor de la shell guarda `lock.local.json`: una sal aleatoria y la derivación
+    scrypt (n = 2¹⁴, r = 8, p = 1) de la contraseña.
+  - Mientras está bloqueado, a todo responde 423 salvo a la propia cerradura: ni los
+    ficheros, ni los procesos, ni el estado, ni la composición, ni apagar. La página no
+    carga nada mientras tanto.
+  - Se bloquea:
+    - desde el menú de inicio o con Super+L;
+    - solo, tras 5 minutos sin uso. La página avisa de que se está usando como mucho cada
+      20 s, y la consulta periódica del estado no cuenta como uso.
+  - Del quinto fallo seguido en adelante, cada intento espera el doble que el anterior, y
+    los que llegan antes de tiempo ni se miran.
+  - Sin contraseña no hay bloqueo de mentira: la pantalla de bloqueo de antes, que se
+    quitaba tocándola, ha desaparecido.
+- **H2, la Terminal** (`ui/terminal.js`). Sus órdenes trabajan sobre los mismos archivos
+  que Archivos y leen `/system` y `/processes`, como Acerca de y Monitor. `serve.py` no
+  tiene forma de ejecutar nada: la prueba busca `subprocess`, `os.system`, `exec` y
+  similares, y no los encuentra.
+- **H3, los archivos** (`ui/vfs.js`). Renombrar, mover y copiar, sin pisar nunca lo que hay
+  y sin meter una carpeta dentro de sí misma. La Papelera guarda de dónde vino cada cosa.
+  Al restaurar, rehace las carpetas que falten y, si el nombre está ocupado, usa «nombre
+  (2)». Archivos busca por nombre y, si se pide, también por contenido.
+- **H4, el Reloj** (`ui/clock.js`). Alarmas diarias y temporizadores en `/clock`. Los vigila
+  la shell, no la app, así que avisan con el Reloj cerrado. Un temporizador que terminó con
+  el escritorio apagado avisa al volver, y dice cuándo terminó.
+- **H5, las notificaciones**, en `/notifications`, con leídas, borradas y «No molestar».
+  Se escriben al momento: con una espera de 300 ms, una notificación que llegaba justo
+  antes de apagar se perdía (lo encontró la prueba).
+- **H6, el teclado**: Alt+Tab, Super, Super+L, Ctrl+Alt+T y Ctrl+K. Cada control tiene un
+  foco visible: un contorno o un anillo.
+- **Lo que destapó la prueba**:
+  - El fondo de aurora sobresale un 20 % por cada lado. `overflow: hidden` lo tapaba, pero
+    el navegador podía desplazar el escritorio al enfocar algo, y la barra de arriba se
+    salía de la pantalla. Ahora es `overflow: clip`.
+  - Archivos no desplazaba su lista cuando no cabía.
+  - Un campo de hora no enseñaba el foco.
+  - La página no se enteraba de que el servidor la había bloqueado por falta de uso.
+
+**Resultado (2026-11-02): cumplido**, los seis criterios. Los brutos están en
+[`evidence/hito-h/`](evidence/hito-h/): la salida de la prueba del escritorio, sus capturas y
+lo que dijo la máquina.
+
+| # | Resultado |
+|---|---|
+| H1 | ✓ **En el navegador**: el disco guarda una sal y una derivación scrypt, no la contraseña. Con Super+L, el servidor rechaza con 423 los ficheros, los procesos, el estado del sistema, el inmune, la composición, escribir ficheros y apagar. Tras 5 contraseñas mal, «Espera 1 s antes de volver a probar», y en ese segundo ni la buena entra (429). Pasada la espera, abre. Sin usarlo (6 s en la prueba, 5 min de verdad), se bloquea solo, y el servidor rechaza los ficheros. **En Hélix Live**, en los arranques 1 y 2: bloqueado, el servidor rechaza ficheros, procesos, sistema y apagar (y la máquina no se apaga); una contraseña mala, 403; la buena abre; y se vuelve a quitar |
+| H2 | ✓ `mkdir`, `touch`, `mv`, `cp` y `rm` dejan en la máquina lo que dicen. `find`, `grep` y `cat` leen los archivos. `uname`, `free` y `ps` dicen lo mismo que `/system` y `/processes`: fuera de un equipo Hélix, que no hay equipo. `bash` no existe como orden, y `serve.py` no tiene forma de ejecutar programas |
+| H3 | ✓ Bienvenida.txt se renombra a Hola.txt, se copia a Descargas y va a la Papelera; Ideas.txt se mueve a una carpeta nueva, que también va a la Papelera. Con otro Hola.txt ya en Documentos, el restaurado vuelve como «Hola (2).txt», y la carpeta vuelve con su fichero dentro. «sistema inmune» no está en ningún nombre (0), pero sí en 4 contenidos |
+| H4 | ✓ Una alarma a la hora en punto y un temporizador de 6 s avisan con el Reloj cerrado. Un temporizador de 25 s avisa después de reiniciar el servidor de la shell y recargar la página. En la máquina queda la alarma, y ningún temporizador pendiente |
+| H5 | ✓ Las 3 notificaciones siguen tras recargar: leídas, sin contador, y con «No molestar» puesto. Borrada una, la máquina guarda 2 |
+| H6 | ✓ Ctrl+Alt+T abre la Terminal, Alt+Tab va y vuelve entre dos ventanas y Super abre el menú de inicio. Con Tab se llega a 25 controles, y los 25 enseñan el foco |
+
+En Hélix Live, `bash os/os.sh` sigue cumpliendo C, D y G en sus tres arranques, y el
+tercero lo apaga el escritorio.
+
+**Lectura honesta**:
+
+- **La prueba del escritorio falló 2 veces de 15**, en sitios distintos y sin repetirse:
+  - una vez, Ajustes no enseñó «Cambiar» tras poner la contraseña;
+  - otra, el aviso del temporizador de 6 s no apareció en 15 s.
+
+  No he encontrado la causa. Desde entonces, la prueba guarda una captura de la pantalla
+  si algo falla (`failure.png`).
+- **El bloqueo es el del escritorio.** La consola de texto (tty2) tiene su propio inicio de
+  sesión, el de Linux, que H1 no toca.
+- **Las pruebas de H2 a H6 son del navegador**, contra el mismo servidor y el mismo código
+  que usa Hélix Live. En la máquina solo se probó H1.
+- **La hora de las alarmas es la del navegador.** En la máquina virtual de Hélix Live, la
+  zona horaria es UTC.

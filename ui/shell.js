@@ -7,9 +7,15 @@
 // is recorded and can be undone. Anything can be asked "what is this and why is it here?",
 // and the immune system's state comes live from helix. Text from the system or the audit
 // log goes in as text, never as HTML.
+//
+// The lock is the shell server's (session.js): while it is locked, nothing of this desktop
+// loads. Notifications are kept on the machine (/notifications), alarms and timers too
+// (clock.js), and everything can be done with the keyboard.
+import { initClock } from "./clock.js";
 import { icon } from "./icons.js";
 import { makeApps, plain } from "./apps.js";
-import { initVfs, vfs } from "./vfs.js";
+import { lockedByServer, lockNow, startLocked, watchUse } from "./session.js";
+import { flush, initVfs, vfs } from "./vfs.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -40,7 +46,10 @@ const windows = new Map();   // app id -> { win, update }
 let z = 10;
 let notified = null;         // audit seqs already turned into notifications
 let sawLearning = false;     // this page saw the first boot learning: tell when it is done
-const notifications = [];
+// The notifications, newest first, as the machine keeps them (H5); and "do not disturb".
+let notifications = [];
+let dnd = false;
+let notesPending = null;
 
 // --- The system interface the apps use ---------------------------------------------------
 const sys = {
@@ -62,6 +71,7 @@ const sys = {
   immuneHeadline: () => immuneHeadline(),
   applyDirect: (after, why) => applyDirect(after, why),
   proposeReplace: (title, why, after) => showProposal(title, why, after),
+  notify: (n) => notify(n),
 };
 const APPS = makeApps(sys);
 
@@ -234,6 +244,8 @@ function openApp(id, geom, arg) {
     body);
   Object.assign(win.style, { left: g.x + "px", top: g.y + "px", width: g.w + "px", height: g.h + "px" });
   win.addEventListener("pointerdown", () => focus(id));
+  // Tab into a window brings it to the front, as a click does.
+  win.addEventListener("focusin", () => { if (!win.classList.contains("focused")) focus(id); });
   drag(win);
   $("windows").append(win);
   const update = app.mount(body, sys, arg);
@@ -436,10 +448,37 @@ function progress(share) {
   return bar;
 }
 
+/** Notifications are kept on this machine (H5): read back at start, written after a change. */
+async function loadNotifications() {
+  try {
+    const r = await fetch("/notifications", { cache: "no-store" });
+    if (r.ok) {
+      const v = await r.json();
+      notifications = Array.isArray(v.items) ? v.items : [];
+      dnd = !!v.dnd;
+    }
+  } catch { /* no server: they live in this page only */ }
+}
+
+/** Written at once (they are few): one about to be lost to a power-off is still kept. Changes
+ *  made in the same instant go as one write. */
+function saveNotifications() {
+  clearTimeout(notesPending);
+  notesPending = setTimeout(() => {
+    fetch("/notifications", { method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items: notifications.slice(0, 200), dnd }) }).catch(() => { /* the next change tries again */ });
+  }, 0);
+}
+
 function notify({ title, text, actions = [], alert = false, quiet = false }) {
-  const item = { title, text, alert, time: Date.now() };
-  if (!quiet) notifications.unshift(item);
-  notifications.splice(50);
+  if (!quiet) {
+    notifications.unshift({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title, text, alert, time: Date.now(), read: false });
+    notifications.splice(200);
+    saveNotifications();
+    if (!$("center").hidden) renderCenter();
+  }
+  // "Do not disturb": kept in the centre, without popping up.
+  if (dnd && !quiet) return renderTray();
   const t = el("div", { class: "toast" + (alert ? " alert" : "") },
     el("strong", { text: title }), el("p", { text: text.length > 200 ? text.slice(0, 200) + "…" : text }),
     el("div", { class: "row" }, actions.map(([label, fn]) => el("button", { class: "btn", type: "button", text: label, on: { click: () => { fn(); t.remove(); } } })),
@@ -458,8 +497,9 @@ function renderTray() {
   shield.className = "tray-btn" + (alarmed ? " alert" : w.running ? " ok" : w.learning ? " learn" : " off");
   shield.title = alarmed ? `Seguridad: ${counted(w.strong.length, "aviso", "avisos")}` : w.running ? "Seguridad: protegido"
     : w.learning ? "Seguridad: aprendiendo (primer arranque); las reglas ya bloquean" : "Seguridad: parado o sin conectar";
-  const count = notifications.length;
+  const count = notifications.filter((n) => !n.read).length;
   $("tray-bell-count").textContent = count ? String(Math.min(count, 99)) : "";
+  $("tray-bell").setAttribute("aria-label", `Notificaciones: ${count} sin leer${dnd ? ", no molestar" : ""}`);
   const now = new Date();
   $("tray-time").textContent = now.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
   $("tray-date").textContent = now.toLocaleDateString("es-ES", { day: "numeric", month: "short" });
@@ -467,13 +507,23 @@ function renderTray() {
 }
 
 function renderCenter() {
-  $("center-list").replaceChildren(...(notifications.length ? notifications.map((n) => el("li", { class: n.alert ? "alert" : "" },
-    el("strong", { text: n.title }), el("span", { class: "muted", text: new Date(n.time).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" }) }),
-    el("p", { text: n.text }))) : [el("li", { class: "muted", text: "No hay notificaciones." })]));
+  $("center-dnd").checked = dnd;
+  const changed = () => { saveNotifications(); renderCenter(); renderTray(); };
+  $("center-list").replaceChildren(...(notifications.length ? notifications.map((n) => el("li", { class: (n.alert ? "alert" : "") + (n.read ? " read" : "") },
+    el("strong", { text: n.title }), el("span", { class: "muted", text: new Date(n.time).toLocaleString("es-ES", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) }),
+    el("p", { text: n.text }),
+    el("div", { class: "row" },
+      n.read ? null : el("button", { class: "link", type: "button", text: "Marcar como leída", on: { click: () => { n.read = true; changed(); } } }),
+      el("button", { class: "link", type: "button", text: "Borrar", on: { click: () => { notifications = notifications.filter((x) => x !== n); changed(); } } }))))
+    : [el("li", { class: "muted", text: "No hay notificaciones." })]));
 }
 
 async function poll() {
-  try { live = await getJSON("/state"); } catch { live = { connected: false }; }
+  try {
+    const r = await fetch("/state", { cache: "no-store" });
+    if (r.status === 423) return lockedByServer(comp?.user);
+    live = await r.json();
+  } catch { live = { connected: false }; }
   const w = watcher();
   if (w.learning) sawLearning = true;
   else if (sawLearning && w.running) {
@@ -621,16 +671,25 @@ function closeSearch() {
   $("search-input").blur();
 }
 
-function lock() {
-  $("lock").hidden = false;
-  $("lock-user").textContent = comp.user || "";
-  const tick = () => {
-    const d = new Date();
-    $("lock-time").textContent = d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
-    const date = d.toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long" });
-    $("lock-date").textContent = date.charAt(0).toUpperCase() + date.slice(1);
-  };
-  tick();
+/** Locks the desktop (the server does: session.js); without a password, says where to set one. */
+async function lock() {
+  closeStart();
+  if (!(await lockNow(comp?.user))) {
+    notify({ title: "Bloquear", text: "Para bloquear el escritorio, elige antes una contraseña en Ajustes › Bloqueo.",
+      actions: [["Abrir Ajustes", () => openApp("settings", undefined, { page: "lock" })]], quiet: true });
+  }
+}
+
+/** Alt+Tab: the next window (Shift+Alt+Tab, the one before), brought back if minimized. */
+function cycleWindows(back) {
+  const ids = [...windows.keys()];
+  if (!ids.length) return;
+  const now = ids.findIndex((id) => windows.get(id).win.classList.contains("focused"));
+  const next = ids[(now + (back ? -1 : 1) + ids.length) % ids.length];
+  const w = windows.get(next);
+  w.win.classList.remove("minimized");
+  focus(next);
+  (w.win.querySelector(".body input, .body textarea, .body button, .body select") || w.win.querySelector("button"))?.focus({ preventScroll: true });
 }
 
 // --- Start --------------------------------------------------------------------------------------------
@@ -665,7 +724,10 @@ async function power(action) {
 }
 
 async function main() {
+  // Locked: the lock screen, and nothing else (the server would not give it anyway).
+  if (await startLocked()) return;
   await initVfs(); // the desktop's files, from this machine's disk
+  await loadNotifications();
   comp = await getJSON("/composition");
   render();
   for (const o of comp.open || []) if (APPS[o.app]) openApp(o.app, o);
@@ -697,9 +759,11 @@ async function main() {
   $("tray-shield").addEventListener("click", () => openApp("security"));
   $("tray-net").addEventListener("click", () => notify({ title: "Red", text: "Hélix no se conecta a nada sin que se lo pidas. Ninguna app tiene permiso de red.", quiet: true }));
   $("tray-bell").addEventListener("click", () => { renderCenter(); $("center").hidden = !$("center").hidden; $("start").hidden = true; });
-  $("center-clear").addEventListener("click", () => { notifications.length = 0; renderCenter(); renderTray(); });
+  $("center-clear").addEventListener("click", () => { notifications = []; saveNotifications(); renderCenter(); renderTray(); });
+  $("center-read").addEventListener("click", () => { for (const n of notifications) n.read = true; saveNotifications(); renderCenter(); renderTray(); });
+  $("center-dnd").addEventListener("change", (e) => { dnd = e.target.checked; saveNotifications(); renderTray(); });
   $("start-lock").append(icon("lock", 18));
-  $("start-lock").addEventListener("click", () => { closeStart(); lock(); });
+  $("start-lock").addEventListener("click", () => lock());
   $("start-power").append(icon("power", 18));
   $("start-power").addEventListener("click", (e) => {
     e.stopPropagation();
@@ -709,7 +773,6 @@ async function main() {
   $("power-menu").replaceChildren(
     el("button", { class: "power-item", type: "button", on: { click: () => askPower("reboot") } }, icon("helix", 16), el("span", { text: "Reiniciar" })),
     el("button", { class: "power-item", type: "button", on: { click: () => askPower("poweroff") } }, icon("power", 16), el("span", { text: "Apagar" })));
-  $("lock").addEventListener("click", () => { $("lock").hidden = true; });
   $("start-input").addEventListener("input", (e) => filterStart(e.target.value));
   $("start-input").addEventListener("keydown", (e) => {
     if (e.key !== "Enter") return;
@@ -735,16 +798,29 @@ async function main() {
     if (!$("center").hidden && !e.target.closest("#center") && !e.target.closest("#tray-bell")) $("center").hidden = true;
   });
   $("dialog").addEventListener("click", (e) => { if (e.target.id === "dialog") $("dialog").hidden = true; });
+  // The keyboard (H6): Super opens the start menu, Super+L locks, Alt+Tab goes to the next
+  // window, Ctrl+Alt+T opens the Terminal, Ctrl+K the search.
+  let superAlone = false;
   document.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); closeStart(); $("search-input").focus(); }
+    const key = e.key.toLowerCase();
+    if (e.key === "Meta" || e.key === "OS") { superAlone = true; return; }
+    superAlone = false;
+    if (e.metaKey && key === "l") { e.preventDefault(); lock(); return; }
+    if (e.altKey && e.key === "Tab") { e.preventDefault(); closeSearch(); cycleWindows(e.shiftKey); return; }
+    if (e.ctrlKey && e.altKey && key === "t") { e.preventDefault(); closeStart(); closeSearch(); openApp("terminal"); return; }
+    if ((e.ctrlKey || e.metaKey) && key === "k") { e.preventDefault(); closeStart(); $("search-input").focus(); }
     if (e.key === "Escape") { closeStart(); closeSearch(); $("dialog").hidden = true; $("center").hidden = true; $("menu").hidden = true; }
+  });
+  document.addEventListener("keyup", (e) => {
+    if ((e.key === "Meta" || e.key === "OS") && superAlone) { superAlone = false; closeSearch(); $("start").hidden ? openStart() : closeStart(); }
   });
   renderTray();
   setInterval(renderTray, 15000);
-  // For looking at the shell while working on it: ?unlock skips the lock screen,
-  // ?open=files,settings opens those apps, ?start opens the start menu.
+  watchUse(() => comp.user, flush);
+  initClock((title, text) => notify({ title, text, alert: true }));
+  // For looking at the shell while working on it: ?open=files,settings opens those apps,
+  // ?start opens the start menu.
   const params = new URLSearchParams(location.search);
-  if (!params.has("unlock")) lock();
   // ?open=files,settings:about opens those apps, the part after ":" being a page of the app.
   for (const item of (params.get("open") || "").split(",")) {
     const [id, page] = item.split(":");

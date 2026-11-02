@@ -7,14 +7,21 @@ what the desktop shows, the way the desktop asks it, and compares it with the ma
   G3  /processes lists the real processes and marks the protected service as watched;
   G4  a file saved through /vfs is still there after a restart: written on the first boot
       that runs this, checked on the next one.
+  H1  with a password set and the desktop locked, the shell server refuses the files, the
+      processes, the machine's description and powering off; the right password opens it
+      again; the machine keeps a derivation of the password, never the password. The
+      password is taken away again at the end, so that the next boot starts unlocked.
 """
 
 import json
 import os
 import time
+import urllib.error
 import urllib.request
 
 SHELL = "http://127.0.0.1:8090"
+# helix-shell.service's state folder (a DynamicUser's: /var/lib/helix-ui links to it).
+LOCK_FILE = "/var/lib/helix-ui/lock.local.json"
 MARK = "/var/lib/helix/usercheck-g4"  # the token the first boot saved, for the next one
 FILE = "prueba-G4.txt"
 
@@ -41,6 +48,17 @@ def put(path, value):
 def read(path):
     with open(path) as f:
         return f.read()
+
+
+def status(method, path, body=None):
+    """The HTTP status the shell server answers with."""
+    req = urllib.request.Request(SHELL + path, method=method, headers={"Content-Type": "application/json"},
+                                 data=None if body is None else json.dumps(body).encode())
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
 
 
 def system_check():
@@ -109,6 +127,27 @@ def files_check():
     return kept == token
 
 
+def lock_check():
+    password = "usercheck-" + read("/proc/sys/kernel/random/boot_id").strip()[:8]
+    set_it = status("POST", "/password", {"password": password})
+    kept = read_quietly(LOCK_FILE)
+    locked = status("POST", "/lock")
+    refused = {f"{m} {p}": status(m, p, b) for m, p, b in [
+        ("GET", "/vfs", None), ("GET", "/processes", None), ("GET", "/system", None),
+        ("POST", "/power", {"action": "poweroff"})]}
+    wrong = status("POST", "/unlock", {"password": "not-it"})
+    right = status("POST", "/unlock", {"password": password})
+    again = status("GET", "/vfs")
+    removed = status("POST", "/password", {"current": password, "password": None})
+    derived = '"hash"' in kept and password not in kept
+    ok = (set_it == 200 and derived and locked == 200
+          and all(c == 423 for c in refused.values()) and wrong == 403 and right == 200 and again == 200 and removed == 200)
+    say(f"H1 lock: password set ({set_it}), the machine keeps a derivation and not the password ({derived}); "
+        f"locked ({locked}), the server refused {refused}; a wrong password {wrong}, the right one {right}; "
+        f"the files again {again}; password taken away ({removed})")
+    return ok
+
+
 def main():
     for _ in range(900):
         if os.path.exists("/run/helix/selftest.done"):
@@ -121,7 +160,7 @@ def main():
         except Exception:
             time.sleep(1)
     results = []
-    for check in (system_check, processes_check, files_check):
+    for check in (system_check, processes_check, files_check, lock_check):
         try:
             results.append(check())
         except Exception as e:

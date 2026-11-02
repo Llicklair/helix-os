@@ -1,8 +1,11 @@
 // The shell's apps. Each says what it is for, who answers for it and what it may touch
 // (its capabilities); `mount(body, sys, arg)` fills its window and may return an `update`
 // that the shell calls when the composition or the live state changes.
+import { addAlarm, addTimer, cancelTimer, clockData, onClockChange, removeAlarm, toggleAlarm } from "./clock.js";
 import { icon } from "./icons.js";
-import { vfs } from "./vfs.js";
+import { hasPassword, lockState, setPassword } from "./session.js";
+import { makeTerminal } from "./terminal.js";
+import { PLACES, vfs } from "./vfs.js";
 
 const VERB = { read: "leer", write: "escribir en", connect: "conectarse al puerto", exec: "ejecutar" };
 const RANK = { log: 1, watch: 2, limit: 3, isolate: 4 };
@@ -105,37 +108,112 @@ export function makeApps(sys) {
     },
 
     files: {
-      name: "Archivos", icon: "folder", aliases: ["archivos", "ficheros", "explorador", "documentos", "carpetas"],
-      purpose: "Ver, abrir y organizar tus documentos.",
+      name: "Archivos", icon: "folder", aliases: ["archivos", "ficheros", "explorador", "documentos", "carpetas", "buscar archivos"],
+      purpose: "Ver, abrir, organizar y buscar tus documentos.",
       responsible: "Hélix", caps: ["leer y escribir tus documentos"], needsGrant: true,
       mount(body, _sys, arg) {
         let path = arg?.path || ["Documentos"];
         let selected = null;
-        const places = ["Documentos", "Descargas", "Imágenes", "Música", "Papelera"];
+        let asking = null;   // the form of a rename, move or copy, while it is open
+        let query = "";
+        let inContent = false;
+        const places = PLACES;
         const placeIcon = { Documentos: "file", Descargas: "download", Imágenes: "image", Música: "music", Papelera: "trash" };
+        const open = (it, at) => {
+          if (it.folder) { path = at; selected = null; query = ""; draw(); } else sys.openApp("notes", undefined, { path: at });
+        };
+        /** Every folder an entry could go to: not the Papelera, not inside itself. */
+        const folders = (moving) => {
+          const out = [];
+          const walk = (p) => {
+            if (moving && moving.every((part, i) => p[i] === part)) return;
+            out.push(p);
+            for (const e of vfs.list(p)) if (e.folder) walk([...p, e.name]);
+          };
+          for (const place of places) if (place !== "Papelera") walk([place]);
+          return out;
+        };
+        const askRename = () => {
+          const input = el("input", { class: "field", value: selected, "aria-label": "Nombre nuevo" });
+          const done = () => {
+            if (vfs.rename([...path, selected], input.value.trim())) { selected = input.value.trim(); asking = null; draw(); }
+            else sys.notify?.({ title: "Renombrar", text: "Ese nombre no vale aquí, o ya hay algo que se llama así.", quiet: true });
+          };
+          input.addEventListener("keydown", (e) => { if (e.key === "Enter") done(); if (e.key === "Escape") { asking = null; draw(); } });
+          asking = el("div", { class: "row ask" }, el("span", { text: "Nuevo nombre:" }), input, btn("Renombrar", done), btn("Cancelar", () => { asking = null; draw(); }));
+          draw();
+          input.focus({ preventScroll: true });
+          input.select();
+        };
+        const askWhere = (copy) => {
+          const from = [...path, selected];
+          const choices = folders(copy ? null : from);
+          const select = el("select", { class: "field", "aria-label": "Carpeta de destino" },
+            choices.map((p, i) => el("option", { value: String(i), text: p.join(" › ") })));
+          const done = () => {
+            const to = choices[Number(select.value)];
+            const ok = copy ? vfs.copy(from, to) : vfs.move(from, to);
+            if (!ok) return sys.notify?.({ title: copy ? "Copiar" : "Mover", text: "Ahí ya hay algo con ese nombre, o no se puede.", quiet: true });
+            asking = null;
+            if (!copy) selected = null;
+            draw();
+          };
+          asking = el("div", { class: "row ask" }, el("span", { text: copy ? "Copiar a:" : "Mover a:" }), select,
+            btn(copy ? "Copiar" : "Mover", done), btn("Cancelar", () => { asking = null; draw(); }));
+          draw();
+          select.focus({ preventScroll: true });
+        };
         const draw = () => {
+          const inTrash = path[0] === "Papelera";
           const side = el("nav", { class: "side" }, places.map((p) => el("button", {
-            class: "side-item" + (path[0] === p ? " on" : ""), type: "button", on: { click: () => { path = [p]; selected = null; draw(); } } },
+            class: "side-item" + (path[0] === p ? " on" : ""), type: "button", on: { click: () => { path = [p]; selected = null; asking = null; query = ""; draw(); } } },
             icon(placeIcon[p], 16), el("span", { text: p }))));
+          const search = el("input", { class: "field search-files", type: "search", value: query, placeholder: "Buscar", "aria-label": "Buscar en tus archivos" });
+          search.addEventListener("input", () => { query = search.value; drawItems(); });
+          const content = el("label", { class: "check" }, el("input", { type: "checkbox", ...(inContent ? { checked: "" } : {}) }), " en el contenido");
+          content.firstChild.addEventListener("change", (e) => { inContent = e.target.checked; drawItems(); });
+          const origin = inTrash && selected ? vfs.origin(selected) : null;
           const crumbs = el("div", { class: "crumbs" },
-            path.length > 1 ? el("button", { class: "icon-btn", type: "button", "aria-label": "Atrás", on: { click: () => { path = path.slice(0, -1); draw(); } } }, icon("back", 16)) : null,
-            el("span", { text: path.join(" › ") }), el("span", { class: "spacer" }),
-            path[0] !== "Papelera" ? btn("Nueva carpeta", () => { let n = 1; while (!vfs.mkdir([...path, `Carpeta ${n}`]) && n < 50) n++; draw(); }) : null,
-            path[0] !== "Papelera" ? btn("Nueva nota", () => sys.openApp("notes", undefined, { folder: path })) : null,
-            selected ? btn(path[0] === "Papelera" ? "Borrar del todo" : "Mover a la papelera", () => { vfs.remove([...path, selected]); selected = null; draw(); }) : null);
-          const items = vfs.list(path);
-          const grid = el("div", { class: "grid" }, items.length ? items.map((it) => el("button", {
-            class: "item" + (selected === it.name ? " on" : ""), type: "button", title: it.name,
-            on: {
-              click: () => { selected = it.name; draw(); },
-              dblclick: () => {
-                if (it.folder) { path = [...path, it.name]; selected = null; draw(); }
-                else sys.openApp("notes", undefined, { path: [...path, it.name] });
-              },
-            } }, icon(it.folder ? "folder" : "file", 34), el("span", { text: it.name })))
-            : [el("p", { class: "muted", text: "Esta carpeta está vacía." })]);
+            path.length > 1 ? el("button", { class: "icon-btn", type: "button", "aria-label": "Atrás", on: { click: () => { path = path.slice(0, -1); selected = null; draw(); } } }, icon("back", 16)) : null,
+            el("span", { text: path.join(" › ") }), el("span", { class: "spacer" }), search, content);
+          const actions = el("div", { class: "row actions" },
+            !inTrash ? btn("Nueva carpeta", () => { let n = 1; while (!vfs.mkdir([...path, `Carpeta ${n}`]) && n < 50) n++; draw(); }) : null,
+            !inTrash ? btn("Nueva nota", () => sys.openApp("notes", undefined, { folder: path })) : null,
+            selected && !inTrash ? btn("Renombrar", askRename) : null,
+            selected && !inTrash ? btn("Mover…", () => askWhere(false)) : null,
+            selected && !inTrash ? btn("Copiar…", () => askWhere(true)) : null,
+            selected && inTrash ? btn(`Restaurar${origin ? ` en ${origin.join(" › ")}` : ""}`, () => { vfs.restore(selected); selected = null; draw(); }) : null,
+            selected ? btn(inTrash ? "Borrar del todo" : "Mover a la papelera", () => { vfs.remove([...path, selected]); selected = null; draw(); }) : null);
+          const grid = el("div", { class: "grid" });
+          const drawItems = () => {
+            grid.classList.toggle("found-list", !!query.trim());
+            if (query.trim()) {
+              const found = vfs.find(query, { content: inContent });
+              grid.replaceChildren(...(found.length ? found.map((f) => el("button", {
+                class: "item found", type: "button", title: f.path.join(" › "), on: { click: () => open(f, f.path) } },
+                icon(f.folder ? "folder" : "file", 24), el("span", { text: f.name }),
+                el("span", { class: "muted", text: f.path.slice(0, -1).join(" › ") + (f.line ? ` · «${f.line.trim().slice(0, 50)}»` : "") })))
+                : [el("p", { class: "muted", text: "Nada coincide." })]));
+              return;
+            }
+            const items = vfs.list(path);
+            grid.replaceChildren(...(items.length ? items.map((it) => el("button", {
+              class: "item" + (selected === it.name ? " on" : ""), type: "button", title: it.name,
+              on: {
+                click: () => { selected = it.name; asking = null; draw(); },
+                dblclick: () => open(it, [...path, it.name]),
+                keydown: (e) => {
+                  if (e.key === "Enter" && selected === it.name) { e.preventDefault(); open(it, [...path, it.name]); }
+                  if (e.key === "F2" && !inTrash) { selected = it.name; askRename(); }
+                  if (e.key === "Delete") { vfs.remove([...path, it.name]); selected = null; draw(); }
+                },
+              } }, icon(it.folder ? "folder" : "file", 34), el("span", { text: it.name })))
+              : [el("p", { class: "muted", text: inTrash ? "La papelera está vacía." : "Esta carpeta está vacía." })]));
+          };
+          drawItems();
           const where = el("p", { class: "muted files-where", text: `Tus archivos se guardan ${vfs.where()}.` });
-          body.replaceChildren(el("div", { class: "files" }, side, el("div", { class: "files-main" }, crumbs, grid, where)));
+          body.replaceChildren(el("div", { class: "files" }, side, el("div", { class: "files-main" }, crumbs, actions, asking, grid, where)));
+          if (selected) body.querySelector(".item.on")?.focus({ preventScroll: true });
         };
         draw();
         return draw;
@@ -185,7 +263,7 @@ export function makeApps(sys) {
       responsible: "tú", caps: ["escribir: la composición del escritorio"],
       mount(body, _sys, arg) {
         let page = arg?.page || "look";
-        const pages = { look: "Personalización", privacy: "Privacidad y permisos", agent: "Agente", advanced: "Avanzado", about: "Acerca de" };
+        const pages = { look: "Personalización", lock: "Bloqueo", privacy: "Privacidad y permisos", agent: "Agente", advanced: "Avanzado", about: "Acerca de" };
         const set = (why, change) => { const c = structuredClone(sys.comp()); change(c); sys.applyDirect(c, why); };
         const draw = () => {
           const comp = sys.comp();
@@ -209,6 +287,26 @@ export function makeApps(sys) {
               choice("Barra de tareas", [["bottom", "Abajo"], ["top", "Arriba"]], comp.bar.position, (v) => set(`barra ${v === "top" ? "arriba" : "abajo"}`, (c) => { c.bar.position = v; })),
               choice("Efectos", [["light", "Ligeros (más fluido)"], ["full", "Completos (cristal y auroras en movimiento)"]], comp.theme.effects === "full" ? "full" : "light",
                 (v) => set(`efectos ${v === "full" ? "completos" : "ligeros"}`, (c) => { c.theme.effects = v; })));
+          } else if (page === "lock") {
+            const has = hasPassword();
+            const say = el("p", { class: "muted", role: "status" });
+            const current = has ? el("input", { class: "field", type: "password", autocomplete: "current-password", "aria-label": "Contraseña actual", placeholder: "Contraseña actual" }) : null;
+            const fresh = el("input", { class: "field", type: "password", autocomplete: "new-password", "aria-label": "Contraseña nueva", placeholder: "Contraseña nueva (4 caracteres o más)" });
+            const result = { ok: "Hecho.", wrong: "La contraseña actual no es esa.", short: "Tiene que tener 4 caracteres o más.", down: "No he podido hablar con el equipo." };
+            const change = async (remove) => {
+              const r = await setPassword(current?.value ?? null, remove ? null : fresh.value);
+              if (r === "ok") draw();
+              else say.textContent = result[r];
+            };
+            main.append(el("div", { class: "setting" }, el("h3", { text: "Contraseña del escritorio" }),
+              el("p", { text: has
+                ? "El escritorio tiene contraseña. Se bloquea desde el menú de inicio, con Super+L y tras 5 minutos sin usarlo; mientras está bloqueado, el equipo no da nada a nadie sin ella."
+                : "Sin contraseña, el escritorio no se puede bloquear. Elige una: el equipo guarda solo una huella de ella (scrypt), nunca la contraseña." }),
+              el("div", { class: "row" }, current, fresh,
+                btn(has ? "Cambiar" : "Poner contraseña", () => change(false)),
+                has ? btn("Quitar la contraseña", () => change(true)) : null),
+              say));
+            lockState().then((s) => { if (s.has_password !== has) draw(); });
           } else if (page === "privacy") {
             const grants = Object.entries(comp.grants || {}).filter(([, caps]) => caps?.length);
             main.append(
@@ -416,17 +514,69 @@ export function makeApps(sys) {
       },
     },
 
+    clock: {
+      name: "Reloj", icon: "clock", aliases: ["reloj", "alarma", "alarmas", "temporizador", "despertador", "hora"],
+      purpose: "Alarmas y temporizadores que avisan aunque el Reloj esté cerrado.",
+      responsible: "tú", caps: ["avisarte a una hora"],
+      mount(body) {
+        const time = el("input", { class: "field", type: "time", "aria-label": "Hora de la alarma", value: "07:30" });
+        const alarmLabel = el("input", { class: "field", "aria-label": "Nombre de la alarma", placeholder: "Nombre (opcional)" });
+        const minutes = el("input", { class: "field", type: "number", min: "0", max: "9999", value: "5", "aria-label": "Minutos" });
+        const seconds = el("input", { class: "field", type: "number", min: "0", max: "59", value: "0", "aria-label": "Segundos" });
+        const timerLabel = el("input", { class: "field", "aria-label": "Nombre del temporizador", placeholder: "Nombre (opcional)" });
+        const left = (ms) => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 3600) ? Math.floor(s / 3600) + ":" : ""}${String(Math.floor(s % 3600 / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; };
+        const alarms = el("ul", { class: "events" });
+        const timers = el("ul", { class: "events" });
+        const now = el("div", { class: "clock-now" });
+        const draw = () => {
+          const d = clockData();
+          now.textContent = new Date().toLocaleTimeString("es-ES");
+          alarms.replaceChildren(...(d.alarms.length ? d.alarms.map((a) => el("li", {},
+            el("strong", { text: a.time }), el("span", { text: a.label }), el("span", { class: "spacer" }),
+            btn(a.on ? "Activada" : "Desactivada", () => toggleAlarm(a.id), a.on ? "btn primary" : "btn"),
+            btn("Quitar", () => removeAlarm(a.id), "link"))) : [el("li", { class: "muted", text: "No hay alarmas." })]));
+          timers.replaceChildren(...(d.timers.length ? d.timers.map((t) => el("li", {},
+            el("strong", { text: left(t.ends_ms - Date.now()) }), el("span", { text: t.label }), el("span", { class: "spacer" }),
+            btn("Cancelar", () => cancelTimer(t.id), "link"))) : [el("li", { class: "muted", text: "No hay temporizadores." })]));
+        };
+        onClockChange(() => { if (body.isConnected) draw(); });
+        body.replaceChildren(el("div", { class: "clock-app" }, now,
+          el("div", { class: "setting" }, el("h3", { text: "Alarmas" }), alarms,
+            el("div", { class: "row" }, time, alarmLabel, btn("Añadir alarma", () => { if (addAlarm(time.value, alarmLabel.value)) alarmLabel.value = ""; }))),
+          el("div", { class: "setting" }, el("h3", { text: "Temporizadores" }), timers,
+            el("div", { class: "row" }, minutes, el("span", { text: "min" }), seconds, el("span", { text: "s" }), timerLabel,
+              btn("Empezar", () => { if (addTimer(Number(minutes.value) * 60 + Number(seconds.value), timerLabel.value)) timerLabel.value = ""; })))));
+        draw();
+      },
+    },
+
     terminal: {
       name: "Terminal", icon: "terminal", aliases: ["terminal", "consola", "shell"],
-      purpose: "Órdenes de texto, con las mismas capacidades explícitas que cualquier app.",
-      responsible: "tú", caps: ["ejecutar: órdenes que tú escribes"],
+      purpose: "Órdenes de texto sobre tus archivos y el equipo, con capacidades explícitas: no ejecuta programas.",
+      responsible: "tú", caps: ["leer y escribir tus documentos", "leer el estado del equipo"],
       mount(body) {
-        const out = el("div", { class: "term", text: "hélix:~$ " });
-        const input = el("input", { class: "term-input", "aria-label": "Orden", placeholder: "escribe una orden y pulsa Intro" });
-        input.addEventListener("keydown", (e) => {
+        const term = makeTerminal();
+        const out = el("div", { class: "term", role: "log", "aria-live": "polite", text: "Escribe help para ver las órdenes.\n" + term.prompt() });
+        const input = el("input", { class: "term-input", "aria-label": "Orden", placeholder: "escribe una orden y pulsa Intro", autocomplete: "off", spellcheck: "false" });
+        const past = [];
+        let back = 0;
+        input.addEventListener("keydown", async (e) => {
+          if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+            e.preventDefault();
+            back = Math.max(0, Math.min(past.length, back + (e.key === "ArrowUp" ? 1 : -1)));
+            input.value = back ? past[past.length - back] : "";
+            return;
+          }
           if (e.key !== "Enter") return;
-          out.textContent += `${input.value}\nno conectada todavía: esta terminal tendrá capacidades explícitas, como cualquier app.\nhélix:~$ `;
+          const line = input.value;
           input.value = "";
+          back = 0;
+          if (line.trim()) past.push(line);
+          out.textContent += line + "\n";
+          const result = await term.run(line);
+          if (result === null) out.textContent = "";
+          else if (result) out.textContent += result + "\n";
+          out.textContent += term.prompt();
           out.scrollTop = out.scrollHeight;
         });
         body.replaceChildren(out, input);
@@ -445,6 +595,7 @@ export function makeApps(sys) {
             el("div", { class: "toolbar" }, el("span", { text: items.length ? `${items.length} elemento(s)` : "La papelera está vacía." }), el("span", { class: "spacer" }),
               items.length ? btn("Vaciar la papelera", () => { for (const it of items) vfs.remove(["Papelera", it.name]); draw(); }) : null),
             el("ul", { class: "events" }, items.map((it) => el("li", {}, icon(it.folder ? "folder" : "file", 18), el("span", { text: it.name }),
+              el("span", { class: "muted", text: vfs.origin(it.name) ? `de ${vfs.origin(it.name).join(" › ")}` : "" }),
               btn("Restaurar", () => { vfs.restore(it.name); draw(); }, "link")))));
         };
         draw();

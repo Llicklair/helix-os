@@ -69,7 +69,10 @@
 </section>
 
 <section id="center" class="flyout right" hidden aria-label="Notificaciones">
-  <div class="row"><h3>Notificaciones</h3><span class="spacer"></span><button id="center-clear" class="btn" type="button">Borrar todo</button></div>
+  <div class="row"><h3>Notificaciones</h3><span class="spacer"></span>
+    <label class="dnd"><input id="center-dnd" type="checkbox"> No molestar</label></div>
+  <div class="row"><button id="center-read" class="btn" type="button">Marcar todo como leído</button>
+    <button id="center-clear" class="btn" type="button">Borrar todo</button></div>
   <ul id="center-list"></ul>
 </section>
 
@@ -82,7 +85,13 @@
     <div id="lock-time"></div>
     <div id="lock-date"></div>
   </div>
-  <div class="lock-who"><span class="avatar big" aria-hidden="true"></span><span id="lock-user"></span><span class="muted">Toca para entrar</span></div>
+  <div class="lock-who"><span class="avatar big" aria-hidden="true"></span><span id="lock-user"></span>
+    <form id="lock-form" hidden>
+      <input id="lock-password" type="password" autocomplete="current-password" aria-label="Contraseña" placeholder="Contraseña">
+      <button class="btn primary" type="submit">Entrar</button>
+    </form>
+    <span id="lock-message" class="muted" role="status"></span>
+  </div>
 </div>
 
 <script type="module" src="/shell.js"></script>

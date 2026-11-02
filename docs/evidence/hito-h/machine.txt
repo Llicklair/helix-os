@@ -1,0 +1,46 @@
+[firstboot] boot 1: a fresh machine
+[boot] 09:25:15 QEMU, UEFI (OVMF), KVM: no, software
+[boot] 09:33:38 checks (SELFTEST QUIET DESKTOP USER): pass
+HELIX-SELFTEST: kernel 6.8.0-147-generic; watching (sensor /usr/lib/helix/helix-sensor); 6 policy rules (5 blocked in the kernel, the rest reactive); thresholds [0.5, 1.0, 2.0, 4.0] bits/syscall with evidence [1, 1, 10, 30]; 0 remembered threats
+HELIX-SELFTEST: inside watched, read /etc/shadow: blocked (want blocked); outside: read (want read); in the audit: yes (want yes); syscalls seen: 3922
+HELIX-SELFTEST: PASS
+HELIX-QUIET: watching 300s of normal traffic
+HELIX-USER: G2 about this machine: kernel 6.8.0-147-generic, 2 processors, 1960 MiB, disk 2448 MiB, up 189 s: as /proc says
+HELIX-USER: G3 monitor: 120 processes listed, 122 in /proc (2 not listed: started since); the service ([1503]) marked watched: True; 12 using CPU
+HELIX-USER: G4 files: saved Documentos/prueba-G4.txt through the desktop's interface; the next boot checks it
+HELIX-USER: H1 lock: password set (200), the machine keeps a derivation and not the password (True); locked (200), the server refused {'GET /vfs': 423, 'GET /processes': 423, 'GET /system': 423, 'POST /power': 423}; a wrong password 403, the right one 200; the files again 200; password taken away (200)
+HELIX-USER: PASS
+HELIX-DESKTOP: loaded the shell: 1 time(s) (want 1 or more); it shows: Todo en calma | He revisado 14 mil llamadas y he bloqueado 1 intento de saltarse las reglas.
+HELIX-DESKTOP: what it shows changed after the self-test: yes (want yes)
+HELIX-DESKTOP: the page's request outside refused by its CSP: yes; the navigation outside refused: yes; sockets of the session: none (outside: 0)
+HELIX-DESKTOP: PASS
+HELIX-QUIET: 0 legitimate processes reached limit or isolate since boot (want 0); syscalls seen in the 300s: 158353 (want 1000 or more)
+HELIX-QUIET: PASS
+[boot] picture: /out/boot1/tty1.png (1280x800)
+[boot] picture: /out/boot1/tty2.png (1280x800)
+[firstboot] boot 2: the same disk again
+[boot] 09:34:01 QEMU, UEFI (OVMF), KVM: no, software
+[boot] 09:40:23 checks (SELFTEST QUIET DESKTOP USER): pass
+helix login: HELIX-SELFTEST: kernel 6.8.0-147-generic; watching (sensor /usr/lib/helix/helix-sensor); 6 policy rules (5 blocked in the kernel, the rest reactive); thresholds [0.5, 1.0, 2.0, 4.0] bits/syscall with evidence [1, 1, 10, 30]; 0 remembered threats
+HELIX-SELFTEST: inside watched, read /etc/shadow: blocked (want blocked); outside: read (want read); in the audit: yes (want yes); syscalls seen: 3786
+HELIX-SELFTEST: PASS
+HELIX-QUIET: watching 300s of normal traffic
+HELIX-USER: G2 about this machine: kernel 6.8.0-147-generic, 2 processors, 1960 MiB, disk 2448 MiB, up 67 s: as /proc says
+HELIX-USER: G3 monitor: 121 processes listed, 121 in /proc (0 not listed: started since); the service ([372]) marked watched: True; 16 using CPU
+HELIX-USER: G4 files: after the restart, Documentos/prueba-G4.txt is there, unchanged
+HELIX-USER: H1 lock: password set (200), the machine keeps a derivation and not the password (True); locked (200), the server refused {'GET /vfs': 423, 'GET /processes': 423, 'GET /system': 423, 'POST /power': 423}; a wrong password 403, the right one 200; the files again 200; password taken away (200)
+HELIX-USER: PASS
+HELIX-DESKTOP: loaded the shell: 2 time(s) (want 1 or more); it shows: Todo en calma | He revisado 34 mil llamadas y he bloqueado 1 intento de saltarse las reglas.
+HELIX-DESKTOP: what it shows changed after the self-test: yes (want yes)
+HELIX-DESKTOP: the page's request outside refused by its CSP: yes; the navigation outside refused: yes; sockets of the session: none (outside: 0)
+HELIX-DESKTOP: PASS
+HELIX-QUIET: 0 legitimate processes reached limit or isolate since boot (want 0); syscalls seen in the 300s: 151923 (want 1000 or more)
+HELIX-QUIET: PASS
+[boot] picture: /out/boot2/tty1.png (1280x800)
+[boot] picture: /out/boot2/tty2.png (1280x800)
+[firstboot] boot 3: the desktop powers the machine off
+[boot] 09:40:45 QEMU, UEFI (OVMF), KVM: no, software
+[boot] 09:42:05 the desktop powered the machine off: pass
+HELIX-POWER: asked the shell to power off: {"ok": true, "action": "poweroff"}
+HELIX-POWER: the desktop asked to poweroff
+[firstboot] pass: learned once, watched both times, and the desktop powered it off

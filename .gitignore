@@ -15,3 +15,6 @@
 # The Hélix kernel (kernel/run.sh)
 /kernel/target/
 /kernel/out/
+
+# Python caches (ui/test, lab scripts)
+__pycache__/

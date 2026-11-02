@@ -12,7 +12,12 @@
 It serves the shell's own files, the desktop composition and its history, and (with
 --run) what a `helix watch` of that lab run writes, read-only. It also says what the
 machine is (/system) and what runs on it (/processes), read from /proc, and keeps the
-desktop's files (/vfs) in its state folder, on this machine's disk. The default composition is
+desktop's files (/vfs), its alarms and timers (/clock) and its notifications
+(/notifications) in its state folder, on this machine's disk.
+
+It keeps the desktop's lock too (hito H1): the password's scrypt derivation, never the
+password, and whether it is locked. While it is, it answers nothing but the lock itself
+(423 for everything else): locking is not only covering the screen. The default composition is
 ui/composition.json; changes go to ui/composition.local.json and every one is appended to
 ui/history.local.jsonl (who, why, before, after), so any change can be undone. Nothing
 leaves the machine: the page itself forbids every outside request (its CSP).
@@ -22,9 +27,12 @@ will talk to the system directly.
 """
 
 import argparse
+import hashlib
+import hmac
 import http.server
 import json
 import os
+import secrets
 import threading
 import time
 
@@ -34,12 +42,24 @@ DEFAULT = os.path.join(HERE, "composition.json")
 LOCAL = os.path.join(HERE, "composition.local.json")
 HISTORY = os.path.join(HERE, "history.local.jsonl")
 VFS = os.path.join(HERE, "vfs.local.json")
+LOCK_FILE = os.path.join(HERE, "lock.local.json")
+CLOCK = os.path.join(HERE, "clock.local.json")
+NOTIFICATIONS = os.path.join(HERE, "notifications.local.json")
 POWER_DIR = None
 POWER_ACTIONS = ("poweroff", "reboot")
 STATIC = {".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".json": "application/json",
           ".svg": "image/svg+xml"}
 MAX_BODY = 256 * 1024
 MAX_VFS = 8 * 1024 * 1024
+# The lock: locked after this long with no use; after FREE_TRIES wrong passwords in a row,
+# each further try waits twice as long as the one before (1 s, 2 s, 4 s ... an hour at most).
+IDLE_LOCK_S = 300
+FREE_TRIES = 5
+MAX_WAIT_S = 3600
+SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}
+# What the shell may ask for while locked: the lock itself (and its own files, to show it).
+# Locking what is locked changes nothing.
+WHILE_LOCKED = {("GET", "/lock"), ("POST", "/unlock"), ("POST", "/lock")}
 
 
 def read(path):
@@ -187,6 +207,115 @@ def write_atomically(path, text):
     os.replace(path + ".new", path)
 
 
+class Lock:
+    """The desktop's lock (H1). The password is never kept: only a random salt and its
+    scrypt derivation, in LOCK_FILE. With a password, the desktop starts locked."""
+
+    def __init__(self):
+        self.mutex = threading.Lock()
+        self.locked = self.has_password()
+        self.last_use = time.monotonic()
+        self.failures = 0
+        self.wait_until = 0.0
+
+    def secret(self):
+        s = read_json(LOCK_FILE)
+        return s if isinstance(s, dict) and "hash" in s else None
+
+    def has_password(self):
+        return self.secret() is not None
+
+    @staticmethod
+    def derive(password, salt, n, r, p):
+        return hashlib.scrypt(password.encode("utf-8"), salt=bytes.fromhex(salt), n=n, r=r, p=p, dklen=32,
+                              maxmem=64 * 1024 * 1024).hex()
+
+    def state(self):
+        with self.mutex:
+            self._idle()
+            return {"has_password": self.has_password(), "locked": self.locked,
+                    "wait_s": round(max(0.0, self.wait_until - time.monotonic()), 1), "idle_s": IDLE_LOCK_S}
+
+    def _idle(self):
+        if not self.locked and self.has_password() and time.monotonic() - self.last_use > IDLE_LOCK_S:
+            self.locked = True
+
+    def is_locked(self):
+        with self.mutex:
+            self._idle()
+            return self.locked
+
+    def used(self):
+        with self.mutex:
+            self._idle()
+            if not self.locked:
+                self.last_use = time.monotonic()
+
+    def lock(self):
+        with self.mutex:
+            if not self.has_password():
+                return False
+            self.locked = True
+            return True
+
+    def _check(self, password):
+        """(right, seconds to wait). A try while waiting is not even looked at."""
+        now = time.monotonic()
+        if now < self.wait_until:
+            return False, self.wait_until - now
+        s = self.secret()
+        if s is None or not isinstance(password, str):
+            return False, 0.0
+        right = hmac.compare_digest(self.derive(password, s["salt"], s["n"], s["r"], s["p"]), s["hash"])
+        if right:
+            self.failures = 0
+            return True, 0.0
+        self.failures += 1
+        if self.failures >= FREE_TRIES:
+            self.wait_until = now + min(MAX_WAIT_S, 2 ** (self.failures - FREE_TRIES))
+        return False, max(0.0, self.wait_until - now)
+
+    def unlock(self, password):
+        with self.mutex:
+            right, wait = self._check(password)
+            if right:
+                self.locked = False
+                self.last_use = time.monotonic()
+            return right, wait
+
+    def set_password(self, current, new):
+        """A new password (or none, with `new` None). Changing or removing one needs the
+        one there is."""
+        with self.mutex:
+            if self.has_password():
+                right, wait = self._check(current)
+                if not right:
+                    return "wrong", wait
+            if new is None:
+                try:
+                    os.remove(LOCK_FILE)
+                except OSError:
+                    pass
+                return "ok", 0.0
+            if not isinstance(new, str) or len(new) < 4:
+                return "short", 0.0
+            salt = secrets.token_hex(16)
+            write_atomically(LOCK_FILE, json.dumps({"salt": salt, "hash": self.derive(new, salt, **SCRYPT), **SCRYPT}))
+            return "ok", 0.0
+
+
+LOCK = None
+
+
+def stored(path, default):
+    v = read_json(path)
+    return v if isinstance(v, dict) else default
+
+
+def valid_list(v, most):
+    return isinstance(v, list) and len(v) <= most and all(isinstance(x, dict) for x in v)
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     run = None
     status_path = None
@@ -206,8 +335,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def locked_out(self, method, path):
+        """While the desktop is locked, everything but the lock is refused (423)."""
+        if (method, path) in WHILE_LOCKED or not LOCK.is_locked():
+            return False
+        self.reply(423, json.dumps({"locked": True, "error": "the desktop is locked"}))
+        return True
+
     def do_GET(self):
         path, _, query = self.path.partition("?")
+        if path == "/lock":
+            return self.reply(200, json.dumps(LOCK.state()))
+        api = path in ("/composition", "/history", "/state", "/system", "/processes", "/vfs", "/clock", "/notifications")
+        if api and self.locked_out("GET", path):
+            return None
+        if path == "/clock":
+            return self.reply(200, json.dumps(stored(CLOCK, {"alarms": [], "timers": []}), ensure_ascii=False))
+        if path == "/notifications":
+            return self.reply(200, json.dumps(stored(NOTIFICATIONS, {"items": [], "dnd": False}), ensure_ascii=False))
         if path == "/composition":
             # ?default=1: the versioned default, to propose going back to it.
             return self.reply(200, read(DEFAULT) if query == "default=1" else json.dumps(composition()))
@@ -239,12 +384,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(size))
 
     def do_POST(self):
+        if self.locked_out("POST", self.path):
+            return None
+        try:
+            data = self.body(MAX_BODY) or {}
+        except ValueError:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        if self.path == "/unlock":
+            right, wait = LOCK.unlock(data.get("password"))
+            if right:
+                return self.reply(200, json.dumps({"ok": True}))
+            # 429 while it has to wait before trying again; 403 for a wrong one.
+            return self.reply(429 if wait else 403, json.dumps({"ok": False, "wait_s": round(wait, 1)}))
+        if self.path == "/lock":
+            if not LOCK.lock():
+                return self.reply(409, json.dumps({"error": "choose a password first"}))
+            return self.reply(200, json.dumps({"ok": True}))
+        if self.path == "/activity":
+            LOCK.used()
+            return self.reply(200, json.dumps({"ok": True}))
+        if self.path == "/password":
+            result, wait = LOCK.set_password(data.get("current"), data.get("password"))
+            code = {"ok": 200, "wrong": 403, "short": 400}[result]
+            return self.reply(code, json.dumps({"result": result, "wait_s": round(wait, 1)}))
         if self.path != "/power":
             return self.reply(404, "not found\n", "text/plain")
-        try:
-            action = (self.body(MAX_BODY) or {}).get("action")
-        except ValueError:
-            action = None
+        action = data.get("action")
         if action not in POWER_ACTIONS:
             return self.reply(400, json.dumps({"error": "the shell can only ask to power off or restart"}))
         if not POWER_DIR:
@@ -253,14 +420,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self.reply(200, json.dumps({"ok": True, "action": action}))
 
     def do_PUT(self):
+        if self.locked_out("PUT", self.path):
+            return None
         if self.path == "/vfs":
             try:
-                tree = (self.body(MAX_VFS) or {}).get("tree")
+                data = self.body(MAX_VFS) or {}
             except ValueError:
-                tree = None
-            if not isinstance(tree, dict):
+                data = {}
+            tree, trash = data.get("tree"), data.get("trash", {})
+            if not isinstance(tree, dict) or not isinstance(trash, dict):
                 return self.reply(400, json.dumps({"error": "a file tree is an object"}))
-            write_atomically(VFS, json.dumps({"tree": tree}, ensure_ascii=False))
+            # trash: where each thing in the Papelera came from (H3).
+            write_atomically(VFS, json.dumps({"tree": tree, "trash": trash}, ensure_ascii=False))
+            return self.reply(200, json.dumps({"ok": True}))
+        if self.path in ("/clock", "/notifications"):
+            try:
+                data = self.body(MAX_BODY) or {}
+            except ValueError:
+                data = None
+            if self.path == "/clock":
+                ok = isinstance(data, dict) and valid_list(data.get("alarms"), 100) and valid_list(data.get("timers"), 100)
+                kept = ok and {"alarms": data["alarms"], "timers": data["timers"]}
+            else:
+                ok = isinstance(data, dict) and valid_list(data.get("items"), 200) and isinstance(data.get("dnd"), bool)
+                kept = ok and {"items": data["items"], "dnd": data["dnd"]}
+            if not ok:
+                return self.reply(400, json.dumps({"error": "not what this keeps"}))
+            write_atomically(CLOCK if self.path == "/clock" else NOTIFICATIONS, json.dumps(kept, ensure_ascii=False))
             return self.reply(200, json.dumps({"ok": True}))
         if self.path != "/composition":
             return self.reply(404, "not found\n", "text/plain")
@@ -285,6 +471,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def main():
+    global LOCAL, HISTORY, VFS, LOCK_FILE, CLOCK, NOTIFICATIONS, POWER_DIR, LOCK, IDLE_LOCK_S
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", help="a lab run folder (lab/out/<run>) to show live")
     ap.add_argument("--control", help="the control folder of a running helix watch (its status.json)")
@@ -293,14 +480,19 @@ def main():
     ap.add_argument("--state-dir", help="where to keep the composition you change and its history")
     ap.add_argument("--power-dir", help="where to leave power-off and restart requests for a root unit")
     ap.add_argument("--port", type=int, default=8090)
+    ap.add_argument("--idle-lock", type=int, default=IDLE_LOCK_S, help="seconds without use before it locks (for tests)")
     args = ap.parse_args()
-    global LOCAL, HISTORY, VFS, POWER_DIR
+    IDLE_LOCK_S = args.idle_lock
     if args.state_dir:
         os.makedirs(args.state_dir, exist_ok=True)
         LOCAL = os.path.join(args.state_dir, "composition.local.json")
         HISTORY = os.path.join(args.state_dir, "history.local.jsonl")
         VFS = os.path.join(args.state_dir, "vfs.local.json")
+        LOCK_FILE = os.path.join(args.state_dir, "lock.local.json")
+        CLOCK = os.path.join(args.state_dir, "clock.local.json")
+        NOTIFICATIONS = os.path.join(args.state_dir, "notifications.local.json")
     POWER_DIR = args.power_dir
+    LOCK = Lock()
     if args.run:
         Handler.run = os.path.basename(os.path.normpath(args.run))
         Handler.status_path = os.path.join(args.run, "control", "status.json")
