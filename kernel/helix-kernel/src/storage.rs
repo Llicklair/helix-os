@@ -26,6 +26,10 @@
 //! Hito N7: every handle the server gives is the kernel's (`HOLDER`): a Linux file a process
 //! opened is shared by the processes `fork` makes, and closed when the last of them closes
 //! it (`close_handle`), not when the one that opened it ends.
+//!
+//! Mejora 7: a disk the server writes (helixfs version 2) changes at each commit (SYNC), so
+//! the kept pages of the inodes a commit changed or freed are forgotten when its answer comes
+//! (the answer says which). The kernel still knows nothing of the format.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -48,7 +52,8 @@ pub mod block {
 }
 
 use protocol::{
-    ATTRIBUTES, Answer, Attributes, DATA_OFFSET, LOAN_SIZE, NO_SLOT, Request, SLOT_DATA, SLOT_PAGES, SLOTS, loan_at, op,
+    ATTRIBUTES, Answer, Attributes, DATA_OFFSET, LAYER_INODES, LOAN_SIZE, NO_SLOT, Request, SLOT_DATA, SLOT_PAGES,
+    SLOTS, loan_at, op,
 };
 
 /// The disk of hito N5: QEMU's virtio-blk, the modern (virtio 1.0) one.
@@ -89,6 +94,8 @@ struct Disk {
     /// How the last driver to end ended.
     stopped: Option<Ending>,
     slots: [Slot; SLOTS],
+    /// What each slot's request asked (mejora 7: a SYNC's answer says what to forget).
+    ops: [u8; SLOTS],
     frames: [[u64; SLOT_PAGES as usize]; SLOTS],
     /// The pages lent to `fs` with each slot's request (READ_INTO).
     loans: [Vec<u64>; SLOTS],
@@ -205,6 +212,7 @@ pub fn start() -> Result<(), &'static str> {
         restarts: 0,
         stopped: None,
         slots: [Slot::Free; SLOTS],
+        ops: [0; SLOTS],
         frames,
         loans: [const { Vec::new() }; SLOTS],
         fills: [None; SLOTS],
@@ -242,11 +250,27 @@ pub fn start() -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Mejora 7: when the driver ends next, the machine goes off, with this exit code (plus one;
+/// 0 is never), instead of the driver starting again: a power cut where the driver stopped.
+static CUT: AtomicU64 = AtomicU64::new(0);
+
+/// The power goes off in the middle of the driver's `count`th request from now, once the
+/// device has been told to do it (mejora 7, C3 b). QEMU then ends with `code`.
+pub fn cut_power(count: u64, code: u32) -> bool {
+    CUT.store(code as u64 + 1, Ordering::SeqCst);
+    fail_after(count)
+}
+
 /// The keeper: whenever the driver has ended, its device stops reaching memory, and a new
 /// one starts with the same capabilities.
 extern "sysv64" fn keeper(_: u64) -> ! {
     loop {
         let d = disk().expect("the disk is started");
+        let cut = CUT.load(Ordering::SeqCst);
+        if cut != 0 && !sched::running(d.driver) {
+            kprintln!("HELIX-KERNEL: M7: the driver stopped in the middle of a request, and the power goes off now");
+            crate::arch::exit((cut - 1) as u32);
+        }
         if !sched::running(d.driver) {
             pci::stop(d.device);
             let ending = sched::reap(d.driver);
@@ -282,7 +306,8 @@ pub fn disk_bytes() -> u64 {
     disk().map_or(0, |d| d.disk_bytes)
 }
 
-/// Asks the driver to stop in the middle of its `count`th read from now (N5.5).
+/// Asks the driver to stop in the middle of its `count`th request from now (N5.5; mejora 7,
+/// in the middle of a commit); 0 takes it back.
 pub fn fail_after(count: u64) -> bool {
     let Some(d) = disk() else { return false };
     let data = block::fail_after(count);
@@ -340,6 +365,11 @@ pub fn answer(m: &Message) {
             }
         }
     }
+    // Mejora 7: a commit changed the disk; what the kernel keeps of the inodes it changed or
+    // freed is stale from now on.
+    if ours && d.ops[s] == op::SYNC && a.result >= 0 {
+        forget_changed(&d.frames[s]);
+    }
     match *slot {
         Slot::Waiting { owner, tag } if tag == a.tag => {
             *slot = Slot::Answered { owner, tag, result: a.result };
@@ -347,6 +377,29 @@ pub fn answer(m: &Message) {
         }
         Slot::Abandoned { tag } if tag == a.tag => *slot = Slot::Free,
         _ => {}
+    }
+}
+
+/// Forgets the kept pages of the inodes a SYNC's answer in the slot of `frames` lists (all of
+/// the disk's, for u64::MAX). Pages mapped by a process stay with it; none is kept for the
+/// next.
+fn forget_changed(frames: &[u64; SLOT_PAGES as usize]) {
+    let word = |i: usize| -> u64 {
+        let at = DATA_OFFSET + i * 8;
+        let page = memory::virt(frames[at / PAGE as usize]);
+        unsafe { (page.add(at % PAGE as usize) as *const u64).read_unaligned() }
+    };
+    let count = word(0);
+    if count == u64::MAX {
+        let mut inodes: Vec<u64> = kept_pages().keys().map(|&(inode, _)| inode).filter(|&i| i < LAYER_INODES).collect();
+        inodes.dedup();
+        for inode in inodes {
+            forget(inode);
+        }
+        return;
+    }
+    for i in 0..count.min((SLOT_DATA / 8 - 1) as u64) as usize {
+        forget(word(1 + i));
     }
 }
 
@@ -510,6 +563,7 @@ fn send(owner: u64, mut request: Request, path: Option<&[u8]>, lend: &[u64], dat
         }
         ipc::push(d.to_fs, message_of(&request));
         d.slots[s] = Slot::Waiting { owner, tag };
+        d.ops[s] = request.op;
         sched::wake(d.to_fs);
         Ok(s as u8)
     })

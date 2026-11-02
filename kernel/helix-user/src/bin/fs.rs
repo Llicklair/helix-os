@@ -17,10 +17,20 @@
 //! the disk since helixfs version 1, or made here) are followed here, part by part. A file
 //! of the layer keeps its bytes in pages of their own, so that the kernel can map those very
 //! pages for MAP_SHARED (PAGES); a node lives while a name or a handle has it.
+//!
+//! Mejora 7: on a disk in helixfs version 2 that can be written, SYNC keeps the layer on the
+//! disk, copy on write, as one commit (commit.rs): the disk is as it was until the commit's
+//! last write, its superblock, and as the layer said from then on. VERIFY walks the tree from
+//! the root, and CHECK does the same with what a fresh mount would find.
 #![no_std]
 #![no_main]
 
 extern crate alloc;
+
+// A program's crate root looks for its modules beside it, in src/bin, where every file is a
+// program of its own: this one lives in fs/.
+#[path = "fs/commit.rs"]
+mod commit;
 
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec;
@@ -34,7 +44,6 @@ use helix_user::files::{
     SLOTS, entry_length, error, loan_at, op, slot_at,
 };
 use helix_user::heap::Heap;
-use helix_user::sha256::{self, Sha256};
 use helix_user::{exit, memory, receive, send, unmap, write};
 
 /// This server's own memory (helix-user's heap), and where its files' pages go.
@@ -53,6 +62,7 @@ const INODE: usize = 128;
 /// The most inodes this server keeps of the disk (it keeps the table in memory).
 const MAX_INODES: usize = 1 << 20;
 const MAX_HANDLES: usize = 4096;
+const FILE: u16 = 1;
 const DIRECTORY: u16 = 2;
 const SYMLINK: u16 = 3;
 /// The most links followed in one path, as Linux (ELOOP past it).
@@ -105,6 +115,43 @@ struct Inode {
     sha256: [u8; 32],
 }
 
+/// Inode `n` of `table` (`inodes` of them), if it is there (it may be free: kind 0).
+fn record(table: &[u8], inodes: usize, n: u32) -> Option<Inode> {
+    if n == 0 || n as usize > inodes {
+        return None;
+    }
+    let b = &table[(n as usize - 1) * INODE..n as usize * INODE];
+    Some(Inode {
+        number: n,
+        kind: u16_at(b, 0),
+        mode: u16_at(b, 2),
+        uid: u32_at(b, 4),
+        gid: u32_at(b, 8),
+        links: u32_at(b, 12),
+        size: u64_at(b, 16),
+        mtime: u64_at(b, 24) as i64,
+        mtime_ns: u32_at(b, 32),
+        first: u64_at(b, 40),
+        blocks: u64_at(b, 48),
+        sha256: b[56..88].try_into().unwrap(),
+    })
+}
+
+/// A folder's content as entries: (inode, kind, name).
+fn entries_of(content: &[u8]) -> Vec<(u32, u16, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at + 10 <= content.len() {
+        let (number, kind, len) = (u64_at(content, at) as u32, content[at + 8] as u16, content[at + 9] as usize);
+        if at + 10 + len > content.len() {
+            break;
+        }
+        out.push((number, kind, content[at + 10..at + 10 + len].to_vec()));
+        at += (10 + len).next_multiple_of(8);
+    }
+    out
+}
+
 fn type_of(kind: u16) -> u32 {
     match kind {
         DIRECTORY => MODE_DIRECTORY,
@@ -149,6 +196,11 @@ struct Upper {
     /// Whether a name has it, and how many handles.
     named: bool,
     open: u32,
+    /// Mejora 7: the disk inode it came from or was last kept as, whose number it keeps; and
+    /// whether it changed since. A node the kernel maps (PAGES) may change at any moment.
+    disk: Option<u32>,
+    dirty: bool,
+    mapped: bool,
 }
 
 /// A file or folder, of the disk or of the layer.
@@ -193,6 +245,37 @@ struct Server {
     /// Addresses of pages the layer let go, to take again (and the page tables under them).
     free_pages: Vec<u64>,
     layer_pages: u64,
+    /// The device's size in blocks, and what its driver's READY says it can do.
+    device_blocks: u64,
+    device_can: u8,
+    // Mejora 7: the disk as mounted, and its commits.
+    version: u32,
+    generation: u64,
+    /// Which superblock (0 or 1) holds the generation mounted.
+    slot: u64,
+    table_first: u64,
+    table_blocks: u64,
+    table_sha256: [u8; 32],
+    /// The disk's free blocks, as runs (first, count) in order: what neither the superblocks,
+    /// the table nor any inode's content uses.
+    free: Vec<(u64, u64)>,
+    /// Something may have changed since the last commit.
+    changed: bool,
+    /// A commit is under way: a driver that starts again stops it, and is not asked again.
+    committing: bool,
+    /// The commit under way has stopped (its driver started again, or a request failed):
+    /// nothing more of it goes to the disk, not even what a new driver would do well.
+    stopped: bool,
+    /// The disk folders read during a commit, so that each is read once.
+    memo: Option<BTreeMap<u32, Vec<(u32, u16, Vec<u8>)>>>,
+    /// Disk inodes freed while a handle had them open: never given to another file while this
+    /// server runs, because the kernel may still name the old one by that number.
+    retired: BTreeSet<u32>,
+    commits: u64,
+    requests: u64,
+    blocks_written: u64,
+    last_requests: u64,
+    last_blocks: u64,
 }
 
 struct Global(UnsafeCell<Option<Server>>);
@@ -261,30 +344,32 @@ impl Server {
             next_page: PAGES_BASE,
             free_pages: Vec::new(),
             layer_pages: 0,
+            device_blocks: 0,
+            device_can: 0,
+            version: 0,
+            generation: 0,
+            slot: 0,
+            table_first: 0,
+            table_blocks: 0,
+            table_sha256: [0; 32],
+            free: Vec::new(),
+            changed: false,
+            committing: false,
+            stopped: false,
+            memo: None,
+            retired: BTreeSet::new(),
+            commits: 0,
+            requests: 0,
+            blocks_written: 0,
+            last_requests: 0,
+            last_blocks: 0,
         }
     }
 
     // --- The disk ------------------------------------------------------------------------------
 
     fn inode(&self, n: u32) -> Option<Inode> {
-        if n == 0 || n as usize > self.inodes {
-            return None;
-        }
-        let b = &self.table[(n as usize - 1) * INODE..n as usize * INODE];
-        Some(Inode {
-            number: n,
-            kind: u16_at(b, 0),
-            mode: u16_at(b, 2),
-            uid: u32_at(b, 4),
-            gid: u32_at(b, 8),
-            links: u32_at(b, 12),
-            size: u64_at(b, 16),
-            mtime: u64_at(b, 24) as i64,
-            mtime_ns: u32_at(b, 32),
-            first: u64_at(b, 40),
-            blocks: u64_at(b, 48),
-            sha256: b[56..88].try_into().unwrap(),
-        })
+        record(&self.table, self.inodes, n)
     }
 
     /// The driver's window, as bytes.
@@ -292,8 +377,14 @@ impl Server {
         unsafe { core::slice::from_raw_parts(self.window as *const u8, (WINDOW_PAGES * 4096) as usize) }
     }
 
-    /// Takes a driver's READY: its window, mapped here (the old one let go).
-    fn ready(&mut self, pages: Option<(u64, u64)>) {
+    /// The driver's window, to put there what it is to write (mejora 7).
+    fn window_mut(&mut self) -> &mut [u8] {
+        unsafe { core::slice::from_raw_parts_mut(self.window as *mut u8, (WINDOW_PAGES * 4096) as usize) }
+    }
+
+    /// Takes a driver's READY: its window, mapped here (the old one let go), the disk's size
+    /// and what it can do.
+    fn ready(&mut self, pages: Option<(u64, u64)>, sectors: u64, can: u8) {
         let Some((at, _)) = pages.filter(|&(_, n)| n == WINDOW_PAGES) else {
             fail("fs: the driver's READY came without its window");
         };
@@ -301,6 +392,8 @@ impl Server {
             unmap(self.window, WINDOW_PAGES);
         }
         self.window = at;
+        self.device_blocks = sectors * SECTOR / BLOCK;
+        self.device_can = can;
     }
 
     /// Waits for the first driver.
@@ -308,23 +401,27 @@ impl Server {
         let mut m = [0u8; 64];
         loop {
             let got = receive(FROM_DRIVER, &mut m);
-            if got.len > 0 && block::read_ready(&m[..got.len as usize]).is_some() {
-                self.ready(got.pages);
+            if got.len > 0
+                && let Some((sectors, _, can)) = block::read_ready(&m[..got.len as usize])
+            {
+                self.ready(got.pages, sectors, can);
                 return;
             }
         }
     }
 
-    /// Reads `count` blocks from `first` into the window (at most the window). If the driver
-    /// ends meanwhile, the one that starts after it is asked again.
-    fn read_blocks(&mut self, first: u64, count: u64) -> Result<(), i64> {
-        if count == 0 || count > WINDOW_PAGES || first.checked_add(count).is_none_or(|e| e > self.blocks) {
-            return Err(error::IO);
+    /// Sends `request` (tagged `tag`) to the driver and waits until it is done. If the driver
+    /// ends meanwhile, the one that starts after it is asked again; but in the middle of a
+    /// commit, the commit stops there (mejora 7): what is on the disk then is what a cut
+    /// leaves.
+    fn ask_driver(&mut self, request: &[u8; 32], tag: u64) -> Result<(), i64> {
+        if self.committing {
+            if self.stopped {
+                return Err(error::IO);
+            }
+            self.requests += 1;
         }
-        let tag = self.tag;
-        self.tag += 1;
-        let request = block::read_request(tag, first * BLOCK / SECTOR, count * BLOCK / SECTOR);
-        send(TO_DRIVER, &request);
+        send(TO_DRIVER, request);
         let mut m = [0u8; 64];
         loop {
             let got = receive(FROM_DRIVER, &mut m);
@@ -332,17 +429,58 @@ impl Server {
                 continue;
             }
             let m = &m[..got.len as usize];
-            if block::read_ready(m).is_some() {
-                self.ready(got.pages);
-                send(TO_DRIVER, &request);
+            if let Some((sectors, _, can)) = block::read_ready(m) {
+                self.ready(got.pages, sectors, can);
+                if self.committing {
+                    self.stopped = true;
+                    return Err(error::IO);
+                }
+                send(TO_DRIVER, request);
                 continue;
             }
             if let Some((t, status)) = block::read_done(m)
                 && t == tag
             {
+                if status != 0 && self.committing {
+                    self.stopped = true;
+                }
                 return if status == 0 { Ok(()) } else { Err(error::IO) };
             }
         }
+    }
+
+    fn next_tag(&mut self) -> u64 {
+        self.tag += 1;
+        self.tag
+    }
+
+    /// Reads `count` blocks from `first` into the window (at most the window).
+    fn read_blocks(&mut self, first: u64, count: u64) -> Result<(), i64> {
+        if count == 0 || count > WINDOW_PAGES || first.checked_add(count).is_none_or(|e| e > self.device_blocks) {
+            return Err(error::IO);
+        }
+        let tag = self.next_tag();
+        self.ask_driver(&block::read_request(tag, first * BLOCK / SECTOR, count * BLOCK / SECTOR), tag)
+    }
+
+    /// Writes `count` blocks at `first` from the window (mejora 7).
+    fn write_blocks(&mut self, first: u64, count: u64) -> Result<(), i64> {
+        if count == 0 || count > WINDOW_PAGES || first.checked_add(count).is_none_or(|e| e > self.device_blocks) {
+            return Err(error::IO);
+        }
+        let tag = self.next_tag();
+        self.ask_driver(&block::write_request(tag, first * BLOCK / SECTOR, count * BLOCK / SECTOR), tag)?;
+        self.blocks_written += count;
+        Ok(())
+    }
+
+    /// What was written is on the disk itself once this is done, not in the device's cache.
+    fn flush(&mut self) -> Result<(), i64> {
+        if self.device_can & block::ready::FLUSH == 0 {
+            return Ok(()); // the device has no cache to empty
+        }
+        let tag = self.next_tag();
+        self.ask_driver(&block::flush_request(tag), tag)
     }
 
     /// Copies the content of `inode` from `position` into `out`: how many bytes.
@@ -375,14 +513,13 @@ impl Server {
 
     /// A disk folder's entries: (inode, kind of the disk, name).
     fn lower_entries(&mut self, dir: u32) -> Result<Vec<(u32, u16, Vec<u8>)>, i64> {
+        if let Some(entries) = self.memo.as_ref().and_then(|m| m.get(&dir)) {
+            return Ok(entries.clone());
+        }
         let inode = self.inode(dir).ok_or(error::IO)?;
-        let content = self.read_all(&inode)?;
-        let mut out = Vec::new();
-        let mut at = 0;
-        while at + 10 <= content.len() {
-            let (number, kind, len) = (u64_at(&content, at) as u32, content[at + 8] as u16, content[at + 9] as usize);
-            out.push((number, kind, content[at + 10..at + 10 + len].to_vec()));
-            at += (10 + len).next_multiple_of(8);
+        let out = entries_of(&self.read_all(&inode)?);
+        if let Some(memo) = self.memo.as_mut() {
+            memo.insert(dir, out.clone());
         }
         Ok(out)
     }
@@ -530,7 +667,18 @@ impl Server {
     }
 
     fn new_node(&mut self, kind: Kind, mode: u16) -> usize {
-        let node = Upper { kind, mode, size: 0, pages: Vec::new(), target: Vec::new(), named: true, open: 0 };
+        let node = Upper {
+            kind,
+            mode,
+            size: 0,
+            pages: Vec::new(),
+            target: Vec::new(),
+            named: true,
+            open: 0,
+            disk: None,
+            dirty: true,
+            mapped: false,
+        };
         match self.free_nodes.pop() {
             Some(id) => {
                 self.nodes[id] = Some(node);
@@ -623,6 +771,7 @@ impl Server {
         }
         let u = self.upper_mut(id);
         u.size = u.size.max(end);
+        u.dirty = true;
         Ok(data.len())
     }
 
@@ -662,13 +811,25 @@ impl Server {
             };
         }
         u.size = size;
+        u.dirty = true;
         for at in gone.into_iter().filter(|&a| a != 0) {
             self.let_go_page(at);
         }
     }
 
-    /// A disk file, link or folder at `path` becomes the layer's (its bytes copied up).
+    /// A disk file, link or folder at `path` becomes the layer's (its bytes copied up). It
+    /// keeps its disk inode's number when it is kept (mejora 7).
     fn copy_up(&mut self, path: &[u8], n: u32) -> Result<usize, i64> {
+        let id = self.copy_of(n)?;
+        let u = self.upper_mut(id);
+        u.disk = Some(n);
+        u.named = true;
+        self.names.insert(path.to_vec(), id);
+        Ok(id)
+    }
+
+    /// A node of the layer with the bytes of disk inode `n` (a folder's, empty), and no name.
+    fn copy_of(&mut self, n: u32) -> Result<usize, i64> {
         let inode = self.inode(n).ok_or(error::IO)?;
         let kind = match inode.kind {
             DIRECTORY => Kind::Directory,
@@ -676,44 +837,51 @@ impl Server {
             _ => Kind::File,
         };
         let id = self.new_node(kind, inode.mode);
-        match kind {
+        self.upper_mut(id).named = false;
+        let copied = match kind {
             Kind::File => {
                 let mut position = 0;
                 let mut chunk = vec![0u8; 65536];
+                let mut result = Ok(());
                 while position < inode.size {
-                    let got = self.read(&inode, position, &mut chunk)?;
-                    if got == 0 {
+                    let got = match self.read(&inode, position, &mut chunk) {
+                        Ok(0) => break,
+                        Ok(got) => got,
+                        Err(e) => {
+                            result = Err(e);
+                            break;
+                        }
+                    };
+                    if let Err(e) = self.write_upper(id, position, &chunk[..got]) {
+                        result = Err(e);
                         break;
                     }
-                    self.write_upper(id, position, &chunk[..got])?;
                     position += got as u64;
                 }
+                result
             }
-            Kind::Symlink => {
-                let target = self.read_all(&inode)?;
-                self.upper_mut(id).target = target;
-            }
-            _ => {}
+            Kind::Symlink => self.read_all(&inode).map(|target| self.upper_mut(id).target = target),
+            _ => Ok(()),
+        };
+        if let Err(e) = copied {
+            self.maybe_free(id); // no name and no handle: it goes, with its pages
+            return Err(e);
         }
-        self.names.insert(path.to_vec(), id);
         Ok(id)
     }
 
-    /// The folder found as `dir`, its entries merged: (inode, kind of the dirent, name), the
-    /// layer's over the disk's, the whiteouts hidden, in name order.
-    fn merged_entries(&mut self, dir: &Found) -> Result<Vec<(u64, u8, Vec<u8>)>, i64> {
-        let mut all: BTreeMap<Vec<u8>, (u64, u8)> = BTreeMap::new();
-        if let Some(d) = dir.lower_dir {
-            for (n, kind, name) in self.lower_entries(d)? {
-                if self.whiteouts.contains(&join(&dir.path, &name)) {
-                    continue;
-                }
-                let k = match kind {
-                    DIRECTORY => KIND_DIRECTORY,
-                    SYMLINK => KIND_SYMLINK,
-                    _ => KIND_FILE,
-                };
-                all.insert(name, (n as u64, k));
+    /// The folder found as `dir`, merged: each name with its node, the layer's over the
+    /// disk's, the whiteouts hidden, in name order; and the disk folder's own entries, as read.
+    #[allow(clippy::type_complexity)]
+    fn merged(&mut self, dir: &Found) -> Result<(Vec<(Vec<u8>, Node)>, Vec<(u32, u16, Vec<u8>)>), i64> {
+        let lower = match dir.lower_dir {
+            Some(d) => self.lower_entries(d)?,
+            None => Vec::new(),
+        };
+        let mut all: BTreeMap<Vec<u8>, Node> = BTreeMap::new();
+        for (n, _, name) in &lower {
+            if !self.whiteouts.contains(&join(&dir.path, name)) {
+                all.insert(name.clone(), Node::Lower(*n));
             }
         }
         let prefix = join(&dir.path, b"");
@@ -725,15 +893,39 @@ impl Server {
             if name.is_empty() || name.contains(&b'/') {
                 continue;
             }
-            let k = match self.upper(id).kind {
-                Kind::File => KIND_FILE,
-                Kind::Directory => KIND_DIRECTORY,
-                Kind::Symlink => KIND_SYMLINK,
-                Kind::Socket => KIND_SOCKET,
-            };
-            all.insert(name.to_vec(), (LAYER_INODES + id as u64, k));
+            all.insert(name.to_vec(), Node::Upper(id));
         }
-        Ok(all.into_iter().map(|(name, (n, k))| (n, k, name)).collect())
+        Ok((all.into_iter().collect(), lower))
+    }
+
+    /// The folder found as `dir`, its entries merged: (inode, kind of the dirent, name), the
+    /// layer's over the disk's, the whiteouts hidden, in name order.
+    fn merged_entries(&mut self, dir: &Found) -> Result<Vec<(u64, u8, Vec<u8>)>, i64> {
+        let (all, _) = self.merged(dir)?;
+        let mut out = Vec::with_capacity(all.len());
+        for (name, node) in all {
+            let (n, k) = match node {
+                Node::Lower(n) => {
+                    let k = match self.inode(n).map(|i| i.kind) {
+                        Some(DIRECTORY) => KIND_DIRECTORY,
+                        Some(SYMLINK) => KIND_SYMLINK,
+                        _ => KIND_FILE,
+                    };
+                    (n as u64, k)
+                }
+                Node::Upper(id) => {
+                    let k = match self.upper(id).kind {
+                        Kind::File => KIND_FILE,
+                        Kind::Directory => KIND_DIRECTORY,
+                        Kind::Symlink => KIND_SYMLINK,
+                        Kind::Socket => KIND_SOCKET,
+                    };
+                    (LAYER_INODES + id as u64, k)
+                }
+            };
+            out.push((n, k, name));
+        }
+        Ok(out)
     }
 
     /// Removes the name `path` (found as `node`): the layer's name goes, and the disk's is
@@ -780,9 +972,31 @@ impl Server {
         let h = self.handles.get_mut(n as usize).and_then(|h| h.take()).ok_or(error::BAD_HANDLE)?;
         if let Node::Upper(id) = h.node {
             self.upper_mut(id).open -= 1;
+            self.let_go_kept(id, &h.path);
             self.maybe_free(id);
         }
         Ok(())
+    }
+
+    /// Mejora 7: a file a commit kept while it was open, unchanged since and open no more,
+    /// leaves the layer: the disk has it, with the same number, under the same name.
+    fn let_go_kept(&mut self, id: usize, path: &[u8]) {
+        let u = self.upper(id);
+        let Some(n) = u.disk else { return };
+        if u.open > 0 || u.dirty || u.mapped || !u.named || u.kind != Kind::File {
+            return;
+        }
+        if self.names.get(path) != Some(&id) || self.whiteouts.contains(path) {
+            return; // renamed since, or its name was the disk's to hide
+        }
+        let (dir, name) = split_last(path);
+        let Ok(parent) = self.resolve(&dir, true) else { return };
+        let Some(d) = parent.lower_dir else { return };
+        if self.find(d, &name) != Ok(n) {
+            return;
+        }
+        self.names.remove(path);
+        self.upper_mut(id).named = false;
     }
 
     /// Writes the entries of the folder open as handle `h`, from where it is, as records that
@@ -833,89 +1047,21 @@ impl Server {
     /// Every file of the disk checked against the SHA-256 its inode keeps, and one line per
     /// file written to `out`: "<sha256> <path> ok|BAD". Folders and links are checked too,
     /// without a line; a bad folder makes the answer an error.
+    /// Since mejora 7 it walks the tree from the root (commit.rs), so that an inode may come
+    /// before the folder it is in, and an inode in use that no folder reaches is an error too.
     fn verify(&mut self, out: &mut [u8]) -> Result<usize, i64> {
-        let mut written = 0;
-        let mut paths: Vec<Vec<u8>> = vec![Vec::new(); self.inodes + 1];
-        let mut folders_ok = true;
-        for n in 1..=self.inodes as u32 {
-            let inode = self.inode(n).ok_or(error::IO)?;
-            let mut sha = Sha256::new();
-            let mut position = 0;
-            let mut chunk = vec![0u8; 65536];
-            while position < inode.size {
-                let got = self.read(&inode, position, &mut chunk)?;
-                if got == 0 {
-                    break;
-                }
-                sha.update(&chunk[..got]);
-                position += got as u64;
-            }
-            let digest = sha.finish();
-            let good = digest == inode.sha256;
-            if inode.kind == DIRECTORY {
-                folders_ok &= good;
-                for (child, _, name) in self.lower_entries(n)? {
-                    if (1..=self.inodes as u32).contains(&child) {
-                        let mut path = paths[n as usize].clone();
-                        path.push(b'/');
-                        path.extend_from_slice(&name);
-                        paths[child as usize] = path;
-                    }
-                }
-                continue;
-            }
-            if inode.kind == SYMLINK {
-                folders_ok &= good;
-                continue;
-            }
-            let path = &paths[n as usize];
-            let verdict: &[u8] = if good { b" ok\n" } else { b" BAD\n" };
-            let line = 64 + 1 + path.len() + verdict.len();
-            if written + line > out.len() {
-                return Err(error::INVALID);
-            }
-            out[written..written + 64].copy_from_slice(&sha256::hex(&digest));
-            out[written + 64] = b' ';
-            out[written + 65..written + 65 + path.len()].copy_from_slice(path);
-            out[written + 65 + path.len()..written + line].copy_from_slice(verdict);
-            written += line;
-        }
-        if folders_ok { Ok(written) } else { Err(error::IO) }
+        let table = core::mem::take(&mut self.table);
+        let walked = self.walk(&table, self.inodes, self.blocks, self.superblocks(), Some(out));
+        self.table = table;
+        let walked = walked?;
+        if walked.whole { Ok(walked.written) } else { Err(error::IO) }
     }
 
-    /// Reads the superblock and the inode table, and checks the table.
+    /// Reads the superblock that counts and the inode table, and checks the table (commit.rs).
     fn mount(&mut self) {
-        self.blocks = 1;
-        if self.read_blocks(0, 1).is_err() {
-            fail("fs: cannot read the superblock");
-        }
-        let sb: [u8; 88] = self.window()[..88].try_into().unwrap();
-        if &sb[0..8] != b"HELIXFS\0" || u32_at(&sb, 8) > 1 || u32_at(&sb, 12) != BLOCK as u32 {
-            fail("fs: not helixfs version 0 or 1 with 4 KiB blocks");
-        }
-        let (blocks, inodes, first, table_blocks) =
-            (u64_at(&sb, 16), u64_at(&sb, 24) as usize, u64_at(&sb, 32), u64_at(&sb, 40));
-        if inodes == 0 || inodes > MAX_INODES || table_blocks * BLOCK < (inodes * INODE) as u64 || u64_at(&sb, 48) != 1
-        {
-            fail("fs: an inode table this server cannot keep");
-        }
-        self.blocks = blocks;
-        self.table = vec![0u8; inodes * INODE];
-        let mut done = 0;
-        while done < table_blocks {
-            let count = (table_blocks - done).min(WINDOW_PAGES);
-            if self.read_blocks(first + done, count).is_err() {
-                fail("fs: cannot read the inode table");
-            }
-            let from = (done * BLOCK) as usize;
-            let n = ((count * BLOCK) as usize).min(inodes * INODE - from.min(inodes * INODE));
-            let window: &[u8] = unsafe { core::slice::from_raw_parts(self.window as *const u8, n) };
-            self.table[from..from + n].copy_from_slice(window);
-            done += count;
-        }
-        self.inodes = inodes;
-        if sha256::hash(&self.table) != sb[56..88] {
-            fail("fs: the inode table does not match the SHA-256 its superblock keeps");
+        match self.load() {
+            Ok(mounted) => self.take(mounted),
+            Err(why) => fail(why),
         }
     }
 
@@ -973,6 +1119,7 @@ impl Server {
                         if flags & O_TRUNC != 0 {
                             let inode = self.inode(n).ok_or(error::IO)?;
                             let id = self.new_node(Kind::File, inode.mode);
+                            self.upper_mut(id).disk = Some(n); // the same file, emptied
                             self.names.insert(at.clone(), id);
                             Node::Upper(id)
                         } else {
@@ -1274,6 +1421,7 @@ impl Server {
                     if r.position > self.upper(id).size {
                         // Growing: the new bytes are zeros (pages made only when written).
                         self.upper_mut(id).size = r.position;
+                        self.upper_mut(id).dirty = true;
                     } else {
                         self.truncate_upper(id, r.position);
                     }
@@ -1306,7 +1454,9 @@ impl Server {
                     self.upper_of_path(&path)
                 };
                 id.map(|id| {
-                    self.upper_mut(id).mode = (r.position & 0o7777) as u16;
+                    let u = self.upper_mut(id);
+                    u.mode = (r.position & 0o7777) as u16;
+                    u.dirty = true;
                     0
                 })
             }
@@ -1316,6 +1466,9 @@ impl Server {
                     return Err(error::INVALID);
                 }
                 let (first, count) = (r.position as usize, (r.length as usize).min(SLOT_DATA / 8));
+                // From now on whoever maps them may write them at any moment: every commit
+                // writes this file, and it stays in the layer (mejora 7).
+                self.upper_mut(id).mapped = true;
                 self.ensure_pages(id, first + count)?;
                 for i in 0..count {
                     let at = self.upper(id).pages[first + i];
@@ -1323,8 +1476,30 @@ impl Server {
                 }
                 Ok(count as i64)
             }),
+            op::SYNC => self.sync(data),
+            op::CHECK => Ok(self.check(data) as i64),
+            op::DISK => Ok(self.disk_info().encode(data) as i64),
             _ => Err(error::INVALID),
         };
+        // What may change what a commit would write (mejora 7).
+        if result.is_ok()
+            && matches!(
+                r.op,
+                op::CREATE
+                    | op::WRITE
+                    | op::WRITE_AT
+                    | op::TRUNCATE
+                    | op::UNLINK
+                    | op::MKDIR
+                    | op::MKSOCK
+                    | op::RENAME
+                    | op::SYMLINK
+                    | op::CHMOD
+                    | op::PAGES
+            )
+        {
+            self.changed = true;
+        }
         result.unwrap_or_else(|e| e)
     }
 }

@@ -1,9 +1,12 @@
 // How a block driver and whoever it serves talk (hito N5, docs/nucleo.md): the same for
 // helix-user's `virtio-blk` and `fs`, and for the kernel, which starts the driver and reads
 // its report. All three include this one file. Messages are 64 bytes at most.
+//
+// Mejora 7 (docs/helixfs.md): the driver writes too, from its window, and flushes; its READY
+// says whether the disk can be written.
 
-/// The driver's window: pages it reads into for DMA, shared read-only with the one it serves
-/// (with its READY message). A read is at most this much.
+/// The driver's window: pages it reads into for DMA, and writes from, shared with the one it
+/// serves to read and write (with its READY message). A read or a write is at most this much.
 pub const WINDOW_PAGES: u64 = 32;
 pub const SECTOR: u64 = 512;
 pub const WINDOW_SECTORS: u64 = WINDOW_PAGES * 4096 / SECTOR;
@@ -20,18 +23,32 @@ pub mod start {
 }
 
 pub mod kind {
-    /// Driver to served: it is ready, with the disk's size and its start number; its window
-    /// comes with it.
+    /// Driver to served: it is ready, with the disk's size, its start number and what the
+    /// disk can do (`ready`); its window comes with it.
     pub const READY: u8 = 1;
     /// Served to driver: read `sectors` sectors from `sector` into the window.
     pub const READ: u8 = 2;
-    /// Driver to served: that read is done (status 0) or failed.
+    /// Driver to served: that request is done (status 0) or failed.
     pub const DONE: u8 = 3;
     /// Driver to the kernel: what the self-test found.
     pub const REPORT: u8 = 4;
-    /// The kernel to the driver: stop at the `count`th read from now, after the device has
-    /// been told to do it (N5.5: a driver stopped in the middle of a read).
+    /// The kernel to the driver: stop at the `count`th request from now (a read, a write or
+    /// a flush), after the device has been told to do it (N5.5: a driver stopped in the
+    /// middle of a read; mejora 7: in the middle of a commit). A count of 0 takes it back.
     pub const FAIL_AFTER: u8 = 5;
+    /// Served to driver (mejora 7): write `sectors` sectors at `sector` from the window.
+    pub const WRITE: u8 = 6;
+    /// Served to driver (mejora 7): what was written is on the disk itself, not in a cache
+    /// of the device's, once this is done.
+    pub const FLUSH: u8 = 7;
+}
+
+/// What a READY says the disk can do (its second byte).
+pub mod ready {
+    /// The device cannot be written (VIRTIO_BLK_F_RO).
+    pub const READ_ONLY: u8 = 1;
+    /// The device has a cache that FLUSH empties (VIRTIO_BLK_F_FLUSH).
+    pub const FLUSH: u8 = 2;
 }
 
 fn word(b: &[u8], at: usize) -> u64 {
@@ -42,31 +59,45 @@ fn put(b: &mut [u8], at: usize, v: u64) {
     b[at..at + 8].copy_from_slice(&v.to_le_bytes());
 }
 
-pub fn ready(capacity: u64, number: u64) -> [u8; 24] {
+pub fn ready(capacity: u64, number: u64, can: u8) -> [u8; 24] {
     let mut b = [0u8; 24];
     b[0] = kind::READY;
+    b[1] = can;
     put(&mut b, 8, capacity);
     put(&mut b, 16, number);
     b
 }
 
-/// (sectors on the disk, start number) of a READY message.
-pub fn read_ready(b: &[u8]) -> Option<(u64, u64)> {
-    (b.len() >= 24 && b[0] == kind::READY).then(|| (word(b, 8), word(b, 16)))
+/// (sectors on the disk, start number, what it can do) of a READY message.
+pub fn read_ready(b: &[u8]) -> Option<(u64, u64, u8)> {
+    (b.len() >= 24 && b[0] == kind::READY).then(|| (word(b, 8), word(b, 16), b[1]))
 }
 
-pub fn read_request(tag: u64, sector: u64, sectors: u64) -> [u8; 32] {
+fn io(kind: u8, tag: u64, sector: u64, sectors: u64) -> [u8; 32] {
     let mut b = [0u8; 32];
-    b[0] = kind::READ;
+    b[0] = kind;
     put(&mut b, 8, tag);
     put(&mut b, 16, sector);
     put(&mut b, 24, sectors);
     b
 }
 
-/// (tag, sector, sectors) of a READ message.
-pub fn read_read(b: &[u8]) -> Option<(u64, u64, u64)> {
-    (b.len() >= 32 && b[0] == kind::READ).then(|| (word(b, 8), word(b, 16), word(b, 24)))
+pub fn read_request(tag: u64, sector: u64, sectors: u64) -> [u8; 32] {
+    io(kind::READ, tag, sector, sectors)
+}
+
+pub fn write_request(tag: u64, sector: u64, sectors: u64) -> [u8; 32] {
+    io(kind::WRITE, tag, sector, sectors)
+}
+
+pub fn flush_request(tag: u64) -> [u8; 32] {
+    io(kind::FLUSH, tag, 0, 0)
+}
+
+/// (kind, tag, sector, sectors) of a READ, WRITE or FLUSH message.
+pub fn read_io(b: &[u8]) -> Option<(u8, u64, u64, u64)> {
+    (b.len() >= 32 && matches!(b[0], kind::READ | kind::WRITE | kind::FLUSH))
+        .then(|| (b[0], word(b, 8), word(b, 16), word(b, 24)))
 }
 
 pub fn done(tag: u64, status: u8) -> [u8; 16] {

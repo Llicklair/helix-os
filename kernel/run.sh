@@ -13,13 +13,17 @@
 # N4's, and so are hito N7's (BusyBox's sh, with sleep, yes and false on the disk too) and N8's
 # (Ubuntu's libcrypto, sort and sha256sum, and linux-check, on the disk), and N9's (helixfs
 # version 1: N4's BusyBox on the disk with /bin/sh a link to it, linux-check-wx, a copy of
-# linux-check with leave to alternate W and X, and /tmp; on Linux, /tmp is a tmpfs). Last, the
-# lines of code (N1.6).
-#   bash kernel/run.sh        RUNS=1 bash kernel/run.sh
+# linux-check with leave to alternate W and X, and /tmp; on Linux, /tmp is a tmpfs). Mejora 7
+# (docs/helixfs.md): after the normal boots, kernel/m7.sh boots a second disk, written, three
+# times in a row; and Linux gets an ext4 disk of its own to measure fsync on. Last, the lines
+# of code (N1.6).
+#   bash kernel/run.sh        RUNS=1 bash kernel/run.sh        M7_ONLY=1 bash kernel/run.sh
 set -euo pipefail
 cd "$(dirname "$0")"
 HERE=$(pwd -W 2> /dev/null || pwd)
 RUNS=${RUNS:-3}
+# Mejora 7 alone (the chain of kernel/m7.sh), without the normal boots or Linux: for working on it.
+M7_ONLY=${M7_ONLY:-0}
 # Hito N4.1: Ubuntu 24.04's busybox-static, as the package and its binary were fixed.
 BUSYBOX_DEB=busybox-static_1.36.1-6ubuntu3.1_amd64.deb
 BUSYBOX_DEB_SHA256=944b2728f53ceb3916cec2c962873c9951e612408099601751db2a0a5d81e0ed
@@ -81,7 +85,7 @@ echo "[kernel] kernel $(wc -c < target/x86_64-unknown-none/release/helix-kernel)
 
 docker build -q -t helix-os-builder -f ../os/Dockerfile.builder ../os > /dev/null
 status=0
-MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA256="$BUSYBOX_SHA256" \
+MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e M7_ONLY="$M7_ONLY" -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA256="$BUSYBOX_SHA256" \
   -e LIBC_DEB="$LIBC_DEB" -e COREUTILS_DEB="$COREUTILS_DEB" -e LIBSSL_DEB="$LIBSSL_DEB" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
   set -o pipefail
@@ -108,6 +112,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BUSYBOX_DEB="$BUSYBOX_DEB"
   (cd /tmp/tree && find . -type f | LC_ALL=C sort | xargs sha256sum) > /out/esp/HELIX/PROGRAMS/disk.manifest
   sed "s/^/  [host] /" /out/esp/HELIX/PROGRAMS/disk.manifest
   pass=0
+  [ "$M7_ONLY" = 1 ] && RUNS=0
   for i in $(seq "$RUNS"); do
     cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/vars.fd
     # The boot test ends QEMU itself through isa-debug-exit: 33 is a pass, 35 a fail.
@@ -125,8 +130,14 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BUSYBOX_DEB="$BUSYBOX_DEB"
     [ "$code" = 33 ] && grep -aq "HELIX-KERNEL: PASS" /out/serial-$i.log && pass=$((pass + 1))
   done
   echo "[kernel] $pass of $RUNS boots passed"
+  # Mejora 7: the chain of three boots of one written disk.
+  bash /k/m7.sh
+  m7=$?
+  [ "$M7_ONLY" = 1 ] && exit $m7
+  # Linux gets an ext4 disk of its own, in the container as the written disk of mejora 7 is.
+  rm -f /tmp/keep-ext4.img && truncate -s 64M /tmp/keep-ext4.img && mkfs.ext4 -q -F /tmp/keep-ext4.img
   bash /k/linux-bench/boot.sh /out/linux-bench /out /out/esp/HELIX/PROGRAMS/busybox /out/esp/HELIX/PROGRAMS/linux-check \
-    /out/disk.img /out/disk.cpio
+    /out/disk.img /out/disk.cpio /tmp/keep-ext4.img
   # Every line that starts with $1 ($2 of them, criterion $3): the same on Linux and in every
   # boot of Hélix, byte for byte.
   same_as_linux() {
@@ -150,9 +161,10 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BUSYBOX_DEB="$BUSYBOX_DEB"
   same_as_linux HELIX-SH 12 N7.2; n7=$?
   same_as_linux HELIX-MT 5 N8.2; n8=$?
   same_as_linux HELIX-FILES 12 N9.1; n9=$?
-  [ "$pass" = "$RUNS" ] && [ "$n4" = 0 ] && [ "$n5" = 0 ] && [ "$n6" = 0 ] && [ "$n7" = 0 ] && [ "$n8" = 0 ] && [ "$n9" = 0 ]' || status=$?
+  [ "$pass" = "$RUNS" ] && [ "$n4" = 0 ] && [ "$n5" = 0 ] && [ "$n6" = 0 ] && [ "$n7" = 0 ] && [ "$n8" = 0 ] && [ "$n9" = 0 ] \
+    && [ "$m7" = 0 ]' || status=$?
 
 # N1.6: everything that runs in ring 0 is in this folder, and none of it comes from outside.
-echo "[kernel] lines of Rust: kernel $(cat helix-kernel/src/*.rs | wc -l) (its boot tests $(cat helix-kernel/src/tests*.rs | wc -l)), boot info $(cat helix-bootinfo/src/*.rs | wc -l), loader $(cat helix-boot/src/*.rs | wc -l), user programs $(cat helix-user/src/*.rs helix-user/src/bin/*.rs | wc -l) (the disk's driver $(wc -l < helix-user/src/bin/virtio-blk.rs), its file server $(wc -l < helix-user/src/bin/fs.rs)), shared protocols $(cat fs-protocol.rs block-protocol.rs | wc -l)"
+echo "[kernel] lines of Rust: kernel $(cat helix-kernel/src/*.rs | wc -l) (its boot tests $(cat helix-kernel/src/tests*.rs | wc -l)), boot info $(cat helix-bootinfo/src/*.rs | wc -l), loader $(cat helix-boot/src/*.rs | wc -l), user programs $(cat helix-user/src/*.rs helix-user/src/bin/*.rs helix-user/src/bin/fs/*.rs | wc -l) (the disk's driver $(wc -l < helix-user/src/bin/virtio-blk.rs), its file server $(cat helix-user/src/bin/fs.rs helix-user/src/bin/fs/*.rs | wc -l)), shared protocols $(cat fs-protocol.rs block-protocol.rs | wc -l)"
 echo "[kernel] packages in the build: $(grep -c '^name = ' Cargo.lock) ($(grep '^name = ' Cargo.lock | cut -d'"' -f2 | tr '\n' ' '))"
 exit $status

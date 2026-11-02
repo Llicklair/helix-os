@@ -5,7 +5,8 @@
 # (docs/nucleo.md, hito N2.6). With BusyBox and linux-check, they go in too, at /busybox
 # and /linux-check, for the cases of hito N4. With the disk of hito N5 (its image and the same
 # tree as a cpio archive), the tree goes in at /disk and the image is its virtio-blk disk.
-#   boot.sh <linux-bench binary> <out dir> [<busybox> <linux-check> [<disk image> <disk cpio>]]
+# Mejora 7: with an ext4 image too, it is a second virtio-blk disk (/dev/vdb), written.
+#   boot.sh <linux-bench binary> <out dir> [<busybox> <linux-check> [<disk image> <disk cpio> [<ext4 image>]]]
 set -uo pipefail
 BENCH=$1
 OUT=$2
@@ -13,6 +14,7 @@ BUSYBOX=${3:-}
 CHECK=${4:-}
 DISK=${5:-}
 DISK_CPIO=${6:-}
+EXT4=${7:-}
 KERNEL=$(ls /work/root/boot/vmlinuz-* 2> /dev/null | sort -V | tail -1)
 if [ -z "$KERNEL" ]; then
   echo "[linux] no Linux kernel in the helix-os-work volume (bash os/os.sh makes one): not measured"
@@ -45,6 +47,9 @@ DRIVE=()
 if [ -n "$DISK" ]; then
   cat "$DISK_CPIO" >> /tmp/bench.cpio
   DRIVE=(-drive "if=none,id=disk,format=raw,readonly=on,file=$DISK" -device virtio-blk-pci,drive=disk,disable-legacy=on)
+fi
+if [ -n "$EXT4" ]; then
+  DRIVE+=(-drive "if=none,id=keep,format=raw,file=$EXT4" -device virtio-blk-pci,drive=keep,disable-legacy=on)
 fi
 timeout 600 qemu-system-x86_64 -machine q35 -cpu max -m 1024 -no-reboot \
   -kernel "$KERNEL" -initrd /tmp/bench.cpio -append "console=ttyS0 quiet loglevel=1 panic=-1" \
