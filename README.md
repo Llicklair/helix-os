@@ -49,7 +49,7 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >
 >   En 4670 líneas. Su objetivo es **la unificación de Linux, Windows y macOS**: sus
 >   programas y sus drivers sobre un solo núcleo y un solo modelo de seguridad (hitos N4 a
->   N10).
+>   N11).
 >
 > - Puerta 1a″ (LID-DS 2021, con un modelo por programa, como trabaja en vivo):
 >   **cumplida** en los tres escenarios. En la mitad de prueba: como mucho un 0,45 % de

@@ -52,7 +52,7 @@ Lo que se unifica:
 
 Piezas sueltas ya hay: Linux con Wine y Darling ejecuta algunos programas de los tres. Lo
 que no existe es un núcleo propio con las tres personalidades nativas, los drivers de los
-tres y un solo modelo de seguridad. El último hito (N10) lo demuestra.
+tres y un solo modelo de seguridad. El último hito (N11) lo demuestra.
 
 ### Cómo se conoce lo cerrado
 
@@ -95,18 +95,20 @@ derecho.
 | N2 | Tareas de usuario aisladas y llamadas al sistema; el núcleo, protegido contra sí mismo | **cumplido** (2026-11-02) |
 | N3 | Mensajes con capacidades entre tareas, y el sistema inmune dentro del núcleo | **cumplido** (2026-11-02) |
 | N4 | Personalidad Linux: programas estáticos de Linux que no son nuestros, sin modificar, dan la misma salida que en Linux | **cumplido** (2026-11-02) |
-| N5 | Drivers como procesos (virtio), disco y sistema de ficheros; programas de Linux dinámicos | — |
-| N6 | Personalidad Windows: programas PE de consola (Wine sobre la personalidad Linux) | — |
-| N7 | Personalidad macOS: programas Mach-O de consola | — |
-| N8 | Pantalla, teclado, ratón y red: el escritorio de Hélix sobre el núcleo propio. **Se retira el andamio**: Hélix Live deja de necesitar Linux | — |
-| N9 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
-| N10 | **La unificación**: un programa de Linux, uno de Windows y uno de macOS, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, y medidos frente a cada sistema original | — |
+| N5 | El disco y los ficheros, fuera del núcleo: el driver virtio y el sistema de ficheros como procesos, y los programas de Linux leen ficheros | — |
+| N6 | Programas de Linux dinámicos: el cargador y la glibc de Ubuntu, sin tocar | — |
+| N7 | Personalidad Windows: programas PE de consola (Wine sobre la personalidad Linux) | — |
+| N8 | Personalidad macOS: programas Mach-O de consola | — |
+| N9 | Pantalla, teclado, ratón y red: el escritorio de Hélix sobre el núcleo propio. **Se retira el andamio**: Hélix Live deja de necesitar Linux | — |
+| N10 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
+| N11 | **La unificación**: un programa de Linux, uno de Windows y uno de macOS, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, y medidos frente a cada sistema original | — |
 
 El 2026-11-02, antes de empezarlo, el antiguo N2 se partió en dos (N2 y N3): era
 demasiado para un solo paso, y cada mitad se puede comprobar sola. Ese mismo día, con N3
 cumplido, la hoja de ruta se rehízo con la unificación como objetivo: N4 a N10 sustituyen a
 los antiguos N4 a N6. El orden de N5 a N9 puede cambiar; los criterios de cada hito se fijan
-antes de empezarlo.
+antes de empezarlo. Con N4 cumplido, antes de empezar N5, este se partió en dos (N5 y N6), y
+los siguientes corrieron un número: la unificación es N11.
 
 ## Hito N1 · el núcleo arranca y se gobierna solo (fijado el 2026-11-01, antes de construirlo)
 
@@ -500,3 +502,75 @@ ejecutan en el anillo 3 y llegan como ficheros.
 - Un reloj de verdad: la hora empieza en 1970 al arrancar.
 - `getrandom` usa RDRAND si la CPU lo tiene. Si no, una mezcla del contador de ciclos, que
   no es buena aleatoriedad.
+
+## Hito N5 · el disco y los ficheros, fuera del núcleo (fijado el 2026-11-02, antes de construirlo)
+
+El 2026-11-02, antes de empezarlo, el N5 del plan se partió en dos, como el antiguo N2:
+- **N5**: el driver del disco y el sistema de ficheros, como procesos.
+- **N6**: los programas dinámicos de Linux, que necesitan esos ficheros.
+
+Los hitos siguientes corren un número, y la demostración de la unificación pasa a ser N11.
+
+**Diseño**:
+
+- **El driver es un programa.** El disco es el virtio-blk de QEMU. Su driver, `virtio-blk`,
+  es una tarea de Hélix en el anillo 3. El núcleo no tiene código de disco: solo enumera
+  PCI y le da al driver, por capacidades, dos cosas:
+  - los registros de su dispositivo, mapeados en su espacio;
+  - unas páginas para DMA, cuyas direcciones físicas conoce.
+
+  El driver no espera interrupciones: sondea su cola.
+- **Memoria compartida por capacidades** (la «copia cero» del whitepaper). Una tarea puede
+  ceder páginas suyas a otra, por un mensaje, con los mismos permisos o menos. Así viajan
+  los bloques del driver al servidor de ficheros sin pasar por mensajes de 64 bytes.
+- **El sistema de ficheros es otro programa.** `fs`, en el anillo 3, lee ext2 (solo
+  lectura) pidiendo bloques al driver.
+- **La personalidad Linux le pide los ficheros a `fs`.**
+  - Las rutas bajo `/disk` son las del disco.
+  - Para `openat`, `read`, `pread64`, `lseek`, `fstat`, `newfstatat`, `getdents64` y
+    `close`, el núcleo le pasa la petición a `fs` por un canal, y la tarea de Linux espera
+    la respuesta.
+  - La ley se sigue mirando antes, en el núcleo.
+- **La imagen del disco** la hace `kernel/run.sh` con `mke2fs -d`, a partir de un árbol
+  fijo, con SHA-256 publicados:
+  - el `os-release` de Ubuntu;
+  - un fichero de 8 MiB de bytes pseudoaleatorios de semilla fija;
+  - carpetas anidadas;
+  - un nombre en UTF-8.
+
+  Linux arranca con el mismo disco y lo monta en `/disk`, solo lectura.
+- Los programas siguen llegando como ficheros de arranque (BusyBox y `linux-check`).
+  Cargarlos del disco es de N6.
+
+**Los casos**, fijados ahora, los mismos en Hélix y en Linux (BusyBox de N4, con su
+SHA-256):
+
+| Caso | Programa y argumentos |
+|---|---|
+| 1 | `busybox cat /disk/etc/os-release` |
+| 2 | `busybox wc -c /disk/data/random.bin` |
+| 3 | `busybox sha256sum /disk/data/random.bin` |
+| 4 | `busybox head -n 3 /disk/etc/os-release` |
+| 5 | `busybox ls -la /disk/dir` |
+| 6 | `busybox find /disk -name '*.txt'` |
+| 7 | `busybox cat /disk/dir/sub/señal.txt` |
+| 8 | `busybox cat /disk/no/such/file` (error y código 1) |
+| 9 | `busybox grep -c ID /disk/etc/os-release` |
+| 10 | `busybox stat -c '%s %h %F' /disk/data/random.bin` |
+
+En QEMU con OVMF, **en 3 arranques seguidos**, y N1 a N4 se siguen cumpliendo:
+
+| # | Criterio |
+|---|---|
+| N5.1 | **El driver, fuera.** El núcleo no tiene código de disco. El driver, en el anillo 3, lee la imagen entera, y su SHA-256 es el que calcula el host. Tocar memoria que no es suya ni de su dispositivo lo para con su causa, y el núcleo sigue |
+| N5.2 | **Los ficheros, fuera.** `fs`, en el anillo 3, lee cada fichero del árbol, y cada SHA-256 es el del host |
+| N5.3 | **Programas de Linux con ficheros.** En los 10 casos, BusyBox da en Hélix la misma salida, el mismo error y el mismo código, byte a byte, que en Linux 6.8 con el mismo disco |
+| N5.4 | **Memoria compartida por capacidades.** Una tarea solo puede ceder páginas suyas, y quien las recibe no tiene más permisos que los cedidos: escribir en una página cedida solo para leer la para, y ceder lo que no es suyo da error |
+| N5.5 | **Salud y fallos.** 1000 aperturas, lecturas y cierres seguidos dejan los marcos y el montón libres como al principio. Si el driver se para a mitad de una lectura, el núcleo sigue, lo vuelve a arrancar, y los programas acaban con la misma salida |
+| N5.6 | **Medido**, en la misma máquina emulada: leer el fichero de 8 MiB de principio a fin (MB/s) y `busybox sha256sum` de ese fichero, en Hélix y en Linux |
+
+N1.6 sigue: en el anillo 0 no entra código de fuera ni código de disco o de ficheros.
+
+**Lo que N5 no cubre, y se dice**: sin IOMMU, un driver con DMA puede escribir en cualquier
+memoria física por medio del dispositivo. Su aislamiento es el del procesador, no el del
+bus. El IOMMU de QEMU (intel-iommu) queda para un hito posterior.
