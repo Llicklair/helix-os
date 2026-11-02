@@ -1,14 +1,16 @@
 //! The system calls (helix-user's `call` numbers): what a task can ask the kernel for.
 //! Everything a task hands over is checked against its own page tables before the kernel
 //! touches it, so a bad pointer is an error for the task and never a fault in the kernel.
-//! Every call also goes to the immune system (immune.rs), before it is carried out.
+//! Every call also goes to the immune system (immune.rs), before it is carried out. A
+//! Linux task's calls are Linux's, and go to linux.rs.
 
 use core::sync::atomic::Ordering;
 
 use crate::ipc::{self, Cap, GRANT, MESSAGE, Message, RECEIVE, SEND};
 use crate::memory::{self, PAGE, USER_END};
+use crate::sched::{self, Personality};
 use crate::trap::{TICKS, TrapFrame};
-use crate::{immune, sched};
+use crate::{immune, linux};
 
 const WRITE: u64 = 0;
 const YIELD: u64 = 1;
@@ -34,12 +36,16 @@ const MAX_WRITE: u64 = 4096;
 /// No capability given with a message (helix-user's NONE).
 const NONE: u64 = u64::MAX;
 
+#[unsafe(link_section = ".text.hot")]
 pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
+    if sched::current_personality() == Personality::Linux {
+        return linux::dispatch(frame);
+    }
     let f = unsafe { &mut *frame };
     // A receive that waited and runs again is not a new call: not counted twice.
     if sched::count_syscall() {
         let (id, name) = sched::current_task();
-        immune::syscall(id, name, f.rax);
+        immune::syscall(id, name, f.rax, Personality::Helix);
     }
     let result = match f.rax {
         WRITE => write(f.rdi, f.rsi),
@@ -64,7 +70,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
 
 /// Copies `out.len()` bytes of the task's memory at `ptr`; false if any of it is not the
 /// task's to read.
-fn copy_from_user(ptr: u64, out: &mut [u8]) -> bool {
+pub fn copy_from_user(ptr: u64, out: &mut [u8]) -> bool {
     copy_user(ptr, out.len() as u64, false, |at, phys, n| unsafe {
         core::ptr::copy_nonoverlapping(memory::virt(phys), out.as_mut_ptr().add(at), n)
     })
@@ -72,7 +78,7 @@ fn copy_from_user(ptr: u64, out: &mut [u8]) -> bool {
 
 /// Copies `data` into the task's memory at `ptr`; false if any of it is not the task's to
 /// write (and then nothing is written).
-fn copy_to_user(ptr: u64, data: &[u8]) -> bool {
+pub fn copy_to_user(ptr: u64, data: &[u8]) -> bool {
     if !copy_user(ptr, data.len() as u64, true, |_, _, _| {}) {
         return false;
     }
@@ -83,7 +89,7 @@ fn copy_to_user(ptr: u64, data: &[u8]) -> bool {
 
 /// Walks `len` bytes of the task's memory at `ptr` page by page, calling `each(offset,
 /// physical address, bytes)`; false at the first page the task may not use that way.
-fn copy_user(ptr: u64, len: u64, write: bool, mut each: impl FnMut(usize, u64, usize)) -> bool {
+pub fn copy_user(ptr: u64, len: u64, write: bool, mut each: impl FnMut(usize, u64, usize)) -> bool {
     let Some(end) = ptr.checked_add(len) else { return false };
     if end > USER_END {
         return false;

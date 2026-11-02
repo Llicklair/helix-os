@@ -7,7 +7,7 @@ use core::sync::atomic::Ordering;
 use helix_immune::{Level, Settings};
 
 use crate::ipc::{self, Cap, GRANT, RECEIVE, SEND};
-use crate::sched::{self, Ending};
+use crate::sched::{self, Ending, Personality};
 use crate::tests::{Report, wait_ticks};
 use crate::{immune, programs, task};
 
@@ -28,7 +28,7 @@ fn spawn(name: &'static str, elf: &[u8], arg: u64, caps: &[Cap]) -> u64 {
 
 /// A server (`server`, under `name`) and a client on two fresh channels: requests go
 /// one way, answers the other. Gives back (server, client).
-fn pair(name: &'static str, server: &[u8], requests: u64) -> (u64, u64) {
+pub fn pair(name: &'static str, server: &[u8], requests: u64) -> (u64, u64) {
     let (to_server, to_client) = (channel(), channel());
     let s = spawn(
         name,
@@ -107,15 +107,15 @@ pub fn run(r: &mut Report) {
     let bare = round_trip();
 
     // --- N3.4 the immune system inside the kernel: it learns the service, then judges it.
-    immune::learn();
+    immune::learn(Personality::Helix);
     for _ in 0..LEARN_ROUNDS {
         let (s, c) = pair("service", programs::SERVER, LEARN_REQUESTS);
         sched::wait(c);
         sched::wait(s);
     }
     let settings = Settings::default();
-    let traces = immune::watch(&settings).expect("it was learning");
-    let thresholds = immune::thresholds().unwrap_or_default();
+    let traces = immune::watch(Personality::Helix, &settings).expect("it was learning");
+    let thresholds = immune::thresholds(Personality::Helix).unwrap_or_default();
     // The same work again: the service stays within itself.
     let (s, c) = pair("service", programs::SERVER, LEARN_REQUESTS);
     let normal = sched::wait(c) == Some(Ending::Exited(0)) && sched::wait(s) == Some(Ending::Exited(0));

@@ -45,6 +45,7 @@ pub struct TrapFrame {
 }
 
 core::arch::global_asm!(
+    ".pushsection .text.hot, \"ax\"",
     ".global trap_common",
     "trap_common:",
     "push rax",
@@ -112,6 +113,7 @@ core::arch::global_asm!(
     "pop rax",
     "add rsp, 16", // the vector and the error code
     "iretq",
+    ".popsection",
 );
 
 /// One stub per vector: the vectors where the CPU pushes no error code get a 0 instead, so
@@ -119,15 +121,17 @@ core::arch::global_asm!(
 macro_rules! stubs {
     ($(($vector:literal, $error:literal)),* $(,)?) => {
         core::arch::global_asm!(concat!(
+            ".pushsection .text.hot, \"ax\"\n",
             $(
                 "trap_stub_", stringify!($vector), ":\n",
                 ".if ", stringify!($error), " == 0\n push 0\n.endif\n",
                 "push ", stringify!($vector), "\n",
                 "jmp trap_common\n",
             )*
-            ".section .rodata\n.balign 8\n.global trap_stubs\ntrap_stubs:\n",
+            ".popsection\n",
+            ".pushsection .rodata\n.balign 8\n.global trap_stubs\ntrap_stubs:\n",
             $( ".quad trap_stub_", stringify!($vector), "\n", )*
-            ".section .text\n",
+            ".popsection\n",
         ));
         const VECTORS: &[u8] = &[$($vector),*];
     };
@@ -241,6 +245,7 @@ static SYSCALL_USER_RSP: AtomicU64 = AtomicU64::new(0);
 // task's kernel stack, then the same frame an interrupt from ring 3 would leave, so that
 // the way back (iretq) and switching tasks are the same as for interrupts.
 core::arch::global_asm!(
+    ".pushsection .text.hot, \"ax\"",
     ".global syscall_entry",
     "syscall_entry:",
     "mov [rip + {user_rsp}], rsp",
@@ -253,6 +258,7 @@ core::arch::global_asm!(
     "push 0",
     "push {vector}",
     "jmp trap_common",
+    ".popsection",
     user_rsp = sym SYSCALL_USER_RSP,
     kernel_rsp = sym SYSCALL_KERNEL_RSP,
     user_ds = const gdt::USER_DS,
@@ -361,6 +367,7 @@ pub const NAMES: [&str; 32] = [
 ];
 
 #[unsafe(no_mangle)]
+#[unsafe(link_section = ".text.hot")]
 extern "sysv64" fn trap_entry(frame: *mut TrapFrame) -> *mut TrapFrame {
     let f = unsafe { &mut *frame };
     let from_user = f.cs & 3 == 3;
@@ -373,6 +380,10 @@ extern "sysv64" fn trap_entry(frame: *mut TrapFrame) -> *mut TrapFrame {
         SYSCALL => syscall::dispatch(frame),
         39 | 47 | SPURIOUS => frame, // spurious: nothing happened, and no end of interrupt
         YIELD if !from_user => sched::tick(frame),
+        // A task's first use of the floating point or SSE registers (sched.rs).
+        7 if from_user && sched::fpu_first_use() => frame,
+        // A Linux task's stack grows down on its own, as on Linux.
+        14 if from_user && crate::linux::grow_stack(arch::cr2(), f.error) => frame,
         // A task that faults is stopped there, and the others go on.
         v if from_user => sched::kill_current(v, f.error, f.rip, if v == 14 { arch::cr2() } else { 0 }),
         3 => {

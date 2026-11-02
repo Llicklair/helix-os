@@ -22,3 +22,4 @@ program!(CAPTEST, "captest");
 program!(TAKER, "taker");
 program!(SENDER, "sender");
 program!(ROGUE, "rogue");
+program!(FPU, "fpu");

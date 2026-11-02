@@ -1,0 +1,10 @@
+[package]
+name = "linux-check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Hito N4: a Linux program built the usual way (x86_64-unknown-linux-musl, the standard
+# library, a static PIE) that knows nothing of Hélix. The same file runs on Linux and on
+# the Hélix kernel (kernel/run.sh).
+[dependencies]

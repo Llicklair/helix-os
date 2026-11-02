@@ -3,8 +3,10 @@
 //! It carries the kernel ELF inside, loads its segments into fresh pages, builds page
 //! tables (physical memory mapped twice: at its own address, so this code keeps running,
 //! and at PHYSICAL_OFFSET for the kernel; the kernel at KERNEL_BASE), records the memory
-//! map, leaves the firmware (ExitBootServices) and jumps to the kernel. Only the few
-//! firmware calls it needs are declared here, from the UEFI specification: no crates.
+//! map, leaves the firmware (ExitBootServices) and jumps to the kernel. On the way it reads
+//! the files of `\HELIX\PROGRAMS` on its own partition into memory, for the kernel to run
+//! (there is no disk driver yet). Only the few firmware calls it needs are declared here,
+//! from the UEFI specification: no crates.
 #![no_std]
 #![no_main]
 
@@ -12,7 +14,7 @@ use core::ffi::c_void;
 use core::fmt::Write;
 use core::ptr;
 
-use helix_bootinfo::{self as bi, BootInfo, Framebuffer, MemoryDescriptor, Segment};
+use helix_bootinfo::{self as bi, BootInfo, File, Framebuffer, MemoryDescriptor, Segment};
 
 static KERNEL: &[u8] = include_bytes!(env!("HELIX_KERNEL_ELF"));
 
@@ -27,6 +29,8 @@ const PAGE: u64 = 4096;
 #[repr(C)]
 struct Guid(u32, u16, u16, [u8; 8]);
 const GRAPHICS_OUTPUT: Guid = Guid(0x9042_a9de, 0x23dc, 0x4a38, [0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a]);
+const LOADED_IMAGE: Guid = Guid(0x5b1b_31a1, 0x9562, 0x11d2, [0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
+const SIMPLE_FILE_SYSTEM: Guid = Guid(0x964e_5b22, 0x6459, 0x11d2, [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
 
 #[repr(C)]
 struct TableHeader {
@@ -64,7 +68,9 @@ struct BootServices {
     allocate_pool: unsafe extern "efiapi" fn(u32, usize, *mut *mut u8) -> Status,
     _free_pool: usize,
     _events: [usize; 6],
-    _protocols: [usize; 9],
+    _install_protocols: [usize; 3],
+    handle_protocol: unsafe extern "efiapi" fn(Handle, *const Guid, *mut *mut c_void) -> Status,
+    _more_protocols: [usize; 5],
     _images: [usize; 4],
     exit_boot_services: unsafe extern "efiapi" fn(Handle, usize) -> Status,
     _monotonic_count: usize,
@@ -103,6 +109,33 @@ struct GraphicsModeInfo {
     _pixel_masks: [u32; 4],
     stride: u32,
 }
+
+/// The start of EFI_LOADED_IMAGE_PROTOCOL: the device it was loaded from.
+#[repr(C)]
+struct LoadedImage {
+    _revision: u32,
+    _parent: Handle,
+    _system: *const SystemTable,
+    device: Handle,
+}
+
+#[repr(C)]
+struct FileSystem {
+    _revision: u64,
+    open_volume: unsafe extern "efiapi" fn(*mut FileSystem, *mut *mut FileHandle) -> Status,
+}
+
+/// EFI_FILE_PROTOCOL, up to what helix-boot calls.
+#[repr(C)]
+struct FileHandle {
+    _revision: u64,
+    open: unsafe extern "efiapi" fn(*mut FileHandle, *mut *mut FileHandle, *const u16, u64, u64) -> Status,
+    close: unsafe extern "efiapi" fn(*mut FileHandle) -> Status,
+    _delete: usize,
+    read: unsafe extern "efiapi" fn(*mut FileHandle, *mut usize, *mut u8) -> Status,
+}
+const READ_ONLY: u64 = 1;
+const DIRECTORY: u64 = 0x10;
 
 // --- The serial port, written directly: the test reads it, and it works after the firmware leaves.
 fn outb(port: u16, value: u8) {
@@ -194,6 +227,85 @@ impl Loader {
     }
 }
 
+/// "\HELIX\PROGRAMS", as UEFI names files (UTF-16, ended by 0).
+const PROGRAMS: [u16; 16] = {
+    let ascii = b"\\HELIX\\PROGRAMS\0";
+    let mut name = [0u16; 16];
+    let mut i = 0;
+    while i < ascii.len() {
+        name[i] = ascii[i] as u16;
+        i += 1;
+    }
+    name
+};
+
+/// Reads every file of `\HELIX\PROGRAMS` on the partition helix-boot came from, whole, into
+/// pages of its own; says how many. No such folder is no files.
+fn read_programs(boot: &Loader, image: Handle, files: &mut [File; bi::MAX_FILES]) -> usize {
+    let bs = boot.bs;
+    let mut loaded: *mut c_void = ptr::null_mut();
+    let mut fs: *mut c_void = ptr::null_mut();
+    let mut volume: *mut FileHandle = ptr::null_mut();
+    let mut dir: *mut FileHandle = ptr::null_mut();
+    unsafe {
+        if (bs.handle_protocol)(image, &LOADED_IMAGE, &mut loaded) != SUCCESS
+            || (bs.handle_protocol)((*(loaded as *const LoadedImage)).device, &SIMPLE_FILE_SYSTEM, &mut fs) != SUCCESS
+            || ((*(fs as *mut FileSystem)).open_volume)(fs as *mut FileSystem, &mut volume) != SUCCESS
+            || ((*volume).open)(volume, &mut dir, PROGRAMS.as_ptr(), READ_ONLY, 0) != SUCCESS
+        {
+            return 0;
+        }
+    }
+    let mut count = 0;
+    // EFI_FILE_INFO: its size, the file's size, ..., its attributes at byte 72, its name at 80.
+    let mut entry = [0u64; 128];
+    while count < bi::MAX_FILES {
+        let mut size = size_of_val(&entry);
+        if unsafe { ((*dir).read)(dir, &mut size, entry.as_mut_ptr() as *mut u8) } != SUCCESS || size == 0 {
+            break;
+        }
+        let bytes = entry.as_ptr() as *const u8;
+        let (file_size, attributes) = (entry[1], entry[9]);
+        let name = unsafe { bytes.add(80) as *const u16 };
+        let mut file = File::default();
+        let mut len = 0;
+        while len < 33 && unsafe { *name.add(len) } != 0 {
+            len += 1;
+        }
+        let ascii = (0..len).all(|i| unsafe { *name.add(i) } < 0x80);
+        if attributes & DIRECTORY != 0 || len > 32 || !ascii {
+            continue;
+        }
+        for i in 0..len {
+            file.name[i] = unsafe { *name.add(i) } as u8;
+        }
+        file.name_len = len as u64;
+        let mut handle: *mut FileHandle = ptr::null_mut();
+        if unsafe { ((*dir).open)(dir, &mut handle, name, READ_ONLY, 0) } != SUCCESS {
+            continue;
+        }
+        file.phys = boot.pages(file_size.div_ceil(PAGE).max(1), bi::MEMORY_FILES);
+        file.size = file_size;
+        let mut done = 0;
+        while done < file_size {
+            let mut n = (file_size - done) as usize;
+            if unsafe { ((*handle).read)(handle, &mut n, (file.phys + done) as *mut u8) } != SUCCESS || n == 0 {
+                fail("a program could not be read whole");
+            }
+            done += n as u64;
+        }
+        unsafe { ((*handle).close)(handle) };
+        say!("helix-boot: program {} ({file_size} bytes)", core::str::from_utf8(file.name()).unwrap_or("?"));
+        files[count] = file;
+        count += 1;
+    }
+    unsafe {
+        ((*dir).close)(dir);
+        ((*volume).close)(volume);
+    }
+    count
+}
+
 const PRESENT: u64 = 1;
 const WRITABLE: u64 = 1 << 1;
 const UNCACHED: u64 = (1 << 3) | (1 << 4); // write-through and cache-disable: device memory
@@ -262,6 +374,10 @@ extern "efiapi" fn efi_main(image: Handle, system: *const SystemTable) -> Status
         count += 1;
     }
     say!("helix-boot: {count} kernel segments loaded, entry {entry:#x}");
+
+    // --- The programs it brings along.
+    let mut files = [File::default(); bi::MAX_FILES];
+    let file_count = read_programs(&boot, image, &mut files);
 
     // --- The screen, if the firmware has one.
     let mut framebuffer = Framebuffer::default();
@@ -335,6 +451,8 @@ extern "efiapi" fn efi_main(image: Handle, system: *const SystemTable) -> Status
         segments,
         segment_count: count as u64,
         framebuffer,
+        files,
+        file_count: file_count as u64,
     };
     // The kernel's view of the stack and of this information: through PHYSICAL_OFFSET. A
     // function expects its stack 8 bytes off a 16-byte boundary (a return address on it).

@@ -94,7 +94,7 @@ derecho.
 | N1 | Arranca y se gobierna solo: memoria, interrupciones, temporizador, planificación | **cumplido** (2026-11-02) |
 | N2 | Tareas de usuario aisladas y llamadas al sistema; el núcleo, protegido contra sí mismo | **cumplido** (2026-11-02) |
 | N3 | Mensajes con capacidades entre tareas, y el sistema inmune dentro del núcleo | **cumplido** (2026-11-02) |
-| N4 | Personalidad Linux: programas estáticos de Linux que no son nuestros, sin modificar, dan la misma salida que en Linux | — |
+| N4 | Personalidad Linux: programas estáticos de Linux que no son nuestros, sin modificar, dan la misma salida que en Linux | **cumplido** (2026-11-02) |
 | N5 | Drivers como procesos (virtio), disco y sistema de ficheros; programas de Linux dinámicos | — |
 | N6 | Personalidad Windows: programas PE de consola (Wine sobre la personalidad Linux) | — |
 | N7 | Personalidad macOS: programas Mach-O de consola | — |
@@ -408,3 +408,95 @@ el anillo 3 y llegan como ficheros.
 
 Cada caso se escribe en una línea con su código de salida, su salida y su error. Los bytes
 que no son ASCII imprimible van como `\xNN`, igual en los dos lados.
+
+**Resultado (2026-11-02): cumplido**, los seis criterios en **3 de 3 arranques**, y N1, N2 y
+N3 se siguen cumpliendo en los tres. Lo comprueba `bash kernel/run.sh`; los brutos están en
+[`evidence/nucleo-n4/`](evidence/nucleo-n4/), con las 17 líneas de Linux en
+`cases-linux.txt`, idénticas byte a byte a las de cada arranque de Hélix.
+
+| # | Resultado |
+|---|---|
+| N4.1 | ✓ Los 16 casos de BusyBox dan en Hélix la misma salida, el mismo error y el mismo código que en Linux 6.8, en los 3 arranques. Hay de todo: texto en UTF-8, `printf` con coma flotante, SHA-256, ordenar, expresiones regulares (`sed`), factorizar, un programa que no existe (código 127) y 200 líneas por `cat` |
+| N4.2 | ✓ El caso 17, `linux-check` con musl, es idéntico también: argumentos, entorno, entrada estándar, `BTreeMap`, coma flotante, el bloque de 4 MiB y «`/etc/hostname`: NotFound» |
+| N4.3 | ✓ Los números de 335 a 511 y uno absurdo devuelven `ENOSYS`, y el programa termina bien. Hay **52 llamadas implementadas** (la lista sale en el puerto serie). BusyBox pidió 5 que faltan (`sendfile`, `setuid`, `setgid`, `prctl` y `rseq`) y aun así dio lo mismo que en Linux. `linux-check astray` pidió a propósito `socket`, `kill` y `ptrace` |
+| N4.4 | ✓ (a) Leer la memoria del núcleo da fallo de página `0x5` en una dirección del núcleo, y `cli`, protección general; un par nativo de al lado termina bien. (b) W^X: `mmap` y `mprotect` escribible y ejecutable a la vez dan `EACCES`; escribible y luego ejecutable, sí, y el código escrito se ejecuta. (c) Con «busybox cannot read /etc/shadow», BusyBox dice él mismo «cat: can't open '/etc/shadow': Permission denied», y el bloqueo queda anotado; con `/etc/hostname`, «No such file or directory». (d) El sistema inmune aprende de 48 trazas de BusyBox. Con la misma carga llega como mucho a registrar, y los resultados no cambian. `linux-check astray`, arrancado como `busybox`, sube a limitar y a aislar, y se congela: «strays from self: 6.6 bits of surprise per syscall … Last thing it did: kill → getppid → open → stat → getuid → socket → ptrace…». El par nativo de al lado termina bien |
+| N4.5 | ✓ Las dos tareas con patrones distintos en los 16 registros XMM se ceden el turno 10 000 veces cada una y no los ven cambiados ninguna vez. 1000 ejecuciones de `busybox true` terminan con 0. Marcos libres 255 140 → 255 140, montón 16 747 696 → 16 747 696 bytes |
+| N4.6 | ✓ En la misma máquina emulada y con el mismo fichero, `getppid` cuesta **722-749 ciclos en Hélix y 2087 en Linux**. Arrancar y terminar `busybox true` cuesta **2,56-2,67 millones de ciclos en Hélix** (cargarlo, ejecutarlo y recogerlo) y **16,6 millones en Linux** (`fork`, `execve` y `wait4`) |
+
+El núcleo tiene ya **4670 líneas** de Rust, 841 de ellas pruebas de arranque, y el cargador
+475. En el anillo 0 siguen solo los 4 paquetes del repositorio. BusyBox y `linux-check` se
+ejecutan en el anillo 3 y llegan como ficheros.
+
+**Cómo hay que leer N4.6**:
+
+- **La máquina es emulada**, como en N2 y N3: el número no dice cuánto costaría en hardware
+  real.
+- **Arrancar un programa en Hélix es más barato porque hace menos.**
+  - Hélix no copia lo que el programa solo lee: sus páginas de código y de datos de solo
+    lectura son las del fichero, compartidas entre todas las tareas que lo ejecutan. Solo
+    copia lo que el programa puede escribir.
+  - Linux, en cambio, duplica el proceso que lanza (`fork`), lee el fichero por el sistema
+    de ficheros y va trayendo cada página la primera vez que se toca.
+  - Esa es la ventaja de diseño. Pero Hélix tampoco tiene todavía sistema de ficheros,
+    procesos padre e hijo ni señales, que Linux sí paga.
+- **El caso 12 no prueba lo que se quería.** El BusyBox de Ubuntu está compilado sin
+  matemáticas en `awk`, y en los dos sistemas responde «Math support is not compiled in»
+  con código 1. La comparación sigue siendo válida, pero ese caso no ejercita la coma
+  flotante de `awk`. La coma flotante sí la ejercitan `printf` (caso 2) y `linux-check`.
+- **El motor juzgó con su perfil general.** Las 48 trazas no le bastaron para un modelo
+  propio de BusyBox («not enough experience with this program»). Aun así separó la carga
+  normal de la variante.
+
+**Lo que destapó**:
+
+1. **Dos fallos míos en `open` y `openat`**: tomaban los argumentos en otro orden, y leían
+   la ruta del registro de las opciones.
+   - El primer arranque lo enseñó: el caso 17 decía «Uncategorized» en vez de «NotFound».
+   - Por lo mismo, la ley no llegó a ver `/etc/shadow`.
+2. **El primer arranque se colgó hasta el límite de QEMU.** El motor inmune de N3 seguía
+   vigilando las tareas nativas, y congeló, con razón, a las dos tareas de prueba de la
+   coma flotante, que solo ceden el turno. `sched::wait` esperaba para siempre a una tarea
+   congelada. Ahora el motor de las tareas de Hélix se para al terminar N3. Por eso el par
+   nativo de N4.4 ya no lo juzga nadie, y que llegue a Normal no prueba nada del sistema
+   inmune: solo que sigue corriendo.
+3. **Una regresión en las medidas de N2 y N3, que se encontró y se arregló antes de dar
+   N4 por bueno.** La primera versión que pasaba los tres arranques tenía estas cifras:
+
+   | Medida | Antes (N2 y N3) | Primera versión de N4 |
+   |---|---|---|
+   | Llamada al sistema vacía | 585-674 ciclos | 1051-1076 |
+   | Ida y vuelta de un mensaje | 89 811-97 411 ciclos | 117 718-119 568 |
+
+   Ese mismo día, el commit de N3, arrancado otra vez en la misma máquina, daba 708 y
+   87 268. Las causas, medidas con variantes del núcleo:
+
+   - **Guardar y reponer la coma flotante en cada cambio de tarea** costaba unos 19 000
+     ciclos por ida y vuelta, y escribir el registro FS unos 5000.
+     - Ahora cada tarea empieza con CR0.TS puesto, y su primera instrucción de coma
+       flotante o SSE avisa al núcleo (#NM). Solo desde entonces se le guardan y reponen
+       los registros.
+     - Una tarea que no los ha usado nunca corre con los registros limpios, nunca con los
+       de otra, ni siquiera con unos que todavía no puede leer. Eso evita la fuga LazyFP
+       (CVE-2018-3665).
+     - FS solo se escribe cuando cambia.
+   - **El resto venía de cómo el compilador había partido el camino caliente.**
+     - La memoria física no influía: desplazarla 0, 1, 3 y 16 marcos dio 835-862 ciclos.
+     - Lo que influía era que unas funciones mínimas del planificador quedaran como
+       llamadas aparte. Bajo emulación, cada llamada y cada retorno cuesta una búsqueda en
+       la caché de traducción.
+     - Ahora esas funciones van siempre en línea, y el camino de interrupciones y
+       llamadas va junto en una sección propia (`.text.hot`).
+
+   Con todo ello, la versión final da **573-588 ciclos** por llamada vacía y **82 234-83 426**
+   por ida y vuelta (276 597-278 754 con el sistema inmune). Es menos que en N2 y N3.
+
+**Lo que N4 aún no tiene**:
+
+- Sistema de ficheros: abrir cualquier fichero da `ENOENT` (N5).
+- Programas dinámicos, que necesitan un cargador `ld.so` (N5).
+- Que un programa de Linux lance otro: no hay `fork`, `execve` ni `clone`, así que tampoco
+  hilos.
+- Señales y tuberías entre programas de Linux.
+- Un reloj de verdad: la hora empieza en 1970 al arrancar.
+- `getrandom` usa RDRAND si la CPU lo tiene. Si no, una mezcla del contador de ciclos, que
+  no es buena aleatoriedad.

@@ -27,7 +27,8 @@ impl Report {
         let bar = match hito {
             "N1" => n - 1,
             "N2" => 6 + n - 1,
-            _ => 12 + n - 1,
+            "N3" => 12 + n - 1,
+            _ => 18 + n - 1,
         };
         if ok {
             screen::passed(bar)
@@ -159,6 +160,7 @@ pub fn run(info: &BootInfo) -> ! {
     SPIN.store(false, Ordering::Relaxed);
     crate::tests2::run(&mut r);
     crate::tests3::run(&mut r);
+    crate::tests4::run(&mut r);
     if r.failed {
         kprintln!("HELIX-KERNEL: FAIL");
         arch::exit(EXIT_FAIL);

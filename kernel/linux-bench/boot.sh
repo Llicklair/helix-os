@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
 # Inside the Hélix Live builder container (kernel/run.sh): boots the Linux that Hélix Live
 # uses (Ubuntu's 6.8, from the helix-os-work volume) in the same emulated machine as the
-# Hélix kernel, with linux-bench as its only program, and prints what a system call costs
-# there (docs/nucleo.md, hito N2.6).
-#   boot.sh <linux-bench binary> <out dir>
+# Hélix kernel, with linux-bench as its init, and prints what a system call costs there
+# (docs/nucleo.md, hito N2.6). With BusyBox and linux-check, they go in too, at /busybox
+# and /linux-check, for the cases of hito N4.
+#   boot.sh <linux-bench binary> <out dir> [<busybox> <linux-check>]
 set -uo pipefail
 BENCH=$1
 OUT=$2
+BUSYBOX=${3:-}
+CHECK=${4:-}
 KERNEL=$(ls /work/root/boot/vmlinuz-* 2> /dev/null | sort -V | tail -1)
 if [ -z "$KERNEL" ]; then
   echo "[linux] no Linux kernel in the helix-os-work volume (bash os/os.sh makes one): not measured"
   exit 0
 fi
 # An initramfs with the program as /init and a console for it.
-python3 - "$BENCH" /tmp/bench.cpio << 'EOF'
+python3 - "$BENCH" /tmp/bench.cpio "$BUSYBOX" "$CHECK" << 'EOF'
 import sys
 out = bytearray()
 ino = 0
@@ -28,10 +31,13 @@ entry("dev", 0o040755)
 entry("dev/console", 0o020600, rdev=(5, 1))
 entry("sys", 0o040755)
 entry("init", 0o100755, open(sys.argv[1], "rb").read())
+for name, path in (("busybox", sys.argv[3]), ("linux-check", sys.argv[4])):
+    if path:
+        entry(name, 0o100755, open(path, "rb").read())
 entry("TRAILER!!!", 0)
 open(sys.argv[2], "wb").write(out)
 EOF
 timeout 600 qemu-system-x86_64 -machine q35 -cpu max -m 1024 -no-reboot \
-  -kernel "$KERNEL" -initrd /tmp/bench.cpio -append "console=ttyS0 quiet panic=-1" \
+  -kernel "$KERNEL" -initrd /tmp/bench.cpio -append "console=ttyS0 quiet loglevel=1 panic=-1" \
   -display none -vga none -serial file:"$OUT/linux.log" -monitor none
 grep -a "HELIX-LINUX" "$OUT/linux.log" | sed 's/\r//' || echo "[linux] the measurement did not come out: see $OUT/linux.log"

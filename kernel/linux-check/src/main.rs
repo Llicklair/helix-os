@@ -1,0 +1,157 @@
+//! A Linux program like any other (hito N4.2, docs/nucleo.md): Rust's standard library on
+//! musl, built for x86_64-unknown-linux-musl, nothing of Hélix in it. Without a mode it
+//! writes what it was given and what it computed, and exits with 3; kernel/run.sh runs
+//! the same file on Linux and on the Hélix kernel and compares what both say.
+//!
+//! The modes are the kernel's tests of the personality, run on Hélix only:
+//! - `odd`: asks for every call number from 335 to 511 and an absurd one;
+//! - `kernel`: reads the kernel's memory; `cli`: turns interrupts off (both must stop it);
+//! - `wx`: memory writable and executable at once, by mmap and by mprotect;
+//! - `astray`: keeps making calls a program like BusyBox never makes;
+//! - `bench`: what getppid costs, in cycles.
+
+use std::arch::asm;
+use std::collections::BTreeMap;
+use std::io::Read;
+
+unsafe fn syscall(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 {
+    let r: i64;
+    unsafe {
+        asm!("syscall", inlateout("rax") n as i64 => r, in("rdi") a, in("rsi") b, in("rdx") c, in("r10") d,
+             in("r8") e, in("r9") f, out("rcx") _, out("r11") _, options(nostack));
+    }
+    r
+}
+
+fn cycles() -> u64 {
+    let (lo, hi): (u32, u32);
+    unsafe { asm!("rdtsc", out("eax") lo, out("edx") hi, options(nomem, nostack, preserves_flags)) };
+    (hi as u64) << 32 | lo as u64
+}
+
+const ENOSYS: i64 = -38;
+const EACCES: i64 = -13;
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("odd") => odd(),
+        Some("kernel") => {
+            let word = unsafe { std::ptr::read_volatile(0xffff_ffff_8000_0000 as *const u64) };
+            println!("read the kernel: {word:#x}");
+        }
+        Some("cli") => unsafe { asm!("cli") },
+        Some("wx") => wx(),
+        Some("astray") => astray(),
+        Some("bench") => bench(),
+        _ => plain(&args),
+    }
+}
+
+/// The case of N4.2: arguments, environment, standard input, the heap, floating point, a
+/// file that is not there, and an exit code.
+fn plain(args: &[String]) -> ! {
+    println!("args: {args:?}");
+    println!("HOME={}", std::env::var("HOME").unwrap_or_default());
+    let mut input = String::new();
+    let _ = std::io::stdin().read_to_string(&mut input);
+    let mut words: BTreeMap<&str, u32> = BTreeMap::new();
+    for w in input.split_whitespace() {
+        *words.entry(w).or_default() += 1;
+    }
+    println!("words: {words:?}");
+    let sum: f64 = (1..=100_000u32).map(|k| 1.0 / (k as f64 * k as f64)).sum();
+    println!("sum of 1/k^2 = {sum:.10}, sqrt(6 sum) = {:.10}", (6.0 * sum).sqrt());
+    println!("sin(1) = {:.10}, exp(1) = {:.10}", 1f64.sin(), 1f64.exp());
+    let block: Vec<u64> = (0..(4 << 20) / 8u64).map(|i| i.wrapping_mul(0x9e37_79b9_7f4a_7c15)).collect();
+    let checksum = block.iter().fold(0u64, |acc, &x| acc.rotate_left(5) ^ x);
+    println!("4 MiB block: {} words, checksum {checksum:#018x}", block.len());
+    drop(block);
+    match std::fs::File::open("/etc/hostname") {
+        Ok(_) => println!("/etc/hostname: there"),
+        Err(e) => println!("/etc/hostname: {:?}", e.kind()),
+    }
+    std::process::exit(3)
+}
+
+/// Every number from 335 to 511, and one no system has: each one Hélix does not have has
+/// to be ENOSYS. (faccessat2, 439, is one it has: with no path, it is an error of its own.)
+fn odd() {
+    let mut wrong = 0;
+    for nr in (335..=511).chain([u64::MAX - 7]) {
+        let r = unsafe { syscall(nr, 0, 0, 0, 0, 0, 0) };
+        if nr != 439 && r != ENOSYS {
+            println!("call {nr}: {r}");
+            wrong += 1;
+        }
+    }
+    std::process::exit(wrong)
+}
+
+/// W^X: never writable and executable at once; one, then the other, is fine.
+fn wx() {
+    const RW: u64 = 1 | 2;
+    const RX: u64 = 1 | 4;
+    const RWX: u64 = 1 | 2 | 4;
+    const PRIVATE_ANONYMOUS: u64 = 0x22;
+    let mmap = |prot| unsafe { syscall(9, 0, 4096, prot, PRIVATE_ANONYMOUS, u64::MAX, 0) };
+    let mprotect = |at, prot| unsafe { syscall(10, at, 4096, prot, 0, 0, 0) };
+    let mut wrong = 0;
+    let both = mmap(RWX);
+    if both != EACCES {
+        println!("mmap writable and executable: {both}");
+        wrong |= 1;
+    }
+    let page = mmap(RW);
+    if page < 0 {
+        println!("mmap writable: {page}");
+        std::process::exit(wrong | 2)
+    }
+    unsafe { (page as *mut u8).write_volatile(0xc3) }; // ret
+    let r = mprotect(page as u64, RWX);
+    if r != EACCES {
+        println!("mprotect writable and executable: {r}");
+        wrong |= 4;
+    }
+    let r = mprotect(page as u64, RX);
+    if r != 0 {
+        println!("mprotect executable: {r}");
+        std::process::exit(wrong | 8)
+    }
+    let call: extern "C" fn() = unsafe { std::mem::transmute(page as usize) };
+    call();
+    let r = mprotect(page as u64, RW);
+    if r != 0 {
+        println!("mprotect writable again: {r}");
+        wrong |= 16;
+    }
+    std::process::exit(wrong)
+}
+
+/// What a program gone wrong might do: who am I, a socket, tracing, files everywhere.
+fn astray() -> ! {
+    loop {
+        unsafe {
+            syscall(102, 0, 0, 0, 0, 0, 0); // getuid
+            syscall(41, 2, 1, 0, 0, 0, 0); // socket
+            syscall(101, 0, 0, 0, 0, 0, 0); // ptrace
+            syscall(62, 1, 0, 0, 0, 0, 0); // kill
+            syscall(110, 0, 0, 0, 0, 0, 0); // getppid
+        }
+        let _ = std::fs::File::open("/etc/passwd");
+        let _ = std::fs::metadata("/root");
+    }
+}
+
+/// Cycles per getppid, as linux-bench measures a call on Linux and helix-user's bench on
+/// Hélix: rdtsc around 100 000 calls, after 1000.
+fn bench() {
+    for _ in 0..1000 {
+        unsafe { syscall(110, 0, 0, 0, 0, 0, 0) };
+    }
+    let start = cycles();
+    for _ in 0..100_000 {
+        unsafe { syscall(110, 0, 0, 0, 0, 0, 0) };
+    }
+    println!("{}", (cycles() - start) / 100_000);
+}

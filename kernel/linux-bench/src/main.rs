@@ -2,9 +2,20 @@
 //! system call costs, the same way helix-user's bench does on the Hélix kernel (rdtsc
 //! around 100 000 calls, after a warm-up), and what a round trip between two processes
 //! costs through pipes, as helix-user's client measures one through channels (hitos N2.6
-//! and N3.6). Says it on the console and powers off.
+//! and N3.6). Then Linux's side of hito N4: the cases of linux-cases.rs, one line each, as
+//! the Hélix kernel writes them, and what getppid and a program's whole life cost here.
+//! Says it all on the console and powers off.
 
 use std::arch::asm;
+use std::ffi::OsStr;
+use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::process::{Command, Stdio};
+
+mod cases {
+    include!("../../linux-cases.rs");
+}
 
 const CALLS: u64 = 100_000;
 
@@ -87,6 +98,52 @@ fn pipe_round_trip() -> u64 {
     if wrong > 0 { 0 } else { spent / ROUND_TRIPS }
 }
 
+/// Runs `argv` (its program at /<argv[0]>) with linux-cases.rs's environment and `stdin`:
+/// its exit code (256 and the signal if one ended it), its output and its error.
+fn run(argv: &[&[u8]], stdin: &[u8]) -> (u64, Vec<u8>, Vec<u8>) {
+    let program = format!("/{}", String::from_utf8_lossy(argv[0]));
+    let mut command = Command::new(program);
+    command.arg0(OsStr::from_bytes(argv[0])).args(argv[1..].iter().map(|a| OsStr::from_bytes(a))).env_clear();
+    for pair in cases::ENV {
+        let at = pair.iter().position(|&b| b == b'=').unwrap();
+        command.env(OsStr::from_bytes(&pair[..at]), OsStr::from_bytes(&pair[at + 1..]));
+    }
+    let child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let Ok(mut child) = child else { return (999, Vec::new(), Vec::new()) };
+    if let Some(mut input) = child.stdin.take() {
+        let _ = input.write_all(stdin);
+    }
+    let Ok(out) = child.wait_with_output() else { return (999, Vec::new(), Vec::new()) };
+    let code = out.status.code().map_or(256 + out.status.signal().unwrap_or(0) as u64, |c| c as u64);
+    (code, out.stdout, out.stderr)
+}
+
+/// Cycles a program's whole life costs here: fork, execve of `busybox true`, wait4, as the
+/// average of 100 (after 10).
+fn life() -> u64 {
+    let argv = [c"busybox".as_ptr(), c"true".as_ptr(), std::ptr::null()];
+    let envp = [c"HOME=/".as_ptr(), c"PATH=/bin".as_ptr(), std::ptr::null()];
+    let once = || unsafe {
+        let child = syscall(57, 0, 0, 0, 0, 0); // fork
+        if child == 0 {
+            syscall(59, c"/busybox".as_ptr() as u64, argv.as_ptr() as u64, envp.as_ptr() as u64, 0, 0); // execve
+            syscall(60, 127, 0, 0, 0, 0);
+        }
+        let mut status = 0i32;
+        syscall(61, child as u64, &mut status as *mut i32 as u64, 0, 0, 0); // wait4
+        status
+    };
+    for _ in 0..10 {
+        once();
+    }
+    let start = cycles();
+    let mut wrong = 0;
+    for _ in 0..100 {
+        wrong += (once() != 0) as u32;
+    }
+    if wrong > 0 { 0 } else { (cycles() - start) / 100 }
+}
+
 fn read(path: &str) -> String {
     std::fs::read_to_string(path).map(|s| s.trim().to_string()).unwrap_or_else(|_| "?".into())
 }
@@ -106,6 +163,23 @@ fn main() {
         read(&format!("{vulnerabilities}/meltdown")),
         read(&format!("{vulnerabilities}/spectre_v2"))
     );
+    // Hito N4: the cases, if their programs are here.
+    if std::path::Path::new("/busybox").exists() && std::path::Path::new("/linux-check").exists() {
+        for (n, (argv, input)) in cases::CASES.iter().enumerate() {
+            let mut stdin = Vec::new();
+            cases::input(input, &mut stdin);
+            let (code, stdout, stderr) = run(argv, &stdin);
+            let mut line = String::new();
+            let _ = cases::line(n + 1, code, &stdout, &stderr, &mut line);
+            println!("{line}");
+        }
+        let (_, out, _) = run(&[b"linux-check", b"bench"], b"");
+        let getppid = String::from_utf8_lossy(&out).trim().to_string();
+        println!(
+            "HELIX-LINUX: Linux {release}: getppid costs {getppid} cycles in linux-check (the same file as on Hélix); fork, execve and wait4 of `busybox true` {} cycles (average of 100)",
+            life()
+        );
+    }
     // reboot(LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2, LINUX_REBOOT_CMD_POWER_OFF)
     unsafe { syscall(169, 0xfee1_dead, 672_274_793, 0x4321_fedc, 0, 0) };
 }

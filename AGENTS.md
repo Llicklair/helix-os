@@ -43,7 +43,7 @@ INSTALL=1 bash os/os.sh                         # además, instala en un segundo
 # la sesión de escritorio (cage + WebKitGTK) sin máquina virtual, en una salida sin pantalla:
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" -v "$(pwd -W)/os/out:/out" ubuntu:24.04 bash /src/os/kiosk-try.sh
 
-bash kernel/run.sh                              # el núcleo de Hélix (docs/nucleo.md): 3 arranques en QEMU, hitos N1 y N2, y la medida de Linux
+bash kernel/run.sh                              # el núcleo de Hélix (docs/nucleo.md): 3 arranques en QEMU, hitos N1 a N4, y Linux en la misma máquina
 RUNS=1 bash kernel/run.sh                       # un solo arranque
 
 # helix-sensor (sensor/) y helix-enforcer (enforcer/), C + libbpf, se compilan en Linux
@@ -88,6 +88,31 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
   - Docker Desktop en Windows puede servir viejo o a medias un binario montado
     directamente desde `target/<triple>/release`, que cargo deja como enlace duro. Hay que
     copiarlo antes a otra carpeta (`kernel/run.sh` lo copia a `kernel/out/`).
+  - Los registros de coma flotante y SSE son de la tarea, nunca del núcleo, que se compila
+    sin SSE. Una tarea los recibe la primera vez que los usa (#NM con CR0.TS,
+    `sched::fpu_first_use`); desde entonces `sched::switch` se los guarda y repone. Una
+    tarea que no los usa corre con ellos limpios, nunca con los de otra (LazyFP). El
+    ensamblador acepta instrucciones SSE en `asm!` aunque el target no las tenga
+    (`helix-user/src/bin/fpu.rs`).
+  - En la máquina emulada, cada llamada y cada retorno del camino de una interrupción o
+    de una llamada al sistema cuestan una búsqueda en la caché de traducción de QEMU. Por
+    eso los ayudantes pequeños de ese camino llevan `#[inline(always)]`, y el camino va
+    junto en `.text.hot` (`linker.ld`). Si algo de ahí cambia, compara N2.6 y N3.6 antes y
+    después: en N4, dejar `count_syscall` fuera de línea subió la llamada vacía de ~580 a
+    ~1060 ciclos.
+  - La personalidad Linux (N4) está en `helix-kernel/src/linux.rs`. Los programas de Linux
+    llegan como ficheros de la partición de arranque (`\HELIX\PROGRAMS`, `files.rs`), no
+    dentro del núcleo. Sus páginas de solo lectura son las del fichero, prestadas
+    (`memory::BORROWED`): nunca se liberan con la tarea, y un `mprotect` a escribible hace
+    una copia.
+  - Un motor inmune que vigila congela a cualquier tarea que se sale de lo que aprendió,
+    también a las de prueba, y `sched::wait` a una tarea congelada no vuelve nunca: el
+    arranque se queda hasta el `timeout` de QEMU. Las pruebas que no son del sistema inmune
+    corren con su motor parado (`immune::stop`), o terminan antes la tarea (`sched::end`).
+  - Los casos de N4 (`kernel/linux-cases.rs`) los incluyen a la vez el núcleo y
+    `linux-bench`: están fijados por los criterios y no se tocan. BusyBox se baja del
+    paquete de Ubuntu con sus dos SHA-256 fijados en `kernel/run.sh` (caché en
+    `kernel/out/busybox/`).
 - Hélix Live (`os/`):
   - **QEMU en Docker no tiene KVM** en Windows 10, porque WSL2 no da virtualización
     anidada: la máquina se emula por software y arrancar tarda minutos.

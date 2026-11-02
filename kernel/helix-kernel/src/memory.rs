@@ -24,6 +24,10 @@ pub const WRITABLE: u64 = 1 << 1;
 pub const USER: u64 = 1 << 2;
 const UNCACHED: u64 = (1 << 3) | (1 << 4);
 const HUGE: u64 = 1 << 7;
+/// A page of a task backed by a frame it does not own (a boot file's, shared by every task
+/// that runs the program, read-only): never freed with the task. A bit the CPU leaves to
+/// the system.
+pub const BORROWED: u64 = 1 << 9;
 pub const NO_EXECUTE: u64 = 1 << 63;
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 /// Where the lower half, a task's own, ends.
@@ -229,18 +233,59 @@ pub fn map(root: u64, virt_addr: u64, phys: u64, flags: u64) {
     })
 }
 
-/// Unmaps the 4 KiB page at `virt_addr` and says which frame it had (the caller owns it).
-pub fn unmap(root: u64, virt_addr: u64) -> Option<u64> {
+/// The last-level entry that maps `virt_addr`, if every table on the way is there (none is
+/// made).
+fn leaf(root: u64, virt_addr: u64) -> Option<&'static mut u64> {
+    let mut table = root;
+    for level in (1..4).rev() {
+        let entry = unsafe { *(virt(table) as *const u64).add(index(virt_addr, level)) };
+        if entry & PRESENT == 0 || entry & HUGE != 0 {
+            return None;
+        }
+        table = entry & ADDRESS;
+    }
+    Some(unsafe { &mut *(virt(table) as *mut u64).add(index(virt_addr, 0)) })
+}
+
+/// Unmaps the 4 KiB page at `virt_addr` and says which frame it had, and whether that
+/// frame is borrowed (`BORROWED`: not the caller's to free).
+pub fn unmap_page(root: u64, virt_addr: u64) -> Option<(u64, bool)> {
     without_interrupts(|| {
-        let pt = walk(root, virt_addr, 3);
-        let entry = unsafe { &mut *pt.add(index(virt_addr, 0)) };
+        let entry = leaf(root, virt_addr)?;
         if *entry & PRESENT == 0 {
             return None;
         }
-        let phys = *entry & ADDRESS;
+        let page = (*entry & ADDRESS, *entry & BORROWED != 0);
         *entry = 0;
         arch::invlpg(virt_addr);
-        Some(phys)
+        Some(page)
+    })
+}
+
+/// Unmaps the 4 KiB page at `virt_addr` and says which frame it had (the caller owns it).
+pub fn unmap(root: u64, virt_addr: u64) -> Option<u64> {
+    unmap_page(root, virt_addr).map(|(phys, _)| phys)
+}
+
+/// The page at `virt_addr` as mapped: its frame and its flags (the entry's own bits).
+pub fn page(root: u64, virt_addr: u64) -> Option<(u64, u64)> {
+    without_interrupts(|| {
+        let entry = leaf(root, virt_addr)?;
+        (*entry & PRESENT != 0).then_some((*entry & ADDRESS, *entry & !ADDRESS))
+    })
+}
+
+/// Gives the mapped page at `virt_addr` the frame `phys` and `flags` instead of what it
+/// had; false if nothing is mapped there.
+pub fn remap(root: u64, virt_addr: u64, phys: u64, flags: u64) -> bool {
+    without_interrupts(|| {
+        let Some(entry) = leaf(root, virt_addr) else { return false };
+        if *entry & PRESENT == 0 {
+            return false;
+        }
+        *entry = phys | PRESENT | flags;
+        arch::invlpg(virt_addr);
+        true
     })
 }
 
@@ -293,8 +338,8 @@ pub fn new_address_space() -> Option<u64> {
     Some(root)
 }
 
-/// Frees everything a task's address space has in its lower half, its tables and the
-/// address space itself. The upper half is the kernel's, and stays.
+/// Frees everything a task's address space has in its lower half (but borrowed frames),
+/// its tables and the address space itself. The upper half is the kernel's, and stays.
 pub fn destroy_address_space(root: u64) {
     fn free_tree(table: u64, level: u32) {
         for i in 0..512 {
@@ -305,7 +350,7 @@ pub fn destroy_address_space(root: u64) {
             if level > 0 {
                 assert!(entry & HUGE == 0, "a task has a huge page");
                 free_tree(entry & ADDRESS, level - 1);
-            } else {
+            } else if entry & BORROWED == 0 {
                 free_frame(entry & ADDRESS);
             }
         }

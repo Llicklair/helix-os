@@ -54,6 +54,67 @@ pub unsafe fn set_cr0(value: u64) {
     unsafe { asm!("mov cr0, {}", in(reg) value, options(nostack, preserves_flags)) }
 }
 
+pub fn cr4() -> u64 {
+    let value: u64;
+    unsafe { asm!("mov {}, cr4", out(reg) value, options(nomem, nostack, preserves_flags)) }
+    value
+}
+
+/// Unsafe: as for CR0.
+pub unsafe fn set_cr4(value: u64) {
+    unsafe { asm!("mov cr4, {}", in(reg) value, options(nostack, preserves_flags)) }
+}
+
+/// Floating point and SSE for tasks (hito N4): the x87 unit present and its errors as
+/// exceptions (CR0 MP and NE, not EM), and SSE with its own exceptions (CR4 OSFXSR and
+/// OSXMMEXCPT). The kernel itself is built without them, and never touches those
+/// registers: they are the running task's (sched.rs keeps them for each).
+pub fn enable_sse() {
+    unsafe {
+        set_cr0((cr0() & !(1 << 2) & !(1 << 3)) | 1 << 1 | 1 << 5);
+        set_cr4(cr4() | 1 << 9 | 1 << 10);
+    }
+}
+
+/// Saves the floating point and SSE registers into `area` (512 bytes, 16-byte aligned).
+pub unsafe fn fxsave(area: *mut u8) {
+    unsafe { asm!("fxsave64 [{}]", in(reg) area, options(nostack, preserves_flags)) }
+}
+
+/// Loads them back from `area`.
+pub unsafe fn fxrstor(area: *const u8) {
+    unsafe { asm!("fxrstor64 [{}]", in(reg) area, options(nostack, preserves_flags)) }
+}
+
+/// The base of the FS segment in ring 3: where a task's thread-local storage starts.
+pub const FS_BASE: u32 = 0xc000_0100;
+
+/// CPUID `leaf` (subleaf 0): eax, ebx, ecx, edx.
+pub fn cpuid(leaf: u32) -> [u32; 4] {
+    #[allow(unused_unsafe)]
+    let r = unsafe { core::arch::x86_64::__cpuid_count(leaf, 0) };
+    [r.eax, r.ebx, r.ecx, r.edx]
+}
+
+/// 64 random bits: from the CPU's generator (RDRAND) where it has one; otherwise from the
+/// time stamp counter, mixed (not good randomness: said in docs/nucleo.md).
+pub fn random() -> u64 {
+    if cpuid(1)[2] & 1 << 30 != 0 {
+        for _ in 0..10 {
+            let (value, ok): (u64, u8);
+            unsafe { asm!("rdrand {}", "setc {}", out(reg) value, out(reg_byte) ok, options(nomem, nostack)) };
+            if ok != 0 {
+                return value;
+            }
+        }
+    }
+    // splitmix64 of the cycle count.
+    let mut z = cycles().wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
 pub fn cr3() -> u64 {
     let value: u64;
     unsafe { asm!("mov {}, cr3", out(reg) value, options(nomem, nostack, preserves_flags)) }

@@ -6,7 +6,11 @@ ENTRY(_start)
 SECTIONS
 {
     . = 0xffffffff80000000;
-    .text : ALIGN(4K) { *(.text .text.*) }
+    /* The way every interrupt and system call takes (.text.hot) comes first, all together:
+       under emulation, a jump to another page of code costs a lookup, and without this the
+       cost of a system call moved with wherever unrelated code landed. Linux's calls
+       (.text.warm) right after. */
+    .text : ALIGN(4K) { *(.text.hot) *(.text.warm) *(.text .text.*) }
     /* .extable: (where a fault may happen, where to go on) pairs for the kernel's own
        tests that fault on purpose (trap.rs). */
     .rodata : ALIGN(4K) {

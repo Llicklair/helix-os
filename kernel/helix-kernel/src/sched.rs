@@ -9,7 +9,15 @@
 //! idle thread waits for the next interrupt. The immune system can limit a task (it gets
 //! one turn in four) or freeze it (none), never the other way round. There is a fixed
 //! number of slots, made at boot: making and ending threads never grows the heap (N2.5).
+//!
+//! A task runs as a Hélix program or as a Linux one (its personality, hito N4). Either way
+//! its floating point and SSE registers and its FS base are its own. A task that has never
+//! used those registers runs with CR0.TS set and the registers clean: its first use traps
+//! (#NM, `fpu_first_use`), and from then on they are kept and put back whenever it gets
+//! the CPU. A task never runs with another's registers in the CPU, not even ones it cannot
+//! read yet (the LazyFP leak, CVE-2018-3665): that is why they are cleaned, not left.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::mem::size_of;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -17,12 +25,20 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use crate::arch::{self, Global, without_interrupts};
 use crate::gdt::{self, KERNEL_CS, KERNEL_DS};
 use crate::ipc::{self, Cap};
+use crate::linux::Process;
 use crate::memory;
 use crate::trap::{NAMES, SYSCALL_KERNEL_RSP, TICKS, TrapFrame};
 
 pub const MAX_THREADS: usize = 64;
 /// A limited task gets one turn in this many.
 const LIMITED_SHARE: u8 = 4;
+
+/// Which system calls a task makes: Hélix's own, or Linux's (linux.rs).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Personality {
+    Helix,
+    Linux,
+}
 
 /// How a thread ended.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -64,6 +80,13 @@ struct Thread {
     passed_over: u8,
     /// The immune system isolated it: no turns, kept as it is (the evidence).
     frozen: bool,
+    personality: Personality,
+    /// Its thread pointer (arch_prctl).
+    fs_base: u64,
+    /// It has used the floating point or SSE registers: they are kept for it.
+    fpu_user: bool,
+    /// What a Linux task has besides (linux.rs).
+    linux: Option<Box<Process>>,
 }
 
 impl Thread {
@@ -86,8 +109,81 @@ impl Thread {
             limited: false,
             passed_over: 0,
             frozen: false,
+            personality: Personality::Helix,
+            fs_base: 0,
+            fpu_user: false,
+            linux: None,
         }
     }
+}
+
+/// The floating point and SSE registers of each slot's thread, as `fxsave` leaves them.
+#[repr(C, align(16))]
+struct FpuArea([u8; 512]);
+static FPU: Global<[FpuArea; MAX_THREADS]> = Global::new([const { FpuArea([0; 512]) }; MAX_THREADS]);
+/// Registers as at reset: all zero, the x87 control word and MXCSR as the CPU starts them.
+static FPU_CLEAN: Global<FpuArea> = Global::new(FpuArea([0; 512]));
+/// The slot whose registers are the ones in the CPU now; NOBODY when they are clean.
+static FPU_OWNER: Global<usize> = Global::new(NOBODY);
+const NOBODY: usize = usize::MAX;
+/// CR0.TS as the kernel last set it.
+static FPU_TRAPS: Global<bool> = Global::new(false);
+/// The FS base last written (sched::switch writes it only when it has to change).
+static FS_NOW: Global<u64> = Global::new(0);
+
+fn reset_area(area: &mut [u8; 512]) {
+    area.fill(0);
+    area[0..2].copy_from_slice(&0x037fu16.to_le_bytes());
+    area[24..28].copy_from_slice(&0x1f80u32.to_le_bytes());
+}
+
+/// A new thread's registers: as at reset.
+fn fpu_reset(slot: usize) {
+    reset_area(unsafe { &mut (*FPU.get())[slot].0 });
+}
+
+/// CR0.TS on (a use of the registers traps) or off; written only when it changes.
+fn fpu_traps(on: bool) {
+    let traps = unsafe { &mut *FPU_TRAPS.get() };
+    if *traps != on {
+        unsafe { arch::set_cr0(if on { arch::cr0() | 1 << 3 } else { arch::cr0() & !(1 << 3) }) };
+        *traps = on;
+    }
+}
+
+/// The registers in the CPU become slot `next`'s (or clean, for NOBODY): the owner's are
+/// kept first. Interrupts are off.
+#[unsafe(link_section = ".text.hot")]
+fn fpu_hand_over(next: usize) {
+    let owner = unsafe { &mut *FPU_OWNER.get() };
+    if *owner == next {
+        return;
+    }
+    fpu_traps(false); // fxsave and fxrstor trap too with TS on
+    unsafe {
+        let areas = &mut *FPU.get();
+        if *owner != NOBODY {
+            arch::fxsave(areas[*owner].0.as_mut_ptr());
+        }
+        if next == NOBODY {
+            arch::fxrstor((*FPU_CLEAN.get()).0.as_ptr());
+        } else {
+            arch::fxrstor(areas[next].0.as_ptr());
+        }
+    }
+    *owner = next;
+}
+
+/// A task used the floating point or SSE registers for the first time (#NM with CR0.TS
+/// on): from now on they are its own, and the instruction runs again.
+pub fn fpu_first_use() -> bool {
+    let s = sched();
+    let i = s.current;
+    let Some(t) = s.slots[i].as_mut().filter(|t| t.user && !t.fpu_user) else { return false };
+    t.fpu_user = true;
+    fpu_hand_over(i);
+    fpu_traps(false);
+    true
 }
 
 struct Scheduler {
@@ -100,10 +196,12 @@ static SCHED: Global<Option<Scheduler>> = Global::new(None);
 /// Read while the timer changes it: atomic.
 static SWITCHES: AtomicU64 = AtomicU64::new(0);
 
+#[inline(always)]
 fn sched() -> &'static mut Scheduler {
     unsafe { (*SCHED.get()).as_mut().expect("scheduler not started") }
 }
 
+#[inline(always)]
 fn current() -> Option<&'static mut Thread> {
     let s = sched();
     s.slots[s.current].as_mut()
@@ -119,6 +217,7 @@ pub fn init() {
         let mut slots: Vec<Option<Thread>> = (0..MAX_THREADS).map(|_| None).collect();
         slots[0] = Some(Thread::new("boot", core::ptr::null_mut(), memory::root(), None));
         unsafe { *SCHED.get() = Some(Scheduler { slots, current: 0, next_id: 1 }) };
+        reset_area(unsafe { &mut (*FPU_CLEAN.get()).0 });
     });
     new_kernel_thread("idle", idle, 0, false, true).expect("no kernel stack for the idle thread");
 }
@@ -134,6 +233,7 @@ fn insert(mut thread: Thread) -> Option<u64> {
     without_interrupts(|| {
         let s = sched();
         let free = s.slots.iter().position(|t| t.is_none())?;
+        fpu_reset(free);
         thread.id = s.next_id;
         s.next_id += 1;
         let id = thread.id;
@@ -186,15 +286,28 @@ fn new_kernel_thread(
 }
 
 /// Starts a program in ring 3 in the address space `root` (task.rs made it), at `rip`,
-/// with its stack at `rsp` and the capabilities `caps` in its first slots. The thread owns
-/// the address space from here on.
-pub fn spawn_user(name: &'static str, root: u64, rip: u64, rsp: u64, arg: u64, caps: &[Cap]) -> Option<u64> {
+/// with its stack at `rsp` and the capabilities `caps` in its first slots, as a task of
+/// `personality` (with what a Linux one has besides, `linux`). The thread owns the
+/// address space from here on.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_user(
+    name: &'static str,
+    root: u64,
+    rip: u64,
+    rsp: u64,
+    arg: u64,
+    caps: &[Cap],
+    personality: Personality,
+    linux: Option<Box<Process>>,
+) -> Option<u64> {
     let Some((slot, top)) = memory::alloc_kernel_stack() else {
         memory::destroy_address_space(root);
         return None;
     };
     let mut thread = Thread::new(name, first_frame(top, rip, Some(rsp), arg), root, Some((slot, top)));
     thread.user = true;
+    thread.personality = personality;
+    thread.linux = linux;
     for (i, &cap) in caps.iter().take(ipc::SLOTS).enumerate() {
         thread.caps[i] = Some(cap);
     }
@@ -209,6 +322,7 @@ pub fn spawn_user(name: &'static str, root: u64, rip: u64, rsp: u64, arg: u64, c
 /// Gives the CPU to the next thread that can run (not ended, asleep, waiting on a channel
 /// or frozen; a limited one only on its turn), or to the idle thread if none can, and
 /// says which frame to resume.
+#[unsafe(link_section = ".text.hot")]
 fn switch() -> *mut TrapFrame {
     let s = sched();
     let from = s.current;
@@ -245,6 +359,24 @@ fn switch() -> *mut TrapFrame {
     if arch::cr3() != t.root {
         unsafe { arch::set_cr3(t.root) };
     }
+    if t.user {
+        // Its own floating point and SSE registers (kernel threads never use them): put back
+        // if it uses them; clean, and trapping, if it never has.
+        if t.fpu_user {
+            fpu_hand_over(i);
+            fpu_traps(false);
+        } else {
+            fpu_hand_over(NOBODY);
+            fpu_traps(true);
+        }
+        // Its own thread pointer. Ring 3 can only ever put 0 there (no FSGSBASE, and every
+        // segment of the GDT has base 0), so 0 after 0 needs no writing.
+        let fs = unsafe { &mut *FS_NOW.get() };
+        if t.fs_base != 0 || *fs != 0 {
+            arch::wrmsr(arch::FS_BASE, t.fs_base);
+            *fs = t.fs_base;
+        }
+    }
     t.frame
 }
 
@@ -260,6 +392,7 @@ pub fn sleep(ticks: u64) {
 }
 
 /// The timer: keeps the interrupted thread's frame and gives back the next one's.
+#[unsafe(link_section = ".text.hot")]
 pub fn tick(frame: *mut TrapFrame) -> *mut TrapFrame {
     if unsafe { (*SCHED.get()).is_none() } {
         return frame;
@@ -273,6 +406,16 @@ pub fn tick(frame: *mut TrapFrame) -> *mut TrapFrame {
 /// The running thread gives the CPU up (a system call).
 pub fn yield_now(frame: *mut TrapFrame) -> *mut TrapFrame {
     tick(frame)
+}
+
+/// The running task sleeps for `ticks` timer ticks (a system call): its frame is kept, and
+/// the next thread runs.
+pub fn sleep_current(ticks: u64, frame: *mut TrapFrame) -> *mut TrapFrame {
+    if let Some(t) = current() {
+        t.wake_at = TICKS.load(Ordering::Relaxed) + ticks;
+        t.frame = frame;
+    }
+    switch()
 }
 
 /// The running task waits for a message on `channel`: when one comes (`wake`), it makes
@@ -298,6 +441,7 @@ pub fn wake(channel: u16) {
 
 /// Counts a system call of the running thread; false if it is a receive made again after
 /// waiting (not a new call).
+#[inline(always)]
 pub fn count_syscall() -> bool {
     let Some(t) = current() else { return true };
     if t.restarting {
@@ -309,12 +453,36 @@ pub fn count_syscall() -> bool {
 }
 
 /// The running thread: its id and name.
+#[inline(always)]
 pub fn current_task() -> (u64, &'static str) {
     sched().slots[sched().current].as_ref().map_or((0, "?"), |t| (t.id, t.name))
 }
 
 pub fn current_name() -> &'static str {
     current_task().1
+}
+
+#[inline(always)]
+pub fn current_personality() -> Personality {
+    current().map_or(Personality::Helix, |t| t.personality)
+}
+
+/// What the running task has as a Linux program, if it is one.
+pub fn linux_process() -> Option<&'static mut Process> {
+    current()?.linux.as_deref_mut()
+}
+
+/// The running task's thread pointer, from now on.
+pub fn set_fs_base(base: u64) {
+    if let Some(t) = current() {
+        t.fs_base = base;
+        arch::wrmsr(arch::FS_BASE, base);
+        unsafe { *FS_NOW.get() = base };
+    }
+}
+
+pub fn fs_base() -> u64 {
+    current().map_or(0, |t| t.fs_base)
 }
 
 /// The address space of the running thread.
@@ -360,9 +528,18 @@ pub fn frozen(id: u64) -> bool {
     without_interrupts(|| find(id).is_some_and(|t| t.frozen))
 }
 
+/// The thread the boot thread waits for (`wait`): when it ends, the boot thread runs again
+/// at once, not at its next tick.
+static WAITED: AtomicU64 = AtomicU64::new(0);
+
 fn end_current(ending: Ending) -> *mut TrapFrame {
     if let Some(t) = current() {
         t.ending = Some(ending);
+        if t.id == WAITED.load(Ordering::Relaxed)
+            && let Some(boot) = sched().slots[0].as_mut()
+        {
+            boot.wake_at = 0;
+        }
     }
     switch()
 }
@@ -375,7 +552,9 @@ pub fn exit_current(code: u64) -> *mut TrapFrame {
 /// The running task faulted: it is stopped, the cause goes to the serial port, and the
 /// next thread runs. A page fault just below its stack is its stack running out.
 pub fn kill_current(vector: u64, error: u64, rip: u64, address: u64) -> *mut TrapFrame {
-    let overflow = vector == 14 && (crate::task::STACK_GUARD..crate::task::STACK_BOTTOM).contains(&address);
+    let overflow = vector == 14
+        && ((crate::task::STACK_GUARD..crate::task::STACK_BOTTOM).contains(&address)
+            || (crate::linux::STACK_GUARD..crate::linux::STACK_LOWEST).contains(&address));
     let name = NAMES.get(vector as usize).copied().unwrap_or("interrupt");
     let cause = if overflow { "stack overflow" } else { name };
     let task = current_name();
@@ -414,13 +593,27 @@ pub fn end(id: u64) {
 }
 
 /// Waits for thread `id` to end, frees all it had, and says how it ended. From the boot
-/// thread only: it sleeps until the timer comes.
+/// thread only: it sleeps until the thread ends.
 pub fn wait(id: u64) -> Option<Ending> {
+    wait_full(id).map(|(ending, _)| ending)
+}
+
+/// As `wait`, and gives back what the task had as a Linux program (its output).
+pub fn wait_full(id: u64) -> Option<(Ending, Option<Box<Process>>)> {
     loop {
         let done = without_interrupts(|| {
             let s = sched();
-            let i = s.slots.iter().position(|t| t.as_ref().is_some_and(|t| t.id == id))?;
-            let ending = s.slots[i].as_ref()?.ending?;
+            let Some(i) = s.slots.iter().position(|t| t.as_ref().is_some_and(|t| t.id == id)) else {
+                return Some(None);
+            };
+            let Some(ending) = s.slots[i].as_ref().and_then(|t| t.ending) else {
+                // Not yet: sleep until it ends (end_current wakes this thread), or a while.
+                WAITED.store(id, Ordering::Relaxed);
+                if let Some(t) = current() {
+                    t.wake_at = TICKS.load(Ordering::Relaxed) + 100;
+                }
+                return None;
+            };
             let t = s.slots[i].take()?;
             if let Some((slot, _)) = t.stack {
                 memory::free_kernel_stack(slot);
@@ -428,21 +621,25 @@ pub fn wait(id: u64) -> Option<Ending> {
             if t.user {
                 memory::destroy_address_space(t.root);
             }
-            Some(Some(ending))
+            // Its registers do not stay in the CPU for the next one.
+            if unsafe { *FPU_OWNER.get() } == i {
+                unsafe { *FPU_OWNER.get() = NOBODY };
+                let traps = unsafe { *FPU_TRAPS.get() };
+                fpu_traps(false);
+                unsafe { arch::fxrstor((*FPU_CLEAN.get()).0.as_ptr()) };
+                fpu_traps(traps);
+            }
+            Some(Some((ending, t.personality, t.linux)))
         });
         match done {
-            Some(ending) => {
-                crate::immune::ended(id);
-                return ending;
+            Some(Some((ending, personality, linux))) => {
+                crate::immune::ended(id, personality);
+                return Some((ending, linux));
             }
-            None if !alive(id) => return None,
-            None => sleep(1),
+            Some(None) => return None,
+            None => unsafe { core::arch::asm!("int 0x81") },
         }
     }
-}
-
-fn alive(id: u64) -> bool {
-    without_interrupts(|| sched().slots.iter().any(|t| t.as_ref().is_some_and(|t| t.id == id)))
 }
 
 /// System calls thread `id` has made so far.

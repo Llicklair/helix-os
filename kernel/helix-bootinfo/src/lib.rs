@@ -1,5 +1,5 @@
-//! What helix-boot hands to helix-kernel: where memory is, where the kernel landed and
-//! where the screen is. Both sides use this one definition (`repr(C)`, physical addresses
+//! What helix-boot hands to helix-kernel: where memory is, where the kernel landed, where
+//! the screen is and the programs it brought along. Both sides use this one definition (`repr(C)`, physical addresses
 //! only, nothing that points into the loader).
 #![no_std]
 
@@ -10,12 +10,15 @@ pub const PHYSICAL_OFFSET: u64 = 0xffff_8000_0000_0000;
 /// Where the kernel image lives (kernel/helix-kernel/linker.ld).
 pub const KERNEL_BASE: u64 = 0xffff_ffff_8000_0000;
 pub const MAX_SEGMENTS: usize = 8;
+pub const MAX_FILES: usize = 16;
 
 /// UEFI memory types the loader gives what it leaves to the kernel (UEFI reserves
 /// 0x8000_0000 and up for operating system loaders).
 pub const MEMORY_KERNEL: u32 = 0x8000_0000;
 /// The loader's page tables, the first kernel stack and this boot information.
 pub const MEMORY_BOOT: u32 = 0x8000_0001;
+/// The files the loader read for the kernel (`files`).
+pub const MEMORY_FILES: u32 = 0x8000_0002;
 
 /// UEFI memory types the kernel may take once the firmware is gone.
 pub const MEMORY_BOOT_SERVICES_CODE: u32 = 3;
@@ -45,6 +48,23 @@ pub struct Framebuffer {
     pub format: u32,
 }
 
+/// A file of the boot partition's `\HELIX\PROGRAMS`, read whole: `size` bytes at `phys`, page
+/// aligned. Its name is ASCII, `name_len` bytes of `name`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct File {
+    pub name: [u8; 32],
+    pub name_len: u64,
+    pub phys: u64,
+    pub size: u64,
+}
+
+impl File {
+    pub fn name(&self) -> &[u8] {
+        &self.name[..(self.name_len as usize).min(32)]
+    }
+}
+
 #[repr(C)]
 pub struct BootInfo {
     pub magic: u64,
@@ -56,6 +76,8 @@ pub struct BootInfo {
     pub segments: [Segment; MAX_SEGMENTS],
     pub segment_count: u64,
     pub framebuffer: Framebuffer,
+    pub files: [File; MAX_FILES],
+    pub file_count: u64,
 }
 
 /// One UEFI memory descriptor.

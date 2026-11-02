@@ -42,6 +42,7 @@ pub fn init() {
     write(TIMER_INITIAL, TIMER_COUNT);
 }
 
+#[unsafe(link_section = ".text.hot")]
 pub fn end_of_interrupt() {
     write(EOI, 0);
 }

@@ -26,7 +26,7 @@ step "the Hélix kernel, its UEFI loader and its test programs build, with no pa
     cargo build -q --release -p helix-user --target x86_64-unknown-none --target-dir target/user
   HELIX_USER_DIR="$(pwd -W 2> /dev/null || pwd)/target/user/x86_64-unknown-none/release" \
     cargo build -q --release -p helix-kernel --target x86_64-unknown-none
-  cargo build -q --release -p linux-bench --target x86_64-unknown-linux-musl
+  cargo build -q --release -p linux-bench -p linux-check --target x86_64-unknown-linux-musl
   HELIX_KERNEL_ELF="$(pwd -W 2> /dev/null || pwd)/target/x86_64-unknown-none/release/helix-kernel" \
     cargo build -q --release -p helix-boot --target x86_64-unknown-uefi
 )

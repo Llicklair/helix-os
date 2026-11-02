@@ -1,7 +1,7 @@
 //! The Hélix kernel (docs/nucleo.md). For now it boots, takes the machine over and runs
 //! the boot tests of hitos N1 (memory, interrupts, the timer, preemptive scheduling), N2
-//! (user tasks in ring 3, isolation, system calls, W^X) and N3 (capability messages, the
-//! law and the immune engine inside the kernel).
+//! (user tasks in ring 3, isolation, system calls, W^X), N3 (capability messages, the law
+//! and the immune engine inside the kernel) and N4 (the Linux personality).
 #![no_std]
 #![no_main]
 
@@ -11,10 +11,12 @@ extern crate alloc;
 mod serial;
 mod apic;
 mod arch;
+mod files;
 mod gdt;
 mod heap;
 mod immune;
 mod ipc;
+mod linux;
 mod memory;
 mod programs;
 mod sched;
@@ -24,6 +26,7 @@ mod task;
 mod tests;
 mod tests2;
 mod tests3;
+mod tests4;
 mod trap;
 
 use helix_bootinfo::{BootInfo, MAGIC};
@@ -37,10 +40,12 @@ extern "sysv64" fn _start(info: &'static BootInfo) -> ! {
         panic!("not started by helix-boot (boot information magic {:#x})", info.magic);
     }
     gdt::init();
+    arch::enable_sse();
     trap::init();
     trap::init_syscalls();
     memory::init(info); // from here on, the kernel's own page tables
     heap::init();
+    files::init(info);
     screen::init(info);
     apic::init();
     sched::init();

@@ -28,7 +28,7 @@ pub fn init(info: &BootInfo) {
     }
 }
 
-pub const CHECKS: u32 = 18; // N1.1-N1.6, N2.1-N2.6 and N3.1-N3.6
+pub const CHECKS: u32 = 24; // N1.1-N1.6 to N4.1-N4.6
 
 pub fn passed(check: u32) {
     bar(check, ACCENT);
@@ -45,8 +45,8 @@ fn bar(check: u32, color: u32) {
     }
     let width = fb.width / 2;
     let x = fb.width / 4;
-    let y = fb.height / 4 + check * fb.height / 25;
-    fill(x, y, width, fb.height / 40, color);
+    let y = fb.height / 8 + check * fb.height * 3 / 4 / CHECKS;
+    fill(x, y, width, fb.height * 3 / 8 / CHECKS, color);
 }
 
 fn fill(x: u32, y: u32, w: u32, h: u32, rgb: u32) {
