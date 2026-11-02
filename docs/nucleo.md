@@ -37,12 +37,13 @@ de los tres núcleos tal cual son tres muros de otra clase:
 Lo que se unifica:
 
 - **Los contratos con los programas.** Para un programa, un núcleo es un contrato: sus
-  llamadas al sistema, su formato de ejecutable y sus bibliotecas. Hélix cumple los tres
-  como **personalidades**: Linux, traduciendo sus llamadas (como WSL1); Windows, con el
-  formato PE y Win32; macOS, con Mach-O (como Darling). En Windows el contrato está en sus
-  bibliotecas (`ntdll`, `kernel32`), no en las llamadas al sistema, cuyos números cambian
-  de una versión a otra: por eso esa personalidad empieza como Wine, sobre la de Linux. El
-  propio NT nació así: su primera versión (1993) traía personalidades Win32, OS/2 y POSIX.
+  llamadas al sistema, su formato de ejecutable y sus bibliotecas. Hélix cumple los tres como
+  **personalidades**: Linux, traduciendo sus llamadas (como WSL1); Windows, con el formato PE
+  y Win32; macOS, con Mach-O (como Darling; dejado el 2026-11-02, abajo). En Windows el
+  contrato está en sus bibliotecas (`ntdll`, `kernel32`), no en las llamadas al sistema, cuyos
+  números cambian de una versión a otra: por eso esa personalidad empieza como Wine, sobre la
+  de Linux. El propio NT nació así: su primera versión (1993) traía personalidades Win32, OS/2
+  y POSIX.
 - **Sus drivers.** Aquí entran de verdad los millones de líneas. Drivers de Linux a través
   de una capa de traducción (como la LinuxKPI, con la que FreeBSD usa los drivers gráficos
   de Linux) y de Windows (como hacía ndiswrapper con los de red), cada uno como proceso
@@ -53,6 +54,27 @@ Lo que se unifica:
 Piezas sueltas ya hay: Linux con Wine y Darling ejecuta algunos programas de los tres. Lo
 que no existe es un núcleo propio con las tres personalidades nativas, los drivers de los
 tres y un solo modelo de seguridad. El último hito (N14) lo demuestra.
+
+### macOS: sus ideas, no sus programas (decidido el 2026-11-02)
+
+Con N10 cumplido, Marcos dejó la compatibilidad con macOS. Para hacer programas de macOS y
+comparar su salida hace falta un Mac: el SDK de Apple solo se puede usar en su hardware, y las
+salidas de referencia hay que grabarlas en un macOS de verdad. No hay Mac, y Marcos descartó las
+otras vías: los runners de macOS de GitHub, en este repositorio privado o en uno público aparte.
+Así que, en sus palabras, «si no se puede compatibilizar con mac lo dejamos estar y solo cogemos
+lo bueno de su sistema para implementarlo en el nuestro». Antes se investigó cómo sería una
+personalidad XNU propia ([`evidence/macos/investigacion.md`](evidence/macos/investigacion.md)): el
+contrato del núcleo de macOS es público, y lo que lo impide es el userland de Apple, no el núcleo.
+
+Lo que Hélix toma de macOS:
+- **N11, el sistema sellado**: el disco del sistema, sellado y comprobado al leerlo, de solo
+  lectura, y que solo ejecuta sus propios programas (abajo).
+- **Más adelante**, por decidir: instantáneas del disco y volver a una (APFS y Time Machine, sobre
+  la copia en escritura de la mejora 7), servicios que arrancan cuando se les llama y vuelven si
+  caen (`launchd`), y perfiles de lo que cada programa puede hacer (el *sandbox* de las apps).
+
+La unificación queda en Linux y Windows: sus programas y sus drivers, sobre un solo núcleo y un
+solo modelo de seguridad, con lo mejor de macOS dentro.
 
 ### Cómo se conoce lo cerrado
 
@@ -101,10 +123,10 @@ derecho.
 | N8 | Hilos y sockets locales de Linux: `clone` de hilos, `futex`, sockets `AF_UNIX` | **cumplido** (2026-11-02) |
 | N9 | Lo que Wine pide a Linux: ficheros escribibles, enlaces, carpeta de trabajo, sockets con nombre, `MAP_SHARED`, pila de señales, GS, y W^X con permiso de alternar | **cumplido** (2026-11-02) |
 | N10 | Personalidad Windows: programas PE de consola de Windows, sin tocar, sobre Wine y la personalidad Linux | **cumplido** (2026-11-02) |
-| N11 | Personalidad macOS: programas Mach-O de consola | — |
+| N11 | Lo mejor de macOS (1), **el sistema sellado**: el disco del sistema, sellado y comprobado al leerlo, de solo lectura, y solo corren sus programas | — |
 | N12 | Pantalla, teclado, ratón y red: el escritorio de Hélix sobre el núcleo propio. **Se retira el andamio**: Hélix Live deja de necesitar Linux | — |
 | N13 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
-| N14 | **La unificación**: un programa de Linux, uno de Windows y uno de macOS, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, y medidos frente a cada sistema original | — |
+| N14 | **La unificación**: un programa de Linux y uno de Windows, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, en el sistema sellado, y medidos frente a cada sistema original | — |
 
 El 2026-11-02, antes de empezarlo, el antiguo N2 se partió en dos (N2 y N3): era
 demasiado para un solo paso, y cada mitad se puede comprobar sola. Ese mismo día, con N3
@@ -116,6 +138,9 @@ Windows, entraron dos hitos delante: Wine necesita lanzar procesos, hilos, seña
 locales, que la personalidad Linux aún no tiene (N7 y N8). La unificación es N13. Con N8
 cumplido, antes de empezar Windows, se trazó Wine en Linux y entró otro hito delante (N9): lo
 que Wine pide a Linux y la personalidad aún no tenía. Windows es N10, y la unificación, N14.
+Con N10 cumplido, macOS dejó de ser una personalidad (sección de la unificación): N11, que era
+«Personalidad macOS: programas Mach-O de consola», es ahora el sistema sellado, la primera idea de
+macOS, y N14 ya no lleva un programa de macOS.
 
 ## Hito N1 · el núcleo arranca y se gobierna solo (fijado el 2026-11-01, antes de construirlo)
 
@@ -1778,3 +1803,87 @@ servidor de ficheros sigue en 1360. Lo nuevo del núcleo:
 - Las 26 llamadas que Hélix no tiene siguen dando `ENOSYS` (`epoll`, `eventfd`, `statx` y las
   demás). Wine se las arregla sin ellas, pero no es el mismo camino que en Linux.
 - Se ha medido cuánto cuesta un programa de Windows, no en qué se va.
+
+
+## Hito N11 · lo mejor de macOS (1): el sistema sellado (fijado el 2026-11-02, antes de construirlo)
+
+De macOS, Hélix toma sus ideas, no sus programas (decidido el 2026-11-02, en la sección de la
+unificación). La primera, la de macOS 11 en adelante, es **el sistema sellado**. Son tres piezas:
+
+- **El volumen del sistema, sellado** (*signed system volume*). Cada fichero del sistema tiene su
+  hash en un árbol de Merkle, y la raíz (el sello) va firmada. El arranque comprueba el sello, y el
+  núcleo comprueba cada fichero al leerlo: un byte cambiado da un error, no un dato.
+- **El sistema no se cambia** (SIP). El volumen del sistema es de solo lectura, también para root.
+  Lo que se escribe va a sitios de datos (`/Users`, `/private/var`…), que lista el propio sistema
+  (`/usr/share/firmlinks`).
+- **Solo corre lo de confianza** (Gatekeeper y la caché de confianza). Los programas del sistema
+  van en una lista de hashes que lleva el núcleo; lo que llega de fuera no corre sin más.
+
+**helixfs ya es un árbol de Merkle.** Cada inodo guarda el SHA-256 de su contenido, las carpetas
+también son contenido, y el superbloque guarda el SHA-256 de la tabla de inodos. Ese último
+SHA-256 es la raíz del disco entero: cualquier cambio la cambia, aunque se rehagan los SHA-256 de
+debajo. Es el sello.
+
+**Diseño**:
+
+- **El sello va dentro del núcleo.** `kernel/run.sh` hace antes el disco y compila el núcleo con
+  su sello (`HELIX_SEAL`). El cargador lleva el núcleo dentro: cuando se firme el cargador (Secure
+  Boot, más adelante), el sello irá firmado con él.
+- **Un núcleo sin sello arranca cualquier disco**, como hasta N10. Es el de la cadena de la mejora
+  7, cuyo disco cambia en cada arranque.
+- **`fs` comprueba el sello al empezar.** El núcleo se lo da, y si la tabla del disco no es la del
+  sello, `fs` no sirve el disco y dice por qué: no corre ningún programa del disco.
+- **Y cada fichero al leerlo.** La primera vez que lee un fichero, una carpeta o un enlace del
+  disco, `fs` lo lee entero y lo compara con el SHA-256 de su inodo. Si no cuadra, ese inodo da
+  `EIO` desde entonces, y el núcleo lo anota, con la ruta. Lo que cuadra no se vuelve a
+  comprobar.
+- **El sistema no se cambia.** Con sello, solo se escribe en los sitios de datos, que lista el
+  propio disco sellado en `/etc/helix/data`: `/tmp`, `/w` y `/wine`. Crear, escribir, truncar,
+  borrar, renombrar, enlazar o cambiar permisos en cualquier otro sitio da `EROFS`, a todos los
+  programas. Lo escrito en los sitios de datos va a la capa de la memoria, como en N9.
+- **Solo corren los programas sellados.** Con sello, el núcleo no carga un programa que no está en
+  el disco sellado (un fichero de la capa escribible): `execve` da `EACCES`, igual que su intérprete
+  (`ld-linux`), y queda anotado. Lo mismo un `mmap` ejecutable de un fichero de la capa (una
+  biblioteca), o un `mprotect` que lo haría ejecutable. Un guion de la capa sí corre: se ejecuta su
+  intérprete, sellado, y el guion son datos, como con `sh guion`.
+- Todo sigue en el anillo 3 salvo lo que ya estaba en el núcleo: `fs` comprueba el sello y los
+  ficheros, y el núcleo solo mira de dónde viene el programa que carga (N1.6).
+
+**Cómo se prueba**:
+
+- **Los arranques normales**, 3 seguidos, con el disco sellado: N11.1, N11.4, N11.5 y N11.6, y N1
+  a N10 (y las mejoras 5 y 6).
+- **Dos arranques más**, cada uno con una copia del disco que el host cambia (`kernel/n11.sh`,
+  después de los normales). Un fichero de arranque, `n11.boot`, dice cuál, y en ellos el núcleo
+  solo hace la prueba de N11. Los ficheros cambiados no comparten bloques con ningún otro.
+  - **T1**: un byte cambiado en medio de `/usr/bin/sort` y otro en `/disk/etc/os-release`, sin
+    tocar nada más: sus SHA-256 ya no cuadran.
+  - **T2**: un byte cambiado en medio de `/usr/bin/sort`, y rehechos hacia arriba el SHA-256 de
+    su inodo, el de la tabla y el superbloque. Es un disco que cuadra por dentro, pero que no es
+    el sellado.
+- **La cadena de la mejora 7**, con un núcleo sin sello.
+
+| # | Criterio |
+|---|---|
+| N11.1 | **El sello.** El núcleo lleva el sello de su disco, y es el SHA-256 de la tabla de inodos que calcula el host (`helixfs.py --check`, con su propio código). `fs` dice que el disco cuadra con él, y `VERIFY` da por buenos todos los ficheros |
+| N11.2 | **Lo cambiado no se lee (T1).** `busybox cat /disk/etc/os-release` dice «Input/output error» (`EIO`) y termina con 1, y `/usr/bin/sort` no arranca: `execve` da `EIO`. `cat /disk/dir/a.txt` sigue dando lo de siempre. El núcleo anota los 2 ficheros, con su ruta |
+| N11.3 | **Un disco que no es el sellado no arranca (T2).** `fs` no lo sirve y dice que no cuadra con el sello, y ningún programa del disco corre (`/usr/bin/true` no arranca). El núcleo sigue, y el arranque termina diciéndolo |
+| N11.4 | **Solo corren los programas sellados.** (a) Con una copia de `/usr/bin/busybox` en `/tmp/bb` (`chmod 755`), `/tmp/bb echo hola` desde `sh` da «Permission denied» y 126, y queda anotado; `/usr/bin/busybox echo hola` da «hola». (b) Con una copia de la glibc en `/tmp/lib`, `LD_LIBRARY_PATH=/tmp/lib /usr/bin/true` no arranca (el cargador no puede mapear su código: 127), y queda anotado; sin `LD_LIBRARY_PATH`, termina con 0. (c) Un guion en `/tmp` (`#!/bin/sh`, `echo guion`) corre y dice «guion» |
+| N11.5 | **El sistema no se cambia.** `echo x > /etc/passwd`, `rm /usr/bin/sort`, `mkdir /usr/nuevo`, `mv /disk/etc/os-release /disk/x`, `chmod 777 /usr/bin/sort` y `ln -s a /usr/l` dan «Read-only file system» (`EROFS`). Después, `/usr/bin/sort` y `/etc/passwd` tienen el SHA-256 de siempre, y nada de eso está en la capa. `echo x > /tmp/y` sí se escribe |
+| N11.6 | **Medido**, en la misma máquina emulada: lo que cuesta comprobar (`VERIFY` del disco entero, en ciclos por MiB), y N6.6 (lanzar `/usr/bin/true`) y N10.5 (empezar la sesión de Wine, en frío) con sello, frente a N10 |
+
+N1.6 sigue: en el anillo 0 no entra código de fuera, ni de disco o ficheros, ni de red.
+
+**Lo que N11 no cubre, y se dice**:
+- **La firma del sello.** Hasta que el cargador se firme (Secure Boot, con claves propias), el sello
+  vale lo que vale la partición de arranque.
+- **Aprobar un programa que no está sellado** (Gatekeeper, con el permiso de una persona): pide el
+  canal de control y la pantalla (N12).
+- **El disco de datos junto al sellado, a la vez** (el volumen de datos de macOS). La mejora 7
+  escribe su disco con un núcleo sin sello.
+- **Comprobar por partes.** `fs` lee y comprueba un fichero entero la primera vez, aunque se pida
+  un trozo.
+- **Poner al día el sistema.** Un disco nuevo pide un núcleo con su sello.
+- **Un programa de Windows de la capa.** Wine lo carga como datos, así que corre (tampoco hay ley
+  por programa de Windows, N10).
+- **La ley.** Sigue siendo de prohibiciones: el sello no la cambia.

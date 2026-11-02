@@ -67,9 +67,10 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >     el Wine de Ubuntu y la personalidad Linux, dan en el núcleo de Hélix la misma salida, byte
 >     a byte, que en Windows 10. Wine corre en el anillo 3, y la ley alcanza a lo que abre.
 >
->   En 13 257 líneas. Su objetivo es **la unificación de Linux, Windows y macOS**: sus
->   programas y sus drivers sobre un solo núcleo y un solo modelo de seguridad (hitos N4 a
->   N14).
+>   En 13 810 líneas. Su objetivo es **la unificación**: los programas y los drivers de
+>   Linux y de Windows sobre un solo núcleo y un solo modelo de seguridad, con lo mejor de macOS
+>   dentro (hitos N4 a N14). De macOS se toman sus ideas, no sus programas: sin un Mac no se
+>   pueden hacer ni comparar (decidido el 2026-11-02). La primera, en N11: el sistema sellado.
 >
 > - Puerta 1a″ (LID-DS 2021, con un modelo por programa, como trabaja en vivo):
 >   **cumplida** en los tres escenarios. En la mitad de prueba: como mucho un 0,45 % de
