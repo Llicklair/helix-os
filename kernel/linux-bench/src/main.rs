@@ -6,7 +6,9 @@
 //! the Hélix kernel writes them, and what getppid and a program's whole life cost here.
 //! And Linux's side of hito N5: the cases of disk-cases.rs on the same tree (in the
 //! initramfs, at /disk), and what reading 8 MiB of the same raw disk costs Linux's own driver
-//! (/dev/vda, without its cache). Says it all on the console and powers off.
+//! (/dev/vda, without its cache). And hito N6's: the cases of dynamic-cases.rs, Ubuntu's
+//! coreutils from /usr/bin with Ubuntu's glibc, and what a dynamic program's whole life costs.
+//! Says it all on the console and powers off.
 
 use std::arch::asm;
 use std::ffi::OsStr;
@@ -21,6 +23,10 @@ mod cases {
 
 mod disk_cases {
     include!("../../disk-cases.rs");
+}
+
+mod dynamic_cases {
+    include!("../../dynamic-cases.rs");
 }
 
 const CALLS: u64 = 100_000;
@@ -108,7 +114,11 @@ fn pipe_round_trip() -> u64 {
 /// its exit code (256 and the signal if one ended it), its output and its error. The
 /// environment of disk-cases.rs is the same.
 fn run(argv: &[&[u8]], stdin: &[u8]) -> (u64, Vec<u8>, Vec<u8>) {
-    let program = format!("/{}", String::from_utf8_lossy(argv[0]));
+    run_at(&format!("/{}", String::from_utf8_lossy(argv[0])), argv, stdin)
+}
+
+/// As `run`, with its program at `program`.
+fn run_at(program: &str, argv: &[&[u8]], stdin: &[u8]) -> (u64, Vec<u8>, Vec<u8>) {
     let mut command = Command::new(program);
     command.arg0(OsStr::from_bytes(argv[0])).args(argv[1..].iter().map(|a| OsStr::from_bytes(a))).env_clear();
     for pair in cases::ENV {
@@ -128,12 +138,16 @@ fn run(argv: &[&[u8]], stdin: &[u8]) -> (u64, Vec<u8>, Vec<u8>) {
 /// Cycles a program's whole life costs here: fork, execve of `busybox true`, wait4, as the
 /// average of 100 (after 10).
 fn life() -> u64 {
-    let argv = [c"busybox".as_ptr(), c"true".as_ptr(), std::ptr::null()];
+    life_of(c"/busybox", &[c"busybox".as_ptr(), c"true".as_ptr(), std::ptr::null()])
+}
+
+/// The same for the program at `path` with `argv` (ended by a null).
+fn life_of(path: &std::ffi::CStr, argv: &[*const std::ffi::c_char]) -> u64 {
     let envp = [c"HOME=/".as_ptr(), c"PATH=/bin".as_ptr(), std::ptr::null()];
     let once = || unsafe {
         let child = syscall(57, 0, 0, 0, 0, 0); // fork
         if child == 0 {
-            syscall(59, c"/busybox".as_ptr() as u64, argv.as_ptr() as u64, envp.as_ptr() as u64, 0, 0); // execve
+            syscall(59, path.as_ptr() as u64, argv.as_ptr() as u64, envp.as_ptr() as u64, 0, 0); // execve
             syscall(60, 127, 0, 0, 0, 0);
         }
         let mut status = 0i32;
@@ -232,6 +246,24 @@ fn main() {
         println!(
             "HELIX-LINUX: Linux {release}: reading 8 MiB of the raw disk (/dev/vda, O_DIRECT, reads of 128 KiB) costs {} cycles; `busybox sha256sum` of the 8 MiB file from memory (the initramfs) {sha_cycles} cycles (fork, execve and wait4 included)",
             raw_disk()
+        );
+    }
+    // Hito N6: the dynamic programs, from /usr/bin, and a dynamic program's whole life.
+    if std::path::Path::new("/usr/bin/true").exists() {
+        assert_eq!(dynamic_cases::ENV, cases::ENV);
+        for (n, (argv, input)) in dynamic_cases::CASES.iter().enumerate() {
+            let mut stdin = Vec::new();
+            dynamic_cases::input(input, &mut stdin);
+            let program =
+                format!("{}{}", String::from_utf8_lossy(dynamic_cases::BIN), String::from_utf8_lossy(argv[0]));
+            let (code, stdout, stderr) = run_at(&program, argv, &stdin);
+            let mut line = String::new();
+            let _ = dynamic_cases::line(n + 1, code, &stdout, &stderr, &mut line);
+            println!("{line}");
+        }
+        println!(
+            "HELIX-LINUX: Linux {release}: fork, execve and wait4 of /usr/bin/true (dynamic, Ubuntu's glibc) {} cycles (average of 100)",
+            life_of(c"/usr/bin/true", &[c"true".as_ptr(), std::ptr::null()])
         );
     }
     // reboot(LINUX_REBOOT_MAGIC1, LINUX_REBOOT_MAGIC2, LINUX_REBOOT_CMD_POWER_OFF)

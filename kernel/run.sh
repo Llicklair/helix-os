@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the Hélix kernel and its UEFI loader, and boots them RUNS times (3 by default) in
-# QEMU with OVMF, in the Hélix Live builder container (docs/nucleo.md, hitos N1 to N5).
+# QEMU with OVMF, in the Hélix Live builder container (docs/nucleo.md, hitos N1 to N6).
 # Each boot has to end with "HELIX-KERNEL: PASS". The Linux programs of hito N4 go on the
 # boot partition, in \HELIX\PROGRAMS: BusyBox from Ubuntu's package (both SHA-256 checked)
 # and linux-check. Then Linux runs in the same emulated machine: its measurements (N2.6,
@@ -8,7 +8,9 @@
 # every boot of Hélix. Hito N5: the disk is made in helixfs by kernel/helixfs.py, and the
 # host's SHA-256 of the image and of each file go on the boot partition (disk.sha256,
 # disk.manifest); both machines get the image as their virtio-blk disk, and Linux the same
-# tree in its initramfs. The N5 cases are compared as N4's. Last, the lines of code (N1.6).
+# tree in its initramfs. Hito N6: Ubuntu's glibc loader, glibc and coreutils go on the disk,
+# out of their packages, with every SHA-256 checked. The N5 and N6 cases are compared as
+# N4's. Last, the lines of code (N1.6).
 #   bash kernel/run.sh        RUNS=1 bash kernel/run.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -18,6 +20,11 @@ RUNS=${RUNS:-3}
 BUSYBOX_DEB=busybox-static_1.36.1-6ubuntu3.1_amd64.deb
 BUSYBOX_DEB_SHA256=944b2728f53ceb3916cec2c962873c9951e612408099601751db2a0a5d81e0ed
 BUSYBOX_SHA256=dbac288c29ba568459550a2da9e7ae0ded6b1fc728ee9fad3044c44e62d6ac14
+# Hito N6: Ubuntu 24.04's glibc and coreutils, as the packages and their files were fixed.
+LIBC_DEB=libc6_2.39-0ubuntu8.9_amd64.deb
+LIBC_DEB_SHA256=ff5557d99b51f761c4b7c92368b9cc45565eda17df9bf9eb4b134d09825008be
+COREUTILS_DEB=coreutils_9.4-3ubuntu6.3_amd64.deb
+COREUTILS_DEB_SHA256=e1e9a17892be0cc83b7cea747edf331ffeb6d6c010b4db296e60d888e8e9274c
 
 echo "[kernel] build"
 # The user programs first (hito N2): for the lower half, so not with the kernel's code model.
@@ -29,25 +36,53 @@ HELIX_KERNEL_ELF="$HERE/target/x86_64-unknown-none/release/helix-kernel" \
 # Linux's side of N2.6: a static program that is the whole of a Linux system's userspace.
 # And linux-check, the Linux program of N4.2, the same file on both.
 cargo build -q --release -p linux-bench -p linux-check --target x86_64-unknown-linux-musl
-mkdir -p out/esp/EFI/BOOT out/esp/HELIX/PROGRAMS out/busybox
+mkdir -p out/esp/EFI/BOOT out/esp/HELIX/PROGRAMS out/busybox out/packages
 cp target/x86_64-unknown-linux-musl/release/linux-bench out/linux-bench
 cp target/x86_64-unknown-linux-musl/release/linux-check out/esp/HELIX/PROGRAMS/linux-check
 if [ ! -f "out/busybox/$BUSYBOX_DEB" ]; then
   curl -fsSL -o "out/busybox/$BUSYBOX_DEB" "http://archive.ubuntu.com/ubuntu/pool/main/b/busybox/$BUSYBOX_DEB"
 fi
 echo "$BUSYBOX_DEB_SHA256  out/busybox/$BUSYBOX_DEB" | sha256sum -c --quiet -
+for deb in "glibc/$LIBC_DEB $LIBC_DEB_SHA256" "coreutils/$COREUTILS_DEB $COREUTILS_DEB_SHA256"; do
+  read -r pool sha <<< "$deb"
+  file=out/packages/$(basename "$pool")
+  [ -f "$file" ] || curl -fsSL -o "$file" "http://archive.ubuntu.com/ubuntu/pool/main/${pool:0:1}/$pool"
+  echo "$sha  $file" | sha256sum -c --quiet -
+done
+# Each file N6 puts on the disk: its SHA-256, where it is in its package, where it goes.
+cat > out/packages/files.txt << 'EOF'
+c20a2dc8917c755f02b94049356320fe1f62ac7d9f8994731f807d9df39302da usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 /lib64/ld-linux-x86-64.so.2
+3a15d66867d83762c7f2f1e37359cb8f6c5743edb369c65285cb0b1c4f7498bf usr/lib/x86_64-linux-gnu/libc.so.6 /lib/x86_64-linux-gnu/libc.so.6
+0d5c6788b9e87eb2f6672ae7dd1fb1fc9e4d13b930d988f28e4c040ff5b79c19 usr/bin/cat /usr/bin/cat
+5c63567e30e1e9c99aabecc1b87a3780b3c134e3854de88c4ed48bedab736bf7 usr/bin/echo /usr/bin/echo
+9005273a966c875547a4317288bdd92e7b2aa49ad86bc9978121242106405e6b usr/bin/wc /usr/bin/wc
+2f990e7472d0c4dc6826c4afd827c61288d8a7f5e12debe8b116a99eeab7b83e usr/bin/head /usr/bin/head
+1382e6983a5e69b202a5941483b5208157eda15aace592c7ee75497cb7123ee1 usr/bin/seq /usr/bin/seq
+35ee22fe3bc5387017902f243d19f5d967e74d9f682b10d1c25fe0bce2b03733 usr/bin/tr /usr/bin/tr
+fc455c57afe3afb1772c097c6be408725ece261be9182840a490bbe1545992c8 usr/bin/basename /usr/bin/basename
+8a63c98320173f79e263115e10cefc170155e47d1fd4b5a70e4429d2699cae28 usr/bin/true /usr/bin/true
+EOF
 cp target/x86_64-unknown-uefi/release/helix-boot.efi out/esp/EFI/BOOT/BOOTX64.EFI
 echo "[kernel] kernel $(wc -c < target/x86_64-unknown-none/release/helix-kernel) bytes, loader with it inside $(wc -c < out/esp/EFI/BOOT/BOOTX64.EFI) bytes"
 
 docker build -q -t helix-os-builder -f ../os/Dockerfile.builder ../os > /dev/null
 status=0
 MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA256="$BUSYBOX_SHA256" \
+  -e LIBC_DEB="$LIBC_DEB" -e COREUTILS_DEB="$COREUTILS_DEB" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
   set -o pipefail
   dpkg-deb --fsys-tarfile "/out/busybox/$BUSYBOX_DEB" | tar -xO ./usr/bin/busybox > /out/esp/HELIX/PROGRAMS/busybox
   echo "$BUSYBOX_SHA256  /out/esp/HELIX/PROGRAMS/busybox" | sha256sum -c --quiet - || exit 1
+  # Hito N6: the glibc and coreutils out of their packages, each file checked, for the disk.
+  rm -rf /tmp/pk && mkdir /tmp/pk
+  dpkg-deb -x "/out/packages/$LIBC_DEB" /tmp/pk && dpkg-deb -x "/out/packages/$COREUTILS_DEB" /tmp/pk || exit 1
+  files=()
+  while read -r sha from to; do
+    echo "$sha  /tmp/pk/$from" | sha256sum -c --quiet - || exit 1
+    files+=(--file "$to=/tmp/pk/$from")
+  done < /out/packages/files.txt
   # Hito N5: the disk, and what the host says of it, with its own tools.
-  rm -rf /tmp/tree && python3 /k/helixfs.py /out/disk.img --cpio /out/disk.cpio --tree /tmp/tree || exit 1
+  rm -rf /tmp/tree && python3 /k/helixfs.py /out/disk.img "${files[@]}" --cpio /out/disk.cpio --tree /tmp/tree || exit 1
   sha256sum /out/disk.img | cut -d" " -f1 > /out/esp/HELIX/PROGRAMS/disk.sha256
   (cd /tmp/tree && find . -type f | LC_ALL=C sort | xargs sha256sum) > /out/esp/HELIX/PROGRAMS/disk.manifest
   sed "s/^/  [host] /" /out/esp/HELIX/PROGRAMS/disk.manifest
@@ -55,7 +90,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BUSYBOX_DEB="$BUSYBOX_DEB"
   for i in $(seq "$RUNS"); do
     cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/vars.fd
     # The boot test ends QEMU itself through isa-debug-exit: 33 is a pass, 35 a fail.
-    timeout 600 qemu-system-x86_64 -machine q35 -cpu max -m 1024 -no-reboot \
+    timeout 900 qemu-system-x86_64 -machine q35 -cpu max -m 1024 -no-reboot \
       -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
       -drive if=pflash,format=raw,file=/tmp/vars.fd \
       -drive format=raw,file=fat:rw:/out/esp \
@@ -71,33 +106,27 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BUSYBOX_DEB="$BUSYBOX_DEB"
   echo "[kernel] $pass of $RUNS boots passed"
   bash /k/linux-bench/boot.sh /out/linux-bench /out /out/esp/HELIX/PROGRAMS/busybox /out/esp/HELIX/PROGRAMS/linux-check \
     /out/disk.img /out/disk.cpio
-  # N4.1 and N4.2: every case, the same line on Linux and in every boot of Hélix.
-  grep -a "^HELIX-CASE" /out/linux.log | tr -d "\r" > /tmp/linux-cases
-  same=0
-  for i in $(seq "$RUNS"); do
-    grep -a "^HELIX-CASE" /out/serial-$i.log | tr -d "\r" > /tmp/helix-cases
-    if [ "$(wc -l < /tmp/linux-cases)" = 17 ] && diff /tmp/linux-cases /tmp/helix-cases > /tmp/diff; then
-      same=$((same + 1))
-    else
-      echo "[kernel] boot $i: the cases differ from Linux:"
-      sed "s/^/  /" /tmp/diff
-    fi
-  done
-  echo "[kernel] N4.1/N4.2: the 17 cases identical to Linux in $same of $RUNS boots ($(wc -l < /tmp/linux-cases) lines from Linux)"
-  # N5.3: the disk cases, the same way.
-  grep -a "^HELIX-DISK" /out/linux.log | tr -d "\r" > /tmp/linux-disk
-  same_disk=0
-  for i in $(seq "$RUNS"); do
-    grep -a "^HELIX-DISK" /out/serial-$i.log | tr -d "\r" > /tmp/helix-disk
-    if [ "$(wc -l < /tmp/linux-disk)" = 10 ] && diff /tmp/linux-disk /tmp/helix-disk > /tmp/diff; then
-      same_disk=$((same_disk + 1))
-    else
-      echo "[kernel] boot $i: the disk cases differ from Linux:"
-      sed "s/^/  /" /tmp/diff
-    fi
-  done
-  echo "[kernel] N5.3: the 10 disk cases identical to Linux in $same_disk of $RUNS boots ($(wc -l < /tmp/linux-disk) lines from Linux)"
-  [ "$pass" = "$RUNS" ] && [ "$same" = "$RUNS" ] && [ "$same_disk" = "$RUNS" ]' || status=$?
+  # Every line that starts with $1 ($2 of them, criterion $3): the same on Linux and in every
+  # boot of Hélix, byte for byte.
+  same_as_linux() {
+    grep -a "^$1 " /out/linux.log | tr -d "\r" > /tmp/linux-lines
+    local same=0
+    for i in $(seq "$RUNS"); do
+      grep -a "^$1 " /out/serial-$i.log | tr -d "\r" > /tmp/helix-lines
+      if [ "$(wc -l < /tmp/linux-lines)" = "$2" ] && diff /tmp/linux-lines /tmp/helix-lines > /tmp/diff; then
+        same=$((same + 1))
+      else
+        echo "[kernel] boot $i: the $1 lines differ from Linux:"
+        sed "s/^/  /" /tmp/diff
+      fi
+    done
+    echo "[kernel] $3: the $2 cases identical to Linux in $same of $RUNS boots ($(wc -l < /tmp/linux-lines) lines from Linux)"
+    [ "$same" = "$RUNS" ]
+  }
+  same_as_linux HELIX-CASE 17 N4.1/N4.2; n4=$?
+  same_as_linux HELIX-DISK 10 N5.3; n5=$?
+  same_as_linux HELIX-DYN 12 N6.2; n6=$?
+  [ "$pass" = "$RUNS" ] && [ "$n4" = 0 ] && [ "$n5" = 0 ] && [ "$n6" = 0 ]' || status=$?
 
 # N1.6: everything that runs in ring 0 is in this folder, and none of it comes from outside.
 echo "[kernel] lines of Rust: kernel $(cat helix-kernel/src/*.rs | wc -l) (its boot tests $(cat helix-kernel/src/tests*.rs | wc -l)), boot info $(cat helix-bootinfo/src/*.rs | wc -l), loader $(cat helix-boot/src/*.rs | wc -l), user programs $(cat helix-user/src/*.rs helix-user/src/bin/*.rs | wc -l) (the disk's driver $(wc -l < helix-user/src/bin/virtio-blk.rs), its file server $(wc -l < helix-user/src/bin/fs.rs)), shared protocols $(cat fs-protocol.rs block-protocol.rs | wc -l)"

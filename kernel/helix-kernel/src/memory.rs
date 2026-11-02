@@ -67,7 +67,8 @@ struct Frames {
 
 static FRAMES: Global<Frames> =
     Global::new(Frames { bitmap: core::ptr::null_mut(), words: 0, free: 0, total: 0, hint: 0 });
-/// How many hold each frame that has more than one holder.
+/// How many hold each frame that has more than one holder. A frame that is not here has one
+/// (or none, if free): entries exist only while two or more hold it.
 static HOLDERS: Global<BTreeMap<u64, u32>> = Global::new(BTreeMap::new());
 static ROOT: Global<u64> = Global::new(0);
 static DIRECT_END: Global<u64> = Global::new(0);
@@ -203,11 +204,14 @@ pub fn hold(frame: u64) {
 pub fn let_go(frame: u64) {
     without_interrupts(|| {
         let holders = unsafe { &mut *HOLDERS.get() };
-        let count = holders.get_mut(&frame).expect("a shared frame nobody holds");
-        *count -= 1;
-        if *count == 0 {
-            holders.remove(&frame);
-            free_frame(frame);
+        match holders.get_mut(&frame) {
+            Some(count) => {
+                *count -= 1;
+                if *count == 1 {
+                    holders.remove(&frame);
+                }
+            }
+            None => free_frame(frame), // its only holder
         }
     })
 }

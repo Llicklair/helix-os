@@ -46,7 +46,7 @@ impl Ran {
 /// Starts the boot file `file` as a Linux task named `name`.
 fn start(name: &'static str, file: &str, argv: &[&[u8]], stdin: Vec<u8>) -> Result<u64, &'static str> {
     let (elf, phys) = files::get(file).ok_or("it is not among the boot files")?;
-    task::spawn_linux(name, elf, Some(phys), argv, cases::ENV, stdin)
+    task::spawn_linux(name, elf, Some(phys), None, argv, cases::ENV, stdin)
 }
 
 fn finish(id: Result<u64, &'static str>, name: &str) -> Ran {

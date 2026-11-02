@@ -44,9 +44,9 @@ INSTALL=1 bash os/os.sh                         # además, instala en un segundo
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" -v "$(pwd -W)/os/out:/out" ubuntu:24.04 bash /src/os/kiosk-try.sh
 
 python ui/test/desktop_test.py [OUT]           # el escritorio usado como una persona, en Edge sin pantalla (hito H)
-bash kernel/run.sh                              # el núcleo de Hélix (docs/nucleo.md): 3 arranques en QEMU, hitos N1 a N5, y Linux en la misma máquina
+bash kernel/run.sh                              # el núcleo de Hélix (docs/nucleo.md): 3 arranques en QEMU, hitos N1 a N6, y Linux en la misma máquina
 RUNS=1 bash kernel/run.sh                       # un solo arranque
-python kernel/helixfs.py disk.img --tree out/   # la imagen helixfs de N5 (docs/helixfs.md) y su árbol
+MSYS_NO_PATHCONV=1 python kernel/helixfs.py disk.img --tree out/   # la imagen helixfs (docs/helixfs.md) y su árbol; con --file DESTINO=ORIGEN, programas (N6)
 
 # helix-sensor (sensor/) y helix-enforcer (enforcer/), C + libbpf, se compilan en Linux
 # contra el BTF del kernel (lab/lab.sh ya lo hace):
@@ -145,6 +145,23 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
   - La BAR de virtio-blk que usa el driver está por encima de 4 GiB (OVMF la pone en
     `0xc000000000`): fuera del mapa directo de la memoria física. Se mapea en el espacio del
     driver (`pci::map_bar`), sin caché, nunca a través de `memory::virt`.
+  - Desde N6, el disco es la raíz de las tareas de Linux (`linux::on_disk`), y el árbol de
+    N5 está en `/disk` dentro de la imagen. Antes de que arranque el disco (N1 a N4), todo
+    da `ENOENT`, como en N4: no cambies eso, o los casos de N4 dejan de dar lo mismo.
+  - Un marco que no está en `memory::HOLDERS` tiene un solo dueño: las entradas existen
+    solo mientras lo sujetan dos o más. Una página `SHARED` sin entrada se suelta como una
+    propia.
+  - Las páginas que `fs` llena (`READ_INTO`) se le prestan en su área de préstamo
+    (`loan_at`), sujetas (`hold`), y vuelven en `storage::answer`. Si la tarea para la que
+    eran termina antes, siguen vivas hasta la respuesta.
+  - El `mmap` de un fichero (`linux::map_file`) puede necesitar varias peticiones: la
+    tarea repite la llamada y sigue donde iba (`p.filling`). Lo que hay antes en `mmap` no
+    se puede repetir: por eso `mmap` mira `p.filling` lo primero.
+  - `task::spawn_from_disk` usa dos ventanas fijas del núcleo para ver los ficheros que
+    carga: un solo hilo del núcleo a la vez.
+  - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
+    SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
+    (`kernel/out/packages/files.txt`, escrito por `run.sh`).
 - El escritorio (`ui/`):
   - El servidor de la shell (`ui/serve.py`) no ejecuta programas, y no debe poder hacerlo:
     la prueba del hito H lo comprueba buscando en su código.

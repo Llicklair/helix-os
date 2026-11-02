@@ -96,7 +96,7 @@ derecho.
 | N3 | Mensajes con capacidades entre tareas, y el sistema inmune dentro del núcleo | **cumplido** (2026-11-02) |
 | N4 | Personalidad Linux: programas estáticos de Linux que no son nuestros, sin modificar, dan la misma salida que en Linux | **cumplido** (2026-11-02) |
 | N5 | El disco y los ficheros, fuera del núcleo: el driver virtio y el sistema de ficheros como procesos, y los programas de Linux leen ficheros | **cumplido** (2026-11-02) |
-| N6 | Programas de Linux dinámicos, desde el disco: el cargador y la glibc de Ubuntu, sin tocar | — |
+| N6 | Programas de Linux dinámicos, desde el disco: el cargador y la glibc de Ubuntu, sin tocar | **cumplido** (2026-11-02) |
 | N7 | Personalidad Windows: programas PE de consola (Wine sobre la personalidad Linux) | — |
 | N8 | Personalidad macOS: programas Mach-O de consola | — |
 | N9 | Pantalla, teclado, ratón y red: el escritorio de Hélix sobre el núcleo propio. **Se retira el andamio**: Hélix Live deja de necesitar Linux | — |
@@ -800,3 +800,86 @@ cargador, la glibc y los programas se ejecutan en el anillo 3.
 - Que un programa de Linux lance otro: sigue sin haber `fork`, `execve` ni `clone`.
 - Otras bibliotecas (`sha256sum`, `sort` y `ls` de Ubuntu piden `libcrypto` o `libselinux`).
 - Compartir entre programas las páginas de la glibc: cada arranque la lee y la copia entera.
+
+**Cómo se construyó**:
+
+- **El cargador de ELF del núcleo** carga una imagen dentro de un espacio de direcciones ya
+  hecho (`task::load_into`), así que el programa y su intérprete van al mismo. El programa va
+  a `0x5555_5555_4000`, como en Linux cuando nada lo mueve. El cargador de la glibc va a
+  `0x7f00_0000_0000`, por encima de donde `mmap` da direcciones.
+- **Programas desde el disco** (`task::spawn_from_disk`). El núcleo pide a `fs` el programa y
+  su intérprete enteros (`storage::read_file`). `fs` llena las páginas que el núcleo le
+  presta con una petición nueva (`READ_INTO`), y el núcleo las ve seguidas en una ventana
+  suya para cargarlas.
+- **El `mmap` de un fichero** (`linux::map_file`) también son páginas nuevas, prestadas a
+  `fs` en su área de préstamo.
+  - Van sujetas (`memory::hold`) hasta la respuesta: si la tarea termina antes, no se
+    liberan mientras `fs` escribe en ellas.
+  - Hasta 16 MiB por petición. Si hace falta más, va en varias: la tarea repite la llamada y
+    sigue donde iba.
+- **Un marco sin entrada en `HOLDERS` tiene un solo dueño.** Las entradas existen solo
+  mientras lo sujetan dos o más.
+- **El disco es la raíz** de las tareas de Linux (`linux::on_disk`), y el árbol de N5 está en
+  `/disk` dentro de la imagen.
+
+**Resultado (2026-11-02): cumplido**, los seis criterios en **3 de 3 arranques**, y N1 a
+N5 se siguen cumpliendo en los tres. Lo comprueba `bash kernel/run.sh`. Los brutos están en
+[`evidence/nucleo-n6/`](evidence/nucleo-n6/): las 12 líneas de Linux en
+`dynamic-linux.txt`, idénticas byte a byte a las de cada arranque de Hélix, y en
+`packages.txt` cada fichero de los paquetes con su SHA-256.
+
+| # | Resultado |
+|---|---|
+| N6.1 | ✓ Los 8 programas de coreutils de Ubuntu, dinámicos, arrancan desde `/usr/bin` del disco. El cargador de Ubuntu, también del disco, carga la glibc desde `/lib/x86_64-linux-gnu`. Nada de eso viaja en la partición de arranque, y los 12 casos terminan |
+| N6.2 | ✓ **Los 12 casos dan en Hélix lo mismo que en Linux 6.8, byte a byte, en los 3 arranques.** Entre ellos: `echo` con UTF-8; `cat` de un fichero, de dos y de 200 líneas por la entrada estándar; `wc` con sus columnas; `wc -c` de los 8 MiB; `head`, `seq -s`, `tr` y `basename`; un fichero que no existe (código 1) y `true` |
+| N6.3 | ✓ Los 8 MiB de `random.bin`, mapeados, son byte a byte los leídos. Escribir en la copia privada no cambia el fichero. Escribible y ejecutable a la vez, y `MAP_SHARED` con escritura, dan `EACCES`. Pasado el final de `os-release` (400 bytes), ceros hasta el final de la página |
+| N6.4 | ✓ Con «cat cannot read /lib/x86_64-linux-gnu/libc.so.6», `cat` no llega a arrancar. El cargador dice «cat: error while loading shared libraries: libc.so.6: cannot open shared object file: No such file or directory» y sale con código 127, y el bloqueo queda anotado. Sin la regla, `cat` da lo mismo que antes |
+| N6.5 | ✓ 100 ejecuciones de `/usr/bin/true` terminan con 0. Marcos libres 254 771 → 254 771, montón 16 741 584 → 16 741 584 bytes |
+| N6.6 | ✓ Arrancar y terminar `/usr/bin/true` cuesta **266-268 millones de ciclos en Hélix** (leerlo del disco, cargarlo, que el cargador cargue la glibc, ejecutarlo y recogerlo; media de 20) y **87-93 millones en Linux** (`fork`, `execve` y `wait4`; media de 100). Cada arranque en Hélix lee 4 350 864 bytes del disco |
+
+El núcleo tiene ya **6862 líneas** de Rust, 1286 de ellas pruebas de arranque (6308 en N5).
+`fs` tiene 523. En el anillo 0 siguen solo los 4 paquetes del repositorio, y el cargador, la
+glibc y los programas de Ubuntu se ejecutan en el anillo 3.
+
+**Cómo hay que leer N6.6**:
+
+- **Aquí Hélix es 3 veces más lento que Linux, y se sabe por qué.** Lee del disco y copia
+  4,35 MB en cada arranque:
+  - el programa (27 KB) y el cargador (237 KB);
+  - la glibc, dos veces: el cargador la mapea entera y después mapea encima cada segmento, y
+    cada `mmap` es una copia nueva leída del disco.
+
+  Linux tiene la glibc en memoria (el initramfs, en su caché de páginas) y la mapea sin
+  copiarla, compartida entre todos los procesos.
+- **Para bajarlo faltan dos cosas**: una caché de bloques en `fs`, y que los procesos que
+  mapean un fichero compartan sus páginas de solo lectura, como ya hace el núcleo con los
+  ficheros de arranque. Con lo segundo, la glibc se leería una sola vez por arranque de la
+  máquina.
+- **En N4, un programa estático arrancaba más deprisa en Hélix** (2,5 millones de ciclos,
+  frente a 16-18 en Linux) porque no copiaba lo que solo se lee. Con los ficheros del disco,
+  N6 todavía no lo hace.
+
+**Lo que destapó**:
+
+1. **El primer arranque ya pasó los seis criterios**, y los 12 casos dieron lo mismo que
+   Linux. No hubo que corregir nada después.
+2. **El mensaje del cargador en N6.4 dice «No such file or directory», no «Permission
+   denied».** Tras el `EACCES` de la ley, el cargador sigue buscando la glibc en sus otros
+   directorios, donde no está, y el último error que ve es ese. El bloqueo sí queda anotado, y
+   el criterio no fijaba el texto.
+3. **Lo que la glibc y coreutils piden y falta**: `rseq` (la glibc vive sin él) y
+   `fadvise64` (coreutils lo usa como consejo y sigue). Las dos dan `ENOSYS` y quedan
+   anotadas.
+4. **El camino de las llamadas no cambió.** La llamada vacía da 585-597 ciclos, la ida y
+   vuelta de un mensaje 88 619-89 641 y `getppid` 688-721: lo mismo que en N5 (592-609,
+   85 425-87 674 y 725-759).
+
+**Lo que N6 aún no tiene**:
+
+- **Que un programa de Linux lance otro**: no hay `fork`, `execve` ni `clone`, así que
+  tampoco hilos. Los programas los arranca el núcleo.
+- **Caché y páginas compartidas** para los ficheros del disco (arriba).
+- **Otras bibliotecas**: `sha256sum`, `sort` y `ls` de Ubuntu piden `libcrypto` o
+  `libselinux`, que no están en el disco.
+- **vDSO** (`AT_SYSINFO_EHDR`): la glibc hace llamadas al sistema para la hora.
+- **`/etc/ld.so.cache`**: el cargador busca la glibc directorio por directorio.

@@ -9,11 +9,16 @@
 //! Signals are not delivered yet: handlers are accepted, never called. Any other call is
 //! ENOSYS, told the first time each program asks for it.
 //!
-//! Files (hito N5): the files under /disk are the disk's, and the file server's (storage.rs).
-//! openat, read, pread64, lseek, fstat, newfstatat, getdents64 and close on them go to the
-//! server as requests, and the task waits for the answer: it makes the same call again when
-//! woken, and finds the answer there. The disk is read-only. Opening anything else is ENOENT.
-//! Either way, the law is looked at first, here, and what it forbids is EACCES.
+//! Files (hito N5): the files are the disk's, and the file server's (storage.rs); since hito
+//! N6 the disk is the root, and before it starts nothing is there (ENOENT). openat, read,
+//! pread64, lseek, fstat, newfstatat, getdents64 and close go to the server as requests, and
+//! the task waits for the answer: it makes the same call again when woken, and finds the
+//! answer there. The disk is read-only. Either way, the law is looked at first, here, and
+//! what it forbids is EACCES.
+//!
+//! mmap of a file (hito N6, what the glibc loader needs): a private copy. The kernel maps
+//! fresh pages and lends them to the server, which fills them with the file's bytes; past
+//! the end of the file they stay zero.
 //!
 //! Coming from Linux gives a program nothing a Hélix task does not have: its memory is
 //! never writable and executable at once (W^X), and the law and the immune system see it
@@ -31,7 +36,7 @@ use crate::arch::Global;
 use crate::immune;
 use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, USER, USER_END, WRITABLE};
 use crate::sched::{self, Personality};
-use crate::storage::protocol::{Attributes, Request, SLOT_DATA, op};
+use crate::storage::protocol::{self as fs, Attributes, Request, SLOT_DATA, op};
 use crate::storage::{self, NotSent};
 use crate::syscall::{copy_from_user, copy_to_user, copy_user};
 use crate::task::STACK_TOP;
@@ -85,6 +90,18 @@ pub struct Process {
     /// The transfer slot of the file request it waits for (storage.rs).
     waiting: Option<u8>,
     used_disk: bool,
+    /// The file mapping the server is filling for it (`map_file`).
+    filling: Option<Fill>,
+}
+
+/// A file mapping being filled (hito N6): its pages, where they come from in the file, and how
+/// far the server has filled them.
+#[derive(Clone, Copy)]
+struct Fill {
+    start: u64,
+    size: u64,
+    offset: u64,
+    done: u64,
 }
 
 impl Process {
@@ -103,6 +120,7 @@ impl Process {
             fds: vec![Some(Fd::Stdin), Some(Fd::Stdout), Some(Fd::Stderr)],
             waiting: None,
             used_disk: false,
+            filling: None,
         }
     }
 
@@ -308,7 +326,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         // A call that may ask the file server: done, or the task waits for the answer (and
         // makes this same call again), or tries again later (every transfer slot is in use).
         READ | PREAD64 | READV | OPEN | OPENAT | CLOSE | STAT | LSTAT | NEWFSTATAT | FSTAT | ACCESS | FACCESSAT
-        | FACCESSAT2 | READLINK | READLINKAT | GETDENTS64 | LSEEK => match files(p, id, name, nr, f) {
+        | FACCESSAT2 | READLINK | READLINKAT | GETDENTS64 | LSEEK | MMAP => match files(p, id, name, nr, f) {
             Step::Done(result) => result,
             Step::Wait => return sched::wait_for_answer(frame),
             Step::Retry => return sched::retry_later(frame),
@@ -327,7 +345,6 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
             }
         }
         FCNTL => fcntl(p, a, b),
-        MMAP => mmap(p, a, b, c, d, f.r8),
         MPROTECT => mprotect(p, a, b, c),
         MUNMAP => munmap(p, a, b),
         BRK => brk(p, a),
@@ -454,6 +471,7 @@ fn files(p: &mut Process, id: u64, name: &'static str, nr: u64, f: &TrapFrame) -
             None if p.open(a) => Step::Done(-ESPIPE),
             None => Step::Done(-EBADF),
         },
+        MMAP => mmap(p, id, a, b, c, d, f.r8, f.r9),
         _ => Step::Done(-ENOSYS),
     }
 }
@@ -588,10 +606,7 @@ fn absolute(p: &Process, dirfd: u64, name: &[u8]) -> Result<(Vec<u8>, bool), i64
     let mut full: Vec<u8> = Vec::with_capacity(name.len() + 8);
     if name[0] != b'/' && dirfd as i32 != AT_FDCWD {
         match p.fd(dirfd) {
-            Some(Fd::Disk { path, directory: true, .. }) => {
-                full.extend_from_slice(b"/disk");
-                full.extend_from_slice(path);
-            }
+            Some(Fd::Disk { path, directory: true, .. }) => full.extend_from_slice(path),
             Some(_) => return Err(-ENOTDIR),
             None => return Err(-EBADF),
         }
@@ -619,13 +634,10 @@ fn absolute(p: &Process, dirfd: u64, name: &[u8]) -> Result<(Vec<u8>, bool), i64
     Ok((out, name.last() == Some(&b'/')))
 }
 
-/// The path on the disk, if `path` (absolute) is under /disk.
+/// The path on the disk of `path` (absolute): the same, since the disk is the root (hito N6);
+/// none before the disk has started.
 fn on_disk(path: &[u8]) -> Option<&[u8]> {
-    match path.strip_prefix(b"/disk")? {
-        b"" => Some(b"/"),
-        rest if rest[0] == b'/' => Some(rest),
-        _ => None,
-    }
+    storage::started().then_some(path)
 }
 
 /// open and openat: the law first (it reads it as reading or writing that path); then, under
@@ -1056,57 +1068,74 @@ fn span(at: u64, len: u64) -> Option<(u64, u64)> {
     (at % PAGE == 0 && len > 0 && at >= PAGE && end <= USER_END).then_some((at, end))
 }
 
-fn mmap(p: &mut Process, hint: u64, len: u64, prot: u64, flags: u64, fd: u64) -> i64 {
-    const SHARED: u64 = 1;
-    const PRIVATE: u64 = 2;
-    const FIXED: u64 = 0x10;
-    const ANONYMOUS: u64 = 0x20;
-    const FIXED_NOREPLACE: u64 = 0x10_0000;
-    if prot & !7 != 0 || flags & (SHARED | PRIVATE) == 0 || len == 0 {
-        return -EINVAL;
+const MAP_SHARED: u64 = 1;
+const MAP_PRIVATE: u64 = 2;
+const MAP_FIXED: u64 = 0x10;
+const MAP_ANONYMOUS: u64 = 0x20;
+const MAP_FIXED_NOREPLACE: u64 = 0x10_0000;
+
+/// mmap: memory of its own (anonymous), or a private copy of a file of the disk.
+#[allow(clippy::too_many_arguments)]
+fn mmap(p: &mut Process, id: u64, hint: u64, len: u64, prot: u64, flags: u64, fd: u64, offset: u64) -> Step {
+    if p.filling.is_some() {
+        return map_file(p, id, hint, len, prot, flags, fd, offset); // a fill this same call began
     }
-    if flags & ANONYMOUS == 0 {
-        return if p.open(fd) { -ENODEV } else { -EBADF }; // there are no files to map
+    if prot & !7 != 0 || flags & (MAP_SHARED | MAP_PRIVATE) == 0 || len == 0 {
+        return Step::Done(-EINVAL);
     }
     if prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 {
-        return -EACCES; // W^X
+        return Step::Done(-EACCES); // W^X
     }
-    let Some(size) = len.checked_add(PAGE - 1).map(|l| l & !(PAGE - 1)) else { return -ENOMEM };
+    if flags & MAP_ANONYMOUS == 0 {
+        return map_file(p, id, hint, len, prot, flags, fd, offset);
+    }
+    let start = match place(p, hint, len, flags) {
+        Ok(start) => start,
+        Err(e) => return Step::Done(e),
+    };
+    Step::Done(fill_fresh(p, start, len, prot, 0))
+}
+
+/// Where a mapping of `len` bytes goes, as `flags` say: at `hint` (fixed; what was there goes),
+/// or the next place down that nothing has (a fixed mapping may have taken some).
+fn place(p: &mut Process, hint: u64, len: u64, flags: u64) -> Result<u64, i64> {
+    let size = len.checked_add(PAGE - 1).map(|l| l & !(PAGE - 1)).ok_or(-ENOMEM)?;
     let root = sched::current_root();
-    let start = if flags & (FIXED | FIXED_NOREPLACE) != 0 {
-        let Some((start, end)) = span(hint, size) else { return -EINVAL };
+    if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0 {
+        let (start, end) = span(hint, size).ok_or(-EINVAL)?;
         if end > STACK_GUARD && start < STACK_TOP {
-            return -ENOMEM; // the stack's place
+            return Err(-ENOMEM); // the stack's place
         }
         let taken = (start..end).step_by(PAGE as usize).any(|a| memory::page(root, a).is_some() || in_regions(p, a));
-        if taken && flags & FIXED_NOREPLACE != 0 {
-            return -EEXIST;
+        if taken && flags & MAP_FIXED_NOREPLACE != 0 {
+            return Err(-EEXIST);
         }
         for a in (start..end).step_by(PAGE as usize) {
             release(root, a);
         }
         forget(p, start, end);
-        start
-    } else {
-        // The next place down that nothing has (a fixed mapping may have taken some).
-        loop {
-            let Some(start) = p.mmap_next.checked_sub(size) else { return -ENOMEM };
-            if start < p.brk_start + BRK_MAX {
-                return -ENOMEM;
-            }
-            p.mmap_next = start;
-            if !(start..start + size)
-                .step_by(PAGE as usize)
-                .any(|a| memory::page(root, a).is_some() || in_regions(p, a))
-            {
-                break start;
-            }
+        return Ok(start);
+    }
+    loop {
+        let start = p.mmap_next.checked_sub(size).ok_or(-ENOMEM)?;
+        if start < p.brk_start + BRK_MAX {
+            return Err(-ENOMEM);
         }
-    };
-    let end = start + size;
+        p.mmap_next = start;
+        if !(start..start + size).step_by(PAGE as usize).any(|a| memory::page(root, a).is_some() || in_regions(p, a)) {
+            return Ok(start);
+        }
+    }
+}
+
+/// Fresh zeroed pages for [start, start + len), with `prot` (none for PROT_NONE) and `extra`
+/// flags; the region is the task's from now on. Gives `start`, or ENOMEM.
+fn fill_fresh(p: &mut Process, start: u64, len: u64, prot: u64, extra: u64) -> i64 {
+    let root = sched::current_root();
+    let end = start + len.div_ceil(PAGE) * PAGE;
     if prot != 0 {
         for a in (start..end).step_by(PAGE as usize) {
-            if !fresh(root, a, page_flags(prot)) {
+            if !fresh(root, a, page_flags(prot) | extra) {
                 for b in (start..a).step_by(PAGE as usize) {
                     release(root, b);
                 }
@@ -1116,6 +1145,93 @@ fn mmap(p: &mut Process, hint: u64, len: u64, prot: u64, flags: u64, fd: u64) ->
     }
     p.regions.push((start, end));
     start as i64
+}
+
+/// mmap of a file of the disk (hito N6): fresh pages, lent to the server to fill, at most
+/// LOAN_SIZE a request; the task waits for each, and makes this same call again after it,
+/// which goes on where it was (`p.filling`). The pages are marked shared while they may be
+/// lent: the server holds them until it answers, even if the task ends first.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn map_file(p: &mut Process, id: u64, hint: u64, len: u64, prot: u64, flags: u64, fd: u64, offset: u64) -> Step {
+    let handle = match p.disk(fd) {
+        Some((handle, false)) => handle,
+        Some((_, true)) => return Step::Done(-ENODEV),
+        None if p.open(fd) => return Step::Done(-ENODEV), // standard input, output and error
+        None => return Step::Done(-EBADF),
+    };
+    let root = sched::current_root();
+    let mut fill = match p.filling {
+        Some(fill) => fill,
+        None => {
+            // The disk is read-only: a shared mapping to write could never reach the file.
+            if flags & MAP_SHARED != 0 && prot & PROT_WRITE != 0 {
+                return Step::Done(-EACCES);
+            }
+            if offset % PAGE != 0 {
+                return Step::Done(-EINVAL);
+            }
+            let start = match place(p, hint, len, flags) {
+                Ok(start) => start,
+                Err(e) => return Step::Done(e),
+            };
+            let result = fill_fresh(p, start, len, prot, memory::SHARED);
+            if result < 0 || prot == 0 {
+                return Step::Done(result);
+            }
+            Fill { start, size: len.div_ceil(PAGE) * PAGE, offset, done: 0 }
+        }
+    };
+    let chunk = |fill: &Fill| (fill.size - fill.done).min(fs::LOAN_SIZE);
+    // The answer for the part asked last time.
+    if let Some(slot) = p.waiting {
+        let Some(n) = storage::collect(slot) else { return Step::Wait };
+        p.waiting = None;
+        storage::free(slot);
+        if n < 0 {
+            p.filling = None;
+            unmap_region(p, fill.start, fill.size);
+            return Step::Done(errno(n));
+        }
+        let asked = chunk(&fill);
+        // A short read is the end of the file: the rest stays zero.
+        fill.done = if (n as u64) < asked { fill.size } else { fill.done + asked };
+    }
+    if fill.done >= fill.size {
+        p.filling = None;
+        return Step::Done(fill.start as i64);
+    }
+    let asked = chunk(&fill);
+    let frames: Vec<u64> = (0..asked / PAGE)
+        .map(|i| memory::page(root, fill.start + fill.done + i * PAGE).map_or(0, |(frame, _)| frame))
+        .collect();
+    let request = request(op::READ_INTO, handle, fill.offset + fill.done, asked);
+    p.used_disk = true;
+    match storage::ask_into(id, request, &frames) {
+        Ok(slot) => {
+            p.waiting = Some(slot);
+            p.filling = Some(fill);
+            Step::Wait
+        }
+        Err(NotSent::Busy) => {
+            p.filling = Some(fill);
+            Step::Retry
+        }
+        Err(NotSent::Down) => {
+            p.filling = None;
+            unmap_region(p, fill.start, fill.size);
+            Step::Done(-EIO)
+        }
+    }
+}
+
+/// Takes [start, start + size) away from the task.
+fn unmap_region(p: &mut Process, start: u64, size: u64) {
+    let root = sched::current_root();
+    for a in (start..start + size).step_by(PAGE as usize) {
+        release(root, a);
+    }
+    forget(p, start, start + size);
 }
 
 fn mprotect(p: &mut Process, at: u64, len: u64, prot: u64) -> i64 {
@@ -1147,7 +1263,7 @@ fn mprotect(p: &mut Process, at: u64, len: u64, prot: u64) -> i64 {
                 memory::remap(root, a, copy, flags);
             }
             Some((frame, old)) => {
-                memory::remap(root, a, frame, flags | (old & BORROWED));
+                memory::remap(root, a, frame, flags | (old & (BORROWED | memory::SHARED)));
             }
             None if prot != 0 => {
                 if !fresh(root, a, flags) {

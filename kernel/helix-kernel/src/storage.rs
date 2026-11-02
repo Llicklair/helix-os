@@ -9,16 +9,20 @@
 //! - A Linux task's file calls on /disk come here (linux.rs): the request goes to `fs`
 //!   with a transfer slot, the task waits, and `fs`'s answer wakes it.
 //! - A keeper, a kernel thread, starts the driver again when it ends, however it ended.
+//! - Hito N6: a request can come with pages lent to `fs` (READ_INTO), which it fills with a
+//!   file's bytes: a Linux task's `mmap` of a file, or a program the kernel loads from the
+//!   disk (`read_file`). They are lent held (memory::hold), so that they outlive whoever
+//!   ends first, and given back when the answer comes.
 //!
-//! The kernel itself only ever asks `fs` from its boot test (`call`).
+//! The kernel itself only asks `fs` from a kernel thread (`call`, `read_file`).
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU16, Ordering};
+use core::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 
 use crate::arch::{Global, without_interrupts};
 use crate::ipc::{self, Cap, DEVICE, MESSAGE, Message, RECEIVE, SEND};
 use crate::linux::Process;
-use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, USER, WRITABLE};
+use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, SHARED, USER, WRITABLE};
 use crate::sched::{self, Ending};
 use crate::{pci, programs, task};
 
@@ -32,7 +36,9 @@ pub mod block {
     include!("../../block-protocol.rs");
 }
 
-use protocol::{ATTRIBUTES, Answer, Attributes, DATA_OFFSET, NO_SLOT, Request, SLOT_DATA, SLOT_PAGES, SLOTS};
+use protocol::{
+    ATTRIBUTES, Answer, Attributes, DATA_OFFSET, LOAN_SIZE, NO_SLOT, Request, SLOT_DATA, SLOT_PAGES, SLOTS, loan_at, op,
+};
 
 /// The disk of hito N5: QEMU's virtio-blk, the modern (virtio 1.0) one.
 const VIRTIO_VENDOR: u16 = 0x1af4;
@@ -73,8 +79,13 @@ struct Disk {
     stopped: Option<Ending>,
     slots: [Slot; SLOTS],
     frames: [[u64; SLOT_PAGES as usize]; SLOTS],
+    /// The pages lent to `fs` with each slot's request (READ_INTO).
+    loans: [Vec<u64>; SLOTS],
     next_tag: u64,
 }
+
+/// Bytes `fs` has written into lent pages so far.
+static READ_INTO: AtomicU64 = AtomicU64::new(0);
 
 static DISK: Global<Option<Disk>> = Global::new(None);
 /// The channel the kernel takes the server's answers from (u16::MAX before it starts):
@@ -157,6 +168,7 @@ pub fn start() -> Result<(), &'static str> {
         stopped: None,
         slots: [Slot::Free; SLOTS],
         frames,
+        loans: [const { Vec::new() }; SLOTS],
         next_tag: 1,
     };
     d.driver = spawn_driver(&d, block::start::SELF_TEST)?;
@@ -254,7 +266,19 @@ pub fn listens(channel: u16) -> bool {
 pub fn answer(m: &Message) {
     let Some(a) = Answer::decode(&m.data[..m.len]) else { return };
     let Some(d) = disk() else { return };
-    let Some(slot) = d.slots.get_mut(a.slot as usize) else { return };
+    let s = a.slot as usize;
+    let Some(slot) = d.slots.get_mut(s) else { return };
+    let ours = matches!(*slot, Slot::Waiting { tag, .. } | Slot::Abandoned { tag } if tag == a.tag);
+    if ours && !d.loans[s].is_empty() {
+        // The pages lent with it come back: out of the server, and let go.
+        let fs = sched::root_of(d.fs).unwrap_or(0);
+        for i in 0..core::mem::take(&mut d.loans[s]).len() {
+            memory::release(fs, loan_at(s) + i as u64 * PAGE);
+        }
+        if a.result > 0 {
+            READ_INTO.fetch_add(a.result as u64, Ordering::Relaxed);
+        }
+    }
     match *slot {
         Slot::Waiting { owner, tag } if tag == a.tag => {
             *slot = Slot::Answered { owner, tag, result: a.result };
@@ -263,6 +287,16 @@ pub fn answer(m: &Message) {
         Slot::Abandoned { tag } if tag == a.tag => *slot = Slot::Free,
         _ => {}
     }
+}
+
+/// Bytes the server has written into lent pages so far (hito N6.6).
+pub fn bytes_read_into() -> u64 {
+    READ_INTO.load(Ordering::Relaxed)
+}
+
+/// Whether the disk has been started: before it, there are no files at all.
+pub fn started() -> bool {
+    disk().is_some()
 }
 
 /// Why a request could not go.
@@ -275,13 +309,26 @@ pub enum NotSent {
 
 /// Sends `request` (its slot and tag filled in here) for task `owner`, with `path` in the
 /// slot; the slot it got.
-pub fn ask(owner: u64, mut request: Request, path: Option<&[u8]>) -> Result<u8, NotSent> {
+pub fn ask(owner: u64, request: Request, path: Option<&[u8]>) -> Result<u8, NotSent> {
+    send(owner, request, path, &[])
+}
+
+/// Sends a READ_INTO `request` for task `owner`, lending `frames` to the server to fill (at
+/// most LOAN_SIZE): they are held until the answer comes.
+pub fn ask_into(owner: u64, request: Request, frames: &[u64]) -> Result<u8, NotSent> {
+    send(owner, request, None, frames)
+}
+
+fn send(owner: u64, mut request: Request, path: Option<&[u8]>, lend: &[u64]) -> Result<u8, NotSent> {
     without_interrupts(|| {
         let d = disk().ok_or(NotSent::Down)?;
         if !sched::running(d.fs) {
             return Err(NotSent::Down);
         }
         let s = d.slots.iter().position(|s| *s == Slot::Free).ok_or(NotSent::Busy)?;
+        if ipc::queued(d.to_fs) == ipc::QUEUE {
+            return Err(NotSent::Busy);
+        }
         let tag = d.next_tag;
         d.next_tag += 1;
         request.slot = s as u8;
@@ -295,12 +342,22 @@ pub fn ask(owner: u64, mut request: Request, path: Option<&[u8]>) -> Result<u8, 
             }
             request.path = n as u64;
         }
+        if !lend.is_empty() {
+            // Lent: in the server's loan area for this slot, to write; held, so that the
+            // pages outlive the task they are for if it ends first, and the server too.
+            let fs = sched::root_of(d.fs).ok_or(NotSent::Down)?;
+            let lend = &lend[..lend.len().min((LOAN_SIZE / PAGE) as usize)];
+            for (i, &frame) in lend.iter().enumerate() {
+                memory::hold(frame);
+                memory::map(fs, loan_at(s) + i as u64 * PAGE, frame, USER | WRITABLE | NO_EXECUTE | SHARED);
+            }
+            d.loans[s] = lend.to_vec();
+            request.length = request.length.min(lend.len() as u64 * PAGE);
+        }
         let data = request.encode();
         let mut message = Message { len: data.len(), data: [0; MESSAGE], from: owner, cap: None, grant: None };
         message.data[..data.len()].copy_from_slice(&data);
-        if !ipc::push(d.to_fs, message) {
-            return Err(NotSent::Busy);
-        }
+        ipc::push(d.to_fs, message);
         d.slots[s] = Slot::Waiting { owner, tag };
         sched::wake(d.to_fs);
         Ok(s as u8)
@@ -348,9 +405,13 @@ pub fn attributes(slot: u8) -> Attributes {
 /// From a kernel thread: asks and waits for the answer. Gives (result, slot); the caller
 /// frees the slot.
 pub fn call(request: Request, path: Option<&[u8]>) -> Result<(i64, u8), &'static str> {
+    call_lending(request, path, &[])
+}
+
+fn call_lending(request: Request, path: Option<&[u8]>, lend: &[u64]) -> Result<(i64, u8), &'static str> {
     let me = sched::current_task().0;
     let slot = loop {
-        match ask(me, request, path) {
+        match send(me, request, path, lend) {
             Ok(slot) => break slot,
             Err(NotSent::Busy) => sched::sleep(1),
             Err(NotSent::Down) => return Err("the file server is not running"),
@@ -361,6 +422,71 @@ pub fn call(request: Request, path: Option<&[u8]>) -> Result<(i64, u8), &'static
             return Ok((result, slot));
         }
         sched::sleep(1);
+    }
+}
+
+fn request(op: u8, handle: u64, position: u64, length: u64) -> Request {
+    Request { op, slot: 0, tag: 0, handle, position, length, path: 0 }
+}
+
+/// A whole file of the disk, from a kernel thread (hito N6: a program to load): fresh
+/// frames the server filled, and its attributes. Give the frames back with `drop_file`.
+pub fn read_file(path: &[u8]) -> Result<(Vec<u64>, Attributes), &'static str> {
+    let (handle, slot) = call(request(op::OPEN, 0, 0, 0), Some(path))?;
+    let attributes = attributes(slot);
+    free(slot);
+    if handle < 0 {
+        return Err(if handle == protocol::error::NOT_FOUND {
+            "no such file on the disk"
+        } else {
+            "it cannot be opened"
+        });
+    }
+    let close = || {
+        if let Ok((_, slot)) = call(request(op::CLOSE, handle as u64, 0, 0), None) {
+            free(slot);
+        }
+    };
+    if attributes.is_directory() {
+        close();
+        return Err("it is a folder");
+    }
+    let pages = attributes.size.div_ceil(PAGE) as usize;
+    let mut frames = Vec::with_capacity(pages);
+    for _ in 0..pages {
+        let Some(frame) = memory::alloc_frame() else {
+            close();
+            frames.into_iter().for_each(memory::free_frame);
+            return Err("out of memory");
+        };
+        unsafe { core::ptr::write_bytes(memory::virt(frame), 0, PAGE as usize) };
+        frames.push(frame);
+    }
+    let per_loan = (LOAN_SIZE / PAGE) as usize;
+    let mut whole = true;
+    for (i, chunk) in frames.chunks(per_loan).enumerate() {
+        let at = i as u64 * LOAN_SIZE;
+        match call_lending(request(op::READ_INTO, handle as u64, at, chunk.len() as u64 * PAGE), None, chunk) {
+            Ok((n, slot)) => {
+                free(slot);
+                whole &= n == (attributes.size - at).min(chunk.len() as u64 * PAGE) as i64;
+            }
+            Err(_) => whole = false,
+        }
+    }
+    close();
+    // Lent and given back, the frames are counted as held: let_go frees them from here on.
+    if !whole {
+        drop_file(frames);
+        return Err("it could not be read whole");
+    }
+    Ok((frames, attributes))
+}
+
+/// The frames of a file `read_file` gave, let go.
+pub fn drop_file(frames: Vec<u64>) {
+    for frame in frames {
+        memory::let_go(frame);
     }
 }
 

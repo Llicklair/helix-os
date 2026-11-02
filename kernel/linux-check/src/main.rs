@@ -9,7 +9,8 @@
 //! - `wx`: memory writable and executable at once, by mmap and by mprotect;
 //! - `astray`: keeps making calls a program like BusyBox never makes;
 //! - `bench`: what getppid costs, in cycles;
-//! - `files`: opens, reads and closes a file of the disk 1000 times (hito N5.5).
+//! - `files`: opens, reads and closes a file of the disk 1000 times (hito N5.5);
+//! - `map`: maps files of the disk with mmap (hito N6.3).
 
 use std::arch::asm;
 use std::collections::BTreeMap;
@@ -46,6 +47,7 @@ fn main() {
         Some("astray") => astray(),
         Some("bench") => bench(),
         Some("files") => files(),
+        Some("map") => map(),
         _ => plain(&args),
     }
 }
@@ -170,4 +172,63 @@ fn files() -> ! {
     }
     println!("files: {same} of 1000 reads of /disk/etc/os-release ({} bytes) the same", first.len());
     std::process::exit(if same == 1000 { 0 } else { 1 })
+}
+
+/// mmap of files of the disk (hito N6.3): (a) all of a file, mapped, is what reading it gives;
+/// (b) writing a private copy leaves the file as it was; (c) writable and executable at once,
+/// and shared to be written, are refused; (d) past the end of the file, zeros to the end of
+/// the page. Exits with 0, or with a bit for each that went wrong.
+fn map() -> ! {
+    use std::os::fd::AsRawFd;
+    const PROT_READ: u64 = 1;
+    const PROT_WRITE: u64 = 2;
+    const PROT_EXEC: u64 = 4;
+    const MAP_SHARED: u64 = 1;
+    const MAP_PRIVATE: u64 = 2;
+    let mmap = |len: u64, prot: u64, flags: u64, fd: u64| unsafe { syscall(9, 0, len, prot, flags, fd, 0) };
+    let mut wrong = 0;
+    // (a)
+    let big = "/disk/data/random.bin";
+    let read = std::fs::read(big).unwrap_or_default();
+    let file = std::fs::File::open(big).expect("random.bin is on the disk");
+    let at = mmap(read.len() as u64, PROT_READ, MAP_PRIVATE, file.as_raw_fd() as u64);
+    let same =
+        at > 0 && !read.is_empty() && unsafe { std::slice::from_raw_parts(at as *const u8, read.len()) } == &read[..];
+    if !same {
+        wrong |= 1;
+    }
+    // (b) and (d)
+    let small = "/disk/etc/os-release";
+    let before = std::fs::read(small).unwrap_or_default();
+    let file = std::fs::File::open(small).expect("os-release is on the disk");
+    let fd = file.as_raw_fd() as u64;
+    let copy = mmap(4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd);
+    let written = copy > 0 && {
+        let page = unsafe { std::slice::from_raw_parts_mut(copy as *mut u8, 4096) };
+        let as_read = page[..before.len()] == before[..];
+        let zeros = page[before.len()..].iter().all(|&b| b == 0);
+        if !zeros {
+            wrong |= 8;
+        }
+        page[..5].copy_from_slice(b"HELIX");
+        as_read
+    };
+    let after = std::fs::read(small).unwrap_or_default();
+    if !written || after != before || before.is_empty() {
+        wrong |= 2;
+    }
+    // (c)
+    let wx = mmap(4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE, fd);
+    let shared = mmap(4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd);
+    if wx != EACCES || shared != EACCES {
+        wrong |= 4;
+    }
+    println!(
+        "map: {} bytes mapped the same as read ({}); a private copy written, the file the same ({}); writable and executable {wx}, shared to write {shared}; zeros past the end ({})",
+        read.len(),
+        same,
+        written && after == before,
+        wrong & 8 == 0
+    );
+    std::process::exit(wrong)
 }

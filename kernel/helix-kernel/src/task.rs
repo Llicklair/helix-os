@@ -5,15 +5,20 @@
 //! A program that came as a boot file (files.rs) is not copied where it does not have to
 //! be: its read-only pages are the file's own frames, borrowed (memory::BORROWED), shared by
 //! every task that runs it. Only what it may write is its own copy.
+//!
+//! A Linux program can also come from the disk (hito N6, `spawn_from_disk`), read through
+//! the file server, and be dynamic: then the kernel loads its interpreter too (Ubuntu's
+//! `ld-linux-x86-64.so.2`, from the disk) and starts there; the interpreter loads the rest.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
+use crate::arch::Global;
 use crate::ipc::Cap;
 use crate::linux::{self, Process};
 use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, USER, USER_END, WRITABLE};
 use crate::sched::{self, Personality};
-use crate::{arch, immune};
+use crate::{arch, immune, storage};
 
 /// The task's stack: `STACK_PAGES` pages below `STACK_TOP`. The page below them is never
 /// mapped, so running out of stack is a fault there (sched.rs calls it an overflow).
@@ -32,6 +37,10 @@ pub fn owner_word(i: u64) -> u64 {
 /// itself puts one when nothing moves it; and below which every Linux program has to fit.
 const LINUX_PIE_BASE: u64 = 0x5555_5555_4000;
 const LINUX_PROGRAM_END: u64 = 0x7000_0000_0000;
+/// Where a Linux program's interpreter goes: above where mmap gives out addresses (linux.rs,
+/// MMAP_TOP), below the stack.
+const INTERP_BASE: u64 = 0x7f00_0000_0000;
+const INTERP_END: u64 = 0x7f00_4000_0000;
 
 fn u16_at(b: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([b[at], b[at + 1]])
@@ -51,21 +60,48 @@ fn fresh_page(root: u64, virt: u64, flags: u64) -> Option<u64> {
     Some(frame)
 }
 
-/// A program loaded: its address space, where it starts, and what a Linux C library asks
-/// the kernel about it (where its program headers are, and where it ends).
-struct Loaded {
+/// A program loaded: its address space, and its image.
+struct Loaded<'a> {
     root: u64,
+    image: Image<'a>,
+}
+
+/// An ELF image loaded into an address space: where it starts, what a Linux C library asks
+/// the kernel about it (where its program headers are, and where it ends), and the
+/// interpreter it asks for (PT_INTERP), if any.
+struct Image<'a> {
     entry: u64,
     phdr: u64,
     phnum: u64,
     phent: u64,
     end: u64,
+    interp: Option<&'a [u8]>,
 }
 
-/// Loads `elf` into a new address space, below `limit`. A position-independent one (a
-/// static PIE, as Rust makes for Linux) goes at `pie_base`. With `file`, the physical
-/// address `elf` lies at (a boot file, page aligned), read-only pages are borrowed from it.
-fn load(elf: &[u8], pie_base: u64, limit: u64, file: Option<u64>) -> Result<Loaded, &'static str> {
+/// Loads `elf` into a new address space, below `limit`; see `load_into`.
+fn load(elf: &[u8], pie_base: u64, limit: u64, file: Option<u64>) -> Result<Loaded<'_>, &'static str> {
+    let root = memory::new_address_space().ok_or("out of memory")?;
+    match load_into(root, elf, pie_base, limit, file) {
+        Ok(image) => Ok(Loaded { root, image }),
+        Err(why) => {
+            memory::destroy_address_space(root);
+            Err(why)
+        }
+    }
+}
+
+/// Loads `elf` into the address space `root`, below `limit`. A position-independent one (a
+/// static PIE, as Rust makes for Linux, or a dynamic program or its interpreter) goes at
+/// `pie_base`. With `file`, the physical address `elf` lies at (a boot file, page aligned),
+/// read-only pages are borrowed from it. On an error, what it mapped stays: the caller
+/// destroys the address space.
+fn load_into<'a>(
+    root: u64,
+    elf: &'a [u8],
+    pie_base: u64,
+    limit: u64,
+    file: Option<u64>,
+) -> Result<Image<'a>, &'static str> {
     if elf.len() < 64 || elf[0..4] != *b"\x7fELF" || elf[4] != 2 || u16_at(elf, 18) != 0x3e {
         return Err("not an x86_64 ELF64 executable");
     }
@@ -74,19 +110,21 @@ fn load(elf: &[u8], pie_base: u64, limit: u64, file: Option<u64>) -> Result<Load
         return Err("its program headers are not in it");
     }
     let header = |i: usize| &elf[phoff + i * phentsize..phoff + (i + 1) * phentsize];
-    if (0..phnum).any(|i| u32_at(header(i), 0) == 3) {
-        return Err("it needs a dynamic loader (not yet: hito N5)");
+    let mut interp = None;
+    for i in 0..phnum {
+        let ph = header(i);
+        if u32_at(ph, 0) == 3 {
+            let (offset, size) = (u64_at(ph, 8) as usize, u64_at(ph, 32) as usize);
+            let path = elf.get(offset..offset.saturating_add(size)).ok_or("its interpreter's path is not in it")?;
+            interp = Some(path.strip_suffix(&[0]).unwrap_or(path));
+        }
     }
     let base = match u16_at(elf, 16) {
         2 => 0,
         3 => pie_base,
         _ => return Err("not an executable"),
     };
-    let root = memory::new_address_space().ok_or("out of memory")?;
-    let fail = |why| {
-        memory::destroy_address_space(root);
-        Err(why)
-    };
+    let fail = |why| Err(why);
     let (mut last_end, mut phdr) = (0, None);
     for i in 0..phnum {
         let ph = header(i);
@@ -147,7 +185,7 @@ fn load(elf: &[u8], pie_base: u64, limit: u64, file: Option<u64>) -> Result<Load
     if entry >= USER_END || memory::user_page(root, entry, false).is_none() {
         return fail("its entry point is not in its code");
     }
-    Ok(Loaded { root, entry, phdr: phdr.unwrap_or(0), phnum: phnum as u64, phent: phentsize as u64, end: last_end })
+    Ok(Image { entry, phdr: phdr.unwrap_or(0), phnum: phnum as u64, phent: phentsize as u64, end: last_end, interp })
 }
 
 /// Starts `elf` as a task named `name` with `arg` in its first register and `caps` in the
@@ -167,7 +205,12 @@ pub fn spawn_with(
     caps: &[Cap],
     pages: &[(u64, u64, u64)],
 ) -> Result<u64, &'static str> {
-    let Loaded { root, entry, .. } = load(elf, 0, OWNER_PAGE, None)?;
+    let Loaded { root, image } = load(elf, 0, OWNER_PAGE, None)?;
+    let entry = image.entry;
+    if image.interp.is_some() {
+        memory::destroy_address_space(root);
+        return Err("a Hélix program has no interpreter");
+    }
     for &(virt, frame, flags) in pages {
         if virt < OWNER_PAGE || virt >= STACK_GUARD || memory::page(root, virt).is_some() {
             memory::destroy_address_space(root);
@@ -239,21 +282,43 @@ mod at {
     pub const EXECFN: u64 = 31;
 }
 
-/// Starts a static Linux program (hito N4) as a task named `name`, with the arguments
-/// `argv`, the environment `envp` and `stdin` as all of its standard input. The boot file it
-/// came from, if it did, is `file` (its physical address). Its stack is what the System V
-/// ABI says a process starts with: the argument count, the arguments, the environment and
-/// the auxiliary vector, with the strings they point to above them.
+/// Starts a Linux program as a task named `name`, with the arguments `argv`, the
+/// environment `envp` and `stdin` as all of its standard input. The boot file it came from,
+/// if it did, is `file` (its physical address). A dynamic one needs `interp`, the
+/// interpreter it asks for (hito N6): it is loaded at INTERP_BASE, and the task starts
+/// there. The stack is what the System V ABI says a process starts with: the argument
+/// count, the arguments, the environment and the auxiliary vector, with the strings they
+/// point to above them.
 pub fn spawn_linux(
     name: &'static str,
     elf: &[u8],
     file: Option<u64>,
+    interp: Option<&[u8]>,
     argv: &[&[u8]],
     envp: &[&[u8]],
     stdin: Vec<u8>,
 ) -> Result<u64, &'static str> {
-    let loaded = load(elf, LINUX_PIE_BASE, LINUX_PROGRAM_END, file)?;
-    let root = loaded.root;
+    let Loaded { root, image: loaded } = load(elf, LINUX_PIE_BASE, LINUX_PROGRAM_END, file)?;
+    // Where it starts: its own entry, or its interpreter's, which finds the program by the
+    // auxiliary vector (AT_PHDR, AT_ENTRY) and itself by AT_BASE.
+    let (start, interp_base) = match (loaded.interp, interp) {
+        (None, _) => (loaded.entry, 0),
+        (Some(_), None) => {
+            memory::destroy_address_space(root);
+            return Err("it needs its interpreter (a dynamic program: start it from the disk)");
+        }
+        (Some(_), Some(interp)) => match load_into(root, interp, INTERP_BASE, INTERP_END, None) {
+            Ok(i) if u16_at(interp, 16) == 3 && i.interp.is_none() => (i.entry, INTERP_BASE),
+            Ok(_) => {
+                memory::destroy_address_space(root);
+                return Err("its interpreter is not a position-independent program of its own");
+            }
+            Err(why) => {
+                memory::destroy_address_space(root);
+                return Err(why);
+            }
+        },
+    };
     let stack_flags = USER | WRITABLE | NO_EXECUTE;
     let stack_low = STACK_TOP - STACK_PAGES * PAGE;
     for page in (stack_low..STACK_TOP).step_by(PAGE as usize) {
@@ -290,7 +355,7 @@ pub fn spawn_linux(
     #[rustfmt::skip]
     let aux = [
         (at::PHDR, loaded.phdr), (at::PHENT, loaded.phent), (at::PHNUM, loaded.phnum), (at::PAGESZ, PAGE),
-        (at::BASE, 0), (at::FLAGS, 0), (at::ENTRY, loaded.entry),
+        (at::BASE, interp_base), (at::FLAGS, 0), (at::ENTRY, loaded.entry),
         (at::UID, linux::UID), (at::EUID, linux::UID), (at::GID, linux::UID), (at::EGID, linux::UID),
         (at::PLATFORM, platform_at), (at::HWCAP, hwcap), (at::CLKTCK, 100), (at::SECURE, 0),
         (at::RANDOM, random_at), (at::HWCAP2, 0), (at::EXECFN, execfn_at), (at::NULL, 0),
@@ -308,8 +373,89 @@ pub fn spawn_linux(
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     write_into(root, sp, &bytes);
     let process = Box::new(Process::new(stdin, loaded.end, stack_low));
-    let id = sched::spawn_user(name, root, loaded.entry, sp, 0, &[], Personality::Linux, Some(process))
+    let id = sched::spawn_user(name, root, start, sp, 0, &[], Personality::Linux, Some(process))
         .ok_or("no free thread slot or kernel stack")?;
     immune::appears(id, name, Personality::Linux);
     Ok(id)
+}
+
+/// Where the kernel sees the files it loads from the disk, whole: two windows (a program and
+/// its interpreter) in its own half, read-only.
+const FILE_WINDOWS: u64 = 0xffff_d800_0000_0000;
+const FILE_WINDOW: u64 = 64 << 20;
+
+/// The frames of a file, mapped one after another in window `n`: its bytes.
+fn window(n: u64, frames: &[u64], size: u64) -> Result<&'static [u8], &'static str> {
+    if size > FILE_WINDOW {
+        return Err("the file is too big to load");
+    }
+    let at = FILE_WINDOWS + n * FILE_WINDOW;
+    for (i, &frame) in frames.iter().enumerate() {
+        memory::map(memory::root(), at + i as u64 * PAGE, frame, NO_EXECUTE);
+    }
+    Ok(unsafe { core::slice::from_raw_parts(at as *const u8, size as usize) })
+}
+
+fn close_window(n: u64, pages: usize) {
+    for i in 0..pages as u64 {
+        memory::unmap(memory::root(), FILE_WINDOWS + n * FILE_WINDOW + i * PAGE);
+    }
+}
+
+/// Each program name a task has had, kept for good: tasks are named with a `&'static str`.
+static NAMES: Global<Vec<&'static str>> = Global::new(Vec::new());
+
+fn program_name(path: &[u8]) -> &'static str {
+    let base = path.rsplit(|&c| c == b'/').next().unwrap_or(path);
+    let base = core::str::from_utf8(base).unwrap_or("?");
+    let names = unsafe { &mut *NAMES.get() };
+    if let Some(&name) = names.iter().find(|&&n| n == base) {
+        return name;
+    }
+    let name: &'static str = Box::leak(Box::from(base));
+    names.push(name);
+    name
+}
+
+/// Starts the Linux program at `path` on the disk (hito N6), read through the file server,
+/// with its interpreter from the disk too if it is dynamic. From one kernel thread at a
+/// time: it waits for the server. The task is named after the file.
+pub fn spawn_from_disk(path: &[u8], argv: &[&[u8]], envp: &[&[u8]], stdin: Vec<u8>) -> Result<u64, &'static str> {
+    let (frames, attributes) = storage::read_file(path)?;
+    if attributes.mode & 0o100 == 0 || attributes.uid as u64 != linux::UID {
+        storage::drop_file(frames);
+        return Err("its owner may not run it");
+    }
+    let started = window(0, &frames, attributes.size).and_then(|elf| {
+        let wanted = interpreter(elf)?;
+        let Some(interp_path) = wanted else {
+            return spawn_linux(program_name(path), elf, None, None, argv, envp, stdin);
+        };
+        let (interp_frames, interp_attributes) = storage::read_file(interp_path)?;
+        let result = window(1, &interp_frames, interp_attributes.size)
+            .and_then(|interp| spawn_linux(program_name(path), elf, None, Some(interp), argv, envp, stdin));
+        close_window(1, interp_frames.len());
+        storage::drop_file(interp_frames);
+        result
+    });
+    close_window(0, frames.len());
+    storage::drop_file(frames);
+    started
+}
+
+/// The interpreter an ELF asks for (PT_INTERP), if any.
+fn interpreter(elf: &[u8]) -> Result<Option<&[u8]>, &'static str> {
+    if elf.len() < 64 || elf[0..4] != *b"\x7fELF" {
+        return Err("not an ELF executable");
+    }
+    let (phoff, phentsize, phnum) = (u64_at(elf, 32) as usize, u16_at(elf, 54) as usize, u16_at(elf, 56) as usize);
+    for i in 0..phnum {
+        let Some(ph) = elf.get(phoff + i * phentsize..phoff + (i + 1) * phentsize) else { break };
+        if ph.len() >= 56 && u32_at(ph, 0) == 3 {
+            let (offset, size) = (u64_at(ph, 8) as usize, u64_at(ph, 32) as usize);
+            let path = elf.get(offset..offset.saturating_add(size)).ok_or("its interpreter's path is not in it")?;
+            return Ok(Some(path.strip_suffix(&[0]).unwrap_or(path)));
+        }
+    }
+    Ok(None)
 }

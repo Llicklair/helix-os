@@ -16,8 +16,8 @@ use core::cell::UnsafeCell;
 
 use helix_user::block::{self, SECTOR, WINDOW_PAGES};
 use helix_user::files::{
-    ATTRIBUTES, Answer, Attributes, DATA_OFFSET, KIND_DIRECTORY, KIND_FILE, MODE_DIRECTORY, MODE_FILE, NO_SLOT,
-    REQUEST, Request, SLOT_DATA, SLOTS, entry_length, error, op, slot_at,
+    ATTRIBUTES, Answer, Attributes, DATA_OFFSET, KIND_DIRECTORY, KIND_FILE, LOAN_SIZE, MODE_DIRECTORY, MODE_FILE,
+    NO_SLOT, REQUEST, Request, SLOT_DATA, SLOTS, entry_length, error, loan_at, op, slot_at,
 };
 use helix_user::sha256::{self, Sha256};
 use helix_user::{exit, receive, send, unmap, write};
@@ -457,6 +457,17 @@ impl Server {
                     self.handles[r.handle as usize].position += n as u64;
                 }
                 Ok(n as i64)
+            }),
+            // Straight into the pages the kernel lent for this request: no copy through the
+            // slot (hito N6, mmap of files and programs loaded from the disk).
+            op::READ_INTO => self.handle(r.handle, from).map(|h| *h).and_then(|h| {
+                let inode = self.inode(h.inode).ok_or(error::IO)?;
+                if inode.kind == DIRECTORY {
+                    return Err(error::IS_DIRECTORY);
+                }
+                let length = r.length.min(LOAN_SIZE) as usize;
+                let loan = unsafe { core::slice::from_raw_parts_mut(loan_at(r.slot as usize) as *mut u8, length) };
+                self.read(&inode, r.position, loan).map(|n| n as i64)
             }),
             op::SEEK => self.handle(r.handle, from).map(|h| *h).and_then(|h| {
                 let inode = self.inode(h.inode).ok_or(error::IO)?;

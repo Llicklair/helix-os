@@ -39,7 +39,7 @@ impl Ran {
 fn exec(name: &'static str, argv: &[&[u8]]) -> Ran {
     let started = files::get(name)
         .ok_or("it is not among the boot files")
-        .and_then(|(elf, phys)| task::spawn_linux(name, elf, Some(phys), argv, cases::ENV, Vec::new()));
+        .and_then(|(elf, phys)| task::spawn_linux(name, elf, Some(phys), None, argv, cases::ENV, Vec::new()));
     let id = match started {
         Ok(id) => id,
         Err(why) => {

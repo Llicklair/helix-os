@@ -79,17 +79,22 @@ cada carpeta en orden de nombre. La misma entrada da siempre la misma imagen, by
 ## La herramienta
 
 ```bash
-python3 kernel/helixfs.py IMAGEN [--cpio FICHERO] [--tree CARPETA]
+python3 kernel/helixfs.py IMAGEN [--file DESTINO=ORIGEN ...] [--cpio FICHERO] [--tree CARPETA]
 ```
 
-- Hace la imagen del árbol fijo de N5:
-  - `/etc/os-release`, el de Ubuntu 24.04 byte a byte (su SHA-256 está en la herramienta);
-  - `/data/random.bin`, 8 MiB pseudoaleatorios: SHA-256 de `helixfs random.bin` y un
+- Hace la imagen del árbol fijo de N5, que desde N6 está bajo `/disk`, porque el disco es la
+  raíz de las tareas de Linux:
+  - `/disk/etc/os-release`, el de Ubuntu 24.04 byte a byte (su SHA-256 está en la
+    herramienta);
+  - `/disk/data/random.bin`, 8 MiB pseudoaleatorios: SHA-256 de `helixfs random.bin` y un
     contador;
-  - `/dir/a.txt` y `/dir/sub/señal.txt`, carpetas anidadas y un nombre en UTF-8.
-- Todo con dueño y grupo 1000, permisos `0755` las carpetas y `0644` los ficheros, y fecha
-  2026-11-02 00:00:00 UTC.
-- `--cpio` escribe el mismo árbol bajo `disk/` como archivo cpio (newc), con el mismo dueño,
+  - `/disk/dir/a.txt` y `/disk/dir/sub/señal.txt`, carpetas anidadas y un nombre en UTF-8.
+- Cada `--file` pone los bytes de ORIGEN en DESTINO, como programa (`0755`). Así llegan en N6
+  el cargador y la glibc de Ubuntu y sus coreutils. `kernel/run.sh` los saca de sus paquetes,
+  con cada SHA-256 comprobado.
+- Todo con dueño y grupo 1000, permisos `0755` las carpetas y los programas y `0644` los
+  demás ficheros, y fecha 2026-11-02 00:00:00 UTC.
+- `--cpio` escribe el mismo árbol, desde la raíz, como archivo cpio (newc), con el mismo dueño,
   los mismos permisos y las mismas fechas. Es para el initramfs de Linux, la vara de medir,
   que no lee helixfs.
 - `--tree` escribe los ficheros en una carpeta, para que el host calcule sus SHA-256 con sus

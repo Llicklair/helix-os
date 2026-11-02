@@ -24,6 +24,15 @@ pub fn slot_at(slot: usize) -> u64 {
     TRANSFER_AREA + slot as u64 * SLOT_PAGES * PAGE
 }
 
+/// Where the pages lent with READ_INTO appear in the server, one area per slot (hito N6).
+pub const LOAN_AREA: u64 = 0x0000_3800_0000_0000;
+/// The most one READ_INTO fills.
+pub const LOAN_SIZE: u64 = 16 << 20;
+
+pub fn loan_at(slot: usize) -> u64 {
+    LOAN_AREA + slot as u64 * LOAN_SIZE
+}
+
 /// What is asked. `handle` is the server's number for an open file or folder.
 pub mod op {
     /// The path in the slot: a handle (the result), and its attributes in the slot.
@@ -47,6 +56,9 @@ pub mod op {
     /// Reads every file and folder, checks each against the SHA-256 its inode keeps, and
     /// writes a line per file in the slot: "<sha256> <path> ok|BAD".
     pub const VERIFY: u8 = 10;
+    /// Up to `length` bytes from `position` straight into the pages the kernel lent for this
+    /// request (at `loan_at(slot)`); the handle does not move (hito N6).
+    pub const READ_INTO: u8 = 11;
 }
 
 /// No slot: an answer nobody waits for.

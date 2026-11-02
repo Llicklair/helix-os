@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Makes the disk of hito N5 (docs/nucleo.md) in helixfs, Hélix's own disk format
+"""Makes the disk of hitos N5 and N6 (docs/nucleo.md) in helixfs, Hélix's own disk format
 (docs/helixfs.md), from a fixed tree: the same owner, modes and date for everything, so
 that the same image comes out every time, anywhere.
 
-    helixfs.py IMAGE [--cpio FILE] [--tree DIR]
+    helixfs.py IMAGE [--file DEST=SOURCE ...] [--cpio FILE] [--tree DIR]
 
---cpio writes the same tree under disk/ as a newc cpio archive, for Linux's initramfs:
-Linux cannot read helixfs, and it is the yardstick (it gets the same files, with the same
-owner, modes and dates). --tree writes the files to a folder, for the host to hash them
-with its own tools. Nothing here uses anything of Linux.
+The disk is the root of Linux tasks (hito N6): N5's tree is under /disk, and each --file
+puts SOURCE's bytes at DEST, as a program (0755): Ubuntu's loader, glibc and coreutils, which
+kernel/run.sh takes from their packages with every SHA-256 checked. --cpio writes the same
+tree as a newc cpio archive, for Linux's initramfs: Linux cannot read helixfs, and it is the
+yardstick (it gets the same files, with the same owner, modes and dates). --tree writes the
+files to a folder, for the host to hash them with its own tools. Nothing here uses anything
+of Linux.
 """
 import argparse
 import hashlib
@@ -53,17 +56,33 @@ def random_bytes(size, seed=b"helixfs random.bin"):
     return bytes(out[:size])
 
 
-def tree():
-    """The fixed tree: {name: bytes} for a file, {name: dict} for a folder."""
+class Program(bytes):
+    """A file to be run: 0755, where a plain file is 0644."""
+
+
+def tree(extra=()):
+    """The fixed tree: {name: bytes} for a file, {name: dict} for a folder. N5's under /disk,
+    and each (path, bytes) of `extra` as a program."""
     assert hashlib.sha256(OS_RELEASE).hexdigest() == OS_RELEASE_SHA256
-    return {
-        "etc": {"os-release": OS_RELEASE},
-        "data": {"random.bin": random_bytes(8 << 20)},
-        "dir": {
-            "a.txt": "primera línea\nsegunda línea\ntercera línea\n".encode(),
-            "sub": {"señal.txt": "La señal: este disco es de Hélix.\n".encode()},
+    root = {
+        "disk": {
+            "etc": {"os-release": OS_RELEASE},
+            "data": {"random.bin": random_bytes(8 << 20)},
+            "dir": {
+                "a.txt": "primera línea\nsegunda línea\ntercera línea\n".encode(),
+                "sub": {"señal.txt": "La señal: este disco es de Hélix.\n".encode()},
+            },
         },
     }
+    for path, data in extra:
+        *folders, name = [p for p in path.split("/") if p]
+        here = root
+        for folder in folders:
+            here = here.setdefault(folder, {})
+            assert isinstance(here, dict), f"{path}: a file is in the way"
+        assert name not in here, f"{path}: twice"
+        here[name] = Program(data)
+    return root
 
 
 class Node:
@@ -124,7 +143,7 @@ def build(root):
         inode = struct.pack(
             "<HHIIIQqIIQQ32s",
             DIRECTORY if is_dir else FILE,
-            0o755 if is_dir else 0o644,
+            0o755 if is_dir or isinstance(node.content, Program) else 0o644,
             OWNER,
             OWNER,
             links,
@@ -159,7 +178,7 @@ def build(root):
 
 
 def cpio(nodes):
-    """The tree under disk/, as newc entries with the same owner, modes and date."""
+    """The tree, from the root, as newc entries with the same owner, modes and date."""
     out = bytearray()
 
     def entry(name, mode, nlink, data, ino):
@@ -171,11 +190,12 @@ def cpio(nodes):
         out += data + b"\0" * (-len(data) % 4)
 
     for node in nodes:
+        if node.path == "/":
+            continue  # the initramfs has its root already
         is_dir = isinstance(node.content, dict)
-        name = "disk" + ("" if node.path == "/" else node.path)
         links = 2 + sum(isinstance(c, dict) for c in node.content.values()) if is_dir else 1
-        mode = (0o040755 if is_dir else 0o100644)
-        entry(name, mode, links, b"" if is_dir else node.data, 100000 + node.number)
+        mode = 0o040755 if is_dir else 0o100755 if isinstance(node.content, Program) else 0o100644
+        entry(node.path.lstrip("/"), mode, links, b"" if is_dir else node.data, 100000 + node.number)
     entry("TRAILER!!!", 0, 1, b"", 0)
     return bytes(out)
 
@@ -193,10 +213,16 @@ def write_tree(nodes, folder):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("image")
+    ap.add_argument("--file", action="append", default=[], metavar="DEST=SOURCE")
     ap.add_argument("--cpio")
     ap.add_argument("--tree")
     args = ap.parse_args()
-    image, nodes = build(tree())
+    extra = []
+    for spec in args.file:
+        dest, source = spec.split("=", 1)
+        with open(source, "rb") as f:
+            extra.append((dest, f.read()))
+    image, nodes = build(tree(extra))
     with open(args.image, "wb") as f:
         f.write(image)
     if args.cpio:
