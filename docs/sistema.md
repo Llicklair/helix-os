@@ -349,3 +349,36 @@ La prueba automática de G1 a G4 usa la misma interfaz que la shell (su servidor
 | G5 | ✓ Calculadora y calendario, en las capturas de la sesión de quiosco. Las cuentas se comprueban aparte: precedencia, negativos, coma decimal, y error ante una expresión incompleta o una división entre cero |
 
 C y D se siguen cumpliendo en los arranques 1 y 2 con todo esto puesto.
+
+## Hito H · más de lo que un usuario espera de un sistema operativo (fijado el 2026-11-02, antes de construirlo)
+
+El escritorio (`ui/`) es código de Hélix. Hoy corre sobre Hélix Live, y con N9 pasará al
+núcleo propio. Lo que se añade aquí va con él.
+
+Lo que hay hoy, y le falta:
+- las notificaciones se pierden al recargar;
+- la Papelera siempre restaura en Documentos, no donde estaba cada cosa;
+- la Terminal dice «no conectada todavía»;
+- del teclado solo se usan Ctrl+K y Escape.
+
+**Criterios**:
+
+| # | Criterio |
+|---|---|
+| H1 | **Bloqueo con contraseña, de verdad.** Se elige en Ajustes. El servidor de la shell guarda solo su derivada (scrypt con sal), nunca la contraseña, y el navegador no guarda nada. El escritorio se bloquea desde el menú, con Super+L y tras 5 minutos sin usarse. **Mientras está bloqueado, el servidor rechaza todo lo demás**: archivos, procesos, estado del sistema, apagar. No basta con taparlo en pantalla. Tras 5 contraseñas mal, cada intento espera el doble que el anterior |
+| H2 | **Terminal conectada, con capacidades explícitas.** Órdenes propias sobre los archivos del escritorio: `ls`, `cd`, `pwd`, `cat`, `mkdir`, `touch`, `mv`, `cp`, `rm` (a la Papelera), `find` y `grep`. Y sobre el sistema: `uname`, `uptime`, `ps` y `free`, leídos de la máquina como en Acerca de y Monitor. `help` las lista. No ejecuta programas de la máquina: el servidor no tiene forma de hacerlo, y sigue sin tenerla |
+| H3 | **Archivos completos.** Renombrar, mover y copiar ficheros y carpetas. La Papelera restaura cada cosa donde estaba, y si ahí ya hay algo con ese nombre, no lo pisa. Buscar por nombre y por contenido |
+| H4 | **Reloj: alarmas y temporizadores.** Avisan aunque el Reloj esté cerrado. Se guardan en la máquina y siguen tras recargar o reiniciar |
+| H5 | **Notificaciones que se quedan.** El centro guarda su historial en la máquina: sigue tras recargar, se puede marcar como leído o borrar, y hay modo «No molestar» |
+| H6 | **Todo con el teclado.** Alt+Tab cambia de ventana, Super abre el inicio, Super+L bloquea y Ctrl+Alt+T abre la Terminal. Todo el escritorio se puede recorrer con Tab, con el foco siempre visible |
+
+**Cómo se comprueba**:
+
+- **H1 a H6, en el navegador.** Una prueba automática con Edge sin pantalla (Playwright)
+  contra `ui/serve.py`, con su propio estado. Escribe, pulsa teclas y recarga como lo haría
+  una persona, y comprueba lo que queda en la máquina.
+- **H1, también en la máquina.** `helix-usercheck.service` comprueba, en Hélix Live, que
+  con el escritorio bloqueado el servidor rechaza archivos, procesos y apagar, y que tras
+  desbloquear los vuelve a dar.
+- **Lo de antes sigue.** `bash os/os.sh` tiene que seguir cumpliendo C, D y G en sus tres
+  arranques.
