@@ -1,0 +1,8 @@
+# lab/wine/inject.sh: the same run with calls Hélix lacks made to fail (strace's fault injection)
+epoll_create,epoll_create1:error=ENOSYS -> exit 3, args: ["Z:\\t\\bin\\winhello.exe", "uno", "dos"]|stdin words: 3|thread sum: 500500|sqrt2 = 1.4142135624|open: NotFound|
+sched_setaffinity,sched_getaffinity:error=ENOSYS -> exit 3, args: ["Z:\\t\\bin\\winhello.exe", "uno", "dos"]|stdin words: 3|thread sum: 500500|sqrt2 = 1.4142135624|open: NotFound|
+getxattr,fgetxattr:error=EOPNOTSUPP -> exit 3, args: ["Z:\\t\\bin\\winhello.exe", "uno", "dos"]|stdin words: 3|thread sum: 500500|sqrt2 = 1.4142135624|open: NotFound|
+sysinfo:error=ENOSYS -> exit 3, args: ["Z:\\t\\bin\\winhello.exe", "uno", "dos"]|stdin words: 3|thread sum: 500500|sqrt2 = 1.4142135624|open: NotFound|
+# fcntl commands: F_DUPFD 1, F_GETFL 6, F_SETFD 521, F_SETFL 62, F_SETLK 1 (F_WRLCK)
+# rt_sigaction flags: SA_RESTORER 25, SA_RESTORER|SA_ONSTACK|SA_RESTART|SA_SIGINFO 104, SA_RESTORER|SA_RESTART 16, SA_RESTORER|SA_SIGINFO 1
+# mmap/mprotect asking for PROT_READ|PROT_WRITE|PROT_EXEC: 349 (trace2), 359 (trace3); afterwards one mprotect leaves RWX

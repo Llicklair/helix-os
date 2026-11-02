@@ -1,0 +1,2 @@
+/tmp/pfx/dosdevices/c: -> ../drive_c
+/tmp/pfx/dosdevices/z: -> /

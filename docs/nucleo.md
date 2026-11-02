@@ -52,7 +52,7 @@ Lo que se unifica:
 
 Piezas sueltas ya hay: Linux con Wine y Darling ejecuta algunos programas de los tres. Lo
 que no existe es un núcleo propio con las tres personalidades nativas, los drivers de los
-tres y un solo modelo de seguridad. El último hito (N11) lo demuestra.
+tres y un solo modelo de seguridad. El último hito (N14) lo demuestra.
 
 ### Cómo se conoce lo cerrado
 
@@ -99,11 +99,12 @@ derecho.
 | N6 | Programas de Linux dinámicos, desde el disco: el cargador y la glibc de Ubuntu, sin tocar | **cumplido** (2026-11-02) |
 | N7 | Procesos de Linux: `fork`, `execve`, `wait`, tuberías y señales; el `sh` de BusyBox ejecuta tuberías de programas del disco | **cumplido** (2026-11-02) |
 | N8 | Hilos y sockets locales de Linux: `clone` de hilos, `futex`, sockets `AF_UNIX` | **cumplido** (2026-11-02) |
-| N9 | Personalidad Windows: programas PE de consola (Wine sobre la personalidad Linux) | — |
-| N10 | Personalidad macOS: programas Mach-O de consola | — |
-| N11 | Pantalla, teclado, ratón y red: el escritorio de Hélix sobre el núcleo propio. **Se retira el andamio**: Hélix Live deja de necesitar Linux | — |
-| N12 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
-| N13 | **La unificación**: un programa de Linux, uno de Windows y uno de macOS, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, y medidos frente a cada sistema original | — |
+| N9 | Lo que Wine pide a Linux: ficheros escribibles, enlaces, carpeta de trabajo, sockets con nombre, `MAP_SHARED`, pila de señales, GS, y W^X con permiso de alternar | — |
+| N10 | Personalidad Windows: programas PE de consola (Wine sobre la personalidad Linux) | — |
+| N11 | Personalidad macOS: programas Mach-O de consola | — |
+| N12 | Pantalla, teclado, ratón y red: el escritorio de Hélix sobre el núcleo propio. **Se retira el andamio**: Hélix Live deja de necesitar Linux | — |
+| N13 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
+| N14 | **La unificación**: un programa de Linux, uno de Windows y uno de macOS, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, y medidos frente a cada sistema original | — |
 
 El 2026-11-02, antes de empezarlo, el antiguo N2 se partió en dos (N2 y N3): era
 demasiado para un solo paso, y cada mitad se puede comprobar sola. Ese mismo día, con N3
@@ -112,7 +113,9 @@ los antiguos N4 a N6. El orden de N5 a N9 puede cambiar; los criterios de cada h
 antes de empezarlo. Con N4 cumplido, antes de empezar N5, este se partió en dos (N5 y N6), y
 los siguientes corrieron un número: la unificación es N11. Con N6 cumplido, antes de empezar
 Windows, entraron dos hitos delante: Wine necesita lanzar procesos, hilos, señales y sockets
-locales, que la personalidad Linux aún no tiene (N7 y N8). La unificación es N13.
+locales, que la personalidad Linux aún no tiene (N7 y N8). La unificación es N13. Con N8
+cumplido, antes de empezar Windows, se trazó Wine en Linux y entró otro hito delante (N9): lo
+que Wine pide a Linux y la personalidad aún no tenía. Windows es N10, y la unificación, N14.
 
 ## Hito N1 · el núcleo arranca y se gobierna solo (fijado el 2026-11-01, antes de construirlo)
 
@@ -1345,3 +1348,123 @@ En el anillo 0 siguen solo los 4 paquetes del repositorio, y nada de red.
 - Hilos que no compartan los descriptores (`clone` con `CLONE_THREAD` y sin `CLONE_FILES`), y
   procesos que compartan la memoria con su padre (`CLONE_VM` sin `CLONE_THREAD`, como hace
   `posix_spawn`): `ENOSYS`.
+
+## Hito N9 · lo que Wine pide a Linux (fijado el 2026-11-02, antes de construirlo)
+
+**Antes de fijarlo se trazó Wine en Linux.** Se usó el `wine64` de Ubuntu 24.04
+(9.0~repack-4build3) en un contenedor, con dos programas de consola de Windows: busybox-w32 y un
+programa de Rust para Windows. Los dos dieron en Wine lo mismo que en el Windows 10 de este
+equipo. En una ejecución:
+
+- **El volumen**: 25 procesos e hilos, 45 000 llamadas de 80 clases distintas, y 580 ficheros
+  que pesan 206 MB. Arrancar un programa lanza también `wineserver` y, al empezar cada sesión,
+  `wineboot --init`.
+- **Lo que Hélix ya tiene** (N5 a N8): hilos, `futex`, `poll`, sockets con `SCM_RIGHTS`,
+  señales con el `ucontext` de Linux y procesos.
+- **Lo que le falta**:
+  - escribir ficheros: el registro, y una carpeta para `wineserver`;
+  - enlaces simbólicos, con `readlink` (el prefijo tiene `c:` → `../drive_c` y `z:` → `/`);
+  - cambiar de carpeta (`chdir`, `fchdir`);
+  - sockets `AF_UNIX` con nombre en una carpeta;
+  - `MAP_SHARED` de ficheros;
+  - pila alternativa para las señales (`sigaltstack`, `SA_ONSTACK`);
+  - el registro GS de cada hilo (`ARCH_SET_GS`), donde Wine pone el bloque de hilo de Windows;
+  - `/proc/self/exe`, para encontrarse a sí mismo;
+  - un cerrojo de escritura (`F_SETLK`);
+  - `clone` con `CLONE_VFORK`.
+- **Lo que Wine lleva bien sin tener** (comprobado haciéndolo fallar a propósito): `epoll`, la
+  afinidad de CPU, los atributos extendidos y `sysinfo`.
+- **Choca con una regla de Hélix**: Wine pide 349 veces memoria escribible y ejecutable a la
+  vez, al cargar cada DLL. Después pone a cada sección sus permisos, y solo una llamada deja
+  algo así.
+
+Wine va entero en N10. N9 trae lo que le falta, y lo comprueba contra Linux.
+
+**Diseño**:
+
+- **Ficheros escribibles**, en una capa en memoria del servidor `fs`, encima de helixfs (en el
+  anillo 3, como N5):
+  - crear, escribir (`write`, `pwrite`), truncar, renombrar y borrar;
+  - carpetas, enlaces simbólicos (las rutas los siguen), permisos y `umask`;
+  - un cerrojo de escritura por fichero.
+
+  Lo escrito vive en memoria hasta apagar; guardarlo en el disco es de un hito posterior.
+  helixfs pasa a la versión 1, que guarda enlaces simbólicos. Escribir obedece a la ley igual
+  que leer.
+- **La carpeta de cada proceso**: `chdir`, `fchdir` y `getcwd`. Las rutas relativas, y las de
+  las llamadas `*at` con descriptor, parten de ella.
+- **Sockets `AF_UNIX` con nombre** en la capa escribible, como un fichero más.
+- **`MAP_SHARED` de un fichero**: los procesos que lo mapean ven las mismas páginas, y lo que
+  uno escribe lo ve el otro, y `read`.
+- **Señales**: `sigaltstack`, y `SA_ONSTACK` usa esa pila. Un manejador que cambia los
+  registros del `ucontext` hace que el programa siga por donde le dicen.
+- **GS**: `arch_prctl` con `ARCH_SET_GS` y `ARCH_GET_GS`, uno por hilo.
+- **`/proc/self/exe` y `/proc/<pid>/exe`**: `readlink` da la ruta del programa.
+- **`clone` con `CLONE_VM | CLONE_VFORK`**: lo usa `posix_spawn`.
+- **W^X, también aquí, con permiso explícito para alternar.**
+  - Ninguna página es escribible y ejecutable a la vez. Pedirlo sigue dando `EACCES`, como en
+    N4.
+  - La excepción es un programa al que el sistema le da explícitamente el permiso de
+    alternar. A ese, la página se le da escribible. Al primer intento de ejecutarla pasa a
+    ejecutable y deja de ser escribible, y al primer intento de escribirla, al revés.
+  - Cada cambio se cuenta y lo ve el sistema inmune.
+  - El permiso lo da una lista fija del núcleo, por ruta de programa. En N9 solo está
+    `/usr/bin/linux-check-wx`, una copia de `linux-check` con otro nombre. En N10 se añade
+    Wine.
+
+**Los casos**, fijados ahora, como en N7: `sh -c GUION`, con el BusyBox de N4, `argv[0]` igual
+a `sh`, el entorno de N4 y sin entrada estándar. Cada guion empieza en `/tmp`, vacía. En
+Linux, `/tmp` es un `tmpfs`.
+
+| Caso | Guion |
+|---|---|
+| 1 | `echo hola > a; echo adiós >> a; cat a; wc -c a` |
+| 2 | `mkdir -p d/e/f; touch d/e/f/x d/y; ls -R d` |
+| 3 | `seq 1 20000 > n; sha256sum n; mv n m; ls; rm m; ls; echo fin` |
+| 4 | `ln -s ../a d/l 2>&1; echo uno > a; mkdir d; ln -s ../a d/l; readlink d/l; cat d/l; ls d; test -L d/l && echo enlace` |
+| 5 | `mkdir w; cd w; pwd; echo dentro > f; cd ..; cat w/f; cd /tmp/w && pwd` |
+| 6 | `cp /disk/etc/os-release o; sha256sum o /disk/etc/os-release; cmp o /disk/etc/os-release && echo iguales` |
+| 7 | `echo 1 > p; chmod 600 p; stat -c '%a %s' p; truncate -s 3 p 2>&1; stat -c '%s' p; rm p; cat p 2>&1; echo $?` |
+| 8 | `/usr/bin/linux-check shared` |
+| 9 | `/usr/bin/linux-check altstack` |
+| 10 | `/usr/bin/linux-check gs` |
+| 11 | `/usr/bin/linux-check unixpath` |
+| 12 | `/usr/bin/linux-check spawn` |
+
+Los modos nuevos de `linux-check` dicen, en una línea por prueba, lo que hicieron, sin números
+de proceso, direcciones ni tiempos:
+
+- `shared`: dos procesos mapean el mismo fichero con `MAP_SHARED`. Uno escribe y el otro lo
+  ve, en el mapa y con `read`.
+- `altstack`: un `SIGSEGV` atendido en la pila alternativa (el manejador comprueba que está en
+  ella). El manejador cambia el `rip` del `ucontext` para saltarse la instrucción que falló, y
+  el programa sigue.
+- `gs`: `ARCH_SET_GS` en dos hilos, cada uno con su valor. Cada uno lee el suyo con `%gs:0` y
+  con `ARCH_GET_GS`.
+- `unixpath`: un servidor `AF_UNIX` con nombre en `/tmp` atiende a 3 clientes. Un segundo
+  `bind` da `EADDRINUSE`, y borrado el nombre, `connect` da `ENOENT`.
+- `spawn`: `std::process::Command` (con `posix_spawn` y `CLONE_VFORK` en musl) lanza
+  `/usr/bin/linux-check` con argumentos y recoge su salida y su código.
+- `procexe` (solo en Hélix, porque las rutas difieren): `readlink("/proc/self/exe")` da
+  `/usr/bin/linux-check`.
+- `lock` (en el caso 8): `F_SETLK` de escritura sobre un fichero. Otro proceso que lo pide
+  recibe `EAGAIN`.
+
+En QEMU con OVMF, **en 3 arranques seguidos**, y N1 a N8 (y las mejoras 5 y 6) se siguen
+cumpliendo:
+
+| # | Criterio |
+|---|---|
+| N9.1 | **Lo mismo que Linux.** En los 12 casos, la misma salida estándar, el mismo error y el mismo código, byte a byte, que en Linux 6.8 con el mismo árbol |
+| N9.2 | **Ficheros fuera del núcleo.** Lo que se escribe lo guarda el servidor `fs`, en el anillo 3: el núcleo no tiene código de ficheros (N1.6). `linux-check procexe` da su propia ruta |
+| N9.3 | **Ningún permiso de más.** (a) Con «sh cannot write /tmp/secreto», `echo x > /tmp/secreto` recibe `EACCES` y el bloqueo queda anotado, mientras `/tmp/otro` sí se escribe. (b) `linux-check wx` sigue dando `EACCES`, como en N4. (c) `linux-check-wx wxflip`, con permiso de alternar: escribe código en una página pedida escribible y ejecutable, la ejecuta, vuelve a escribirla y la ejecuta otra vez. En cada momento, la página es escribible o ejecutable, nunca las dos: el núcleo lo comprueba en cada cambio, y cuenta 3. (d) El mismo `wxflip` desde `linux-check`, sin permiso: `EACCES` |
+| N9.4 | **Salud.** 1000 veces crear, escribir 64 KiB, leer y borrar un fichero en `/tmp` dejan los marcos y el montón libres como al principio, también los del servidor `fs` |
+| N9.5 | **Medido**, en la misma máquina emulada, en Hélix y en Linux: crear, escribir 1 MiB, leer y borrar un fichero en `/tmp` (media de 100); y una señal con su manejador, ida y vuelta (`kill` a sí mismo, 10 000) |
+
+N1.6 sigue: en el anillo 0 no entra código de fuera, ni de disco o ficheros, ni de red.
+
+**Lo que N9 no cubre, y se dice**:
+- Guardar en el disco lo escrito: se pierde al apagar.
+- `epoll`, `eventfd`, `signalfd` y `timerfd`. Wine sigue sin ellos.
+- Copia en escritura de los ficheros `MAP_PRIVATE` escribibles: se copian enteros al mapearlos.
+- La red: N12.

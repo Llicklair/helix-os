@@ -1,0 +1,6 @@
+args: ["Z:\\t\\bin\\winhello.exe", "uno", "dos"]
+stdin words: 3
+thread sum: 500500
+sqrt2 = 1.4142135624
+open: NotFound
+exit 3

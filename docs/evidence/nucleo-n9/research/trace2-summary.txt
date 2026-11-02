@@ -1,0 +1,107 @@
+processes and threads: 25; calls: 44373; distinct: 80
+
+CALLS (all, by count):
+rt_sigprocmask 10184, read 10146, write 3825, readlink 2962, close 2578, fstat 2514, writev 2502, openat 2468, mprotect 1715, mmap 1615, pread64 903, newfstatat 828, fcntl 261, sendmsg 251, recvmsg 210, access 176, dup 152, rt_sigaction 134, getdents64 82, ioctl 80, brk 79, getrandom 65, munmap 62, faccessat2 62, epoll_ctl 49, lseek 43, getxattr 41, fstatfs 38, fchdir 36, prlimit64 29, pipe2 24, sched_setaffinity 24, epoll_wait 22, socket 20, getuid 16, connect 14, arch_prctl 11, getpid 11, prctl 10, umask 10, futex 10, set_robust_list 8, rseq 8, setsockopt 8, uname 6, sysinfo 6, rename 6, execve 5, socketpair 5, sigaltstack 5, set_tid_address 4, chdir 4, getcwd 4, clone 4, unlink 4, kill 3, mkdir 2, clone3 2, geteuid 2, bind 2, dup2 2, pwrite64 2, ftruncate 2, getgid 1, getppid 1, getegid 1, shutdown 1, poll 1, chmod 1, listen 1, epoll_create 1, accept 1, sched_getaffinity 1, fgetxattr 1, setsid 1, getsockname 1, sendto 1, fadvise64 1, tgkill 1, rt_sigreturn 1
+
+FAILED (call, error):
+readlink:EINVAL 2674, openat:ENOENT 309, newfstatat:ENOENT 255, ioctl:ENOTTY 63, getxattr:ENODATA 41, access:ENOENT 19, connect:ENOENT 14, munmap:EINVAL 5, fstat:EBADF 4, close:EBADF 4, pread64:EISDIR 4, kill:ESRCH 3, mkdir:EEXIST 2, clone3:ENOSYS 2, execve:ENOENT 1, unlink:ENOENT 1, fgetxattr:ENODATA 1, ioctl:EOPNOTSUPP 1
+
+EXECVE:
+  "/usr/lib/wine/wine64", ["/usr/lib/wine/wine64", "/t/bin/winhello.exe", "uno", "dos"], 0x7fff3df77468 /* 8 vars */
+  "/usr/lib/wine/wine64-preloader", ["/usr/lib/wine/wine64-preloader", "/usr/lib/wine/wine64", "/t/bin/winhello.exe", "uno
+  "/usr/lib/wine/wine64", ["/usr/lib/wine/wine64", "/t/bin/winhello.exe", "uno", "dos"], 0x566a40435260 /* 10 vars */
+  "/usr/lib/wine/wineserver64", ["/usr/lib/wine/wineserver64", "-p0"], 0x63c894877600 /* 10 vars */
+  "/usr/lib/wine/wine64", ["/usr/lib/wine/wine64", "C:\\windows\\system32\\wineboot.exe", "--init"], 0x62aadb8aada0 /* 12 
+
+CLONE flags:
+  3 x CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD
+  2 x CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID
+  1 x CLONE_VM|CLONE_VFORK|CLONE_CLEAR_SIGHAND
+
+SOCKETS:
+  14 x socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK)
+  12 x connect 3, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110
+  5 x socketpair(AF_UNIX,SOCK_STREAM)
+  4 x socket(AF_INET,SOCK_DGRAM)
+  2 x connect 5, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110
+  1 x socket(AF_UNIX,SOCK_STREAM)
+  1 x bind 8, {sa_family=AF_UNIX, sun_path="socket"}, 9
+  1 x socket(AF_NETLINK,SOCK_RAW|SOCK_CLOEXEC)
+  1 x bind 30, {sa_family=AF_NETLINK, nl_pid=0, nl_groups=00000000}, 12
+
+MMAP flags:
+  1103 x MAP_PRIVATE|MAP_FIXED
+  153 x MAP_PRIVATE|MAP_FIXED|MAP_ANONYMOUS
+  122 x MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE
+  71 x MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE
+  42 x MAP_PRIVATE|MAP_ANONYMOUS
+  40 x MAP_SHARED|MAP_FIXED
+  38 x MAP_PRIVATE|MAP_DENYWRITE
+  25 x MAP_PRIVATE
+  15 x MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE|MAP_FIXED_NOREPLACE
+  3 x MAP_PRIVATE|MAP_FIXED|MAP_ANONYMOUS|MAP_NORESERVE
+  2 x MAP_SHARED
+  1 x MAP_PRIVATE|MAP_ANONYMOUS|MAP_STACK
+
+OPENED (by directory):
+  1593 x /sys/devices/system
+  258 x /tmp/pfx/dosdevices
+  198 x /etc/localtime
+  106 x /usr/lib/x86_64-linux-gnu
+  45 x /usr/share/fontconfig
+  37 x /sys/class/dmi
+  33 x /usr/lib/wine
+  30 x .
+  26 x /usr/share/fonts
+  17 x /etc/ld.so.cache
+  11 x /etc/fonts/conf.avail
+  8 x /lib/x86_64-linux-gnu/libc.so.6
+  8 x /root/.fontconfig/
+  7 x /var/cache/fontconfig
+  7 x /root/.cache/fontconfig
+  6 x /lib/x86_64-linux-gnu/libunwind.so.8
+  6 x /etc/nsswitch.conf
+  6 x /etc/passwd
+  6 x /usr/local/share
+  6 x /usr/share/wine
+  5 x /lib/x86_64-linux-gnu/liblzma.so.5
+  5 x /sys/devices/cpu_core
+  5 x regac0000.tmp
+  4 x /proc/178/task
+  3 x user.reg
+  2 x /run/user/0
+  2 x /tmp/pfx/wineserver
+  2 x system.reg
+  2 x userdef.reg
+  2 x /var/lib/dbus
+  2 x /sys/class/net
+  2 x /proc/net/dev
+  1 x /dev/null
+  1 x lock
+  1 x tmpmap-da6494be
+  1 x tmpmap-b4c947dd
+  1 x /sys/bus/clocksource
+  1 x /proc/cpuinfo
+  1 x /etc/host.conf
+  1 x /etc/resolv.conf
+
+OPENED FOR WRITING:
+  5 x regac0000.tmp
+  2 x user.reg
+  1 x /dev/null
+  1 x lock
+  1 x tmpmap-da6494be
+  1 x tmpmap-b4c947dd
+  1 x userdef.reg
+  1 x /proc/178/task/196
+  1 x /proc/178/task/197
+  1 x /proc/178/task/202
+  1 x /proc/178/task/203
+  1 x /tmp/pfx/dosdevices/z:
+  1 x /proc/170/task/170
+  1 x system.reg
+
+SIGNALS:
+  11 x SIGCHLD
+  8 x SIGQUIT
+  5 x SIGUSR1

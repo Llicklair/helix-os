@@ -1,0 +1,106 @@
+processes and threads: 26; calls: 45320; distinct: 79
+
+CALLS (all, by count):
+read 10482, rt_sigprocmask 10466, write 3529, readlink 3065, close 2651, writev 2578, fstat 2539, openat 2518, mprotect 1718, mmap 1667, newfstatat 905, pread64 898, access 307, fcntl 260, sendmsg 240, recvmsg 211, dup 147, rt_sigaction 133, getrandom 112, getdents64 85, ioctl 81, brk 79, faccessat2 65, munmap 64, epoll_ctl 49, lseek 43, getxattr 41, fstatfs 38, fchdir 36, prlimit64 29, pipe2 27, sched_setaffinity 26, epoll_wait 21, socket 20, getuid 16, connect 14, getpid 11, arch_prctl 10, set_tid_address 8, set_robust_list 8, rseq 8, umask 8, setsockopt 8, prctl 8, sysinfo 8, getcwd 6, uname 6, futex 6, execve 5, socketpair 5, sigaltstack 5, rename 5, chdir 4, unlink 4, clone 4, kill 3, mkdir 2, clone3 2, geteuid 2, bind 2, dup2 2, pwrite64 2, ftruncate 2, getgid 1, getppid 1, getegid 1, shutdown 1, poll 1, chmod 1, listen 1, epoll_create 1, accept 1, sched_getaffinity 1, fgetxattr 1, getsockname 1, sendto 1, fadvise64 1, tgkill 1, rt_sigreturn 1
+
+FAILED (call, error):
+readlink:EINVAL 2739, openat:ENOENT 306, newfstatat:ENOENT 285, ioctl:ENOTTY 64, getxattr:ENODATA 41, access:ENOENT 28, connect:ENOENT 14, munmap:EINVAL 5, close:EBADF 5, fstat:EBADF 4, pread64:EISDIR 4, kill:ESRCH 3, mkdir:EEXIST 2, clone3:ENOSYS 2, execve:ENOENT 1, unlink:ENOENT 1, fgetxattr:ENODATA 1, ioctl:EOPNOTSUPP 1
+
+EXECVE:
+  "/usr/lib/wine/wine64", ["/usr/lib/wine/wine64", "/t/bin/winhello.exe", "uno", "dos"], 0x7ffe4769d108 /* 8 vars */
+  "/usr/lib/wine/wine64-preloader", ["/usr/lib/wine/wine64-preloader", "/usr/lib/wine/wine64", "/t/bin/winhello.exe", "uno
+  "/usr/lib/wine/wine64", ["/usr/lib/wine/wine64", "/t/bin/winhello.exe", "uno", "dos"], 0x5dedaacd9260 /* 10 vars */
+  "/usr/lib/wine/wineserver64", ["/usr/lib/wine/wineserver64", "-p0"], 0x64b35389c600 /* 10 vars */
+  "/usr/lib/wine/wine64", ["/usr/lib/wine/wine64", "C:\\windows\\system32\\wineboot.exe", "--init"], 0x5e190b1e5da0 /* 12 
+
+CLONE flags:
+  3 x CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID
+  2 x CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD
+  1 x CLONE_VM|CLONE_VFORK|CLONE_CLEAR_SIGHAND
+
+SOCKETS:
+  14 x socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK)
+  12 x connect 3, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110
+  5 x socketpair(AF_UNIX,SOCK_STREAM)
+  4 x socket(AF_INET,SOCK_DGRAM)
+  2 x connect 5, {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}, 110
+  1 x socket(AF_UNIX,SOCK_STREAM)
+  1 x bind 8, {sa_family=AF_UNIX, sun_path="socket"}, 9
+  1 x socket(AF_NETLINK,SOCK_RAW|SOCK_CLOEXEC)
+  1 x bind 30, {sa_family=AF_NETLINK, nl_pid=0, nl_groups=00000000}, 12
+
+MMAP flags:
+  1105 x MAP_PRIVATE|MAP_FIXED
+  159 x MAP_PRIVATE|MAP_FIXED|MAP_ANONYMOUS
+  151 x MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE
+  71 x MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE
+  50 x MAP_PRIVATE|MAP_DENYWRITE
+  41 x MAP_PRIVATE|MAP_ANONYMOUS
+  41 x MAP_SHARED|MAP_FIXED
+  28 x MAP_PRIVATE
+  15 x MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE|MAP_FIXED_NOREPLACE
+  3 x MAP_PRIVATE|MAP_FIXED|MAP_ANONYMOUS|MAP_NORESERVE
+  2 x MAP_SHARED
+  1 x MAP_PRIVATE|MAP_ANONYMOUS|MAP_STACK
+
+OPENED (by directory):
+  1578 x /sys/devices/system
+  257 x /tmp/pfx/dosdevices
+  193 x /etc/localtime
+  117 x /usr/lib/x86_64-linux-gnu
+  83 x /usr/share/fontconfig
+  37 x /sys/class/dmi
+  33 x /usr/lib/wine
+  29 x .
+  24 x /usr/share/fonts
+  23 x /etc/fonts/conf.avail
+  20 x /etc/ld.so.cache
+  8 x /lib/x86_64-linux-gnu/libc.so.6
+  8 x /var/cache/fontconfig
+  8 x /root/.cache/fontconfig
+  7 x /root/.fontconfig/
+  7 x /usr/share/wine
+  6 x /lib/x86_64-linux-gnu/libunwind.so.8
+  6 x /etc/nsswitch.conf
+  6 x /usr/local/share
+  5 x /sys/devices/cpu_core
+  5 x reg6a0000.tmp
+  4 x /lib/x86_64-linux-gnu/liblzma.so.5
+  4 x /etc/passwd
+  4 x /proc/112/task
+  3 x user.reg
+  2 x /run/user/0
+  2 x /tmp/pfx/wineserver
+  2 x /dev/null
+  2 x system.reg
+  2 x /var/lib/dbus
+  2 x /lib/x86_64-linux-gnu/libm.so.6
+  2 x /lib/x86_64-linux-gnu/libfreetype.so.6
+  2 x /lib/x86_64-linux-gnu/libz.so.1
+  2 x /lib/x86_64-linux-gnu/libpng16.so.16
+  2 x /lib/x86_64-linux-gnu/libbrotlidec.so.1
+  2 x /lib/x86_64-linux-gnu/libbrotlicommon.so.1
+  2 x /lib/x86_64-linux-gnu/libexpat.so.1
+  2 x /etc/fonts/conf.d
+  2 x /sys/class/net
+  2 x /proc/net/dev
+
+OPENED FOR WRITING:
+  5 x reg6a0000.tmp
+  2 x /dev/null
+  2 x user.reg
+  1 x lock
+  1 x tmpmap-3f5cbd4a
+  1 x tmpmap-7eb998f5
+  1 x /proc/112/task/130
+  1 x /proc/112/task/131
+  1 x /proc/112/task/136
+  1 x /proc/112/task/137
+  1 x /tmp/pfx/dosdevices/z:
+  1 x /proc/104/task/104
+  1 x system.reg
+
+SIGNALS:
+  11 x SIGCHLD
+  8 x SIGQUIT
+  5 x SIGUSR1
