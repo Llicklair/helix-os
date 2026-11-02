@@ -511,6 +511,16 @@ El 2026-11-02, antes de empezarlo, el N5 del plan se partió en dos, como el ant
 
 Los hitos siguientes corren un número, y la demostración de la unificación pasa a ser N11.
 
+**Cambiado el mismo día, antes de construir nada: el formato del disco es propio.** La
+primera versión de estos criterios usaba ext2, el formato de Linux. Marcos decidió que el
+núcleo y el sistema entero sean totalmente propios en la fase final. El disco de Hélix usa
+ahora **helixfs**, un formato diseñado aquí. Leer los formatos de los demás (ext4, NTFS,
+APFS) es compatibilidad, para hitos posteriores. Como Linux no puede leer helixfs, recibe
+los mismos ficheros por su lado para comparar. Por eso cambian dos casos y la medida:
+- `ls -la` y `find` dependían de cómo guarda Linux los ficheros en memoria (los tamaños de
+  las carpetas y el orden de las entradas), no de los ficheros;
+- la velocidad se compara driver contra driver, sobre el mismo disco en crudo.
+
 **Diseño**:
 
 - **El driver es un programa.** El disco es el virtio-blk de QEMU. Su driver, `virtio-blk`,
@@ -523,22 +533,31 @@ Los hitos siguientes corren un número, y la demostración de la unificación pa
 - **Memoria compartida por capacidades** (la «copia cero» del whitepaper). Una tarea puede
   ceder páginas suyas a otra, por un mensaje, con los mismos permisos o menos. Así viajan
   los bloques del driver al servidor de ficheros sin pasar por mensajes de 64 bytes.
-- **El sistema de ficheros es otro programa.** `fs`, en el anillo 3, lee ext2 (solo
-  lectura) pidiendo bloques al driver.
+- **helixfs**, versión 0, solo lectura:
+  - bloques de 4 KiB;
+  - un superbloque con su firma y su versión;
+  - una tabla de inodos (tipo, permisos, dueño, enlaces, tamaño, fecha, dónde están sus
+    bloques);
+  - carpetas como listas de entradas ordenadas por nombre.
+
+  Cada inodo guarda el SHA-256 de su contenido, así que el servidor puede comprobar lo que
+  lee. El formato se describe en `docs/helixfs.md`. La imagen la hace una herramienta
+  propia, `kernel/helixfs.py`, a partir de un árbol fijo con dueño, permisos y fecha fijos:
+  - el `os-release` de Ubuntu 24.04;
+  - un fichero de 8 MiB de bytes pseudoaleatorios de semilla fija;
+  - carpetas anidadas;
+  - un nombre en UTF-8.
+- **El sistema de ficheros es otro programa.** `fs`, en el anillo 3, lee helixfs pidiendo
+  bloques al driver.
 - **La personalidad Linux le pide los ficheros a `fs`.**
   - Las rutas bajo `/disk` son las del disco.
   - Para `openat`, `read`, `pread64`, `lseek`, `fstat`, `newfstatat`, `getdents64` y
     `close`, el núcleo le pasa la petición a `fs` por un canal, y la tarea de Linux espera
     la respuesta.
   - La ley se sigue mirando antes, en el núcleo.
-- **La imagen del disco** la hace `kernel/run.sh` con `mke2fs -d`, a partir de un árbol
-  fijo, con SHA-256 publicados:
-  - el `os-release` de Ubuntu;
-  - un fichero de 8 MiB de bytes pseudoaleatorios de semilla fija;
-  - carpetas anidadas;
-  - un nombre en UTF-8.
-
-  Linux arranca con el mismo disco y lo monta en `/disk`, solo lectura.
+- **Linux, como vara de medir.** No lee helixfs. Recibe el mismo árbol en su sistema de
+  ficheros de arranque, en `/disk`, con el mismo dueño, permisos y fechas. Para medir el
+  disco, lee el mismo virtio-blk en crudo (`/dev/vda`, sin caché).
 - Los programas siguen llegando como ficheros de arranque (BusyBox y `linux-check`).
   Cargarlos del disco es de N6.
 
@@ -551,25 +570,26 @@ SHA-256):
 | 2 | `busybox wc -c /disk/data/random.bin` |
 | 3 | `busybox sha256sum /disk/data/random.bin` |
 | 4 | `busybox head -n 3 /disk/etc/os-release` |
-| 5 | `busybox ls -la /disk/dir` |
-| 6 | `busybox find /disk -name '*.txt'` |
+| 5 | `busybox ls -R /disk/dir` (solo nombres, ordenados) |
+| 6 | `busybox stat -c '%n %s %a %u %g %h %F' /disk/dir/a.txt /disk/dir/sub/señal.txt` |
 | 7 | `busybox cat /disk/dir/sub/señal.txt` |
 | 8 | `busybox cat /disk/no/such/file` (error y código 1) |
 | 9 | `busybox grep -c ID /disk/etc/os-release` |
-| 10 | `busybox stat -c '%s %h %F' /disk/data/random.bin` |
+| 10 | `busybox wc -l /disk/etc/os-release /disk/dir/a.txt` |
 
 En QEMU con OVMF, **en 3 arranques seguidos**, y N1 a N4 se siguen cumpliendo:
 
 | # | Criterio |
 |---|---|
 | N5.1 | **El driver, fuera.** El núcleo no tiene código de disco. El driver, en el anillo 3, lee la imagen entera, y su SHA-256 es el que calcula el host. Tocar memoria que no es suya ni de su dispositivo lo para con su causa, y el núcleo sigue |
-| N5.2 | **Los ficheros, fuera.** `fs`, en el anillo 3, lee cada fichero del árbol, y cada SHA-256 es el del host |
-| N5.3 | **Programas de Linux con ficheros.** En los 10 casos, BusyBox da en Hélix la misma salida, el mismo error y el mismo código, byte a byte, que en Linux 6.8 con el mismo disco |
+| N5.2 | **Los ficheros, fuera, y en formato propio.** `fs`, en el anillo 3, lee cada fichero del árbol desde helixfs. Lo que lee coincide con el SHA-256 que guarda su inodo y con el que calcula el host |
+| N5.3 | **Programas de Linux con ficheros.** En los 10 casos, BusyBox da en Hélix la misma salida, el mismo error y el mismo código, byte a byte, que en Linux 6.8 con el mismo árbol |
 | N5.4 | **Memoria compartida por capacidades.** Una tarea solo puede ceder páginas suyas, y quien las recibe no tiene más permisos que los cedidos: escribir en una página cedida solo para leer la para, y ceder lo que no es suyo da error |
 | N5.5 | **Salud y fallos.** 1000 aperturas, lecturas y cierres seguidos dejan los marcos y el montón libres como al principio. Si el driver se para a mitad de una lectura, el núcleo sigue, lo vuelve a arrancar, y los programas acaban con la misma salida |
-| N5.6 | **Medido**, en la misma máquina emulada: leer el fichero de 8 MiB de principio a fin (MB/s) y `busybox sha256sum` de ese fichero, en Hélix y en Linux |
+| N5.6 | **Medido**, en la misma máquina emulada: leer 8 MiB del disco en crudo, el driver de Hélix contra el de Linux (`/dev/vda`, sin caché); y `busybox sha256sum` del fichero de 8 MiB, en Hélix desde su disco y en Linux desde memoria (se dice) |
 
-N1.6 sigue: en el anillo 0 no entra código de fuera ni código de disco o de ficheros.
+N1.6 sigue: en el anillo 0 no entra código de fuera ni código de disco o de ficheros. Ni
+helixfs ni su herramienta usan nada de Linux.
 
 **Lo que N5 no cubre, y se dice**: sin IOMMU, un driver con DMA puede escribir en cualquier
 memoria física por medio del dispositivo. Su aislamiento es el del procesador, no el del
