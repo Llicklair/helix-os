@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 helix-bootinfo = { path = "../helix-bootinfo" }
-# The same immune engine and law as on Linux, without their outside features (docs/nucleo.md, N3).
-helix-immune = { path = "../../crates/helix-immune", default-features = false }
+# The same immune engine and law as on Linux, without their outside features (docs/nucleo.md,
+# N3), and scoring in integers: the kernel has no floating point (docs/fase1.md, mejora 5).
+helix-immune = { path = "../../crates/helix-immune", default-features = false, features = ["fixed"] }
 helix-policy = { path = "../../crates/helix-policy" }

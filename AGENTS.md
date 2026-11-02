@@ -80,8 +80,11 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `helix-immune/src/math.rs`. En el host esas funciones siguen encendidas por defecto, y
     cualquier cambio en el motor tiene que dejar idénticos byte a byte los JSON de
     `eval adfa/plaid/lidds --half dev` (N3.5).
-  - El target del núcleo no tiene SSE: toda la coma flotante del motor (`f64`) se emula
-    por software. Es lo que más cuesta del sistema inmune dentro del núcleo.
+  - El target del núcleo no tiene SSE, así que el núcleo compila `helix-immune` con la
+    característica `fixed`: puntúa en aritmética entera (mejora 5). El host nunca la usa y
+    sigue con `f64`. Un cambio en la puntuación tiene que tocar los dos caminos. Además,
+    `lab/fixed-eval.sh` (por defecto y con `FEATURES=fixed`) y `lab/fixed-compare.py`
+    tienen que dar lo mismo que antes.
   - Un programa que espera un mensaje repite su `receive` al despertar (su `rip`
     retrocede 2 bytes); esa repetición no cuenta como llamada nueva, ni para el contador
     ni para el sistema inmune.

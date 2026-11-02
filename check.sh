@@ -18,6 +18,10 @@ cargo test --workspace -q > /dev/null 2>&1
 step "no_std: the engine, the law and the audit log build for bare metal (phase 3 target)"
 cargo build -q -p helix-immune -p helix-policy -p helix-audit --target x86_64-unknown-none
 
+step "the engine's integer arithmetic (the kernel's, mejora 5) passes the same tests"
+cargo test -q -p helix-immune --features fixed --target-dir target/eval-fixed > /dev/null 2>&1
+echo "  ok"
+
 step "the Hélix kernel, its UEFI loader and its test programs build, with no package from outside the repository (docs/nucleo.md, N1.6)"
 (
   cd kernel

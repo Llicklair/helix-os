@@ -25,6 +25,15 @@ pub const START: u16 = 1023;
 pub const OUT_OF_RANGE: u16 = 1022;
 /// Possible syscalls: 0..=OUT_OF_RANGE (START only ever appears in contexts).
 const ALPHABET: u32 = OUT_OF_RANGE as u32 + 1;
+/// `probability_fixed` is p · 2^PROBABILITY_BITS.
+const PROBABILITY_BITS: u32 = 120;
+
+/// floor(a · b / n), exactly, for b <= n < 2^64 and a <= 2^120: a = q·n + r, so
+/// a·b/n = q·b + r·b/n, where q·b <= a and r·b < 2^128.
+fn mul_div(a: u128, b: u128, n: u128) -> u128 {
+    debug_assert!(b <= n && n < 1 << 64 && a <= 1 << PROBABILITY_BITS);
+    (a / n) * b + (a % n) * b / n
+}
 const BITS: usize = 10;
 
 pub(crate) fn normalize(nr: u16) -> u16 {
@@ -263,6 +272,39 @@ impl Model {
         -crate::math::log2(self.probability(ctx, nr))
     }
 
+    /// `probability` in integers: p · 2^120. The same Witten-Bell steps, each product and
+    /// division exact to the last bit (`mul_div`), so that no floating point is needed (the
+    /// Hélix kernel has none). 120 bits keep the smallest probabilities a high-order model
+    /// gives (well under 2^-62) with bits to spare.
+    pub fn probability_fixed(&self, ctx: &[u16], nr: u16) -> u128 {
+        const ONE: u128 = 1 << PROBABILITY_BITS;
+        let ix = self.index();
+        let nr = normalize(nr);
+        let c1 = ix.get(pack(&[nr])).gram;
+        let denom = self.total as u128 + u128::from(self.vocabulary) + 1;
+        let mut p = if c1 > 0 {
+            mul_div(ONE, u128::from(c1) + 1, denom)
+        } else {
+            ONE / (denom * u128::from(ALPHABET - self.vocabulary))
+        };
+        for k in 1..self.order {
+            let h = pack(&ctx[ctx.len() - k..]);
+            let Counts { seen, distinct, .. } = ix.get(h);
+            if seen == 0 {
+                break;
+            }
+            let c = ix.get(then(h, k, nr)).gram;
+            let n = u128::from(seen) + u128::from(distinct);
+            p = mul_div(ONE, u128::from(c), n) + mul_div(p, u128::from(distinct), n);
+        }
+        p.max(1)
+    }
+
+    /// `surprise` in integers: bits · 2^16 (`fixed`).
+    pub fn surprise_fixed(&self, ctx: &[u16], nr: u16) -> u32 {
+        (PROBABILITY_BITS << 16) - crate::math::log2_q16(self.probability_fixed(ctx, nr))
+    }
+
     /// Was the full sequence `ctx + nr` ever seen? (Forrest's test)
     pub fn knows(&self, ctx: &[u16], nr: u16) -> bool {
         self.index().get(full_key(ctx, nr)).gram > 0
@@ -457,5 +499,52 @@ mod tests {
         p.learn_lineage("python3", "sh");
         assert!(p.knows_lineage("python3", "sh"));
         assert!(!p.knows_lineage("sh", "python3"));
+    }
+}
+
+/// Mejora 5, C2: the integer surprise (the Hélix kernel's) against `f64`'s.
+#[cfg(test)]
+mod fixed_tests {
+    use super::*;
+
+    /// A small, fixed sequence of pseudo-random numbers (xorshift).
+    struct Random(u64);
+    impl Random {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+    }
+
+    #[test]
+    fn the_integer_surprise_agrees_with_f64() {
+        let mut rng = Random(0x4845_4c49_5846_4958);
+        let mut worst: f64 = 0.0;
+        for order in 1..=MAX_ORDER {
+            for model in 0..4 {
+                // Traces over a few syscalls (rich contexts) and a wide alphabet (rare ones),
+                // short and long, so that some probabilities are tiny.
+                let mut m = Model::new(order);
+                let alphabet = [8, 40, 400, 1100][model];
+                for _ in 0..[5, 50, 300, 30][model] {
+                    let len = 1 + (rng.next() % 2000) as usize;
+                    let trace: Vec<u16> = (0..len).map(|_| (rng.next() % alphabet) as u16).collect();
+                    m.learn(&trace);
+                }
+                for _ in 0..20_000 {
+                    let ctx: Vec<u16> = (0..order - 1)
+                        .map(|_| if rng.next() % 9 == 0 { START } else { (rng.next() % alphabet) as u16 })
+                        .collect();
+                    let nr = (rng.next() % 1200) as u16;
+                    let exact = m.surprise(&ctx, nr);
+                    let fixed = f64::from(m.surprise_fixed(&ctx, nr)) / 65536.0;
+                    worst = worst.max((exact - fixed).abs());
+                }
+            }
+        }
+        println!("integer surprise against f64: worst difference {worst:e} bits");
+        assert!(worst <= 1.0 / 4096.0, "worst difference {worst:e} bits");
     }
 }

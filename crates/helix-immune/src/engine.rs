@@ -92,32 +92,57 @@ pub struct Step {
     pub score: f32,
 }
 
+/// A syscall's surprise as the scorer keeps it, and the sum of a window: `f32` and `f64`,
+/// or, with `fixed` (the Hélix kernel, which has no floating point), bits · 2^16 in
+/// integers.
+#[cfg(not(feature = "fixed"))]
+type Bits = f32;
+#[cfg(not(feature = "fixed"))]
+type Total = f64;
+#[cfg(feature = "fixed")]
+type Bits = u32;
+#[cfg(feature = "fixed")]
+type Total = u64;
+
 /// Online scoring of one process against one model.
 #[derive(Clone, Debug)]
 pub struct Scorer {
     history: History,
-    surprises: VecDeque<f32>,
-    sum: f64,
+    surprises: VecDeque<Bits>,
+    sum: Total,
     window: usize,
 }
 
 impl Scorer {
     pub fn new(order: usize, window: usize) -> Self {
         assert!(window > 0);
-        Self { history: History::new(order), surprises: VecDeque::with_capacity(window + 1), sum: 0.0, window }
+        Self {
+            history: History::new(order),
+            surprises: VecDeque::with_capacity(window + 1),
+            sum: Total::default(),
+            window,
+        }
     }
 
     pub fn step(&mut self, model: &Model, nr: u16) -> Step {
         let ctx = self.history.context();
-        let surprise = model.surprise(ctx, nr) as f32;
+        #[cfg(not(feature = "fixed"))]
+        let bits = model.surprise(ctx, nr) as f32;
+        #[cfg(feature = "fixed")]
+        let bits = model.surprise_fixed(ctx, nr);
         let novel = (!model.knows(ctx, nr)).then(|| full_key(ctx, nr));
         self.history.push(normalize(nr));
-        self.surprises.push_back(surprise);
-        self.sum += f64::from(surprise);
+        self.surprises.push_back(bits);
+        self.sum += Total::from(bits);
         if self.surprises.len() > self.window {
-            self.sum -= f64::from(self.surprises.pop_front().unwrap_or(0.0));
+            self.sum -= Total::from(self.surprises.pop_front().unwrap_or_default());
         }
-        Step { surprise, novel, score: (self.sum / self.window as f64) as f32 }
+        #[cfg(not(feature = "fixed"))]
+        let (surprise, score) = (bits, (self.sum / self.window as f64) as f32);
+        #[cfg(feature = "fixed")]
+        let (surprise, score) =
+            (bits as f32 * (1.0 / 65536.0), (self.sum / self.window as u64) as f32 * (1.0 / 65536.0));
+        Step { surprise, novel, score }
     }
 
     /// Every window score of a trace, in order, computed exactly as the engine does.

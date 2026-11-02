@@ -1,0 +1,216 @@
+{
+  "dataset": "ADFA-LD",
+  "half": "dev",
+  "calibration": "DevNormals",
+  "order": 6,
+  "window": 200,
+  "evidence": [
+    1,
+    1,
+    10,
+    30
+  ],
+  "false_rate_target": [
+    0.05,
+    0.02,
+    0.005,
+    0.001
+  ],
+  "thresholds": [
+    6.5011773,
+    7.6533957,
+    9.073106,
+    11.73807
+  ],
+  "training_traces": 833,
+  "normal_traces": 2186,
+  "attack_traces": 379,
+  "attack_runs": 30,
+  "auc": 0.8114844525126313,
+  "levels": [
+    {
+      "level": "log",
+      "normal_rate": 0.049862763037511436,
+      "normal_hits": 109,
+      "attack_trace_rate": 0.2796833773087071,
+      "run_rate": 1.0,
+      "run_hits": 30,
+      "per_kind": {
+        "Adduser": [
+          5,
+          5
+        ],
+        "Hydra_FTP": [
+          5,
+          5
+        ],
+        "Hydra_SSH": [
+          5,
+          5
+        ],
+        "Java_Meterpreter": [
+          5,
+          5
+        ],
+        "Meterpreter": [
+          5,
+          5
+        ],
+        "Web_Shell": [
+          5,
+          5
+        ]
+      },
+      "median_latency": 123,
+      "missed_runs": []
+    },
+    {
+      "level": "watch",
+      "normal_rate": 0.019670631290027447,
+      "normal_hits": 43,
+      "attack_trace_rate": 0.18733509234828497,
+      "run_rate": 1.0,
+      "run_hits": 30,
+      "per_kind": {
+        "Adduser": [
+          5,
+          5
+        ],
+        "Hydra_FTP": [
+          5,
+          5
+        ],
+        "Hydra_SSH": [
+          5,
+          5
+        ],
+        "Java_Meterpreter": [
+          5,
+          5
+        ],
+        "Meterpreter": [
+          5,
+          5
+        ],
+        "Web_Shell": [
+          5,
+          5
+        ]
+      },
+      "median_latency": 146,
+      "missed_runs": []
+    },
+    {
+      "level": "limit",
+      "normal_rate": 0.004574565416285453,
+      "normal_hits": 10,
+      "attack_trace_rate": 0.10817941952506596,
+      "run_rate": 1.0,
+      "run_hits": 30,
+      "per_kind": {
+        "Adduser": [
+          5,
+          5
+        ],
+        "Hydra_FTP": [
+          5,
+          5
+        ],
+        "Hydra_SSH": [
+          5,
+          5
+        ],
+        "Java_Meterpreter": [
+          5,
+          5
+        ],
+        "Meterpreter": [
+          5,
+          5
+        ],
+        "Web_Shell": [
+          5,
+          5
+        ]
+      },
+      "median_latency": 184,
+      "missed_runs": []
+    },
+    {
+      "level": "isolate",
+      "normal_rate": 0.0009149130832570906,
+      "normal_hits": 2,
+      "attack_trace_rate": 0.0079155672823219,
+      "run_rate": 0.1,
+      "run_hits": 3,
+      "per_kind": {
+        "Adduser": [
+          0,
+          5
+        ],
+        "Hydra_FTP": [
+          0,
+          5
+        ],
+        "Hydra_SSH": [
+          2,
+          5
+        ],
+        "Java_Meterpreter": [
+          1,
+          5
+        ],
+        "Meterpreter": [
+          0,
+          5
+        ],
+        "Web_Shell": [
+          0,
+          5
+        ]
+      },
+      "median_latency": 343,
+      "missed_runs": [
+        "Adduser_1",
+        "Adduser_3",
+        "Adduser_5",
+        "Adduser_7",
+        "Adduser_9",
+        "Hydra_FTP_1",
+        "Hydra_FTP_3",
+        "Hydra_FTP_5",
+        "Hydra_FTP_7",
+        "Hydra_FTP_9",
+        "Hydra_SSH_1",
+        "Hydra_SSH_7",
+        "Hydra_SSH_9",
+        "Java_Meterpreter_1",
+        "Java_Meterpreter_3",
+        "Java_Meterpreter_5",
+        "Java_Meterpreter_9",
+        "Meterpreter_1",
+        "Meterpreter_3",
+        "Meterpreter_5",
+        "Meterpreter_7",
+        "Meterpreter_9",
+        "Web_Shell_1",
+        "Web_Shell_3",
+        "Web_Shell_5",
+        "Web_Shell_7",
+        "Web_Shell_9"
+      ]
+    }
+  ],
+  "normal_false_limits": [
+    126,
+    174,
+    178,
+    379,
+    496,
+    754,
+    1010,
+    1455,
+    1964,
+    2153
+  ]
+}

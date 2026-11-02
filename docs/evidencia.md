@@ -574,3 +574,39 @@ fase 2 no debería empezar todavía. Lo que falta, por orden de impacto:
    motor (mejora 4) son el límite.
 3. Cerrar los huecos del bloqueo: `inode_create`, `path_mkdir`, `path_rename` y
    `bprm_check_security` (`exec`).
+
+## Mejora 5 · el sistema inmune del núcleo, en aritmética entera — **cumplida**
+
+Criterios y línea base fijados antes del código, en [`fase1.md`](fase1.md) (commit
+`f625c9b`). Brutos en [`evidence/mejora5/`](evidence/mejora5/).
+
+**Qué se hizo**:
+- `Model::probability_fixed` sigue los mismos pasos de Witten-Bell en enteros: p · 2¹²⁰ en
+  `u128`, con una multiplicación y división exactas que no desbordan.
+- `math::log2_q16` saca el logaritmo de los bits del número: el exponente, y cada bit de la
+  fracción elevando al cuadrado.
+- El `Scorer` suma la ventana en enteros.
+- Todo eso, con la característica `fixed` de `helix-immune`, que activa el núcleo y el host
+  no. `lab/fixed-eval.sh` y `lab/fixed-compare.py` repiten y comparan las evaluaciones.
+
+| Criterio | Resultado |
+|---|---|
+| C1 · el host no cambia | ✓ Los JSON y los informes de las tres evaluaciones de desarrollo son idénticos byte a byte a la línea base, que a su vez es la de N3.5 |
+| C2 · precisión ≤ 2⁻¹² bits | ✓ La peor diferencia con `f64` es 1,53·10⁻⁵ bits: el redondeo a 2⁻¹⁶ de la coma fija. Se midió en modelos de orden 1 a 6 y 480 000 contextos con semilla fija. El logaritmo entero, frente a `libm`, difiere como mucho 1,52·10⁻⁵. Las 39 pruebas del motor pasan con las dos aritméticas |
+| C3 · las mismas decisiones | ✓ Los umbrales difieren como mucho 1,02·10⁻⁵ bits por llamada, el AUC de ADFA-LD y PLAID es idéntico, y **ninguna** cuenta de aciertos ni de falsas alarmas cambia, en ningún nivel ni corpus (`compare.txt`). El JSON de LID-DS no lleva AUC |
+| C4 · sobrecoste ≤ 97 468 ciclos | ✓ **86 577, 89 012 y 86 409** ciclos por ida y vuelta (antes, 194 937 de media): baja un 55 %. La ida y vuelta con el sistema inmune pasa de unos 278 000 ciclos a unos 170 000 |
+| C5 · N1 a N4 en 3 de 3 | ✓ Los tres arranques cumplen todo, con N3.4 y N4.4 juzgando ya con la aritmética entera |
+
+**Lectura honesta.**
+
+- C4 se cumple por poco más de la mitad. El sistema inmune sigue costando unos 22 000
+  ciclos por llamada juzgada. Lo que queda ya no es coma flotante: son las búsquedas del
+  motor por proceso, la memoria de firmas y la lógica de escalada. Es lo siguiente que
+  medir, si hace falta.
+- La máquina es emulada, como en todas las medidas del núcleo.
+- La primera versión de la prueba del logaritmo se salía de `u128` cerca de 2¹²⁶. En
+  modo de depuración paraba la prueba, y en el de producción daba la vuelta en silencio,
+  así que medía otros números. Ahora divide antes de multiplicar. Medida otra vez, la peor
+  diferencia sigue en 1,52·10⁻⁵.
+- Mientras se medía no corría ningún otro QEMU. Los dos contenedores que había en marcha
+  llevaban horas parados.

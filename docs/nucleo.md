@@ -308,7 +308,8 @@ suman el motor inmune y la ley, que son los mismos crates del host.
 - Los canales no se liberan nunca: hay 64 en total.
 - No hay memoria compartida para datos grandes. El whitepaper la pide («copia cero»).
 - El sistema inmune aprende en el arranque y pierde lo aprendido al apagar.
-- La coma flotante del motor, emulada.
+- La coma flotante del motor, emulada. Resuelto en la mejora 5 (`docs/fase1.md`): el
+  núcleo puntúa en aritmética entera, y el sobrecoste del sistema inmune baja un 55 %.
 
 ## Hito N4 · personalidad Linux (fijado el 2026-11-02, antes de construirlo)
 

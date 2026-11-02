@@ -42,6 +42,25 @@ pub fn own_log2(x: f64) -> f64 {
     exponent as f64 + 2.0 * sum / core::f64::consts::LN_2
 }
 
+/// log2 of `x` (> 0) in integers, · 2^16, rounded down: its exponent, then each bit of
+/// the fraction from squaring the mantissa (a square at or past 2 is a 1). No floating
+/// point: the Hélix kernel scores with this (`fixed`, mejora 5).
+pub fn log2_q16(x: u128) -> u32 {
+    debug_assert!(x > 0);
+    let e = 127 - x.leading_zeros();
+    // The mantissa in [1, 2), with 32 fraction bits (those below are dropped).
+    let mut m = if e >= 32 { (x >> (e - 32)) as u64 } else { (x << (32 - e)) as u64 };
+    let mut fraction = 0;
+    for bit in (0..16).rev() {
+        m = ((u128::from(m) * u128::from(m)) >> 32) as u64;
+        if m >= 2 << 32 {
+            m >>= 1;
+            fraction |= 1 << bit;
+        }
+    }
+    (e << 16) | fraction
+}
+
 /// `x` = mantissa · 2^exponent with the mantissa in [1, 2) (subnormals scaled up first).
 fn split(x: f64) -> (i32, f64) {
     let (x, shift) = if x < f64::MIN_POSITIVE { (x * (1u64 << 54) as f64, -54) } else { (x, 0) };
@@ -78,5 +97,29 @@ mod tests {
         assert_eq!(own_log2(1.0), 0.0);
         assert_eq!(own_log2(0.0), f64::NEG_INFINITY);
         assert_eq!(own_log2(f64::MIN_POSITIVE / 4.0), -1024.0);
+    }
+}
+
+#[cfg(all(test, feature = "libm"))]
+mod fixed_tests {
+    use super::log2_q16;
+
+    #[test]
+    fn the_integer_log2_agrees_with_libm() {
+        let mut worst: f64 = 0.0;
+        let mut x: u128 = 1;
+        // Up to 2^126 and its neighbours, without going past u128 (divided first).
+        while x < 1 << 126 {
+            for y in [x, x + 1, x + x / 2, x / 4 * 7 + 3, x * 2 - 1] {
+                let exact = libm::log2(y as f64);
+                worst = worst.max((exact - f64::from(log2_q16(y)) / 65536.0).abs());
+            }
+            x += x / 3 * 2 + 1; // about 5/3 each time, from 1 on
+        }
+        // Rounded down to 2^-16 bits.
+        println!("integer log2 against libm: worst difference {worst:e}");
+        assert!(worst < 2.0 / 65536.0, "worst difference {worst:e}");
+        assert_eq!(log2_q16(1), 0);
+        assert_eq!(log2_q16(1 << 120), 120 << 16);
     }
 }

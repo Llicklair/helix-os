@@ -495,3 +495,6 @@ compila sin coma flotante. Así que, en cada llamada juzgada, la probabilidad de
 Solo se usan mitades de desarrollo: las de prueba están gastadas. Otra sesión trabaja a la
 vez en el núcleo (N5) y también arranca QEMU. C4 se mide con la máquina tranquila, sin
 otro QEMU en marcha.
+
+**Resultado (2026-11-02): cumplida**, los cinco criterios. Ver
+[`evidencia.md`](evidencia.md).

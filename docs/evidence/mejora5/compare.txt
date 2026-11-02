@@ -1,0 +1,5 @@
+adfa-dev: thresholds differ by up to 1.90e-06 bits/call; AUC by 0.00e+00; counts changed: none -> ok
+plaid-dev: thresholds differ by up to 4.50e-06 bits/call; AUC by 0.00e+00; counts changed: none -> ok
+lidds-dev/CVE-2020-23839: thresholds differ by up to 3.60e-06 bits/call; AUC by n/a; counts changed: none -> ok
+lidds-dev/CWE-89-SQL-injection: thresholds differ by up to 1.02e-05 bits/call; AUC by n/a; counts changed: none -> ok
+lidds-dev/PHP_CWE-434: thresholds differ by up to 2.21e-06 bits/call; AUC by n/a; counts changed: none -> ok
