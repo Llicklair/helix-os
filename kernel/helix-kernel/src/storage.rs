@@ -378,8 +378,14 @@ pub fn answer(m: &Message) {
         }
     }
     // Mejora 7: a commit changed the disk; what the kernel keeps of the inodes it changed or
-    // freed is stale from now on.
-    if ours && d.ops[s] == op::SYNC && a.result >= 0 {
+    // freed is stale from now on. Mejora 8: SNAPSHOT commits first (even if it then fails), and
+    // ROLLBACK changes every inode.
+    let forgets = match d.ops[s] {
+        op::SYNC | op::ROLLBACK => a.result >= 0,
+        op::SNAPSHOT => true,
+        _ => false,
+    };
+    if ours && forgets {
         forget_changed(&d.frames[s]);
     }
     match *slot {

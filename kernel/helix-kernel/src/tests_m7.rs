@@ -27,15 +27,15 @@ mod cases {
     include!("../../keep-cases.rs");
 }
 
-/// How a program ended and what it wrote, as in tests9.rs.
-struct Ran {
+/// How a program ended and what it wrote, as in tests9.rs (mejora 8's test uses it too).
+pub(crate) struct Ran {
     ending: Option<Ending>,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
 }
 
 impl Ran {
-    fn code(&self) -> u64 {
+    pub fn code(&self) -> u64 {
         match self.ending {
             Some(Ending::Exited(code)) => code,
             Some(Ending::Signaled(sig)) => 256 + sig as u64,
@@ -65,7 +65,7 @@ fn exec(path: &[u8], argv: &[&[u8]]) -> Ran {
     }
 }
 
-fn sh(script: &str) -> Ran {
+pub(crate) fn sh(script: &str) -> Ran {
     exec(b"/bin/sh", &[b"sh", b"-c", script.as_bytes()])
 }
 
@@ -75,7 +75,7 @@ fn check(argv: &[&[u8]]) -> Ran {
 
 /// Asks the file server from this kernel thread: its result, and the first `room` bytes of
 /// its slot's data.
-fn ask(op: u8, room: usize) -> (i64, Vec<u8>) {
+pub(crate) fn ask(op: u8, room: usize) -> (i64, Vec<u8>) {
     let request = Request { op, slot: 0, tag: 0, handle: 0, position: 0, length: 0, path: 0 };
     match storage::call(request, None) {
         Ok((n, slot)) => {
@@ -88,18 +88,18 @@ fn ask(op: u8, room: usize) -> (i64, Vec<u8>) {
     }
 }
 
-fn disk_info() -> DiskInfo {
+pub(crate) fn disk_info() -> DiskInfo {
     let (n, data) = ask(op::DISK, DiskInfo::SIZE);
     if n == DiskInfo::SIZE as i64 { DiskInfo::decode(&data) } else { DiskInfo::default() }
 }
 
 /// What a fresh mount would find, read cold from the disk.
-fn cold() -> Check {
+pub(crate) fn cold() -> Check {
     let (n, data) = ask(op::CHECK, Check::SIZE);
     if n == Check::SIZE as i64 { Check::decode(&data) } else { Check::default() }
 }
 
-fn sync() -> i64 {
+pub(crate) fn sync() -> i64 {
     ask(op::SYNC, 0).0
 }
 
@@ -115,7 +115,7 @@ fn layer() -> [u64; 5] {
     values
 }
 
-fn hex(digest: &[u8; 32]) -> String {
+pub(crate) fn hex(digest: &[u8; 32]) -> String {
     let mut s = String::with_capacity(64);
     for b in digest {
         let _ = write!(s, "{b:02x}");
@@ -123,11 +123,11 @@ fn hex(digest: &[u8; 32]) -> String {
     s
 }
 
-fn text(bytes: &[u8]) -> &str {
+pub(crate) fn text(bytes: &[u8]) -> &str {
     core::str::from_utf8(bytes).unwrap_or("?").trim_end()
 }
 
-fn ok(b: bool) -> &'static str {
+pub(crate) fn ok(b: bool) -> &'static str {
     if b { "ok" } else { "FAILED" }
 }
 
@@ -137,7 +137,7 @@ fn as_mounted(c: &Check) -> bool {
     c.good == 1 && c.generation == live.generation && c.table_sha256 == live.table_sha256
 }
 
-fn told(c: &Check) -> String {
+pub(crate) fn told(c: &Check) -> String {
     let mut s = String::new();
     let _ = write!(
         s,
@@ -161,7 +161,7 @@ pub fn chain_boot() -> Option<u64> {
 }
 
 /// LOOK, its lines on the serial port as `HELIX-KEEP <when> ...`; whether it ran well.
-fn look(when: &str) -> bool {
+pub(crate) fn look(when: &str) -> bool {
     let ran = sh(cases::LOOK);
     for l in ran.stdout.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
         let mut line = String::new();

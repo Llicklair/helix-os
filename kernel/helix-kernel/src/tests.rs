@@ -94,6 +94,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_m7::run(&mut r, boot);
         verdict(r)
     }
+    // Mejora 8: a boot of the chain of snapshots (kernel/m8.sh) tests only that.
+    if let Some(boot) = crate::tests_m8::chain_boot() {
+        arch::enable_interrupts();
+        crate::tests_m8::run(&mut r, boot);
+        verdict(r)
+    }
     // Hito N11: a boot of a disk the host changed (kernel/n11.sh) tests only that.
     if let Some(boot) = crate::tests11::changed_boot() {
         arch::enable_interrupts();

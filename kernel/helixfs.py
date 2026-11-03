@@ -40,6 +40,10 @@ boots of kernel/n11.sh: as it is (T1: the file no longer matches its inode), or 
 every SHA-256 above it made again (T2: a disk that matches itself but not the seal).
 
     helixfs.py IMAGE --tamper OUT --path PATH [--path PATH ...] [--rehash]
+
+Mejora 8: version 3 (--version 3) is version 2 with a list of snapshots, each the inode table of
+a state kept, under the superblock: it starts empty, and --check checks every snapshot's tree as
+the live one's.
 """
 import argparse
 import hashlib
@@ -228,6 +232,17 @@ def superblock_v2(blocks, inodes, table_first, table_blocks, table_sha256, gener
     return head + hashlib.sha256(head).digest()
 
 
+def superblock_v3(blocks, inodes, table_first, table_blocks, table_sha256, generation):
+    """A superblock of version 3 (mejora 8): version 2's fields, then where the list of
+    snapshots is (0: none), how many and the SHA-256 of their entries (of nothing, with none),
+    then the SHA-256 of all that (144 bytes)."""
+    head = struct.pack(
+        "<8sIIQQQQQ32sQQQ32s", MAGIC, 3, BLOCK, blocks, inodes, table_first, table_blocks, 1, table_sha256,
+        generation, 0, 0, hashlib.sha256(b"").digest(),
+    )
+    return head + hashlib.sha256(head).digest()
+
+
 def build(root, version=VERSION, free_blocks=0):
     nodes = walk(root)
     by_path = {n.path: n for n in nodes}
@@ -271,7 +286,8 @@ def build(root, version=VERSION, free_blocks=0):
     if version >= 2:
         # Generation 1 in the first superblock; the second is empty, so not good, until the
         # first commit writes it.
-        superblock = superblock_v2(blocks, len(nodes), table_first, table_blocks, hashlib.sha256(table).digest(), 1)
+        make = superblock_v3 if version == 3 else superblock_v2
+        superblock = make(blocks, len(nodes), table_first, table_blocks, hashlib.sha256(table).digest(), 1)
     else:
         superblock = struct.pack(
             "<8sIIQQQQQ32s",
@@ -334,11 +350,11 @@ class Bad(Exception):
 
 
 def superblock_of(raw):
-    """A superblock's fields, or None if it is not one (or, in version 2, not whole)."""
-    if len(raw) < 128 or raw[:8] != MAGIC:
+    """A superblock's fields, or None if it is not one (or, in version 2 or 3, not whole)."""
+    if len(raw) < 176 or raw[:8] != MAGIC:
         return None
     version, block = struct.unpack_from("<II", raw, 8)
-    if block != BLOCK or version > 2:
+    if block != BLOCK or version > 3:
         return None
     blocks, inodes, table_first, table_blocks, root = struct.unpack_from("<QQQQQ", raw, 16)
     sb = {
@@ -350,11 +366,19 @@ def superblock_of(raw):
         "root": root,
         "table_sha256": raw[56:88],
         "generation": 0,
+        "list_first": 0,
+        "snapshots": 0,
+        "list_sha256": b"",
     }
     if version == 2:
         if hashlib.sha256(raw[:96]).digest() != raw[96:128]:
             return None
         sb["generation"] = struct.unpack_from("<Q", raw, 88)[0]
+    if version == 3:
+        if hashlib.sha256(raw[:144]).digest() != raw[144:176]:
+            return None
+        sb["generation"], sb["list_first"], sb["snapshots"] = struct.unpack_from("<QQQ", raw, 88)
+        sb["list_sha256"] = raw[112:144]
     return sb
 
 
@@ -370,7 +394,7 @@ def check(img):
     if slots[0] is not None and slots[0]["version"] < 2:
         sb, slot = slots[0], 0  # versions 0 and 1: one superblock, and the table in block 1
     else:
-        good = [(s, n) for n, s in enumerate(slots) if s is not None and s["version"] == 2]
+        good = [(s, n) for n, s in enumerate(slots) if s is not None and s["version"] >= 2]
         if not good:
             raise Bad("no good superblock")
         sb, slot = max(good, key=lambda g: g[0]["generation"])
@@ -379,69 +403,55 @@ def check(img):
         raise Bad("a superblock this image cannot have")
     if sb["table_blocks"] * BLOCK < count * INODE or sb["table_first"] + sb["table_blocks"] > blocks:
         raise Bad("the inode table does not fit")
-    table = img[sb["table_first"] * BLOCK : sb["table_first"] * BLOCK + count * INODE]
-    if hashlib.sha256(table).digest() != sb["table_sha256"]:
-        raise Bad("the inode table does not match the SHA-256 its superblock keeps")
-    records = {}
-    for n in range(1, count + 1):
-        kind, mode, uid, gid, links, size, mtime, ns, _, first_block, used, sha = struct.unpack_from(
-            "<HHIIIQqIIQQ32s", table, (n - 1) * INODE
-        )
-        if kind:
-            records[n] = (kind, mode, size, first_block, used, sha)
-    superblocks = 2 if sb["version"] == 2 else 1
-    extents = [(0, superblocks, "superblocks"), (sb["table_first"], sb["table_blocks"], "table")]
-    files, folders, links = {}, [], {}
-    where = {}  # path -> (inode, first block, size), for --tamper
-    seen = set()
-    queue = [(1, "/")]
-    while queue:
-        n, path = queue.pop(0)
-        if n not in records:
-            raise Bad(f"{path}: inode {n} is not in use")
-        if n in seen:
-            raise Bad(f"{path}: inode {n} is reached twice")
-        seen.add(n)
-        kind, mode, size, first_block, used, sha = records[n]
-        if used != -(-size // BLOCK) or (used and first_block + used > blocks) or (not used and first_block):
-            raise Bad(f"{path}: its content is not where it says")
-        data = img[first_block * BLOCK : first_block * BLOCK + size]
-        if hashlib.sha256(data).digest() != sha:
-            raise Bad(f"{path}: its content does not match the SHA-256 its inode keeps")
-        if used:
-            extents.append((first_block, used, sha))
-        where[path] = (n, first_block, size)
-        if kind == FILE:
-            files[path] = data
-        elif kind == SYMLINK:
-            links[path] = data
-        elif kind == DIRECTORY:
-            folders.append(path)
-            at, last = 0, b""
-            while at < len(data):
-                child, child_kind, length = struct.unpack_from("<QBB", data, at)
-                name = data[at + 10 : at + 10 + length]
-                if not 0 < length <= 255 or b"/" in name or b"\0" in name or name <= last:
-                    raise Bad(f"{path}: a bad entry, or entries out of order")
-                if child not in records or records[child][0] != child_kind:
-                    raise Bad(f"{path}: an entry for an inode not in use, or of another kind")
-                last = name
-                queue.append((child, (path if path.endswith("/") else path + "/") + name.decode()))
-                at += -(-(10 + length) // 8) * 8
-        else:
-            raise Bad(f"{path}: a kind helixfs does not have")
-    orphans = sorted(set(records) - seen)
-    if orphans:
-        raise Bad(f"inodes in use that no folder reaches: {orphans[:10]}")
-    # No two extents overlap, but the very same content shared (two inodes with one SHA-256).
-    extents.sort(key=lambda e: e[0])
+    superblocks = 2 if sb["version"] >= 2 else 1
+    extents = [(0, superblocks, "superblocks")]
+    # Mejora 8: the trees, the live one and each snapshot's: (name, generation, first, blocks,
+    # inodes, table SHA-256).
+    trees = [(None, sb["generation"], sb["table_first"], sb["table_blocks"], count, sb["table_sha256"])]
+    snapshots = []
+    if sb["version"] == 3 and sb["snapshots"]:
+        n, at = sb["snapshots"], sb["list_first"]
+        if n > BLOCK // 128 or at < superblocks or at >= blocks:
+            raise Bad("a list of snapshots this image cannot have")
+        listed = img[at * BLOCK : at * BLOCK + n * 128]
+        if hashlib.sha256(listed).digest() != sb["list_sha256"]:
+            raise Bad("the list of snapshots does not match the SHA-256 its superblock keeps")
+        extents.append((at, 1, "list"))
+        for i in range(n):
+            e = listed[i * 128 : (i + 1) * 128]
+            name = e[:64].split(b"\0")[0].decode()
+            generation, first, used, inodes = struct.unpack_from("<QQQQ", e, 64)
+            trees.append((name, generation, first, used, inodes, e[96:128]))
+            snapshots.append(name)
+    elif sb["version"] == 3 and sb["list_first"]:
+        raise Bad("a list of snapshots with none in it")
+    found_live = None
+    for name, _, first, used, inodes, table_sha in trees:
+        where = "snapshot " + name if name is not None else "the live tree"
+        if used * BLOCK < inodes * INODE or first + used > blocks or inodes == 0:
+            raise Bad(f"{where}: an inode table that does not fit")
+        table = img[first * BLOCK : first * BLOCK + inodes * INODE]
+        if hashlib.sha256(table).digest() != table_sha:
+            what = "superblock" if name is None else "list"
+            raise Bad(f"{where}: the inode table does not match the SHA-256 its {what} keeps")
+        extents.append((first, used, table_sha))
+        found = check_tree(img, table, inodes, blocks, superblocks, where, extents)
+        if name is None:
+            found_live = found
+    files, folders, links, where, records = found_live
+    # No two extents overlap, but the very same content shared (with one SHA-256: two inodes,
+    # or two trees with the same table or content).
+    extents = sorted(set(extents), key=lambda e: (e[0], e[1]))
     for (a, an, asha), (b, bn, bsha) in zip(extents, extents[1:]):
-        if b < a + an and not (a == b and an == bn and asha == bsha and isinstance(asha, bytes)):
+        if b < a + an:
             raise Bad(f"blocks {b}-{b + bn - 1} are used twice")
     used_blocks = set()
     for a, an, _ in extents:
         used_blocks.update(range(a, a + an))
     return {
+        "records": records,
+        "snapshots": snapshots,
+        "list_sha256": sb["list_sha256"].hex(),
         "version": sb["version"],
         "generation": sb["generation"],
         "slot": slot,
@@ -457,6 +467,66 @@ def check(img):
         "extents": extents,
         "table_first": sb["table_first"],
     }
+
+
+def check_tree(img, table, count, blocks, superblocks, where, extents):
+    """The tree of `table` (`count` inodes) from the root: every inode in use reached once and
+    whole, each content against its SHA-256; its contents go into `extents`. Gives (files,
+    folders, links, where each path is, records), or raises Bad."""
+    records = {}
+    for n in range(1, count + 1):
+        kind, mode, uid, gid, links, size, mtime, ns, _, first_block, used, sha = struct.unpack_from(
+            "<HHIIIQqIIQQ32s", table, (n - 1) * INODE
+        )
+        if kind:
+            records[n] = (kind, mode, size, first_block, used, sha)
+    files, folders, links = {}, [], {}
+    places = {}  # path -> (inode, first block, size), for --tamper
+    seen = set()
+    queue = [(1, "/")]
+    while queue:
+        n, path = queue.pop(0)
+        if n not in records:
+            raise Bad(f"{where}: {path}: inode {n} is not in use")
+        if n in seen:
+            raise Bad(f"{where}: {path}: inode {n} is reached twice")
+        seen.add(n)
+        kind, mode, size, first_block, used, sha = records[n]
+        if (
+            used != -(-size // BLOCK)
+            or (used and (first_block < superblocks or first_block + used > blocks))
+            or (not used and first_block)
+        ):
+            raise Bad(f"{where}: {path}: its content is not where it says")
+        data = img[first_block * BLOCK : first_block * BLOCK + size]
+        if hashlib.sha256(data).digest() != sha:
+            raise Bad(f"{where}: {path}: its content does not match the SHA-256 its inode keeps")
+        if used:
+            extents.append((first_block, used, sha))
+        places[path] = (n, first_block, size)
+        if kind == FILE:
+            files[path] = data
+        elif kind == SYMLINK:
+            links[path] = data
+        elif kind == DIRECTORY:
+            folders.append(path)
+            at, last = 0, b""
+            while at < len(data):
+                child, child_kind, length = struct.unpack_from("<QBB", data, at)
+                name = data[at + 10 : at + 10 + length]
+                if not 0 < length <= 255 or b"/" in name or b"\0" in name or name <= last:
+                    raise Bad(f"{where}: {path}: a bad entry, or entries out of order")
+                if child not in records or records[child][0] != child_kind:
+                    raise Bad(f"{where}: {path}: an entry for an inode not in use, or of another kind")
+                last = name
+                queue.append((child, (path if path.endswith("/") else path + "/") + name.decode()))
+                at += -(-(10 + length) // 8) * 8
+        else:
+            raise Bad(f"{where}: {path}: a kind helixfs does not have")
+    orphans = sorted(set(records) - seen)
+    if orphans:
+        raise Bad(f"{where}: inodes in use that no folder reaches: {orphans[:10]}")
+    return files, folders, links, places, records
 
 
 def check_main(args):
@@ -479,7 +549,8 @@ def check_main(args):
         f"helixfs: {args.image}: version {found['version']}, generation {found['generation']} (superblock "
         f"{found['slot']}), {found['in_use']} of {found['inodes']} inodes in use ({len(found['files'])} files, "
         f"{len(found['folders'])} folders, {len(found['links'])} links), {found['blocks']} blocks, {found['free']} "
-        f"free; table SHA-256 {found['table_sha256']}: good"
+        f"free; {len(found['snapshots'])} snapshots {found['snapshots']}, list SHA-256 {found['list_sha256'] or '-'}; "
+        f"table SHA-256 {found['table_sha256']}: good"
     )
 
 
@@ -498,7 +569,7 @@ def tamper(img, paths, rehash):
         n, first, size = found["where"][path]
         if size == 0:
             raise Bad(f"{path}: empty, nothing to change")
-        if sum(1 for e in found["extents"] if e[0] == first) != 1:
+        if sum(1 for r in found["records"].values() if r[3] == first) != 1:
             raise Bad(f"{path}: its blocks are shared with another content")
         at = first * BLOCK + size // 2
         img[at] ^= 0xFF
@@ -519,7 +590,7 @@ def main():
     ap.add_argument("--import", dest="imports", action="append", default=[], metavar="DIR")
     ap.add_argument("--cpio")
     ap.add_argument("--tree")
-    ap.add_argument("--version", type=int, default=VERSION, choices=(1, 2))
+    ap.add_argument("--version", type=int, default=VERSION, choices=(1, 2, 3))
     ap.add_argument("--free-mib", type=int, default=0)
     ap.add_argument("--check", action="store_true", help="read IMAGE and check it, instead of making it")
     ap.add_argument("--seal", metavar="FILE", help="write the disk's seal (hito N11)")

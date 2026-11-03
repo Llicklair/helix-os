@@ -37,6 +37,8 @@ extern crate alloc;
 // program of its own: this one lives in fs/.
 #[path = "fs/commit.rs"]
 mod commit;
+#[path = "fs/snapshots.rs"]
+mod snapshots;
 
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec;
@@ -283,6 +285,10 @@ struct Server {
     blocks_written: u64,
     last_requests: u64,
     last_blocks: u64,
+    // Mejora 8: the snapshots of a disk of version 3, and where their list is.
+    snapshots: Vec<commit::Snapshot>,
+    list_first: u64,
+    list_sha256: [u8; 32],
     // Hito N11: the seal, and what has been checked against it.
     seal: Option<[u8; 32]>,
     /// One bit per disk inode: its content matched its SHA-256 (`checked`), or did not (`bad`).
@@ -399,6 +405,9 @@ impl Server {
             blocks_written: 0,
             last_requests: 0,
             last_blocks: 0,
+            snapshots: Vec::new(),
+            list_first: 0,
+            list_sha256: [0; 32],
             seal: None,
             checked: Vec::new(),
             bad: Vec::new(),
@@ -1628,6 +1637,10 @@ impl Server {
             op::SYNC => self.sync(data),
             op::CHECK => Ok(self.check(data) as i64),
             op::DISK => Ok(self.disk_info().encode(data) as i64),
+            op::SNAPSHOT => self.snapshot(&path, data),
+            op::ROLLBACK => self.rollback(&path, data),
+            op::FORGET => self.forget(&path),
+            op::SNAPSHOTS => Ok(self.list_snapshots(data) as i64),
             _ => Err(error::INVALID),
         };
         // What may change what a commit would write (mejora 7).

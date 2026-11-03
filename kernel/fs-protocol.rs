@@ -137,7 +137,28 @@ pub mod op {
     pub const CHECK: u8 = 33;
     /// What the disk is now, as a `DiskInfo` in the slot's data.
     pub const DISK: u8 = 34;
+
+    // Mejora 8 (docs/helixfs.md): snapshots, on a disk of helixfs version 3.
+
+    /// A snapshot named as the slot's path (at most 64 bytes, no "/" or 0): first a commit of
+    /// the layer, as SYNC (and its answer says what to forget, as SYNC's), then the live inode
+    /// table kept in the disk's list under that name. EXISTS, NO_SPACE (32 already), INVALID
+    /// (not a disk of version 3 that can be written, or a bad name), IO (the disk is as it was).
+    pub const SNAPSHOT: u8 = 35;
+    /// The disk goes back to the snapshot named as the slot's path, which stays in the list:
+    /// NOT_FOUND, BUSY (something in the layer, or a handle open), IO. In the slot's data, as
+    /// SYNC's: u64::MAX, every inode (the kernel forgets every page it keeps of the disk).
+    pub const ROLLBACK: u8 = 36;
+    /// The snapshot named as the slot's path leaves the list, and what only it used is free.
+    pub const FORGET: u8 = 37;
+    /// The list of snapshots, in the slot's data: each as the disk keeps it (SNAPSHOT_ENTRY
+    /// bytes: its name, 0-padded to 64, then its generation, the first block and the blocks of
+    /// its table, its inodes, and its table's SHA-256). The result is how many.
+    pub const SNAPSHOTS: u8 = 38;
 }
+
+/// One snapshot in SNAPSHOTS's answer (and in the disk's list, docs/helixfs.md).
+pub const SNAPSHOT_ENTRY: usize = 128;
 
 /// What CHECK found. `good` is 1 when every SHA-256 matched and every inode in use was reached
 /// from the root once, and 0 otherwise.
@@ -152,6 +173,9 @@ pub struct Check {
     pub links: u64,
     pub good: u64,
     pub table_sha256: [u8; 32],
+    /// Mejora 8: the snapshots in the list (their trees are checked too), and the list's SHA-256.
+    pub snapshots: u64,
+    pub list_sha256: [u8; 32],
 }
 
 /// What DISK says: the disk's format, the commit it is at, its size and what is free, and
@@ -169,6 +193,9 @@ pub struct DiskInfo {
     pub last_requests: u64,
     pub last_blocks: u64,
     pub table_sha256: [u8; 32],
+    /// Mejora 8: the snapshots in the list, and the list's SHA-256.
+    pub snapshots: u64,
+    pub list_sha256: [u8; 32],
 }
 
 fn words<const N: usize>(values: [u64; N], sha: &[u8; 32], out: &mut [u8]) -> usize {
@@ -188,21 +215,23 @@ fn unwords<const N: usize>(b: &[u8]) -> ([u64; N], [u8; 32]) {
 }
 
 impl Check {
-    pub const SIZE: usize = 8 * 8 + 32;
+    pub const SIZE: usize = 8 * 8 + 32 + 8 + 32;
 
     pub fn encode(&self, out: &mut [u8]) -> usize {
         let v = [self.generation, self.slot, self.inodes, self.free_blocks, self.files, self.folders, self.links, self.good];
-        words(v, &self.table_sha256, out)
+        let n = words(v, &self.table_sha256, out);
+        n + words([self.snapshots], &self.list_sha256, &mut out[n..])
     }
 
     pub fn decode(b: &[u8]) -> Check {
         let ([generation, slot, inodes, free_blocks, files, folders, links, good], table_sha256) = unwords::<8>(b);
-        Check { generation, slot, inodes, free_blocks, files, folders, links, good, table_sha256 }
+        let ([snapshots], list_sha256) = unwords::<1>(&b[8 * 8 + 32..]);
+        Check { generation, slot, inodes, free_blocks, files, folders, links, good, table_sha256, snapshots, list_sha256 }
     }
 }
 
 impl DiskInfo {
-    pub const SIZE: usize = 10 * 8 + 32;
+    pub const SIZE: usize = 10 * 8 + 32 + 8 + 32;
 
     pub fn encode(&self, out: &mut [u8]) -> usize {
         let v = [
@@ -217,7 +246,8 @@ impl DiskInfo {
             self.last_requests,
             self.last_blocks,
         ];
-        words(v, &self.table_sha256, out)
+        let n = words(v, &self.table_sha256, out);
+        n + words([self.snapshots], &self.list_sha256, &mut out[n..])
     }
 
     pub fn decode(b: &[u8]) -> DiskInfo {
@@ -234,6 +264,8 @@ impl DiskInfo {
             last_requests: v[8],
             last_blocks: v[9],
             table_sha256,
+            snapshots: unwords::<1>(&b[10 * 8 + 32..]).0[0],
+            list_sha256: unwords::<1>(&b[10 * 8 + 32..]).1,
         }
     }
 }

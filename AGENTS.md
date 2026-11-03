@@ -245,6 +245,19 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     de arranque, y el núcleo hace solo esa prueba (`tests_m7.rs`). Su disco, `m7.img`, vive en el
     `/tmp` del contenedor, no en la carpeta compartida con Windows. `M7_ONLY=1 bash kernel/run.sh`
     hace solo la cadena.
+  - Mejora 8: helixfs 3 es la 2 con una lista de instantáneas (`fs/snapshots.rs`), cada una la
+    tabla de inodos de un estado. Lo libre sale de todas las tablas (`free_now`): algo nuevo que
+    escriba en el disco toma sus bloques de `self.free`, nunca de lo que usa una instantánea.
+    `SNAPSHOT`, `ROLLBACK` y `FORGET` acaban en `new_state`: la lista, un flush, el superbloque y
+    otro flush; si se corta, lo que digan los superbloques (`read_supers`).
+  - `storage::fail_after(j)` corta el driver a mitad de su petición j: el dispositivo la hace,
+    pero nadie la contesta. Un corte en el superbloque o en el flush de después deja la operación
+    hecha sin que se cuenten sus bloques: `tests_m8::cut_op` la deshace sin cortar y sigue, hasta
+    una pasada sin corte, que es la que se mide.
+  - `ROLLBACK` pide la capa vacía y ningún handle abierto (si no, `BUSY`), y su respuesta hace que
+    el núcleo olvide todas las páginas del disco. `SNAPSHOT` hace antes un commit, y su respuesta
+    dice qué olvidar aunque falle después. `M8_ONLY=1 bash kernel/run.sh` hace solo su cadena
+    (`kernel/m8.sh`, con el núcleo sin sello).
   - Un programa del anillo 3 que entra en pánico dice dónde y por qué (`helix-user/src/lib.rs`).
     Un módulo de `fs` va en `src/bin/fs/` con `#[path]`: la raíz de un programa busca sus módulos
     al lado, en `src/bin`, donde cada fichero es otro programa.

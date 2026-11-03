@@ -9,6 +9,9 @@
 //! new one. What is free is not kept anywhere: it is what the superblocks, the table and the
 //! contents of its inodes do not use, worked out from the table.
 //!
+//! Mejora 8: helixfs version 3 is version 2 with a list of snapshots (snapshots.rs), each the
+//! inode table of a state kept; what is free is then what none of the tables uses.
+//!
 //! Inode numbers are kept: a node of the layer that came from a disk inode (copied up, or
 //! kept by an earlier commit) keeps that number; a new one takes the lowest free. The kernel
 //! keeps pages of disk files by number (mejora 6), so SYNC's answer says which inodes the
@@ -31,6 +34,10 @@ const MAGIC: &[u8; 8] = b"HELIXFS\0";
 /// A superblock of version 2: its fields, then their SHA-256.
 const SUPER_FIELDS: usize = 96;
 const SUPER: usize = SUPER_FIELDS + 32;
+/// Of version 3 (mejora 8): those fields, and where the list of snapshots is, how many there
+/// are and its SHA-256; then the SHA-256 of all of them.
+const SUPER3_FIELDS: usize = 144;
+pub(super) const SUPER3: usize = SUPER3_FIELDS + 32;
 
 /// A superblock, of any version (0 and 1 have no generation, and only one superblock).
 #[derive(Clone, Copy)]
@@ -43,10 +50,15 @@ pub(super) struct Super {
     pub table_sha256: [u8; 32],
     pub generation: u64,
     pub slot: u64,
+    /// Version 3: the block of the list of snapshots (0 for none), how many, and the SHA-256 of
+    /// their entries.
+    pub list_first: u64,
+    pub snapshots: u64,
+    pub list_sha256: [u8; 32],
 }
 
 impl Super {
-    fn superblocks(&self) -> u64 {
+    pub(super) fn superblocks(&self) -> u64 {
         if self.version >= 2 { 2 } else { 1 }
     }
 }
@@ -54,6 +66,20 @@ impl Super {
 /// What a mount finds: the superblock that counts, and the inode table it vouches for.
 pub(super) struct Mounted {
     pub sb: Super,
+    pub table: Vec<u8>,
+    /// Mejora 8: the snapshots of the list, each with its table.
+    pub snapshots: Vec<Snapshot>,
+}
+
+/// A snapshot (mejora 8): a state of the disk kept, by its inode table.
+#[derive(Clone)]
+pub(super) struct Snapshot {
+    pub name: Vec<u8>,
+    pub generation: u64,
+    pub table_first: u64,
+    pub table_blocks: u64,
+    pub inodes: usize,
+    pub table_sha256: [u8; 32],
     pub table: Vec<u8>,
 }
 
@@ -103,9 +129,16 @@ fn decode_super(b: &[u8], slot: u64) -> Option<Super> {
         return None;
     }
     let version = u32_at(b, 8);
-    if version > 2 || (version == 2 && sha256::hash(&b[..SUPER_FIELDS]) != b[SUPER_FIELDS..SUPER]) {
-        return None; // a superblock of version 2 written halfway is not good
+    let whole = match version {
+        0 | 1 => true,
+        2 => sha256::hash(&b[..SUPER_FIELDS]) == b[SUPER_FIELDS..SUPER],
+        3 => sha256::hash(&b[..SUPER3_FIELDS]) == b[SUPER3_FIELDS..SUPER3],
+        _ => false,
+    };
+    if !whole {
+        return None; // a superblock of version 2 or 3 written halfway is not good
     }
+    let v3 = version == 3;
     Some(Super {
         version,
         blocks: u64_at(b, 16),
@@ -113,36 +146,58 @@ fn decode_super(b: &[u8], slot: u64) -> Option<Super> {
         table_first: u64_at(b, 32),
         table_blocks: u64_at(b, 40),
         table_sha256: b[56..88].try_into().unwrap(),
-        generation: if version == 2 { u64_at(b, 88) } else { 0 },
+        generation: if version >= 2 { u64_at(b, 88) } else { 0 },
         slot,
+        list_first: if v3 { u64_at(b, 96) } else { 0 },
+        snapshots: if v3 { u64_at(b, 104) } else { 0 },
+        list_sha256: if v3 { b[112..144].try_into().unwrap() } else { [0; 32] },
     })
 }
 
-fn encode_super(s: &Super) -> [u8; SUPER] {
-    let mut b = [0u8; SUPER];
+/// A superblock of version 2, or of 3 (mejora 8), as the disk keeps it.
+pub(super) fn encode_super(s: &Super) -> [u8; SUPER3] {
+    let mut b = [0u8; SUPER3];
     b[0..8].copy_from_slice(MAGIC);
-    b[8..12].copy_from_slice(&2u32.to_le_bytes());
+    b[8..12].copy_from_slice(&s.version.to_le_bytes());
     b[12..16].copy_from_slice(&(BLOCK as u32).to_le_bytes());
     for (at, v) in [(16, s.blocks), (24, s.inodes as u64), (32, s.table_first), (40, s.table_blocks), (48, 1)] {
         b[at..at + 8].copy_from_slice(&v.to_le_bytes());
     }
     b[56..88].copy_from_slice(&s.table_sha256);
     b[88..96].copy_from_slice(&s.generation.to_le_bytes());
-    let own = sha256::hash(&b[..SUPER_FIELDS]);
-    b[SUPER_FIELDS..SUPER].copy_from_slice(&own);
+    if s.version == 3 {
+        b[96..104].copy_from_slice(&s.list_first.to_le_bytes());
+        b[104..112].copy_from_slice(&s.snapshots.to_le_bytes());
+        b[112..144].copy_from_slice(&s.list_sha256);
+        let own = sha256::hash(&b[..SUPER3_FIELDS]);
+        b[SUPER3_FIELDS..SUPER3].copy_from_slice(&own);
+    } else {
+        let own = sha256::hash(&b[..SUPER_FIELDS]);
+        b[SUPER_FIELDS..SUPER].copy_from_slice(&own);
+    }
     b
 }
 
-/// The free blocks of a disk with `table` (`inodes` of them), as runs (first, count) in
-/// order: what neither the superblocks, the table at `table_at` nor any content uses.
-fn free_runs(table: &[u8], inodes: usize, blocks: u64, head: u64, table_at: (u64, u64)) -> Vec<(u64, u64)> {
-    let mut used = vec![(0, head), table_at];
-    for n in 1..=inodes as u32 {
-        if let Some(i) = record(table, inodes, n)
-            && i.kind != 0
-            && i.blocks > 0
-        {
-            used.push((i.first, i.blocks));
+/// A tree of the disk, for what is free: its table, its inodes, and where the table is.
+pub(super) type Tree<'a> = (&'a [u8], usize, (u64, u64));
+
+/// The free blocks of a disk, as runs (first, count) in order: what neither the superblocks,
+/// the list of snapshots (block `list`, 0 for none), nor any of `trees` (the live one, and each
+/// snapshot's: mejora 8) uses, its table or any of its contents.
+pub(super) fn free_runs(trees: &[Tree], blocks: u64, head: u64, list: u64) -> Vec<(u64, u64)> {
+    let mut used = vec![(0, head)];
+    if list != 0 {
+        used.push((list, 1));
+    }
+    for &(table, inodes, table_at) in trees {
+        used.push(table_at);
+        for n in 1..=inodes as u32 {
+            if let Some(i) = record(table, inodes, n)
+                && i.kind != 0
+                && i.blocks > 0
+            {
+                used.push((i.first, i.blocks));
+            }
         }
     }
     used.sort_unstable();
@@ -162,7 +217,7 @@ fn free_runs(table: &[u8], inodes: usize, blocks: u64, head: u64, table_at: (u64
 }
 
 /// The first `count` free blocks in a row, taken: where they start (0 for none at all).
-fn take_run(free: &mut Vec<(u64, u64)>, count: u64) -> Option<u64> {
+pub(super) fn take_run(free: &mut Vec<(u64, u64)>, count: u64) -> Option<u64> {
     if count == 0 {
         return Some(0);
     }
@@ -228,9 +283,18 @@ impl Server {
         if self.version >= 2 { 2 } else { 1 }
     }
 
-    /// Whether a commit can write this disk: version 2, on a device that can be written.
+    /// Whether a commit can write this disk: version 2 or 3, on a device that can be written.
     pub(super) fn writable(&self) -> bool {
-        self.version == 2 && self.device_can & block::ready::READ_ONLY == 0
+        self.version >= 2 && self.device_can & block::ready::READ_ONLY == 0
+    }
+
+    /// What is free now: what neither the live tree nor any snapshot's uses (mejora 8).
+    pub(super) fn free_now(&self) -> Vec<(u64, u64)> {
+        let mut trees: Vec<Tree> = vec![(&self.table, self.inodes, (self.table_first, self.table_blocks))];
+        for s in &self.snapshots {
+            trees.push((&s.table, s.inodes, (s.table_first, s.table_blocks)));
+        }
+        free_runs(&trees, self.blocks, self.superblocks(), self.list_first)
     }
 
     fn any_mapped(&self) -> bool {
@@ -239,9 +303,9 @@ impl Server {
 
     // --- Mounting: what is on the disk -----------------------------------------------------------
 
-    /// The superblock that counts: version 0 or 1's, or of version 2's two the good one with
-    /// the highest generation.
-    fn read_supers(&mut self) -> Result<Super, &'static str> {
+    /// The superblock that counts: version 0 or 1's, or of version 2's (or 3's) two the good one
+    /// with the highest generation.
+    pub(super) fn read_supers(&mut self) -> Result<Super, &'static str> {
         if self.read_blocks(0, 2).is_err() {
             return Err("fs: cannot read the superblocks");
         }
@@ -252,12 +316,12 @@ impl Server {
         {
             return Ok(s); // one superblock, and the table in block 1
         }
-        let second = decode_super(&w[BLOCK as usize..2 * BLOCK as usize], 1).filter(|s| s.version == 2);
+        let second = decode_super(&w[BLOCK as usize..2 * BLOCK as usize], 1).filter(|s| s.version >= 2);
         match (first, second) {
             (Some(a), Some(b)) => Ok(if b.generation > a.generation { b } else { a }),
             (Some(a), None) => Ok(a),
             (None, Some(b)) => Ok(b),
-            (None, None) => Err("fs: no good superblock: not helixfs version 0 to 2 with 4 KiB blocks"),
+            (None, None) => Err("fs: no good superblock: not helixfs version 0 to 3 with 4 KiB blocks"),
         }
     }
 
@@ -271,22 +335,29 @@ impl Server {
         if sb.blocks > self.device_blocks || sb.table_first.saturating_add(sb.table_blocks) > sb.blocks {
             return Err("fs: a superblock its disk cannot have");
         }
-        let mut table = vec![0u8; sb.inodes * INODE];
+        let table = self.read_table(sb.table_first, sb.table_blocks, sb.inodes)?;
+        if sha256::hash(&table) != sb.table_sha256 {
+            return Err("fs: the inode table does not match the SHA-256 its superblock keeps");
+        }
+        let snapshots = if sb.version == 3 { self.load_snapshots(&sb)? } else { Vec::new() };
+        Ok(Mounted { sb, table, snapshots })
+    }
+
+    /// An inode table of `inodes`, in `blocks` blocks from `first`.
+    pub(super) fn read_table(&mut self, first: u64, blocks: u64, inodes: usize) -> Result<Vec<u8>, &'static str> {
+        let mut table = vec![0u8; inodes * INODE];
         let mut done = 0;
-        while done < sb.table_blocks {
-            let count = (sb.table_blocks - done).min(WINDOW_PAGES);
-            if self.read_blocks(sb.table_first + done, count).is_err() {
-                return Err("fs: cannot read the inode table");
+        while done < blocks {
+            let count = (blocks - done).min(WINDOW_PAGES);
+            if self.read_blocks(first + done, count).is_err() {
+                return Err("fs: cannot read an inode table");
             }
             let from = (done * BLOCK) as usize;
             let n = ((count * BLOCK) as usize).min(table.len() - from.min(table.len()));
             table[from..from + n].copy_from_slice(&self.window()[..n]);
             done += count;
         }
-        if sha256::hash(&table) != sb.table_sha256 {
-            return Err("fs: the inode table does not match the SHA-256 its superblock keeps");
-        }
-        Ok(Mounted { sb, table })
+        Ok(table)
     }
 
     /// Mounts what `load` found.
@@ -301,8 +372,10 @@ impl Server {
         self.table_blocks = sb.table_blocks;
         self.table_sha256 = sb.table_sha256;
         self.table = m.table;
-        self.free =
-            free_runs(&self.table, self.inodes, self.blocks, sb.superblocks(), (sb.table_first, sb.table_blocks));
+        self.list_first = sb.list_first;
+        self.list_sha256 = sb.list_sha256;
+        self.snapshots = m.snapshots;
+        self.free = self.free_now();
     }
 
     /// Walks the tree of `table` from the root (1), reading every content and checking each
@@ -408,13 +481,28 @@ impl Server {
             c.slot = sb.slot;
             c.inodes = sb.inodes as u64;
             c.table_sha256 = sb.table_sha256;
-            let free = free_runs(&m.table, sb.inodes, sb.blocks, sb.superblocks(), (sb.table_first, sb.table_blocks));
+            c.snapshots = m.snapshots.len() as u64;
+            c.list_sha256 = sb.list_sha256;
+            let mut trees: Vec<Tree> = vec![(&m.table, sb.inodes, (sb.table_first, sb.table_blocks))];
+            for s in &m.snapshots {
+                trees.push((&s.table, s.inodes, (s.table_first, s.table_blocks)));
+            }
+            let free = free_runs(&trees, sb.blocks, sb.superblocks(), sb.list_first);
             c.free_blocks = free.iter().map(|r| r.1).sum();
             if let Ok(w) = self.walk(&m.table, sb.inodes, sb.blocks, sb.superblocks(), None) {
                 c.files = w.files;
                 c.folders = w.folders;
                 c.links = w.links;
                 c.good = (w.whole && w.files_ok) as u64;
+            }
+            // Mejora 8: every snapshot's tree, as whole as the live one.
+            for s in &m.snapshots {
+                let good = self
+                    .walk(&s.table, s.inodes, sb.blocks, sb.superblocks(), None)
+                    .is_ok_and(|w| w.whole && w.files_ok);
+                if !good {
+                    c.good = 0;
+                }
             }
         }
         c.encode(out)
@@ -435,6 +523,8 @@ impl Server {
             last_requests: self.last_requests,
             last_blocks: self.last_blocks,
             table_sha256: self.table_sha256,
+            snapshots: self.snapshots.len() as u64,
+            list_sha256: self.list_sha256,
         }
     }
 
@@ -660,7 +750,7 @@ impl Server {
         let table_blocks = (table.len() as u64).div_ceil(BLOCK);
         let table_first = take_run(&mut free, table_blocks).ok_or(error::NO_SPACE)?;
         let sb = Super {
-            version: 2,
+            version: self.version,
             blocks: self.blocks,
             inodes,
             table_first,
@@ -668,6 +758,9 @@ impl Server {
             table_sha256: sha256::hash(&table),
             generation: self.generation + 1,
             slot: 1 - self.slot,
+            list_first: self.list_first,
+            snapshots: self.snapshots.len() as u64,
+            list_sha256: self.list_sha256,
         };
         Ok(Some(Plan { table, inodes, contents, numbers, changed, freed, sb }))
     }
@@ -739,17 +832,23 @@ impl Server {
         )?;
         self.flush()?;
         // The one write that makes the disk the new one.
-        let sb = encode_super(&plan.sb);
+        self.write_super(&plan.sb)
+    }
+
+    /// The superblock `sb` in its place, and a flush: the one write that makes the disk the
+    /// new one.
+    pub(super) fn write_super(&mut self, sb: &Super) -> Result<(), i64> {
+        let bytes = encode_super(sb);
         let w = self.window_mut();
         w[..BLOCK as usize].fill(0);
-        w[..SUPER].copy_from_slice(&sb);
-        self.write_blocks(plan.sb.slot, 1)?;
+        w[..SUPER3].copy_from_slice(&bytes);
+        self.write_blocks(sb.slot, 1)?;
         self.flush()
     }
 
     /// Writes `size` bytes in `blocks` blocks from `first`, from `bytes` or from the pages of
     /// layer file `layer`, through the window; what is past `size` is zeros.
-    fn write_content(
+    pub(super) fn write_content(
         &mut self,
         first: u64,
         blocks: u64,
@@ -814,7 +913,7 @@ impl Server {
         self.table_first = sb.table_first;
         self.table_blocks = sb.table_blocks;
         self.table_sha256 = sb.table_sha256;
-        self.free = free_runs(&self.table, self.inodes, self.blocks, 2, (sb.table_first, sb.table_blocks));
+        self.free = self.free_now();
         let named: Vec<(Vec<u8>, usize)> = self.names.iter().map(|(p, &id)| (p.clone(), id)).collect();
         for (path, id) in named {
             let (kind, open, mapped) = {

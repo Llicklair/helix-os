@@ -482,3 +482,43 @@ del disco, y el de mirar es el `LOOK` de la mejora 7.
 - **Más de 32**, y renombrarlas.
 - **Compararla con Linux**: la vara de medir no usa btrfs ni LVM, que es donde Linux tiene
   instantáneas.
+
+**Resultado (2026-11-03): cumplida**, los seis criterios. Lo comprueba `bash kernel/run.sh`: los 3
+arranques normales (N1 a N11), los de N11 (T1 y T2) y la cadena de la mejora 7 pasan, y después la
+cadena S1 a S3 de `kernel/m8.sh`. Los brutos están en [`evidence/mejora8/`](evidence/mejora8/).
+
+| # | Resultado |
+|---|---|
+| I1 | ✓ `SNAPSHOT uno`, con 3732 bloques en uso (el estado A), y `SNAPSHOT dos`, con más (el estado B): **2 bloques escritos cada una**, la lista y el superbloque, en 4 peticiones al driver |
+| I2 | ✓ `uno` pasó de S1 a S2 en la lista, con su árbol bueno. Tras `ROLLBACK uno`, `LOOK` da las 28 líneas del estado A de S1, byte a byte, y S3 empieza con esas mismas 28. S2 empezó con las 26 del estado B |
+| I3 | ✓ Todas las lecturas en frío buenas, la tabla viva y la de cada instantánea, tras cada operación y cada corte. `VERIFY` bueno al empezar cada arranque (8 de 8 ficheros en S1, 11 de 11 en S2 y S3), y `helixfs.py --check` da la imagen por buena antes de cada arranque y después del último |
+| I4 | ✓ (a) Con `uno`, 7928 bloques libres; el commit de B escribió 528, el superbloque entre ellos, y quedaron 7401: los de antes menos los 527 escritos, ni uno más. (b) Tras borrar `uno` en S3, 7929 libres para `fs`, para su lectura en frío y para el host |
+| I5 | ✓ `SNAPSHOT dos`, `ROLLBACK uno` y `FORGET dos`, cortadas tras cada petición: 10 cortes, y tras cada uno el disco era el de antes (4) o el de después (6), entero. Ninguna mezcla. Y después, cada una sin cortar. Tras el corte de verdad en `SNAPSHOT tres`, S3 encontró el disco entero, sin `tres`, y el host igual |
+| I6 | ✓ N1 a N11 en 3 de 3 arranques, T1 y T2, y la cadena de la mejora 7. Lo medido, abajo |
+
+| Medido, en la misma máquina emulada | Ciclos | Bloques escritos | Peticiones |
+|---|---|---|---|
+| `SNAPSHOT` (S1 y S2) | 11 y 13 millones | 2 | 4 |
+| `ROLLBACK` | 8 millones | 1 | 2 |
+| `FORGET` | 11 millones | 2 | 4 |
+| Un commit de 1 MiB, para comparar | 89 millones | 260 | 15 |
+
+**Cómo hay que leerlo**: una instantánea, volver a ella o borrarla cuesta lo mismo con un disco
+lleno que vacío: escribe uno o dos bloques, y no copia nada. Es entre 7 y 11 veces menos que guardar
+1 MiB. Lo que crece con el disco es montarlo: `fs` lee la tabla de cada instantánea al empezar, y
+`CHECK` recorre el árbol de cada una.
+
+**Lo que destapó**:
+
+1. **Un corte en el superbloque deja la operación hecha.** `storage::fail_after` para el driver a
+   mitad de su petición: el dispositivo la hace, pero nadie la contesta. Cortada en el superbloque
+   o en el `FLUSH` de después, la operación queda hecha y `fs` lo ve al leer los superbloques, pero
+   sus bloques no se cuentan. En el primer arranque de prueba, `SNAPSHOT dos` dio así «1 bloque
+   escrito», y I1 falló: era un fallo de la prueba, no del disco. Ahora, cuando un corte deja la
+   operación hecha, la prueba la deshace sin cortar y sigue con el corte siguiente, hasta una pasada
+   sin corte, que es la que se mide, como pedía el criterio («y después sin cortar»).
+2. **De la versión 2 solo cambió el superbloque**, y hay un bloque más, el de la lista: la copia
+   en escritura de la mejora 7 ya dejaba intacto lo de antes.
+
+**Lo que la mejora 8 aún no tiene**, además de lo que no cubría:
+- Comprobar una instantánea es recorrer su árbol entero: con 32, montar un disco lee 33 tablas.

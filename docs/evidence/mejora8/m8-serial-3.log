@@ -1,0 +1,78 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: failed to load Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x3,0x0): Not Found
+BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+HELIX-BOOT: helix-boot: kernel of 1421296 bytes inside
+HELIX-BOOT: helix-boot: 4 kernel segments loaded, entry 0xffffffff80036e90
+HELIX-BOOT: helix-boot: program m8.boot (2 bytes)
+HELIX-BOOT: helix-boot: program m8.sha256 (65 bytes)
+HELIX-BOOT: helix-boot: program m8.manifest (958 bytes)
+HELIX-BOOT: helix-boot: physical memory mapped up to 4 GiB; leaving the firmware
+HELIX-KERNEL: Hélix kernel 0.1.0 starting
+HELIX-KERNEL: M8: boot 3 of the chain of snapshots (mejora 8)
+HELIX-KERNEL: M8: found: generation 21, table SHA-256 178323cec1df96b43812553d8c99131364052ccc760fb87432cd65b5d7d0888f, 1 snapshots (["uno"]), list SHA-256 f8833733bb6ebebbfd064cb30b001400450fe8db57dc2b3a3c205e7c8cb7d167, free blocks 7928
+HELIX-KERNEL: linux: `sh` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `sh` asked for prctl (157), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `sh` asked for setgid (106), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `sh` asked for setuid (105), not in Hélix yet: ENOSYS
+HELIX-KEEP start /disk/dir directory 755
+HELIX-KEEP start /disk/dir/a.txt regular file 644
+HELIX-KEEP start /disk/dir/sub directory 755
+HELIX-KEEP start /disk/dir/sub/se\xc3\xb1al.txt regular file 644
+HELIX-KEEP start /disk/etc directory 755
+HELIX-KEEP start /disk/etc/os-release regular file 644
+HELIX-KEEP start /keep directory 755
+HELIX-KEEP start /keep/a directory 755
+HELIX-KEEP start /keep/a/b directory 755
+HELIX-KEEP start /keep/a/b/c directory 755
+HELIX-KEEP start /keep/a/b/c/mega.bin regular file 644
+HELIX-KEEP start /keep/a/b/enlace symbolic link 777
+HELIX-KEEP start /keep/a/b/tres.txt regular file 644
+HELIX-KEEP start /keep/a/uno.txt regular file 644
+HELIX-KEEP start /keep/vac\xc3\xada directory 755
+HELIX-KEEP start /disk/dir/a.txt 54
+HELIX-KEEP start /disk/dir/sub/se\xc3\xb1al.txt 36
+HELIX-KEEP start /disk/etc/os-release 400
+HELIX-KEEP start /keep/a/b/c/mega.bin 1048576
+HELIX-KEEP start /keep/a/b/tres.txt 6
+HELIX-KEEP start /keep/a/uno.txt 4
+HELIX-KEEP start 47909c7377890db0354759682e4ff0be8fff38d4405761dac50d1f58342fb066  /disk/dir/a.txt
+HELIX-KEEP start bd64b2133feb31a2515f788c1eea703c6bd0b5b3eeb9460b6991323b36ef4189  /disk/dir/sub/se\xc3\xb1al.txt
+HELIX-KEEP start 87458b3b1f1ca0e5c693ade771de7007c3783bdc692fa6b39eb6414bf2af2763  /disk/etc/os-release
+HELIX-KEEP start 05b3e30be1125d94c2ff4f67f8da1f4ca0f71f930e43f9d68491047adcdb9109  /keep/a/b/c/mega.bin
+HELIX-KEEP start 14c5e74c4b96ccef41cd94db73a9ec3348038ac094feca4fd897cecffa07cdae  /keep/a/b/tres.txt
+HELIX-KEEP start d9f86d34b0b0e31f595fb0932c06c77b3f18ea32b9f870f5328b6748a844e210  /keep/a/uno.txt
+HELIX-KEEP start /keep/a/b/enlace -> ../uno.txt
+HELIX-KEEP end /disk/dir directory 755
+HELIX-KEEP end /disk/dir/a.txt regular file 644
+HELIX-KEEP end /disk/dir/sub directory 755
+HELIX-KEEP end /disk/dir/sub/se\xc3\xb1al.txt regular file 644
+HELIX-KEEP end /disk/etc directory 755
+HELIX-KEEP end /disk/etc/os-release regular file 644
+HELIX-KEEP end /keep directory 755
+HELIX-KEEP end /keep/a directory 755
+HELIX-KEEP end /keep/a/b directory 755
+HELIX-KEEP end /keep/a/b/c directory 755
+HELIX-KEEP end /keep/a/b/c/mega.bin regular file 644
+HELIX-KEEP end /keep/a/b/enlace symbolic link 777
+HELIX-KEEP end /keep/a/b/tres.txt regular file 644
+HELIX-KEEP end /keep/a/uno.txt regular file 644
+HELIX-KEEP end /keep/vac\xc3\xada directory 755
+HELIX-KEEP end /disk/dir/a.txt 54
+HELIX-KEEP end /disk/dir/sub/se\xc3\xb1al.txt 36
+HELIX-KEEP end /disk/etc/os-release 400
+HELIX-KEEP end /keep/a/b/c/mega.bin 1048576
+HELIX-KEEP end /keep/a/b/tres.txt 6
+HELIX-KEEP end /keep/a/uno.txt 4
+HELIX-KEEP end 47909c7377890db0354759682e4ff0be8fff38d4405761dac50d1f58342fb066  /disk/dir/a.txt
+HELIX-KEEP end bd64b2133feb31a2515f788c1eea703c6bd0b5b3eeb9460b6991323b36ef4189  /disk/dir/sub/se\xc3\xb1al.txt
+HELIX-KEEP end 87458b3b1f1ca0e5c693ade771de7007c3783bdc692fa6b39eb6414bf2af2763  /disk/etc/os-release
+HELIX-KEEP end 05b3e30be1125d94c2ff4f67f8da1f4ca0f71f930e43f9d68491047adcdb9109  /keep/a/b/c/mega.bin
+HELIX-KEEP end 14c5e74c4b96ccef41cd94db73a9ec3348038ac094feca4fd897cecffa07cdae  /keep/a/b/tres.txt
+HELIX-KEEP end d9f86d34b0b0e31f595fb0932c06c77b3f18ea32b9f870f5328b6748a844e210  /keep/a/uno.txt
+HELIX-KEEP end /keep/a/b/enlace -> ../uno.txt
+HELIX-KERNEL: M8: kept: generation 22, table SHA-256 178323cec1df96b43812553d8c99131364052ccc760fb87432cd65b5d7d0888f, 0 snapshots ([]), list SHA-256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855, free blocks 7929
+HELIX-KERNEL: M8.2 what changes after does not touch it, and it comes back: PASS (LOOK at the start, which kernel/m8.sh compares with the state A of S1 and the rollback of S2)
+HELIX-KERNEL: M8.3 the Merkle tree, whole, every snapshot's too: PASS (the driver read the whole image, SHA-256 34948efada9c3c75, the host's (ok); helixfs version 3, writable, generation 21, 1 snapshots; VERIFY: 11 of 11 files with the host's SHA-256 (ok); the cold read: generation 21 (superblock 0), 11 files, 19 folders, 2 links, 7928 free blocks, table 178323cec1df96b4: all good; after each FORGET, the cold read good and as mounted (ok))
+HELIX-KERNEL: M8.4 the space: PASS ((b) the snapshots S2 left, ["uno"], forgotten (ok): free blocks 7929, the cold read's 7929 (kernel/m8.sh compares with what the host counts))
+HELIX-KERNEL: M8.5 a cut leaves the disk before or after, never a mix: PASS (after the power cut in SNAPSHOT tres, the disk whole (ok), with the snapshots ["uno"])
+HELIX-KERNEL: PASS

@@ -17,18 +17,21 @@
 # (Wine and its prefix, and two Windows programs: their lines are compared with Windows 10's,
 # kernel/windows10.txt, too). Mejora 7 (docs/helixfs.md): after the normal boots, kernel/m7.sh
 # boots a second disk, written, three times in a row; and Linux gets an ext4 disk of its own to
-# measure fsync on. Hito N11: the disk is made first, and the kernel is built with its seal
+# measure fsync on. Mejora 8: then kernel/m8.sh, a chain of three boots of a disk with
+# snapshots. Hito N11: the disk is made first, and the kernel is built with its seal
 # (HELIX_SEAL); kernel/n11.sh boots two copies of the disk the host changed, and mejora 7's
 # chain gets a kernel without a seal (out/unsealed). Last, the lines of code (N1.6).
 #   ONLY=N10 RUNS=1 bash kernel/run.sh   one boot of N10 (or N11) alone, while it is built (never a pass)
 #   TRACE=1 ONLY=N10 RUNS=1 bash kernel/run.sh   the same, with the kernel's trace of Wine's calls
-#   bash kernel/run.sh        RUNS=1 bash kernel/run.sh        M7_ONLY=1 bash kernel/run.sh
+#   bash kernel/run.sh        RUNS=1 bash kernel/run.sh        M7_ONLY=1 bash kernel/run.sh        M8_ONLY=1 bash kernel/run.sh
 set -euo pipefail
 cd "$(dirname "$0")"
 HERE=$(pwd -W 2> /dev/null || pwd)
 RUNS=${RUNS:-3}
 # Mejora 7 alone (the chain of kernel/m7.sh), without the normal boots or Linux: for working on it.
+# And mejora 8 alone, the same (kernel/m8.sh).
 M7_ONLY=${M7_ONLY:-0}
+M8_ONLY=${M8_ONLY:-0}
 # Hito N4.1: Ubuntu 24.04's busybox-static, as the package and its binary were fixed.
 BUSYBOX_DEB=busybox-static_1.36.1-6ubuntu3.1_amd64.deb
 BUSYBOX_DEB_SHA256=944b2728f53ceb3916cec2c962873c9951e612408099601751db2a0a5d81e0ed
@@ -158,11 +161,11 @@ mkdir -p out/unsealed
 cp target/unsealed/x86_64-unknown-uefi/release/helix-boot.efi out/unsealed/BOOTX64.EFI
 
 status=0
-MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e ONLY="${ONLY:-}" -e M7_ONLY="$M7_ONLY" \
+MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e ONLY="${ONLY:-}" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
   set -o pipefail
   pass=0
-  [ "$M7_ONLY" = 1 ] && RUNS=0
+  [ "$M7_ONLY" = 1 ] || [ "$M8_ONLY" = 1 ] && RUNS=0
   for i in $(seq "$RUNS"); do
     cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/vars.fd
     # The boot test ends QEMU itself through isa-debug-exit: 33 is a pass, 35 a fail.
@@ -186,11 +189,15 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e ONLY="${ONLY:-}" -e M7_ONL
   fi
   # Hito N11: the boots of two disks the host changed.
   n11=0
-  [ "$M7_ONLY" = 1 ] || bash /k/n11.sh || n11=1
+  [ "$M7_ONLY" = 1 ] || [ "$M8_ONLY" = 1 ] || bash /k/n11.sh || n11=1
   # Mejora 7: the chain of three boots of one written disk.
-  bash /k/m7.sh
-  m7=$?
+  m7=0
+  [ "$M8_ONLY" = 1 ] || bash /k/m7.sh || m7=1
   [ "$M7_ONLY" = 1 ] && exit $m7
+  # Mejora 8: the chain of three boots of one disk with snapshots.
+  bash /k/m8.sh
+  m8=$?
+  [ "$M8_ONLY" = 1 ] && exit $m8
   # Linux gets an ext4 disk of its own, in the container as the written disk of mejora 7 is.
   rm -f /tmp/keep-ext4.img && truncate -s 64M /tmp/keep-ext4.img && mkfs.ext4 -q -F /tmp/keep-ext4.img
   bash /k/linux-bench/boot.sh /out/linux-bench /out /out/esp/HELIX/PROGRAMS/busybox /out/esp/HELIX/PROGRAMS/linux-check \
@@ -233,7 +240,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e ONLY="${ONLY:-}" -e M7_ONL
   echo "[kernel] N10.1: the 12 cases identical to Windows 10 in $same of $RUNS boots"
   [ "$same" = "$RUNS" ] || n10=1
   [ "$pass" = "$RUNS" ] && [ "$n4" = 0 ] && [ "$n5" = 0 ] && [ "$n6" = 0 ] && [ "$n7" = 0 ] && [ "$n8" = 0 ] && [ "$n9" = 0 ] && [ "$n10" = 0 ] \
-    && [ "$n11" = 0 ] && [ "$m7" = 0 ]' || status=$?
+    && [ "$n11" = 0 ] && [ "$m7" = 0 ] && [ "$m8" = 0 ]' || status=$?
 
 # N1.6: everything that runs in ring 0 is in this folder, and none of it comes from outside.
 echo "[kernel] lines of Rust: kernel $(cat helix-kernel/src/*.rs | wc -l) (its boot tests $(cat helix-kernel/src/tests*.rs | wc -l)), boot info $(cat helix-bootinfo/src/*.rs | wc -l), loader $(cat helix-boot/src/*.rs | wc -l), user programs $(cat helix-user/src/*.rs helix-user/src/bin/*.rs helix-user/src/bin/fs/*.rs | wc -l) (the disk's driver $(wc -l < helix-user/src/bin/virtio-blk.rs), its file server $(cat helix-user/src/bin/fs.rs helix-user/src/bin/fs/*.rs | wc -l)), shared protocols $(cat fs-protocol.rs block-protocol.rs | wc -l)"
