@@ -2392,6 +2392,48 @@ El estado no cambia: **no cumplida**, y los criterios no se mueven. Lo que podr�
 tercera tanda medida, con la máquina sin otra carga y Windows vigilado a la vez, y pasarla es
 decisión del usuario.
 
+**Tercera tanda medida (2026-11-03, de 19:01 a 19:16): no cumplida.** Marcos pidió seguir. Se
+pasó `bash kernel/run.sh` con el código de la segunda tanda (desde entonces solo cambió este
+documento). Antes de empezar, el PC estaba al 6 % de CPU. Windows se vigiló a la vez, una vez por
+segundo: la frecuencia y la carga de cada CPU y los procesos que más gastaban.
+- **Lo que pasó**: 2 de los 3 arranques normales, con C1 en 417 179 y 407 956 ciclos. También los
+  arranques de N11, las cadenas de las mejoras 7 y 8, `kernel/m11.sh` (C3) y los casos que se
+  comparan con Linux y con Windows 10. Linux, en esa tanda: 114 727 ciclos.
+- **Lo que falló: C1, en el arranque 3: 2 940 566 ciclos por vuelta**, otra vez sin ir al disco
+  (C2).
+- **Lo que vio Windows durante esa medida**:
+  - Las CPU iban al 133 % de su frecuencia base, unos 4,25 GHz.
+  - La máquina virtual de WSL2 (`vmmem`) tenía un núcleo entero.
+  - Nada más estaba más cargado que en las medidas rápidas. El proceso `System` pasó del 50 % de
+    una CPU en una muestra de esa ventana, pero eso ocurrió en 65 de las 693 muestras de la tanda,
+    también durante la C1 rápida del arranque 2.
+
+Los brutos están en [`evidence/mejora11/tercera-tanda/`](evidence/mejora11/tercera-tanda/), con lo
+que vio Windows en `windows.log`.
+
+**Lo que corrige.** La lectura de «QEMU, perfilado por dentro» no se sostiene.
+- **No es la hora, es el tipo de arranque.** Las 2600 vueltas sin lentitud de la tarde se pasaron
+  con `ONLY=M11D`, que se salta casi todas las pruebas de antes. Las lentas salieron siempre en
+  arranques completos:
+  - las 12 de la mañana, en arranques que repiten `abre 1000`;
+  - las de la segunda tanda y la tercera: 2 de los 9 arranques normales de las tres tandas (la
+    primera dio 405 829, 393 472 y 389 334).
+- **El anfitrión no se ve**: la tercera tanda se topó con ella con el PC tranquilo y nada raro en
+  Windows. Vuelve a estar dentro de lo que corre en la máquina emulada: Hélix o QEMU.
+- **Una hipótesis nueva, sin comprobar.**
+  - En un arranque completo ha corrido antes todo lo demás, y eso decide qué marcos de memoria
+    quedan libres para cada proceso nuevo. Las direcciones virtuales de un programa son siempre las
+    mismas (Hélix no las cambia al azar); sus marcos físicos, no.
+  - QEMU recorre las tablas de páginas del invitado con otra TLB, de direcciones físicas, también
+    de correspondencia directa. Si las tablas de un proceso caen en marcos que chocan ahí con los
+    de `fs` o los del núcleo, cada llenado de la TLB va más lento durante toda la vida de ese
+    proceso. Y hay un llenado tras cada cambio de proceso.
+  - Se comprueba con `perf` en arranques completos, viendo el marco de la tabla raíz de cada
+    proceso.
+
+**Estado (2026-11-03, 19:16): no cumplida.** Ninguna de las tres tandas cumplió. El código sigue en
+la rama `n5`, y los criterios no se mueven.
+
 **Lo que la mejora 11 no cubre, y se dice**:
 - Que el núcleo sirva `read` de las páginas que ya guarda (mejora 6) sin preguntar a `fs`: sería
   más rápido, pero cambiaría quién sabe del disco.
