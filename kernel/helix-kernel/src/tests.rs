@@ -195,12 +195,17 @@ pub fn run(info: &BootInfo) -> ! {
     screen::passed(5);
 
     SPIN.store(false, Ordering::Relaxed);
-    // A run for one hito while it is built (kernel/run.sh with ONLY=N10, N11, M9, M10 or M11, a
+    // A run for one hito while it is built (kernel/run.sh with ONLY=N10, N11, M9, M10, M11 or M12, a
     // boot file `only`): the disk, then that hito alone (for M11, after N11's checks, its C4). It
     // is never a pass.
     if let Some((only, _)) = crate::files::get("only") {
-        let (n11, m9, m10, m11) =
-            (only.starts_with(b"N11"), only.starts_with(b"M9"), only.starts_with(b"M10"), only.starts_with(b"M11"));
+        let (n11, m9, m10, m11, m12) = (
+            only.starts_with(b"N11"),
+            only.starts_with(b"M9"),
+            only.starts_with(b"M10"),
+            only.starts_with(b"M11"),
+            only.starts_with(b"M12"),
+        );
         let which = if n11 {
             "N11"
         } else if m9 {
@@ -209,6 +214,8 @@ pub fn run(info: &BootInfo) -> ! {
             "M10"
         } else if m11 {
             "M11"
+        } else if m12 {
+            "M12"
         } else {
             "N10"
         };
@@ -221,6 +228,7 @@ pub fn run(info: &BootInfo) -> ! {
                 let n11 = n11_passed(&mut r);
                 crate::tests_m11::run(&mut r, n11)
             }
+            Ok(()) if m12 => crate::tests_m12::run(&mut r),
             Ok(()) => crate::tests10::run(&mut r),
             Err(why) => kprintln!("HELIX-KERNEL: the disk did not start: {why}"),
         }
@@ -241,6 +249,7 @@ pub fn run(info: &BootInfo) -> ! {
     crate::tests_m10::run(&mut r);
     crate::tests_m11::run(&mut r, n11);
     crate::tests_m7::readonly(&mut r);
+    crate::tests_m12::run(&mut r);
     verdict(r)
 }
 

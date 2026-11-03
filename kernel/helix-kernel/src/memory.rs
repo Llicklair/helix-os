@@ -508,7 +508,9 @@ pub fn fork_space(parent: u64) -> Option<u64> {
 }
 
 /// A kernel stack: its slot and the address of its top. The page below it is never
-/// mapped, so running off its end is a fault and not someone else's memory.
+/// mapped, so running off its end is a fault and not someone else's memory. Its frames are
+/// zeroed (mejora 12): no stack starts with another task's bytes, and under QEMU the code it
+/// translated from them before is dropped now, not kept for the thread's whole life.
 pub fn alloc_kernel_stack() -> Option<(usize, u64)> {
     without_interrupts(|| {
         let used = unsafe { &mut *STACK_USED.get() };
@@ -516,6 +518,7 @@ pub fn alloc_kernel_stack() -> Option<(usize, u64)> {
         let base = KERNEL_STACKS + slot as u64 * STACK_SLOT_PAGES * PAGE;
         for p in 1..=KERNEL_STACK_PAGES {
             let frame = alloc_frame()?;
+            unsafe { core::ptr::write_bytes(virt(frame), 0, PAGE as usize) };
             map(root(), base + p * PAGE, frame, WRITABLE | NO_EXECUTE);
         }
         used[slot] = true;

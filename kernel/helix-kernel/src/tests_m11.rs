@@ -49,7 +49,7 @@ fn counts() -> Counts {
 }
 
 /// The cycles `abre` says each open and close took.
-fn cycles_of(out: &str) -> u64 {
+pub(crate) fn cycles_of(out: &str) -> u64 {
     out.rsplit_once(", ").and_then(|(_, c)| c.strip_suffix(" cycles each")).and_then(|c| c.parse().ok()).unwrap_or(0)
 }
 

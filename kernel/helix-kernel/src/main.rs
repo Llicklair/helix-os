@@ -47,6 +47,7 @@ mod tests8;
 mod tests9;
 mod tests_m10;
 mod tests_m11;
+mod tests_m12;
 mod tests_m7;
 mod tests_m8;
 mod tests_m9;

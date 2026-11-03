@@ -24,7 +24,7 @@
 # disk. Mejora 10: /usr/bin/caja (linux-check by another name) and its profile,
 # /etc/helix/profiles; Linux measures the same opens with Landlock. Mejora 11: kernel/m11.sh boots a
 # disk that is written once, for its C3. Last, the lines of code (N1.6).
-#   ONLY=N10 RUNS=1 bash kernel/run.sh   one boot of N10 (N10, N11, M9, M10 or M11) alone, while it is built (never a pass)
+#   ONLY=N10 RUNS=1 bash kernel/run.sh   one boot of N10 (N10, N11, M9, M10, M11 or M12) alone, while it is built (never a pass)
 #   TRACE=1 ONLY=N10 RUNS=1 bash kernel/run.sh   the same, with the kernel's trace of Wine's calls
 #   BOOT_TIMEOUT=900 ONLY=M9 RUNS=1 bash kernel/run.sh   the same, each boot of Hélix cut at 900 s (3600 by default)
 #   bash kernel/run.sh        RUNS=1 bash kernel/run.sh        M7_ONLY=1 bash kernel/run.sh        M8_ONLY=1 bash kernel/run.sh
