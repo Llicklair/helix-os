@@ -140,7 +140,10 @@ cumplido, antes de empezar Windows, se trazó Wine en Linux y entró otro hito d
 que Wine pide a Linux y la personalidad aún no tenía. Windows es N10, y la unificación, N14.
 Con N10 cumplido, macOS dejó de ser una personalidad (sección de la unificación): N11, que era
 «Personalidad macOS: programas Mach-O de consola», es ahora el sistema sellado, la primera idea de
-macOS, y N14 ya no lleva un programa de macOS.
+macOS, y N14 ya no lleva un programa de macOS. El 2026-11-03, con N11 cumplido, Marcos pidió el
+resto de las ideas de macOS antes de N12, en este orden: las instantáneas del disco, los servicios
+que arrancan cuando se les llama y los perfiles de lo que cada programa puede hacer. Van como
+mejoras 8, 9 y 10 (en `docs/helixfs.md` la 8), para no correr otra vez los números de los hitos.
 
 ## Hito N1 · el núcleo arranca y se gobierna solo (fijado el 2026-11-01, antes de construirlo)
 

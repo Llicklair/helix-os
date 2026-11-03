@@ -413,3 +413,72 @@ Wine, comparados con Linux y con Windows 10. Todo salvo N7.2: en el caso 5, Linu
 de Hélix no. Se repitió solo el arranque de Linux (`linux-otra-vez.log`), y sus líneas, todas, son
 las de los tres arranques de Hélix. Los brutos están en
 [`evidence/mejora7/con-n10/`](evidence/mejora7/con-n10/).
+
+## Mejora 8 · instantáneas, lo mejor de macOS (2) (fijada el 2026-11-03, antes de escribir el código)
+
+De macOS, lo segundo: **las instantáneas de APFS**, las que usa Time Machine en el propio disco
+(`tmutil localsnapshot`) y desde las que macOS vuelve atrás si una actualización sale mal. Una
+instantánea es una foto del disco entero que no copia nada, porque APFS nunca escribe encima de lo
+que hay. helixfs 2 ya escribe así (mejora 7): un commit deja intactos la tabla y los contenidos de
+antes. Una instantánea es guardar esa tabla, la raíz de un estado, y no dar por libres sus
+bloques.
+
+**Diseño**:
+
+- **helixfs, versión 3**: la 2 y una lista de instantáneas.
+  - La lista ocupa un bloque, con hasta 32. Cada una lleva su nombre, la generación en que se hizo,
+    dónde está su tabla de inodos, cuántos inodos tiene y el SHA-256 de su tabla.
+  - El superbloque dice dónde está la lista, cuántas hay y su SHA-256. El árbol de Merkle sigue
+    entero desde el superbloque: la lista, la tabla de cada instantánea y cada contenido.
+- **Hacer una** (`SNAPSHOT nombre`). Primero, un commit de lo que tenga la capa. Después, la lista
+  nueva en un bloque libre, un `FLUSH`, el superbloque nuevo y otro `FLUSH`. No copia ningún
+  contenido, ni la tabla: la tabla viva pasa a ser también la de la instantánea.
+- **Lo libre** es lo que no usan los superbloques, la lista, la tabla viva, la de ninguna
+  instantánea ni ningún contenido de ninguna de ellas. Se sigue calculando de las tablas: no hay
+  un mapa de bits ni cuentas de referencias que puedan contradecirlas.
+- **Volver a una** (`ROLLBACK nombre`), con la capa vacía y sin ningún fichero abierto (si no,
+  `BUSY`). El superbloque nuevo apunta a la tabla de la instantánea, que sigue en la lista. El
+  núcleo olvida todas las páginas que guardaba de ese disco (mejora 6): sus números de inodo ya no
+  son los mismos ficheros.
+- **Borrar una** (`FORGET nombre`): la lista sin ella. Los bloques que solo usaba ella quedan
+  libres.
+- **Cada una de las tres termina con la escritura de un superbloque**, como un commit. Si se corta
+  antes, el disco es el de antes; si se corta después, el nuevo. Nunca una mezcla.
+- **Las pide el núcleo** al servidor `fs`, como `SYNC`. Ningún programa puede pedirlas aún.
+- **La herramienta**: `helixfs.py --version 3` hace un disco con la lista vacía, y `--check`
+  comprueba también la lista y el árbol de cada instantánea.
+- Todo sigue en el anillo 3 (N1.6).
+
+**Cómo se prueba.** Como la mejora 7: un disco aparte, `m8.img`, en helixfs 3, con el árbol de N5, el
+BusyBox de N4 (y `/bin/sh`), `linux-check` y 32 MiB libres. Arranca tres veces seguidas (S1, S2 y
+S3) sin rehacerlo, con el núcleo sin sello (N11), y un fichero de arranque, `m8.boot`, le dice el
+número (`kernel/m8.sh`). Antes de cada uno, el host calcula el SHA-256 de la imagen entera y la
+comprueba con `helixfs.py --check`. Los guiones se fijan en `kernel/snap-cases.rs`, con el BusyBox
+del disco, y el de mirar es el `LOOK` de la mejora 7.
+
+| Arranque | Qué hace |
+|---|---|
+| S1 | El guion A (carpetas anidadas en `/keep`, ficheros, 1 MiB de `random.bin` con `dd`, un enlace, y cambios en `/disk/dir`), con `sync`; `LOOK` (el estado A). `SNAPSHOT uno`. El guion B, que lo cambia casi todo (cambiar, borrar y renombrar ficheros de A, borrar una carpeta entera y añadir una copia de BusyBox, 2 MB), con `sync`; `LOOK` (el estado B) |
+| S2 | `LOOK` al empezar. `SNAPSHOT dos` (del estado B), `ROLLBACK uno` y `FORGET dos`, por este orden, cada una antes cortada tras su petición j al driver, para cada j desde 1 hasta la última, y después sin cortar. `LOOK`. Y al final, un corte de verdad: QEMU se apaga a mitad de `SNAPSHOT tres`, tras su petición 2 |
+| S3 | `LOOK` al empezar. `FORGET` de todas las que haya; `LOOK` |
+
+**Criterios**, en QEMU con OVMF:
+
+| # | Criterio | Umbral |
+|---|---|---|
+| I1 | **Una instantánea no copia nada.** `SNAPSHOT`, aparte del commit de antes, escribe en el disco un bloque de lista y un superbloque, tenga el disco lo que tenga (en S1 y en S2, con más datos) | 2 bloques, en las dos |
+| I2 | **Lo que cambia después no la toca, y se vuelve a ella.** En S2, tras `ROLLBACK uno`, `LOOK` da las mismas líneas que el estado A en S1, byte a byte, y S3 empieza con ellas (vale al volver a arrancar). `uno` pasó de S1 a S2 en la lista, con su árbol bueno | idénticas, las dos veces |
+| I3 | **El árbol de Merkle, entero, también el de cada instantánea.** Tras cada operación y cada corte, una lectura en frío (`CHECK`) da por buenos todos los SHA-256, de la tabla viva y de cada instantánea. Al empezar cada arranque, `VERIFY` da por buenos todos los ficheros. Tras cada arranque, `helixfs.py --check`, en el host, da la imagen por buena | todo bueno, en cada comprobación |
+| I4 | **El espacio.** (a) Mientras existe `uno`, ningún bloque suyo queda libre: tras el commit de B, los bloques libres son los de antes menos los que escribió ese commit fuera de los superbloques, ni uno más. (b) En S3, tras borrar todas, los bloques libres de `fs` son los que cuenta el host en la imagen, y son los que deja libres el árbol vivo | exacto, las dos |
+| I5 | **Un corte deja el disco de antes o el de después.** En S2, tras cada corte de cada operación, la lectura en frío da el estado de antes o el de después, entero (su tabla viva y su lista), y `fs` sigue sirviendo; la misma operación sin cortar la hace. Tras el corte de verdad, S3 encuentra el disco entero, con `tres` o sin ella, y el host lo da por bueno | todos los j; el corte de verdad, sí |
+| I6 | **Lo de antes, igual, y medido.** N1 a N11 (y las mejoras 5 y 6) se siguen cumpliendo en 3 de 3 arranques, y la cadena de la mejora 7 también. Se mide lo que cuesta cada operación (ciclos y bloques escritos), frente a un commit de 1 MiB | 3 de 3; medido |
+
+**Lo que la mejora 8 no cubre, y se dice**:
+- **Ver una instantánea sin volver a ella**, montada aparte, como deja Time Machine ver el pasado.
+- **Pedirla desde un programa**, o cada hora, solas: no hay aún una forma de que un programa pida
+  algo así a Hélix (el canal de control, con la pantalla, N12).
+- **Arrancar desde una instantánea** (como macOS tras una actualización que falla).
+- **Instantáneas del disco sellado**: el sistema sellado no cambia (N11), y no le hacen falta.
+- **Más de 32**, y renombrarlas.
+- **Compararla con Linux**: la vara de medir no usa btrfs ni LVM, que es donde Linux tiene
+  instantáneas.
