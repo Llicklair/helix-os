@@ -2028,3 +2028,77 @@ Y N1 a N11 (y las mejoras 5 a 8) se siguen cumpliendo.
   son la mejora 10).
 - **Pedirle cosas al gestor** (cargar o parar un servicio, como `launchctl`): solo lee su fichero al
   empezar.
+
+## Mejora 10 · perfiles de lo que cada programa puede hacer, lo mejor de macOS (4) (fijada el 2026-11-03, antes de escribir el código)
+
+De macOS, lo cuarto y último antes de N12: **el *sandbox***. En macOS una app no puede hacer todo
+lo que puede su usuario. Su perfil dice qué puede hacer, y lo demás se le niega: *deny by
+default*. El perfil va con la app (en su firma, como *entitlements*), lo aplica el núcleo, lo
+heredan sus hijos y no hay forma de quitárselo. La ley de Hélix (N3) es lo contrario: reglas que
+niegan algo concreto a cualquiera. El perfil es una lista de lo que un programa puede hacer, y
+todo lo demás le queda negado.
+
+**Diseño**:
+
+- **Los perfiles, en `/etc/helix/profiles`**, en el disco sellado (N11), desde
+  `kernel/profiles.txt`: cambiar un perfil es cambiar el sello. El núcleo los lee al arrancar el
+  disco. Cada perfil es la ruta de un programa del disco, y debajo, sangrado, un permiso por
+  línea:
+  - `read RUTA`: abrir para leer, listar una carpeta, `stat` y `readlink`;
+  - `write RUTA`: todo eso, y crear, escribir, truncar, borrar, renombrar (los dos extremos),
+    hacer carpetas, enlaces y sockets, y `chmod`;
+  - `exec RUTA`: ejecutar ese programa (`execve`);
+  - `connect RUTA`: conectar a un socket `AF_UNIX` con nombre.
+
+  Una RUTA vale por sí misma y por todo lo que tiene debajo. Se compara con la ruta que resolvió
+  `fs`, con los enlaces seguidos, como la ley desde N10: un enlace dentro de lo permitido que
+  apunta fuera no deja pasar.
+- **Lo que siempre puede**: `/dev/null`, su propio `/proc/self` y los descriptores que ya tiene.
+  Un descriptor abierto (heredado o recibido por un socket, `SCM_RIGHTS`) sirve, como en macOS.
+- **Lo aplica el núcleo** al cargar un programa con perfil, en `execve` o al lanzarlo la prueba de
+  arranque. Desde ese momento, el proceso y todo lo que salga de él (`fork`, `clone`, `execve`)
+  lo llevan. Si ejecuta otro programa con perfil, suma el segundo: cada acto tiene que permitirlo
+  cada uno. Nada quita un perfil.
+- **Señales**: un proceso con perfil solo puede mandar señales a procesos que llevan todos sus
+  perfiles (él y lo que salió de él). A cualquier otro, `EPERM`.
+- **Lo negado** da `EACCES` (`EPERM` en una señal), se anota por el puerto serie y se cuenta. La
+  ley sigue encima: un acto tiene que permitirlo el perfil y la ley.
+- **Un fichero de perfiles que no se entiende** no se aplica a medias. El núcleo lo dice al
+  arrancar y no arranca ningún programa con perfil: falla cerrado.
+- **El programa de prueba es `/usr/bin/caja`**, una copia de `linux-check` con otro nombre (como
+  `linux-check-wx` en N9). Su perfil, en `kernel/profiles.txt`:
+
+```text
+/usr/bin/caja
+    read /disk/dir
+    write /tmp/caja
+    exec /usr/bin/busybox
+    exec /usr/bin/caja
+    connect /tmp/caja
+```
+
+  `linux-check` tiene un modo nuevo, `caja`, que intenta cada acto de los criterios y dice qué le
+  dio cada uno. Corre como `/usr/bin/caja`, con perfil, y como `/usr/bin/linux-check`, sin él.
+
+**Cómo se prueba**: en los 3 arranques normales, con el disco sellado (N11).
+
+| # | Criterio |
+|---|---|
+| P1 | **Negado por defecto, en los ficheros.** Como `caja`, leer `/disk/dir/a.txt` y listar `/disk/dir` funcionan. Crear, escribir, renombrar y borrar dentro de `/tmp/caja` también. Leer `/disk/etc/os-release`, hacer `stat` de él, listar `/disk` y crear algo en `/tmp` (fuera de `/tmp/caja`) dan `EACCES`. Un enlace en `/tmp/caja` a `/disk/etc/os-release` no deja leerlo. Los mismos actos, como `linux-check` (sin perfil), funcionan todos: lo que niega es el perfil |
+| P2 | **Se hereda, y no hay salida.** Un hijo de `caja` (`fork`) tiene lo mismo negado. `caja` ejecuta `/bin/sh` (BusyBox, en su perfil), y `cat /disk/etc/os-release` desde ese `sh` da «Permission denied». Ejecutar `/usr/bin/sort` (fuera de su perfil) da `EACCES`. Volver a ejecutarse a sí mismo no le quita el perfil |
+| P3 | **Sockets y señales.** `caja` conecta a un socket suyo en `/tmp/caja`, pero conectar a uno de `/tmp`, de un `linux-check` sin perfil que escucha, da `EACCES`. Puede mandar una señal a un hijo suyo, pero mandársela a un proceso sin su perfil (`sleep`, lanzado por la prueba) da `EPERM`, y ese proceso sigue vivo |
+| P4 | **En el sistema sellado, y bajo la ley.** (a) `/etc/helix/profiles` está en el disco sellado: el núcleo dice al arrancar qué perfiles leyó (1, `/usr/bin/caja`), y escribirlo da `EROFS`. (b) Con «caja cannot read /disk/dir/a.txt», `caja` no puede leer lo que su perfil le deja: manda también la ley. (c) Con un texto de perfiles mal escrito, puesto por la prueba, `caja` no arranca y `linux-check` sí; con el texto bueno otra vez, vuelve a arrancar |
+| P5 | **Los demás, como antes, y sin fugas.** Los programas sin perfil no cambian: todos los casos de N4 a N11 siguen dando lo mismo. Dos rondas enteras de P1 a P3 dejan los marcos libres, el montón y la capa de `fs` como tras la primera |
+| P6 | **Medido**, en la misma máquina emulada: lo que cuesta abrir y cerrar `/disk/dir/a.txt`, con perfil y sin él, en Hélix; y en Linux 6.8, el mismo `linux-check` sin restricciones y restringido con Landlock (el *sandbox* de Linux) a leer `/disk/dir` |
+
+Y N1 a N11 (y las mejoras 5 a 9) se siguen cumpliendo.
+
+**Lo que la mejora 10 no cubre, y se dice**:
+- **Un perfil por programa de Windows**: los programas de Windows corren dentro del proceso de
+  Wine (`wine64`), así que un perfil de Wine sería el de todos a la vez.
+- **Que un programa se encierre a sí mismo**, como con Landlock en Linux o `sandbox_init` en macOS:
+  los perfiles los pone el disco sellado, no el programa.
+- **La red** (aún no hay, N12), la cámara, el micrófono y los demás *entitlements* de macOS, y los
+  contenedores de datos de cada app.
+- **Un perfil por servicio** en `/etc/helix/services`: un servicio lleva el perfil de su programa,
+  como cualquier otro.
