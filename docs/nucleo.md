@@ -2029,6 +2029,54 @@ Y N1 a N11 (y las mejoras 5 a 8) se siguen cumpliendo.
 - **Pedirle cosas al gestor** (cargar o parar un servicio, como `launchctl`): solo lee su fichero al
   empezar.
 
+**Resultado (2026-11-03): cumplida**, los seis criterios. Lo comprueba `bash kernel/run.sh`: los 3
+arranques normales (N1 a N11 y la mejora 9) pasan, y también los de N11 (T1 y T2), la cadena de la
+mejora 7, la de la mejora 8 y Linux con el mismo gestor. Los casos de N4 a N10 dan lo mismo que en
+Linux, y los de N10 lo mismo que en Windows 10, en 3 de 3 arranques. Los brutos están en
+[`evidence/mejora9/`](evidence/mejora9/).
+
+| # | Resultado |
+|---|---|
+| L1 | ✓ En los 3 arranques, y en las dos rondas de cada uno, el socket de `eco` estaba antes de ninguna conexión y `eco` no corría. La primera conexión lo arrancó y recibió, por ejemplo, «eco 9528 hola; socket: LISTEN_FDS=1, LISTEN_PID=9528 (ok), fd 3». La segunda la atendió el mismo proceso |
+| L2 | ✓ 3 s después, `eco` había terminado solo, con 0, y el gestor esperaba otra vez en su socket. La conexión siguiente la atendió otro proceso (9535 en el primer arranque), y no se perdió ninguna |
+| L3 | ✓ `latido` corría desde el principio. Muerto dos veces seguidas con `kill -9` (el estado dice 137), volvió a arrancar las dos. Sus arranques, en ms desde el del gestor: 49, 3513 y 4531; 40, 3485 y 4505; y 40, 3487 y 4506. El tercero llegó siempre a los 1018–1020 ms del segundo: lo retuvo el intervalo, y no antes. Su fichero siguió con el proceso nuevo |
+| L4 | ✓ `cae` arrancó 6 veces en 5113, 5139 y 5173 ms del gestor (como mucho 6), y su último código fue 1 |
+| L5 | ✓ (a) Con «linux-check cannot read /disk/etc/os-release», `mira` contestó «Permission denied (os error 13)», con 1 bloqueo anotado. (b) Tras `SIGTERM`, el gestor terminó con 0, sin sus sockets, y no quedó ninguna tarea de Linux. (c) La segunda ronda dejó los marcos libres, el montón y la capa de `fs` exactamente como la primera (en el primer arranque, 217 485 marcos y 14 419 696 bytes antes y después) |
+| L6 | ✓ Abajo |
+
+| Medido, en la misma máquina emulada | Hélix (3 arranques, 2 rondas) | Linux 6.8 |
+|---|---|---|
+| La primera conexión a `eco`, que lo arranca | de 63 a 119 millones de ciclos (119, 67; 63, 103; 119, 66) | 114 millones |
+| Una conexión con `eco` ya en marcha | de 9,4 a 15,4 millones (9,4, 10,7; 15,4, 9,5; 11,8, 12,8) | 15,9 millones |
+
+Todo, medido por `linux-check pide` desde que conecta hasta que tiene la respuesta, y con el mismo
+`helix-launch`, los mismos servicios y el mismo fichero en los dos sistemas.
+
+**Cómo hay que leerlo**: arrancar un servicio con la primera conexión cuesta en Hélix lo mismo que
+en Linux: un `fork` y un `execve` de un programa de Rust, y que el servicio reciba su socket. Una
+conexión a un servicio en marcha también. Entre arranques hay casi el doble de diferencia (de 63 a
+119 millones), y no está explicado. De Linux hay una sola medida.
+
+**Lo que destapó**, en los arranques de prueba, antes del que cuenta (commit `ef9540e`):
+
+1. **`dup2(3, 3)` no hace nada.** La biblioteca estándar abre el socket con `SOCK_CLOEXEC`, y el
+   de `eco` era ya el descriptor 3, así que `dup2` lo dejaba como estaba, para cerrarse en
+   `execve`. `eco` se quedaba dando vueltas sobre un descriptor cerrado, y el cliente esperaba para
+   siempre. Linux hace lo mismo: era un fallo del gestor, no de la personalidad. Ahora el hijo
+   quita `FD_CLOEXEC` con `fcntl`, como systemd.
+2. **Un arranque colgado tuvo a QEMU una hora entera** (el `timeout` de `run.sh`). `pide` se rinde
+   ahora a los 10 s, la prueba manda `SIGKILL` a un gestor que no para en 5 s, y `BOOT_TIMEOUT`
+   acorta los arranques de prueba.
+3. **La salud medía lo que guardaba la propia prueba**: el informe de la segunda ronda (1600 bytes
+   de texto) seguía en el montón al medirlo. Era un fallo de la prueba, como en N10.4: ahora se
+   suelta antes de medir.
+
+**Lo que la mejora 9 aún no tiene**, además de lo que no cubría:
+- **El gestor se despierta cada 50 ms aunque no pase nada**, para recoger a sus hijos y volver a
+  arrancar los `keep-alive`. Con `SIGCHLD` no le haría falta.
+- **El estado se reescribe entero** con cada cambio: con muchos servicios que caen, es mucho
+  escribir en `/tmp`.
+
 ## Mejora 10 · perfiles de lo que cada programa puede hacer, lo mejor de macOS (4) (fijada el 2026-11-03, antes de escribir el código)
 
 De macOS, lo cuarto y último antes de N12: **el *sandbox***. En macOS una app no puede hacer todo

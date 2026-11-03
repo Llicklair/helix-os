@@ -48,6 +48,7 @@ bash kernel/run.sh                              # el núcleo de Hélix (docs/nuc
 RUNS=1 bash kernel/run.sh                       # un solo arranque
 ONLY=N10 RUNS=1 bash kernel/run.sh              # desarrollo: un arranque que solo prueba N10 (nunca cuenta como pasada)
 ONLY=N11 RUNS=1 bash kernel/run.sh              # lo mismo con N11, y los arranques T1 y T2 de kernel/n11.sh
+BOOT_TIMEOUT=900 ONLY=M9 RUNS=1 bash kernel/run.sh   # lo mismo con la mejora 9, y cada arranque cortado a los 900 s (3600 por defecto)
 TRACE=1 ONLY=N10 RUNS=1 bash kernel/run.sh      # lo mismo, y el núcleo escribe por el puerto serie cada llamada que le falla a Wine
 MSYS_NO_PATHCONV=1 python kernel/helixfs.py disk.img --tree out/   # la imagen helixfs (docs/helixfs.md) y su árbol; con --file DESTINO=ORIGEN, programas (N6)
 
@@ -332,6 +333,18 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `fs` paró (T2), el `EIO` no es de ningún fichero.
   - Los arranques T1 y T2 (`kernel/n11.sh`, con el fichero de arranque `n11.boot`) usan copias
     del disco que cambia `helixfs.py --tamper`, en el `/tmp` del contenedor.
+  - Mejora 9: `helix-launch` (`kernel/helix-launch`) es un programa de Rust para la personalidad
+    Linux (musl, solo la biblioteca estándar), en el disco sellado, como `linux-check`. Lee
+    `/etc/helix/services` (`kernel/services.txt`, `helixfs.py --text`). Sus servicios de prueba son
+    modos de `linux-check` (`m9.rs`). La compilación tiene 10 paquetes desde entonces.
+  - `dup2(3, 3)` no hace nada, y deja `FD_CLOEXEC` como estaba: la biblioteca estándar abre los
+    sockets con `SOCK_CLOEXEC`, así que quien pasa un descriptor por `execve` tiene que quitarlo
+    con `fcntl(fd, F_SETFD, 0)`. Le pasó al socket de `eco` en el primer arranque de prueba.
+  - Una prueba de arranque que espera a un programa (`sched::wait_full`, `tests_m7::sh`) se queda
+    para siempre si el programa no termina, y QEMU espera su hora entera. Los clientes de prueba
+    llevan su propio límite (`pide`, 10 s); para depurar, `BOOT_TIMEOUT=900`.
+  - Una prueba de salud no mide lo que la propia prueba guarda: el informe de la segunda ronda
+    (sus `String`) se suelta antes de medir el montón (`tests_m9`, como `tests10`).
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).
