@@ -25,8 +25,10 @@
 //!   the client `pide <socket> <text>`.
 //! - mejora 10 (m10.rs), profiles: `caja <act>...`, `escucha <path> <seconds>`,
 //!   `abre <n> <path>`, and on Linux `landlock <place> abre <n> <path>`.
+//! - mejora 11 (m11.rs), the block cache: `reescribe <file>`.
 
 mod m10;
+mod m11;
 mod m7;
 mod m9;
 mod n8;
@@ -107,6 +109,7 @@ fn main() {
             args.get(4).and_then(|n| n.parse().ok()).unwrap_or(1000),
             args.get(5).map_or("/disk/dir/a.txt", |s| s),
         ),
+        Some("reescribe") => m11::reescribe(args.get(2).map_or("/tmp/m11.txt", |s| s)),
         Some("commit") => {
             m7::commit(args.get(2).map_or("/tmp", |s| s), args.get(3).and_then(|n| n.parse().ok()).unwrap_or(20))
         }

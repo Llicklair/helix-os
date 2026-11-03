@@ -106,6 +106,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests11::changed(&mut r, &boot);
         verdict(r)
     }
+    // Mejora 11: the boot of a disk that can be written (kernel/m11.sh) tests only its C3.
+    if crate::tests_m11::written_boot() {
+        arch::enable_interrupts();
+        crate::tests_m11::written(&mut r);
+        verdict(r)
+    }
     let (free, total) = memory::frame_counts();
     r.check(
         "N1",
@@ -189,16 +195,20 @@ pub fn run(info: &BootInfo) -> ! {
     screen::passed(5);
 
     SPIN.store(false, Ordering::Relaxed);
-    // A run for one hito while it is built (kernel/run.sh with ONLY=N10, N11, M9 or M10, a boot file
-    // `only`): the disk, then that hito alone. It is never a pass.
+    // A run for one hito while it is built (kernel/run.sh with ONLY=N10, N11, M9, M10 or M11, a
+    // boot file `only`): the disk, then that hito alone (for M11, after N11's checks, its C4). It
+    // is never a pass.
     if let Some((only, _)) = crate::files::get("only") {
-        let (n11, m9, m10) = (only.starts_with(b"N11"), only.starts_with(b"M9"), only.starts_with(b"M10"));
+        let (n11, m9, m10, m11) =
+            (only.starts_with(b"N11"), only.starts_with(b"M9"), only.starts_with(b"M10"), only.starts_with(b"M11"));
         let which = if n11 {
             "N11"
         } else if m9 {
             "M9"
         } else if m10 {
             "M10"
+        } else if m11 {
+            "M11"
         } else {
             "N10"
         };
@@ -207,6 +217,10 @@ pub fn run(info: &BootInfo) -> ! {
             Ok(()) if n11 => crate::tests11::run(&mut r),
             Ok(()) if m9 => crate::tests_m9::run(&mut r),
             Ok(()) if m10 => crate::tests_m10::run(&mut r),
+            Ok(()) if m11 => {
+                let n11 = n11_passed(&mut r);
+                crate::tests_m11::run(&mut r, n11)
+            }
             Ok(()) => crate::tests10::run(&mut r),
             Err(why) => kprintln!("HELIX-KERNEL: the disk did not start: {why}"),
         }
@@ -222,11 +236,20 @@ pub fn run(info: &BootInfo) -> ! {
     crate::tests8::run(&mut r);
     crate::tests9::run(&mut r);
     crate::tests10::run(&mut r);
-    crate::tests11::run(&mut r);
+    let n11 = n11_passed(&mut r);
     crate::tests_m9::run(&mut r);
     crate::tests_m10::run(&mut r);
+    crate::tests_m11::run(&mut r, n11);
     crate::tests_m7::readonly(&mut r);
     verdict(r)
+}
+
+/// Hito N11's checks of a normal boot, and whether they all passed (mejora 11, C4).
+fn n11_passed(r: &mut Report) -> bool {
+    let mut own = Report { failed: false };
+    crate::tests11::run(&mut own);
+    r.failed |= own.failed;
+    !own.failed
 }
 
 fn verdict(r: Report) -> ! {

@@ -164,6 +164,10 @@ pub mod op {
     /// `confined` that reads, changes or connects anywhere else, its links followed, is
     /// CONFINED. The kernel's own requests carry 0, and nothing confines them.
     pub const CONFINE: u8 = 39;
+    /// Mejora 11: what the server's block cache says, as u64s in the slot's data: blocks found
+    /// in it, blocks not found, blocks put in it, times it was emptied, requests asked of the
+    /// driver, blocks it holds now, and the most it holds.
+    pub const CACHE: u8 = 40;
 }
 
 /// One snapshot in SNAPSHOTS's answer (and in the disk's list, docs/helixfs.md).

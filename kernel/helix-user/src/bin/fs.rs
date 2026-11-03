@@ -28,6 +28,11 @@
 //! content (file, folder or link) is checked against its inode's SHA-256 the first time it is
 //! read, and one that does not match gives IO from then on; and only the data places the disk
 //! lists in /etc/helix/data can be written (READ_ONLY anywhere else).
+//!
+//! Mejora 11: the blocks it reads or writes are kept in a cache (cache.rs), and read from
+//! there again without the driver; CHECK reads the disk itself. And the paths `resolve` found
+//! on the disk are remembered while only requests that change neither the layer nor the disk
+//! come; any other forgets them all.
 #![no_std]
 #![no_main]
 
@@ -35,6 +40,8 @@ extern crate alloc;
 
 // A program's crate root looks for its modules beside it, in src/bin, where every file is a
 // program of its own: this one lives in fs/.
+#[path = "fs/cache.rs"]
+mod cache;
 #[path = "fs/commit.rs"]
 mod commit;
 #[path = "fs/confine.rs"]
@@ -78,6 +85,8 @@ const DIRECTORY: u16 = 2;
 const SYMLINK: u16 = 3;
 /// The most links followed in one path, as Linux (ELOOP past it).
 const MAX_HOPS: u32 = 40;
+/// Mejora 11: the most paths `resolve` remembers, of each kind.
+const MAX_RESOLVED: usize = 1024;
 /// What the layer may hold, in pages (1 GiB): past it, NO_SPACE.
 const MAX_LAYER_PAGES: u64 = 1 << 18;
 /// The owner and date of what the layer makes: the disk's (helixfs.py).
@@ -223,6 +232,7 @@ enum Node {
 
 /// What a path came to: its node, its path (links followed), and the disk's folder at that
 /// path, if there is one (a folder of the layer can have the disk's under it, merged).
+#[derive(Clone)]
 struct Found {
     node: Node,
     path: Vec<u8>,
@@ -306,6 +316,15 @@ struct Server {
     // the request being served (0: none).
     confinements: Vec<Option<confine::Confinement>>,
     confined: u16,
+    /// Mejora 11: reads go to the disk itself, not through the cache (CHECK, what a fresh mount
+    /// would find).
+    cold: bool,
+    /// Mejora 11: what `resolve` found, by path (with the last link followed, and without), for
+    /// the paths that came to a node of the disk; kept only while no request may change the
+    /// layer or the disk (`serve`).
+    resolved: [BTreeMap<Vec<u8>, Found>; 2],
+    /// Whether the request being served changes neither the layer nor the disk (mejora 11).
+    reading: bool,
 }
 
 fn bit(bits: &[u64], n: u32) -> bool {
@@ -423,6 +442,9 @@ impl Server {
             data_places: None,
             confinements: Vec::new(),
             confined: 0,
+            cold: false,
+            resolved: [BTreeMap::new(), BTreeMap::new()],
+            reading: false,
         }
     }
 
@@ -451,6 +473,10 @@ impl Server {
         if self.window != 0 {
             unmap(self.window, WINDOW_PAGES);
         }
+        // Mejora 11: a driver that starts again may have left anything half done: the disk is
+        // what counts.
+        cache::empty();
+        self.resolved = [BTreeMap::new(), BTreeMap::new()];
         self.window = at;
         self.device_blocks = sectors * SECTOR / BLOCK;
         self.device_can = can;
@@ -481,6 +507,7 @@ impl Server {
             }
             self.requests += 1;
         }
+        cache::asked();
         send(TO_DRIVER, request);
         let mut m = [0u8; 64];
         loop {
@@ -495,6 +522,7 @@ impl Server {
                     self.stopped = true;
                     return Err(error::IO);
                 }
+                cache::asked();
                 send(TO_DRIVER, request);
                 continue;
             }
@@ -519,8 +547,16 @@ impl Server {
         if count == 0 || count > WINDOW_PAGES || first.checked_add(count).is_none_or(|e| e > self.device_blocks) {
             return Err(error::IO);
         }
+        // Mejora 11: from the cache, if every block is there.
+        if !self.cold && cache::read(first, count, self.window_mut()) {
+            return Ok(());
+        }
         let tag = self.next_tag();
-        self.ask_driver(&block::read_request(tag, first * BLOCK / SECTOR, count * BLOCK / SECTOR), tag)
+        self.ask_driver(&block::read_request(tag, first * BLOCK / SECTOR, count * BLOCK / SECTOR), tag)?;
+        if !self.cold {
+            cache::store(first, count, self.window());
+        }
+        Ok(())
     }
 
     /// Writes `count` blocks at `first` from the window (mejora 7).
@@ -529,7 +565,13 @@ impl Server {
             return Err(error::IO);
         }
         let tag = self.next_tag();
-        self.ask_driver(&block::write_request(tag, first * BLOCK / SECTOR, count * BLOCK / SECTOR), tag)?;
+        if let Err(e) = self.ask_driver(&block::write_request(tag, first * BLOCK / SECTOR, count * BLOCK / SECTOR), tag)
+        {
+            // Mejora 11: what is on the disk now is not known: it is read from the disk again.
+            cache::empty();
+            return Err(e);
+        }
+        cache::store(first, count, self.window());
         self.blocks_written += count;
         Ok(())
     }
@@ -606,6 +648,15 @@ impl Server {
             let at = position + done;
             let block = at / BLOCK;
             let within = (at % BLOCK) as usize;
+            // Mejora 11: a block the cache has is copied from it, not through the window.
+            if !self.cold
+                && let Some(kept) = cache::block(inode.first + block)
+            {
+                let n = (BLOCK as usize - within).min((wanted - done) as usize);
+                out[done as usize..done as usize + n].copy_from_slice(&kept[within..within + n]);
+                done += n as u64;
+                continue;
+            }
             let count = (wanted - done + within as u64).div_ceil(BLOCK).min(WINDOW_PAGES).min(inode.blocks - block);
             self.read_blocks(inode.first + block, count)?;
             let n = ((count * BLOCK) as usize - within).min((wanted - done) as usize);
@@ -701,7 +752,24 @@ impl Server {
     }
 
     /// What `path` (absolute) names, its links followed (the last one too, if `follow`).
+    /// Mejora 11: what it found before, if nothing that may change it was served since.
     fn resolve(&mut self, path: &[u8], follow: bool) -> Result<Found, i64> {
+        if let Some(found) = self.resolved[follow as usize].get(path) {
+            return Ok(found.clone());
+        }
+        let found = self.trace(path, follow)?;
+        if self.reading && matches!(found.node, Node::Lower(_)) {
+            let remembered = &mut self.resolved[follow as usize];
+            if remembered.len() >= MAX_RESOLVED {
+                remembered.clear();
+            }
+            remembered.insert(path.to_vec(), found.clone());
+        }
+        Ok(found)
+    }
+
+    /// `resolve`, folder by folder.
+    fn trace(&mut self, path: &[u8], follow: bool) -> Result<Found, i64> {
         let mut todo: VecDeque<Vec<u8>> =
             normalize(path).split(|&c| c == b'/').filter(|p| !p.is_empty()).map(|p| p.to_vec()).collect();
         let mut here = Found { node: Node::Lower(1), path: b"/".to_vec(), lower_dir: Some(1) };
@@ -1482,6 +1550,29 @@ impl Server {
 
     /// One request: its result, with whatever it writes in its slot.
     fn serve(&mut self, r: &Request) -> i64 {
+        // Mejora 11: what resolve found stays only through requests that change neither the
+        // layer nor the disk (a close of a disk file's handle changes nothing); any other
+        // empties it first, and adds nothing to it.
+        self.reading = match r.op {
+            op::OPEN
+            | op::LOOK_UP
+            | op::READ
+            | op::READ_AT
+            | op::READ_INTO
+            | op::ATTRIBUTES
+            | op::ENTRIES
+            | op::READLINK
+            | op::SEEK
+            | op::STATS
+            | op::DISK
+            | op::CACHE
+            | op::CLOSE_ALL => true,
+            op::CLOSE => matches!(self.handle(r.handle).map(|h| h.node), Ok(Node::Lower(_))),
+            _ => false,
+        };
+        if !self.reading {
+            self.resolved = [BTreeMap::new(), BTreeMap::new()];
+        }
         if r.op == op::CLOSE_ALL {
             return 0; // every handle is the kernel's (hito N7): nothing goes with a task
         }
@@ -1662,7 +1753,14 @@ impl Server {
                 Ok(count as i64)
             }),
             op::SYNC => self.sync(data),
-            op::CHECK => Ok(self.check(data) as i64),
+            op::CHECK => {
+                // What a fresh mount would find: the disk itself, not the cache.
+                self.cold = true;
+                let n = self.check(data);
+                self.cold = false;
+                Ok(n as i64)
+            }
+            op::CACHE => Ok(cache::report(data) as i64),
             op::DISK => Ok(self.disk_info().encode(data) as i64),
             op::SNAPSHOT => self.snapshot(&path, data),
             op::ROLLBACK => self.rollback(&path, data),

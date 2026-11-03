@@ -2270,6 +2270,32 @@ Además, en el arranque normal se dejan dichas dos cosas que el texto no fijaba:
 - **C2 se cuenta en toda la orden**: `sh`, la carga de `linux-check` y las 1000 vueltas. Es más
   que las vueltas solas.
 
+**Cambio de diseño antes de medir (2026-11-03).** El primer arranque de desarrollo (`ONLY=M11`,
+que nunca cuenta) dio 488 675 ciclos: C2 se cumplía, C1 no. Una compilación de diagnóstico, que no
+se guarda, midió dentro de `fs` lo que costaba cada vuelta (esa compilación tardó 496 778 ciclos
+por vuelta):
+
+| Dónde | Ciclos por vuelta |
+|---|---|
+| `fs` sirviendo `OPEN` | 100 314. De ellos, 85 575 en resolver la ruta, y de esos, unos 15 600 por cada una de las tres carpetas: leerla otra vez y sacar sus entradas |
+| `fs` sirviendo `READ` | 33 645 |
+| `fs` sirviendo `CLOSE` | 5 473 |
+| Fuera de `fs`: el núcleo, los mensajes y los cambios de tarea | unos 357 000 |
+
+El núcleo no cambia en esta mejora, así que lo que se podía bajar era `fs`. Se añadieron dos
+cosas, y es lo que difiere del diseño fijado:
+- **Un bloque que la caché tiene se copia de ella directamente** a lo que se lee, sin pasar por la
+  ventana del driver.
+- **`fs` recuerda las rutas que ya resolvió y que llevan a algo del disco**: hasta 1024 de cada
+  clase, siguiendo el último enlace o no.
+  - Las guarda solo mientras llegan peticiones que no cambian ni la capa ni el disco: abrir, leer,
+    mirar, listar, cerrar un fichero del disco…
+  - Cualquier otra petición las olvida todas antes de servirse, y no añade ninguna. También se
+    olvidan si el driver vuelve a arrancar.
+
+Con eso, el segundo arranque de desarrollo dio 386 140 ciclos. C1 sigue pidiendo lo mismo: a lo
+sumo 450 000.
+
 **Lo que la mejora 11 no cubre, y se dice**:
 - Que el núcleo sirva `read` de las páginas que ya guarda (mejora 6) sin preguntar a `fs`: sería
   más rápido, pero cambiaría quién sabe del disco.
