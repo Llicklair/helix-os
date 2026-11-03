@@ -47,6 +47,7 @@ const SCM_RIGHTS: i32 = 1;
 
 const ENOENT: i64 = 2;
 const EBADF: i64 = 9;
+const EACCES: i64 = 13;
 const EAGAIN: i64 = 11;
 const EFAULT: i64 = 14;
 const EINVAL: i64 = 22;
@@ -431,8 +432,14 @@ pub fn connect(p: &mut Task, id: u64, fd: u64, at: u64, len: u64) -> Step {
         Err(e) => return Step::Done(e),
     };
     let there = match address(at, len) {
+        // Mejora 10: a name of the abstract namespace is no place a profile can let it reach.
+        Ok(Name::Abstract(name)) if p.confinement.is_some() => {
+            crate::profiles::denied_abstract(p.confinement.as_ref(), &name);
+            return Step::Done(-EACCES);
+        }
         Ok(Name::Abstract(name)) => names().get(&name).and_then(Weak::upgrade),
-        Ok(Name::Path(path)) => match linux::look_up_name(p, id, linux::AT_FDCWD as u64, &path, true) {
+        // The path, looked up to connect: a profile's `connect` lines say where (mejora 10).
+        Ok(Name::Path(path)) => match linux::look_up_socket(p, id, &path) {
             Ok(a) if a.is_socket() => paths().get(&a.inode).and_then(Weak::upgrade),
             Ok(_) => None,
             Err(step) => return step,

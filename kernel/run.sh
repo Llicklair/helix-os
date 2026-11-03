@@ -20,8 +20,10 @@
 # measure fsync on. Mejora 8: then kernel/m8.sh, a chain of three boots of a disk with
 # snapshots. Hito N11: the disk is made first, and the kernel is built with its seal
 # (HELIX_SEAL); kernel/n11.sh boots two copies of the disk the host changed, and mejora 7's
-# chain gets a kernel without a seal (out/unsealed). Last, the lines of code (N1.6).
-#   ONLY=N10 RUNS=1 bash kernel/run.sh   one boot of N10 (N10, N11 or M9) alone, while it is built (never a pass)
+# chain gets a kernel without a seal (out/unsealed). Mejora 9: helix-launch and its services on the
+# disk. Mejora 10: /usr/bin/caja (linux-check by another name) and its profile,
+# /etc/helix/profiles; Linux measures the same opens with Landlock. Last, the lines of code (N1.6).
+#   ONLY=N10 RUNS=1 bash kernel/run.sh   one boot of N10 (N10, N11, M9 or M10) alone, while it is built (never a pass)
 #   TRACE=1 ONLY=N10 RUNS=1 bash kernel/run.sh   the same, with the kernel's trace of Wine's calls
 #   BOOT_TIMEOUT=900 ONLY=M9 RUNS=1 bash kernel/run.sh   the same, each boot of Hélix cut at 900 s (3600 by default)
 #   bash kernel/run.sh        RUNS=1 bash kernel/run.sh        M7_ONLY=1 bash kernel/run.sh        M8_ONLY=1 bash kernel/run.sh
@@ -134,6 +136,8 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   files+=(--file /usr/bin/linux-check-wx=/out/esp/HELIX/PROGRAMS/linux-check)
   # Mejora 9: the service manager, and its services.
   files+=(--file /usr/bin/helix-launch=/out/helix-launch --text /etc/helix/services=/k/services.txt)
+  # Mejora 10: the profiles, and caja, linux-check by another name, with one.
+  files+=(--file /usr/bin/caja=/out/esp/HELIX/PROGRAMS/linux-check --text /etc/helix/profiles=/k/profiles.txt)
   # Hito N10: Wine and its prefix, and the Windows programs and their folder (kernel/wine-tree.sh).
   bash /k/wine-tree.sh /out /tmp/wine || exit 1
   files+=(--import /tmp/wine)

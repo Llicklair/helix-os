@@ -1,0 +1,10 @@
+# Mejora 10 (docs/nucleo.md, fixed before writing the code): the profiles, on the sealed disk at
+# /etc/helix/profiles. Each is a program's path, and below it, indented, what it may do, one a
+# line: read, write (and read), exec or connect, and a path, which counts for all below it.
+# Whatever its profile does not let, a program with one may not do.
+/usr/bin/caja
+    read /disk/dir
+    write /tmp/caja
+    exec /usr/bin/busybox
+    exec /usr/bin/caja
+    connect /tmp/caja

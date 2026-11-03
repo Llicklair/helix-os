@@ -37,6 +37,8 @@ extern crate alloc;
 // program of its own: this one lives in fs/.
 #[path = "fs/commit.rs"]
 mod commit;
+#[path = "fs/confine.rs"]
+mod confine;
 #[path = "fs/snapshots.rs"]
 mod snapshots;
 
@@ -49,7 +51,7 @@ use helix_user::block::{self, SECTOR, WINDOW_PAGES};
 use helix_user::files::{
     ATTRIBUTES, Answer, Attributes, DATA_OFFSET, KIND_DIRECTORY, KIND_FILE, KIND_SOCKET, KIND_SYMLINK, LAYER_INODES,
     LOAN_SIZE, MODE_DIRECTORY, MODE_FILE, MODE_SOCKET, MODE_SYMLINK, NO_FOLLOW, NO_SLOT, REQUEST, Request, SEAL_AT,
-    SLOT_DATA, SLOTS, entry_length, error, loan_at, op, slot_at, start,
+    SLOT_DATA, SLOTS, TO_CONNECT, entry_length, error, loan_at, op, slot_at, start,
 };
 use helix_user::heap::Heap;
 use helix_user::sha256::Sha256;
@@ -300,6 +302,10 @@ struct Server {
     /// The places of the sealed system that can be written (/etc/helix/data), without their
     /// ending "/"; None without a seal (everything can).
     data_places: Option<Vec<Vec<u8>>>,
+    // Mejora 10: the confinements the kernel gave (CONFINE), by number less 1, and the one of
+    // the request being served (0: none).
+    confinements: Vec<Option<confine::Confinement>>,
+    confined: u16,
 }
 
 fn bit(bits: &[u64], n: u32) -> bool {
@@ -415,6 +421,8 @@ impl Server {
             checked_bytes: 0,
             bad_contents: 0,
             data_places: None,
+            confinements: Vec::new(),
+            confined: 0,
         }
     }
 
@@ -576,10 +584,15 @@ impl Server {
 
     /// Hito N11: whether `path` (absolute, its links followed) may change: always without a
     /// seal; with one, only inside a data place.
+    /// Mejora 10: and only inside the request's confinement, if it has one.
     fn may_change(&self, path: &[u8]) -> Result<(), i64> {
-        let Some(places) = &self.data_places else { return Ok(()) };
-        let inside = places.iter().any(|place| path.starts_with(place) && path.get(place.len()) == Some(&b'/'));
-        if inside { Ok(()) } else { Err(error::READ_ONLY) }
+        if let Some(places) = &self.data_places {
+            let inside = places.iter().any(|place| path.starts_with(place) && path.get(place.len()) == Some(&b'/'));
+            if !inside {
+                return Err(error::READ_ONLY);
+            }
+        }
+        self.may_write(path)
     }
 
     /// Bytes of a disk inode, from `position`, as the disk has them.
@@ -1216,6 +1229,7 @@ impl Server {
 
     fn open(&mut self, path: &[u8], must_be_folder: bool, page: &mut [u8]) -> Result<i64, i64> {
         let found = self.resolve(path, true)?;
+        self.may_read(&found.path)?;
         page[..ATTRIBUTES].copy_from_slice(&self.attributes(found.node)?.encode());
         put_path(page, &found.path);
         if must_be_folder && !self.is_dir(found.node) {
@@ -1252,6 +1266,11 @@ impl Server {
         let (node, at, lower_dir) = match existing {
             Some(_) if flags & O_CREAT != 0 && flags & O_EXCL != 0 => return Err(error::EXISTS),
             Some((node, at, lower_dir)) => {
+                if writes || flags & O_TRUNC != 0 {
+                    self.may_write(&at)?;
+                } else {
+                    self.may_read(&at)?;
+                }
                 if self.is_dir(node) {
                     if writes || flags & O_TRUNC != 0 {
                         return Err(error::IS_DIRECTORY);
@@ -1451,6 +1470,7 @@ impl Server {
     /// The layer node of `path` (followed), copied up from the disk if it was there.
     fn upper_of_path(&mut self, path: &[u8]) -> Result<usize, i64> {
         let found = self.resolve(path, true)?;
+        self.may_write(&found.path)?;
         match found.node {
             Node::Upper(id) => Ok(id),
             Node::Lower(n) => {
@@ -1472,6 +1492,7 @@ impl Server {
         if r.slot as usize >= SLOTS {
             return error::INVALID;
         }
+        self.confined = r.confined;
         let slot = slot_at(r.slot as usize);
         let page = unsafe { core::slice::from_raw_parts_mut(slot as *mut u8, 4096) };
         let data = unsafe { core::slice::from_raw_parts_mut((slot + DATA_OFFSET as u64) as *mut u8, SLOT_DATA) };
@@ -1488,6 +1509,11 @@ impl Server {
         let result = match r.op {
             op::OPEN => self.open(&path, r.length != 0, page),
             op::LOOK_UP => self.resolve(&path, r.position & NO_FOLLOW == 0).and_then(|found| {
+                if r.position & TO_CONNECT != 0 {
+                    self.may_connect(&found.path)?;
+                } else {
+                    self.may_read(&found.path)?;
+                }
                 page[..ATTRIBUTES].copy_from_slice(&self.attributes(found.node)?.encode());
                 Ok(0)
             }),
@@ -1593,6 +1619,7 @@ impl Server {
             op::RENAME => two().and_then(|(from, to)| self.rename(&from, &to)),
             op::SYMLINK => two().and_then(|(target, at)| self.symlink(&target, &at)),
             op::READLINK => self.resolve(&path, false).and_then(|found| {
+                self.may_read(&found.path)?;
                 if !self.is_symlink(found.node) {
                     return Err(error::INVALID);
                 }
@@ -1641,6 +1668,11 @@ impl Server {
             op::ROLLBACK => self.rollback(&path, data),
             op::FORGET => self.forget(&path),
             op::SNAPSHOTS => Ok(self.list_snapshots(data) as i64),
+            // Only the kernel's own requests, which nothing confines, say what a confinement is.
+            op::CONFINE if r.confined == 0 => {
+                let n = (r.length as usize).min(SLOT_DATA);
+                self.confine(r.handle, &data[..n])
+            }
             _ => Err(error::INVALID),
         };
         // What may change what a commit would write (mejora 7).

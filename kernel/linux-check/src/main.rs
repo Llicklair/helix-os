@@ -23,7 +23,10 @@
 //! - mejora 7 (m7.rs): `fsync <file>`, `commit <dir> <n>` and `churn-sync <dir> <n>`.
 //! - mejora 9 (m9.rs), services for helix-launch: `eco`, `mira`, `latido <file>`, `cae`, and
 //!   the client `pide <socket> <text>`.
+//! - mejora 10 (m10.rs), profiles: `caja <act>...`, `escucha <path> <seconds>`,
+//!   `abre <n> <path>`, and on Linux `landlock <place> abre <n> <path>`.
 
+mod m10;
 mod m7;
 mod m9;
 mod n8;
@@ -90,6 +93,20 @@ fn main() {
         Some("latido") => m9::latido(args.get(2).map_or("/tmp/latido", |s| s)),
         Some("cae") => m9::cae(),
         Some("pide") => m9::pide(args.get(2).map_or("", |s| s), args.get(3).map_or("hola", |s| s)),
+        Some("caja") => m10::caja(&args[2..]),
+        Some("escucha") => m10::escucha(
+            args.get(2).map_or("/tmp/fuera.sock", |s| s),
+            args.get(3).and_then(|n| n.parse().ok()).unwrap_or(10),
+        ),
+        Some("abre") => m10::abre(
+            args.get(2).and_then(|n| n.parse().ok()).unwrap_or(1000),
+            args.get(3).map_or("/disk/dir/a.txt", |s| s),
+        ),
+        Some("landlock") => m10::landlock(
+            args.get(2).map_or("/disk/dir", |s| s),
+            args.get(4).and_then(|n| n.parse().ok()).unwrap_or(1000),
+            args.get(5).map_or("/disk/dir/a.txt", |s| s),
+        ),
         Some("commit") => {
             m7::commit(args.get(2).map_or("/tmp", |s| s), args.get(3).and_then(|n| n.parse().ok()).unwrap_or(20))
         }

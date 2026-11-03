@@ -34,7 +34,7 @@ const NAMES: [&str; 6] = [
 
 /// SNAPSHOT, ROLLBACK or FORGET of the snapshot `name`: the server's result.
 fn named(op: u8, name: &str) -> i64 {
-    let request = Request { op, slot: 0, tag: 0, handle: 0, position: 0, length: 0, path: 0 };
+    let request = Request { op, slot: 0, tag: 0, handle: 0, position: 0, length: 0, path: 0, confined: 0 };
     match storage::call(request, Some(name.as_bytes())) {
         Ok((n, slot)) => {
             storage::free(slot);

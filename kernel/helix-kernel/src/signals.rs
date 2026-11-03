@@ -378,12 +378,17 @@ fn signal(frame: *mut TrapFrame, me: u64, pid: u64, sig: u64, thread: Option<Opt
     if sig > 64 {
         return done(frame, -EINVAL);
     }
+    let from = sched::linux_of(me).and_then(|s| s.confinement.clone());
     let Some(t) = (pid as i64 > 0).then(|| sched::linux_of(pid)).flatten() else { return done(frame, -ESRCH) };
     let process = t.pid;
     if let Some(Some(tgid)) = thread
         && tgid != process
     {
         return done(frame, -ESRCH);
+    }
+    // Mejora 10: a process with profiles signals only those that carry them all.
+    if !crate::profiles::may_signal(from.as_ref(), t.confinement.as_ref(), process, sig) {
+        return done(frame, -EPERM);
     }
     if sig == 0 {
         return done(frame, 0);

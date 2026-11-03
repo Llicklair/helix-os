@@ -53,7 +53,7 @@ use crate::sched::{self, Ending, Personality};
 use crate::seal;
 use crate::signals::{self, Actions, Info, Mask, SI_USER, SIGPIPE};
 use crate::sockets::{self, Extra, Got, Socket};
-use crate::storage::protocol::{Attributes, LAYER_INODES, NO_FOLLOW, Request, SLOT_DATA, op};
+use crate::storage::protocol::{Attributes, LAYER_INODES, NO_FOLLOW, Request, SLOT_DATA, TO_CONNECT, op};
 use crate::storage::{self, NotSent, Pages};
 use crate::syscall::{copy_from_user, copy_to_user, copy_user};
 use crate::task::STACK_TOP;
@@ -180,6 +180,9 @@ pub struct Process {
     /// parent's thread waits until then (`vfork_parent`).
     pub borrowed_root: bool,
     pub vfork_parent: Option<u64>,
+    /// Mejora 10: what its profiles let it do (none: everything), kept through fork, clone and
+    /// execve; only a program with a profile of its own adds to it.
+    pub confinement: Option<Rc<crate::profiles::Confinement>>,
 }
 
 impl Drop for Process {
@@ -286,6 +289,7 @@ impl Task {
             umask: 0o022,
             borrowed_root: false,
             vfork_parent: None,
+            confinement: None,
         };
         process.start_image(program_end, stack_low);
         Task::of(Rc::new(UnsafeCell::new(process)), Mask::new())
@@ -336,6 +340,7 @@ impl Task {
             umask: p.umask,
             borrowed_root: false,
             vfork_parent: None,
+            confinement: p.confinement.clone(),
         };
         Task::of(Rc::new(UnsafeCell::new(process)), self.signals.forked())
     }
@@ -1345,11 +1350,17 @@ pub(crate) fn ask_with(
         return match storage::collect(slot) {
             Some(result) => {
                 p.waiting = None;
+                // Mejora 10: outside what its profiles let it, told, and EACCES for the program.
+                if result == crate::storage::protocol::error::CONFINED {
+                    crate::profiles::denied(p.confinement.as_ref(), request.op, request.position, path);
+                    return Ok((-EACCES, slot));
+                }
                 Ok((result, slot))
             }
             None => Err(Step::Wait),
         };
     }
+    let request = Request { confined: p.confinement.as_ref().map_or(0, |c| c.id), ..request };
     match storage::ask_with(id, request, path, data) {
         Ok(slot) => {
             p.waiting = Some(slot);
@@ -1361,7 +1372,7 @@ pub(crate) fn ask_with(
 }
 
 fn request(op: u8, handle: u64, position: u64, length: u64) -> Request {
-    Request { op, slot: 0, tag: 0, handle, position, length, path: 0 }
+    Request { op, slot: 0, tag: 0, handle, position, length, path: 0, confined: 0 }
 }
 
 /// The server's errors are the POSIX numbers, the same as Linux's.
@@ -1737,10 +1748,20 @@ fn look_up(p: &mut Task, id: u64, dirfd: u64, at: u64, follow: bool) -> Result<A
 }
 
 pub(crate) fn look_up_name(p: &mut Task, id: u64, dirfd: u64, name: &[u8], follow: bool) -> Result<Attributes, Step> {
+    look_up_as(p, id, dirfd, name, follow, 0)
+}
+
+/// `look_up_name`, of a socket to connect to (mejora 10: a profile's `connect`, not its
+/// `read`).
+pub(crate) fn look_up_socket(p: &mut Task, id: u64, name: &[u8]) -> Result<Attributes, Step> {
+    look_up_as(p, id, AT_FDCWD as u64, name, true, TO_CONNECT)
+}
+
+fn look_up_as(p: &mut Task, id: u64, dirfd: u64, name: &[u8], follow: bool, why: u64) -> Result<Attributes, Step> {
     let (full, folder) = absolute(p, dirfd, name).map_err(Step::Done)?;
     let Some(disk_path) = on_disk(&full) else { return Err(Step::Done(-ENOENT)) };
     // A path that ends in `/` names what a link there points to, as on Linux.
-    let how = if follow || folder { 0 } else { NO_FOLLOW };
+    let how = if follow || folder { why } else { NO_FOLLOW | why };
     let (result, slot) = ask(p, id, request(op::LOOK_UP, 0, how, 0), Some(disk_path))?;
     let attributes = storage::attributes(slot);
     storage::free(slot);

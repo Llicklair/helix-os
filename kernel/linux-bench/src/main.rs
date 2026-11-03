@@ -466,6 +466,21 @@ fn main() {
             );
         }
     }
+    // Mejora 10: an open and close of /disk/dir/a.txt, as `abre` measures it on Hélix with
+    // caja's profile and without: here without restrictions, and with Landlock (Linux's
+    // sandbox) leaving linux-check reading only in /disk/dir.
+    if std::path::Path::new("/usr/bin/linux-check").exists() {
+        let abre: [&[u8]; 4] = [b"linux-check", b"abre", b"1000", b"/disk/dir/a.txt"];
+        let (_, plain, _) = run_at("/usr/bin/linux-check", &abre, b"");
+        let landlock: [&[u8]; 6] = [b"linux-check", b"landlock", b"/disk/dir", b"abre", b"1000", b"/disk/dir/a.txt"];
+        let (_, locked, how) = run_at("/usr/bin/linux-check", &landlock, b"");
+        println!(
+            "HELIX-LINUX: Linux {release}: profiles: without restrictions, {}; with Landlock, {} ({})",
+            String::from_utf8_lossy(&plain).trim(),
+            String::from_utf8_lossy(&locked).trim().replace('\n', "; "),
+            String::from_utf8_lossy(&how).trim()
+        );
+    }
     // Mejora 7: writing 1 MiB and keeping it with fsync, on ext4 over a virtio disk of its own
     // (/dev/vdb, made by kernel/run.sh with mkfs.ext4), as Hélix does on its writable disk.
     if std::path::Path::new("/usr/bin/linux-check").exists() {

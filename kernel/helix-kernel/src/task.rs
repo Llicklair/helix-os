@@ -12,6 +12,7 @@
 //! Hito N7: the same image is what execve gives a process (`load_from_disk`).
 
 use alloc::boxed::Box;
+use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -20,7 +21,7 @@ use crate::ipc::Cap;
 use crate::linux::{self, Task};
 use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, USER, USER_END, WRITABLE};
 use crate::sched::{self, Personality};
-use crate::{arch, immune, seal, storage};
+use crate::{arch, immune, profiles, seal, storage};
 
 /// The task's stack: `STACK_PAGES` pages below `STACK_TOP`. The page below them is never
 /// mapped, so running out of stack is a fault there (sched.rs calls it an overflow).
@@ -296,6 +297,10 @@ pub struct Program {
     pub name: &'static str,
     /// The program file that runs, for /proc/self/exe (a script's interpreter, hito N10).
     pub exe: Vec<u8>,
+    /// Mejora 10: the files that run, their links followed (a script, and its interpreter),
+    /// and the confinement of the process that runs them (its profiles, and theirs).
+    pub runs: Vec<Vec<u8>>,
+    pub confinement: Option<Rc<profiles::Confinement>>,
 }
 
 /// Starts a Linux program as a task named `name`, with the arguments `argv`, the
@@ -410,7 +415,17 @@ fn build_linux(
     write_into(root, strings_at, &strings);
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     write_into(root, sp, &bytes);
-    Ok(Program { root, start, sp, end: loaded.end, stack_low, name, exe: Vec::new() })
+    Ok(Program {
+        root,
+        start,
+        sp,
+        end: loaded.end,
+        stack_low,
+        name,
+        exe: Vec::new(),
+        runs: Vec::new(),
+        confinement: None,
+    })
 }
 
 /// Where the kernel sees the files it loads from the disk, whole: two windows (a program and
@@ -466,10 +481,11 @@ pub fn spawn_from_disk_in(
     envp: &[&[u8]],
     stdin: Vec<u8>,
 ) -> Result<u64, &'static str> {
-    let image = load_from_disk(path, argv, envp).map_err(|(_, why)| why)?;
+    let image = load_from_disk(path, argv, envp, None).map_err(|(_, why)| why)?;
     let mut task = Box::new(Task::new(stdin, image.end, image.stack_low, image.root));
     task.cwd = dir.to_vec();
     task.exe = image.exe.clone(); // /proc/self/exe (hito N9)
+    task.confinement = image.confinement.clone(); // its profile (mejora 10)
     let id = sched::spawn_user(image.name, image.root, image.start, image.sp, 0, &[], Personality::Linux, Some(task))
         .ok_or("no free thread slot or kernel stack")?;
     if let Some(t) = sched::linux_of(id) {
@@ -491,8 +507,11 @@ const EACCES: i64 = 13;
 /// A program file of the disk to load, read whole: with a seal (hito N11), one whose content
 /// does not match is told (EIO), and one not on the sealed disk (of the writable layer) is not
 /// loaded (EACCES), unless it is a script.
-fn program_file(path: &[u8], script_ok: bool) -> Result<(Vec<u64>, storage::protocol::Attributes), storage::FileError> {
-    let (frames, attributes) = storage::read_file(path).inspect_err(|&(n, _)| {
+fn program_file(
+    path: &[u8],
+    script_ok: bool,
+) -> Result<(Vec<u64>, storage::protocol::Attributes, Vec<u8>), storage::FileError> {
+    let (frames, attributes, resolved) = storage::read_file(path).inspect_err(|&(n, _)| {
         if n == EIO && seal::sealed() && storage::serving() {
             seal::broken(path);
         }
@@ -502,7 +521,7 @@ fn program_file(path: &[u8], script_ok: bool) -> Result<(Vec<u64>, storage::prot
         seal::refused("the program", path);
         return Err((EACCES, "it is not on the sealed disk"));
     }
-    Ok((frames, attributes))
+    Ok((frames, attributes, resolved))
 }
 const E2BIG: i64 = 7;
 
@@ -517,22 +536,39 @@ fn errno(why: &'static str) -> storage::FileError {
 }
 
 /// The image of the Linux program at `path` on the disk, with its interpreter if it is
-/// dynamic, to start with `argv` and `envp` (hito N7: execve). From a kernel thread. The
-/// error is Linux's number, as execve gives it, and why.
-pub fn load_from_disk(path: &[u8], argv: &[&[u8]], envp: &[&[u8]]) -> Result<Program, storage::FileError> {
+/// dynamic, to start with `argv` and `envp` (hito N7: execve), in a process under confinement
+/// `now` (mejora 10: none for a new one). From a kernel thread. The error is Linux's number, as
+/// execve gives it, and why.
+pub fn load_from_disk(
+    path: &[u8],
+    argv: &[&[u8]],
+    envp: &[&[u8]],
+    now: Option<&Rc<profiles::Confinement>>,
+) -> Result<Program, storage::FileError> {
     while LOADING.swap(true, Ordering::Acquire) {
         sched::sleep(1);
     }
     let result = load_locked(path, argv, envp);
     LOADING.store(false, Ordering::Release);
-    result
+    // Mejora 10: whether its profiles let it run that, and with what profiles it goes on.
+    let mut program = result?;
+    match profiles::on_exec(now, &program.runs) {
+        Ok(confinement) => {
+            program.confinement = confinement;
+            Ok(program)
+        }
+        Err(why) => {
+            memory::destroy_address_space(program.root);
+            Err((EACCES, why))
+        }
+    }
 }
 
 /// The longest first line of a script that is read (Linux's BINPRM_BUF_SIZE).
 const SCRIPT_LINE: usize = 256;
 
 fn load_locked(path: &[u8], argv: &[&[u8]], envp: &[&[u8]]) -> Result<Program, storage::FileError> {
-    let (frames, attributes) = program_file(path, true)?;
+    let (frames, attributes, resolved) = program_file(path, true)?;
     if attributes.mode & 0o100 == 0 || attributes.uid as u64 != linux::UID {
         storage::drop_file(frames);
         return Err((EACCES, "its owner may not run it"));
@@ -559,12 +595,13 @@ fn load_locked(path: &[u8], argv: &[&[u8]], envp: &[&[u8]]) -> Result<Program, s
         }
         args.push(path);
         args.extend(argv.iter().skip(1));
-        let (frames, attributes) = program_file(interp, false)?;
+        let (frames, attributes, interp_resolved) = program_file(interp, false)?;
         if attributes.mode & 0o100 == 0 || attributes.uid as u64 != linux::UID {
             storage::drop_file(frames);
             return Err((EACCES, "its owner may not run its interpreter"));
         }
-        return load_elf(interp, frames, attributes.size, &args, envp, program_name(path), path);
+        return load_elf(interp, frames, attributes.size, &args, envp, program_name(path), path)
+            .map(|program| Program { runs: alloc::vec![resolved, interp_resolved], ..program });
     }
     // Not a script: the program itself has to be on the sealed disk (hito N11).
     if seal::sealed() && attributes.writable() {
@@ -573,6 +610,7 @@ fn load_locked(path: &[u8], argv: &[&[u8]], envp: &[&[u8]]) -> Result<Program, s
         return Err((EACCES, "it is not on the sealed disk"));
     }
     load_elf(path, frames, attributes.size, argv, envp, program_name(path), path)
+        .map(|program| Program { runs: alloc::vec![resolved], ..program })
 }
 
 /// The ELF program at `path` (its kept frames, `size` bytes) as a new image, named `name`, with
@@ -591,7 +629,7 @@ fn load_elf(
         let Some(interp_path) = wanted else {
             return build_linux(name, elf, None, None, argv, envp, execfn).map_err(errno);
         };
-        let (interp_frames, interp_attributes) = program_file(interp_path, false)?;
+        let (interp_frames, interp_attributes, _) = program_file(interp_path, false)?;
         let result = window(1, &interp_frames, interp_attributes.size)
             .and_then(|interp| build_linux(name, elf, None, Some(interp), argv, envp, execfn))
             .map_err(errno);

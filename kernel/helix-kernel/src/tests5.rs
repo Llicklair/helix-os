@@ -144,7 +144,16 @@ pub fn run(r: &mut Report) {
 
     // --- N5.2 every file read by `fs` from helixfs, checked against its inode and the host.
     let verified = storage::call(
-        protocol::Request { op: protocol::op::VERIFY, slot: 0, tag: 0, handle: 0, position: 0, length: 0, path: 0 },
+        protocol::Request {
+            op: protocol::op::VERIFY,
+            slot: 0,
+            tag: 0,
+            handle: 0,
+            position: 0,
+            length: 0,
+            path: 0,
+            confined: 0,
+        },
         None,
     );
     let (lines, verify_result) = match verified {

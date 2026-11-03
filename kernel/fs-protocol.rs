@@ -155,6 +155,15 @@ pub mod op {
     /// bytes: its name, 0-padded to 64, then its generation, the first block and the blocks of
     /// its table, its inodes, and its table's SHA-256). The result is how many.
     pub const SNAPSHOTS: u8 = 38;
+
+    // Mejora 10 (docs/nucleo.md): profiles.
+
+    /// Confinement `handle` (1 or more) is, from now on, what the slot's data says, a line each:
+    /// `r PATH` (may read there), `w PATH` (may change there) and `c PATH` (may connect to a
+    /// socket there); a PATH counts for itself and all below it. A request with that number in
+    /// `confined` that reads, changes or connects anywhere else, its links followed, is
+    /// CONFINED. The kernel's own requests carry 0, and nothing confines them.
+    pub const CONFINE: u8 = 39;
 }
 
 /// One snapshot in SNAPSHOTS's answer (and in the disk's list, docs/helixfs.md).
@@ -272,6 +281,9 @@ impl DiskInfo {
 
 /// LOOK_UP with this in `position`: the last part is not followed if it is a link (lstat).
 pub const NO_FOLLOW: u64 = 1;
+/// LOOK_UP with this in `position` (mejora 10): to connect to the socket there, so its
+/// confinement looks at its `c` lines, not its `r` ones.
+pub const TO_CONNECT: u64 = 2;
 /// Inode numbers of the writable layer start here (the disk's are below).
 pub const LAYER_INODES: u64 = 1 << 32;
 
@@ -296,6 +308,8 @@ pub mod error {
     pub const BUSY: i64 = -16;
     /// Hito N11: not a data place of the sealed system.
     pub const READ_ONLY: i64 = -30;
+    /// Mejora 10: outside the request's confinement. The kernel says EACCES to the program.
+    pub const CONFINED: i64 = -1013;
 }
 
 #[derive(Clone, Copy)]
@@ -309,6 +323,8 @@ pub struct Request {
     pub length: u64,
     /// The path's length in the slot (OPEN, LOOK_UP).
     pub path: u64,
+    /// Mejora 10: the confinement the request is under (CONFINE), 0 for none.
+    pub confined: u16,
 }
 
 pub const REQUEST: usize = 48;
@@ -318,6 +334,7 @@ impl Request {
         let mut b = [0u8; REQUEST];
         b[0] = self.op;
         b[1] = self.slot;
+        b[2..4].copy_from_slice(&self.confined.to_le_bytes());
         for (i, v) in [self.tag, self.handle, self.position, self.length, self.path].iter().enumerate() {
             b[8 + i * 8..16 + i * 8].copy_from_slice(&v.to_le_bytes());
         }
@@ -329,7 +346,16 @@ impl Request {
             return None;
         }
         let word = |i: usize| u64::from_le_bytes(b[8 + i * 8..16 + i * 8].try_into().unwrap());
-        Some(Request { op: b[0], slot: b[1], tag: word(0), handle: word(1), position: word(2), length: word(3), path: word(4) })
+        Some(Request {
+            op: b[0],
+            slot: b[1],
+            tag: word(0),
+            handle: word(1),
+            position: word(2),
+            length: word(3),
+            path: word(4),
+            confined: u16::from_le_bytes([b[2], b[3]]),
+        })
     }
 }
 

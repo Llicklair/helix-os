@@ -622,7 +622,8 @@ fn flush_closes(d: &mut Disk) {
             return;
         }
         let handle = handles[*count - 1];
-        let close = Request { op: op::CLOSE, slot: NO_SLOT, tag: 0, handle, position: 0, length: 0, path: 0 };
+        let close =
+            Request { op: op::CLOSE, slot: NO_SLOT, tag: 0, handle, position: 0, length: 0, path: 0, confined: 0 };
         ipc::push(d.to_fs, message_of(&close));
         sched::wake(d.to_fs);
         *count -= 1;
@@ -679,13 +680,14 @@ pub fn resolved_path(slot: u8) -> Vec<u8> {
 /// From a kernel thread: asks and waits for the answer. Gives (result, slot); the caller
 /// frees the slot.
 pub fn call(request: Request, path: Option<&[u8]>) -> Result<(i64, u8), &'static str> {
-    call_lending(request, path, &[])
+    call_with(request, path, &[])
 }
 
-fn call_lending(request: Request, path: Option<&[u8]>, lend: &[u64]) -> Result<(i64, u8), &'static str> {
+/// `call`, with `data` in the slot's data (mejora 10: CONFINE).
+pub fn call_with(request: Request, path: Option<&[u8]>, data: &[u8]) -> Result<(i64, u8), &'static str> {
     let me = sched::current_task().0;
     let slot = loop {
-        match send(me, request, path, lend, &[]) {
+        match send(me, request, path, &[], data) {
             Ok(slot) => break slot,
             Err(NotSent::Busy) => sched::sleep(1),
             Err(NotSent::Down) => return Err("the file server is not running"),
@@ -700,7 +702,7 @@ fn call_lending(request: Request, path: Option<&[u8]>, lend: &[u64]) -> Result<(
 }
 
 fn request(op: u8, handle: u64, position: u64, length: u64) -> Request {
-    Request { op, slot: 0, tag: 0, handle, position, length, path: 0 }
+    Request { op, slot: 0, tag: 0, handle, position, length, path: 0, confined: 0 }
 }
 
 /// Why a file could not be read whole: Linux's error number (as execve gives it), and why.
@@ -710,12 +712,14 @@ const EIO: i64 = 5;
 const EACCES: i64 = 13;
 
 /// A whole file of the disk, from a kernel thread (hito N6: a program to load): its kept
-/// frames (filled by the server first if they were not kept yet), held for the caller, and
-/// its attributes. Give the frames back with `drop_file`.
-pub fn read_file(path: &[u8]) -> Result<(Vec<u64>, Attributes), FileError> {
+/// frames (filled by the server first if they were not kept yet), held for the caller, its
+/// attributes, and the path it is, its links followed (mejora 10). Give the frames back with
+/// `drop_file`.
+pub fn read_file(path: &[u8]) -> Result<(Vec<u64>, Attributes, Vec<u8>), FileError> {
     let down = |_| (EIO, "the file server is not running");
     let (handle, slot) = call(request(op::OPEN, 0, 0, 0), Some(path)).map_err(down)?;
     let attributes = attributes(slot);
+    let resolved = resolved_path(slot);
     free(slot);
     if handle < 0 {
         return Err(if handle == protocol::error::NOT_FOUND {
@@ -773,7 +777,7 @@ pub fn read_file(path: &[u8]) -> Result<(Vec<u64>, Attributes), FileError> {
         drop_file(frames);
         return Err((EIO, "it could not be read whole"));
     }
-    Ok((frames, attributes))
+    Ok((frames, attributes, resolved))
 }
 
 /// The kept pages of `inode` go (those that are filled): the cache lets them go.
