@@ -2202,3 +2202,61 @@ Linux, y los de N10 lo mismo que en Windows 10, en 3 de 3 arranques. Los brutos 
   permitir uno.
 - **Un descriptor recibido o heredado vale para lo que se abrió**, como en macOS: un perfil no
   limita lo que otro proceso le pase.
+
+## Mejora 11 · una caché de bloques en `fs`: abrir un fichero sin ir al disco (fijada el 2026-11-03, antes de escribir el código)
+
+La mejora 10 vio que abrir un fichero, leer un byte y cerrarlo cuesta en Hélix unas 37 veces lo
+que en Linux: de 4,45 a 4,62 millones de ciclos, frente a 122 431. Supuso que cada petición a `fs`
+esperaba al tic siguiente del reloj, sin medirlo.
+
+**Antes de fijar esto se midió dónde se va el tiempo.** Se usaron contadores en el núcleo, en una
+compilación aparte que no se guarda: `linux-check abre 1000 /disk/dir/a.txt`, en un arranque. Los
+datos:
+
+| Petición a `fs` | De que sale a que vuelve la respuesta | Bloques que `fs` pide al driver |
+|---|---|---|
+| `OPEN` | 3,06 millones de ciclos (1,9 tics) | unos 3, uno por carpeta de la ruta |
+| `READ` | 1,04 millones (0,66 tics) | 1 |
+| `CLOSE` | no espera respuesta | ninguno |
+
+**No es el tic: es el disco.** Cada viaje al disco virtual cuesta alrededor de un millón de ciclos,
+y `fs` lo hace cada vez, porque no guarda nada de lo que lee. Linux lo tiene en su caché de
+páginas, y no va al disco.
+
+(La primera ronda de esa medida salió 16 veces más cara: coincide con el autotest del driver, que
+lee el disco entero al arrancar. En el arranque normal, el autotest termina antes de las pruebas.)
+
+**Diseño**:
+
+- **Una caché de bloques dentro de `fs`**, en el anillo 3. Guarda los bloques del disco que `fs`
+  leyó o escribió:
+  - 8 MiB (2048 bloques de 4 KiB), en memoria fija de `fs` desde que arranca, que no crece;
+  - por conjuntos de 4, y en cada conjunto sale el que hace más que no se usa.
+- **Lo que `fs` lee del disco pasa por ella.** Si todos los bloques que pide están, se copian de
+  ella, sin el driver. Si no, se leen del disco como hasta ahora, y se guardan.
+- **Lo que escribe la pone al día**, cuando el driver dice que el disco lo tiene.
+- **Si una escritura falla, o el driver vuelve a arrancar, la caché se vacía**: lo que vale es lo
+  que tiene el disco. Así, tras un commit cortado (mejora 7), `fs` mira el superbloque en el disco
+  mismo, como ahora.
+- **`CHECK`** (lo que encontraría un montaje nuevo) lee el disco sin la caché, como dice.
+- **`fs` cuenta** lo que encuentra, lo que no y lo que pide al driver, y lo dice con una petición
+  nueva (`CACHE`).
+- **El núcleo no cambia.** En el anillo 0 no entra código de disco (N1.6).
+
+En QEMU con OVMF, **en 3 arranques seguidos**. N1 a N11 y las mejoras 6 a 10 se siguen cumpliendo,
+y sus casos dan lo mismo que en Linux y en Windows:
+
+| # | Criterio |
+|---|---|
+| C1 | **Más barato.** Abrir, leer 1 byte y cerrar `/disk/dir/a.txt` (`linux-check abre 1000`) cuesta **a lo sumo 450 000 ciclos**: una décima parte, o menos, de lo que costaba en la mejora 10 |
+| C2 | **Sin ir al disco.** Durante esas 1000 vueltas, `fs` no pide ningún bloque al driver |
+| C3 | **Lo escrito, al día.** Se siguen cumpliendo las pruebas de las mejoras 7 y 8: lo escrito se guarda, un commit cortado deja el disco viejo o el nuevo, y las instantáneas. Y en este arranque, `linux-check` escribe un fichero en `/tmp` (un sitio de datos), lo guarda en el disco (`fsync`), lo vuelve a abrir y lo lee; y lo mismo dos veces más, cambiándolo: cada vez lee lo último que escribió |
+| C4 | **El sello sigue.** N11 se sigue cumpliendo: un contenido cambiado en el disco da error al leerlo, también con la caché |
+| C5 | **Salud.** Tras las 1000 vueltas de C1, y tras 100 arranques de `/usr/bin/true` del disco, los marcos y el montón libres del núcleo son los mismos que antes. La caché no pasa de sus 2048 bloques |
+| C6 | **Medido**, en la misma máquina emulada: lo de C1 en Hélix y en Linux (el `abre` que mide la mejora 10), y cuántos bloques encontró la caché y cuántos no en todo el arranque |
+
+**Lo que la mejora 11 no cubre, y se dice**:
+- Que el núcleo sirva `read` de las páginas que ya guarda (mejora 6) sin preguntar a `fs`: sería
+  más rápido, pero cambiaría quién sabe del disco.
+- Escribir al disco más tarde (*write-back*): lo escrito va al disco como hasta ahora.
+- Interrupciones del disco: el driver sigue sondeando su cola.
