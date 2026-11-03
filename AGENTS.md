@@ -48,7 +48,7 @@ bash kernel/run.sh                              # el núcleo de Hélix (docs/nuc
 RUNS=1 bash kernel/run.sh                       # un solo arranque
 ONLY=N10 RUNS=1 bash kernel/run.sh              # desarrollo: un arranque que solo prueba N10 (nunca cuenta como pasada)
 ONLY=N11 RUNS=1 bash kernel/run.sh              # lo mismo con N11, y los arranques T1 y T2 de kernel/n11.sh
-BOOT_TIMEOUT=900 ONLY=M9 RUNS=1 bash kernel/run.sh   # lo mismo con la mejora 9, y cada arranque cortado a los 900 s (3600 por defecto)
+BOOT_TIMEOUT=900 ONLY=M9 RUNS=1 bash kernel/run.sh   # lo mismo con la mejora 9 (o M10), y cada arranque cortado a los 900 s (3600 por defecto)
 TRACE=1 ONLY=N10 RUNS=1 bash kernel/run.sh      # lo mismo, y el núcleo escribe por el puerto serie cada llamada que le falla a Wine
 MSYS_NO_PATHCONV=1 python kernel/helixfs.py disk.img --tree out/   # la imagen helixfs (docs/helixfs.md) y su árbol; con --file DESTINO=ORIGEN, programas (N6)
 
@@ -345,6 +345,20 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     llevan su propio límite (`pide`, 10 s); para depurar, `BOOT_TIMEOUT=900`.
   - Una prueba de salud no mide lo que la propia prueba guarda: el informe de la segunda ronda
     (sus `String`) se suelta antes de medir el montón (`tests_m9`, como `tests10`).
+  - Mejora 10, los perfiles (`kernel/profiles.txt`, en el disco en `/etc/helix/profiles`): quien
+    mira las rutas es `fs` (`fs/confine.rs`), no el núcleo. El núcleo calcula la confinación de cada
+    proceso (`profiles.rs`), se la da a `fs` con un número (`op::CONFINE`) y cada petición la lleva
+    en `Request::confined`. Las peticiones del propio núcleo llevan 0, y nada las confina: cargar un
+    programa no es que el proceso lo lea. Una comprobación nueva de `fs` que lea, cambie o conecte va
+    con `may_read`, `may_write` (dentro de `may_change`) o `may_connect`, siempre con la ruta ya
+    resuelta.
+  - `fs` contesta `error::CONFINED` (-1013), no `EACCES`: `linux::ask_with` lo anota y se lo da al
+    programa como `EACCES`. Así no se confunde con un `ACCESS` de `fs` que no es de un perfil.
+  - Ejecutar se mira en el núcleo, con la ruta resuelta de lo que corre (`Program::runs`, que en un
+    guion son el guion y su intérprete), en `task::load_from_disk`. Los perfiles se leen antes del
+    primer programa del disco, por la ranura y no con `storage::read_file`: así no cambian las
+    páginas guardadas ni lo que N6 cuenta de lo leído.
+  - Un `request(...)` nuevo del protocolo lleva `confined: 0`.
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).

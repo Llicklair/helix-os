@@ -143,7 +143,8 @@ Con N10 cumplido, macOS dejó de ser una personalidad (sección de la unificaci�
 macOS, y N14 ya no lleva un programa de macOS. El 2026-11-03, con N11 cumplido, Marcos pidió el
 resto de las ideas de macOS antes de N12, en este orden: las instantáneas del disco, los servicios
 que arrancan cuando se les llama y los perfiles de lo que cada programa puede hacer. Van como
-mejoras 8, 9 y 10 (en `docs/helixfs.md` la 8), para no correr otra vez los números de los hitos.
+mejoras 8, 9 y 10 (en `docs/helixfs.md` la 8), para no correr otra vez los números de los hitos. Las tres
+se cumplieron ese mismo día.
 
 ## Hito N1 · el núcleo arranca y se gobierna solo (fijado el 2026-11-01, antes de construirlo)
 
@@ -2150,3 +2151,54 @@ Y N1 a N11 (y las mejoras 5 a 9) se siguen cumpliendo.
   contenedores de datos de cada app.
 - **Un perfil por servicio** en `/etc/helix/services`: un servicio lleva el perfil de su programa,
   como cualquier otro.
+
+**Resultado (2026-11-03): cumplida**, los seis criterios. Lo comprueba `bash kernel/run.sh`: los 3
+arranques normales (N1 a N11 y las mejoras 9 y 10) pasan, y también los de N11 (T1 y T2), la cadena
+de la mejora 7, la de la mejora 8 y Linux con Landlock. Los casos de N4 a N10 dan lo mismo que en
+Linux, y los de N10 lo mismo que en Windows 10, en 3 de 3 arranques. Los brutos están en
+[`evidence/mejora10/`](evidence/mejora10/).
+
+| # | Resultado |
+|---|---|
+| P1 | ✓ En los 3 arranques y en las dos rondas, `caja` leyó `/disk/dir/a.txt`, listó `/disk/dir`, e hizo, escribió, renombró y borró dentro de `/tmp/caja`. Leer `/disk/etc/os-release`, su `stat`, listar `/disk` y crear `/tmp/fuera` dieron `EACCES`. El enlace que hizo en `/tmp/caja` a `/disk/etc/os-release` no le dejó leerlo. Se anotaron 5 denegaciones. Como `linux-check`, sin perfil, los doce actos dieron `ok` |
+| P2 | ✓ Su hijo de `fork` recibió `EACCES` al leer `/disk/etc/os-release`. Desde el `/bin/sh` que ejecutó `caja`, `cat` dijo «cat: can't open '/disk/etc/os-release': Permission denied». `/usr/bin/sort` dio `EACCES`, y `caja`, ejecutada otra vez por sí misma, siguió sin poder leerlo |
+| P3 | ✓ `caja` escuchó en `/tmp/caja/s` y conectó a ese socket. Conectar a `/tmp/fuera.sock`, donde escuchaba un `linux-check` sin perfil, dio `EACCES`; desde `linux-check`, esa misma conexión funcionó. La señal a su hijo llegó, y la que mandó a un `sleep` lanzado por la prueba dio `EPERM`: el `sleep` siguió vivo |
+| P4 | ✓ (a) Cada arranque dijo «profiles: 1 read from /etc/helix/profiles: /usr/bin/caja», y escribir el fichero dio «Read-only file system». (b) Con «caja cannot read /disk/dir/a.txt», `caja` no pudo leer lo que su perfil le deja, con 1 bloqueo anotado. (c) Con un texto mal escrito («line 2: expected `read`, `write`, `exec` or `connect`»), `sh` dijo «/usr/bin/caja: Permission denied» (código 126) y `linux-check` sí arrancó. Con el texto bueno, `caja` volvió a arrancar |
+| P5 | ✓ Todo lo anterior a la mejora 10 pasó en cada arranque, y los casos de N4 a N10 dieron lo mismo que Linux y Windows 10. La segunda ronda dejó los marcos libres, el montón y la capa de `fs` como la primera (en el primer arranque, 217 210 marcos y 14 405 472 bytes antes y después), sin tareas de Linux |
+| P6 | ✓ Abajo |
+
+| Medido, en la misma máquina emulada | Hélix (3 arranques, 2 rondas) | Linux 6.8 |
+|---|---|---|
+| Abrir, leer 1 byte y cerrar `/disk/dir/a.txt` (`linux-check abre`), sin restricciones | de 4,45 a 4,62 millones de ciclos; dos primeras rondas, 8,5 y 8,8 millones | 122 431 ciclos |
+| Lo mismo con el perfil de `caja` (Hélix) o con Landlock leyendo solo en `/disk/dir` (Linux) | de 4,41 a 4,76 millones | 128 068 ciclos |
+
+**Cómo hay que leerlo**:
+- **El perfil no se nota en Hélix**: con él y sin él, lo mismo, dentro de lo que varía la máquina.
+  Comprobarlo es comparar unas rutas en `fs`, que ya está resolviendo la ruta. Landlock le cuesta a
+  Linux un 4,6 %.
+- **Hay dos primeras rondas sin perfil que costaron casi el doble** (arranques 1 y 3). No está
+  explicado.
+- **Lo que sí se nota es abrir un fichero en Hélix**: unas 37 veces lo de Linux. No es de los
+  perfiles: sin ellos cuesta lo mismo. Cada apertura, lectura o cierre es un mensaje a `fs` y su
+  respuesta. Los 4,5 millones se parecen mucho a tres tics del reloj del núcleo (524 288 ns cada
+  uno), como si cada petición esperara al tic siguiente. Eso no está medido: es lo siguiente que
+  hay que mirar.
+
+**Lo que destapó**:
+
+1. **Leer los perfiles al arrancar el disco habría cambiado N5 y N6.** Por eso se leen antes del
+   primer programa del disco, por la ranura de `fs`, sin las páginas que el núcleo guarda de los
+   programas. Se cambió antes de medir (commit `1c2a256`), y es lo único que difiere del diseño
+   fijado.
+2. **Quién mira la ruta es `fs`.** Si la mirara el núcleo antes de preguntar, un enlace se podría
+   cambiar entre la comprobación y el acto. `fs` mira la ruta que alcanza, con los enlaces
+   seguidos, en el mismo momento. El núcleo le da a `fs` la confinación de cada proceso con un
+   número, y cada petición lo lleva.
+3. **Un `sh` con perfil no puede mirar su carpeta de trabajo** si el perfil no la nombra: el
+   BusyBox que ejecutó `caja` intentó leer `/`, se le negó, y siguió.
+
+**Lo que la mejora 10 aún no tiene**, además de lo que no cubría:
+- **Los nombres del espacio abstracto** se niegan siempre a un proceso con perfil: no hay forma de
+  permitir uno.
+- **Un descriptor recibido o heredado vale para lo que se abrió**, como en macOS: un perfil no
+  limita lo que otro proceso le pase.

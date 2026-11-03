@@ -73,9 +73,13 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >   - **instantáneas del disco y servicios bajo demanda**, las ideas segunda y tercera de macOS:
 >     helixfs guarda hasta 32 estados del disco y vuelve a cualquiera escribiendo un bloque, y
 >     `helix-launch` arranca cada servicio con la primera conexión a su socket (con el contrato de
->     la activación por socket de systemd) y vuelve a arrancar los que caen, sin tormentas.
+>     la activación por socket de systemd) y vuelve a arrancar los que caen, sin tormentas;
+>   - **perfiles de lo que cada programa puede hacer**, el *sandbox* de macOS: el disco sellado dice
+>     qué puede leer, escribir, ejecutar y a qué puede conectar un programa, y lo demás se le niega.
+>     Lo heredan sus hijos, no hay forma de quitarlo, y el servidor de ficheros lo aplica sobre la
+>     ruta que alcanza, con los enlaces seguidos.
 >
->   En 15 010 líneas. Su objetivo es **la unificación**: los programas y los drivers de
+>   En 15 769 líneas. Su objetivo es **la unificación**: los programas y los drivers de
 >   Linux y de Windows sobre un solo núcleo y un solo modelo de seguridad, con lo mejor de macOS
 >   dentro (hitos N4 a N14). De macOS se toman sus ideas, no sus programas: sin un Mac no se
 >   pueden hacer ni comparar (decidido el 2026-11-02).
