@@ -39,6 +39,7 @@ pub mod call {
     pub const SHARE: u64 = 11;
     pub const UNMAP: u64 = 12;
     pub const MEMORY: u64 = 13;
+    pub const SLEEP: u64 = 14;
 }
 
 /// What a capability lets its holder do with the channel.
@@ -188,6 +189,11 @@ pub fn share(slot: u64, data: &[u8], at: u64, pages: u64, writable: bool) -> i64
 /// `pages` fresh zeroed pages of the program's own at `at` (hito N9); 0 or an error.
 pub fn memory(at: u64, pages: u64) -> i64 {
     unsafe { syscall(call::MEMORY, at, pages, 0) }
+}
+
+/// Sleeps until timer tick `tick` (hito N12: a driver that polls, between looks).
+pub fn sleep_until(tick: u64) {
+    unsafe { syscall(call::SLEEP, tick, 0, 0) };
 }
 
 /// Lets go of `pages` pages at `at`; how many were mapped.

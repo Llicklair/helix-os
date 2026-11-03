@@ -4,6 +4,8 @@
 
 use helix_bootinfo::{BootInfo, Framebuffer};
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use crate::arch::Global;
 use crate::memory;
 
@@ -30,6 +32,53 @@ pub fn init(info: &BootInfo) {
 
 pub const CHECKS: u32 = 70; // N1.1-N1.6 to N6.1-N6.6, mejora 6, N7.1-N7.6 to N10.1-N10.5, N11.1-N11.6
 
+/// Once a program has the screen (hito N12: it opened /dev/fb0), the kernel draws on it no more.
+static GIVEN: AtomicBool = AtomicBool::new(false);
+
+pub fn give_away() {
+    GIVEN.store(true, Ordering::Relaxed);
+}
+
+/// The framebuffer, if there is one of a kind this knows (32 bits a pixel, RGB or BGR).
+pub fn framebuffer() -> Option<Framebuffer> {
+    let fb = unsafe { *FB.get() };
+    (fb.base != 0 && fb.format <= 1 && fb.width > 0 && fb.height > 0).then_some(fb)
+}
+
+/// Linux's `struct fb_var_screeninfo` for it (160 bytes): its size and where each color is.
+pub fn variable_info() -> [u8; 160] {
+    let mut v = [0u8; 160];
+    let Some(fb) = framebuffer() else { return v };
+    let mut put = |at: usize, x: u32| v[at..at + 4].copy_from_slice(&x.to_le_bytes());
+    put(0, fb.width);
+    put(4, fb.height);
+    put(8, fb.width);
+    put(12, fb.height);
+    put(24, 32);
+    // Format 1 (blue, green, red in memory) has red at bit 16; format 0 has it at bit 0.
+    let (red, blue) = if fb.format == 1 { (16, 0) } else { (0, 16) };
+    put(32, red);
+    put(36, 8);
+    put(44, 8);
+    put(48, 8);
+    put(56, blue);
+    put(60, 8);
+    put(68, 24);
+    v
+}
+
+/// Linux's `struct fb_fix_screeninfo` for it (80 bytes): where it is, and a line's bytes.
+pub fn fixed_info() -> [u8; 80] {
+    let mut f = [0u8; 80];
+    let Some(fb) = framebuffer() else { return f };
+    f[..7].copy_from_slice(b"helixfb");
+    f[16..24].copy_from_slice(&fb.base.to_le_bytes());
+    f[24..28].copy_from_slice(&((fb.stride * fb.height * 4) as u32).to_le_bytes());
+    f[36..40].copy_from_slice(&2u32.to_le_bytes()); // FB_VISUAL_TRUECOLOR
+    f[48..52].copy_from_slice(&(fb.stride * 4).to_le_bytes());
+    f
+}
+
 pub fn passed(check: u32) {
     bar(check, ACCENT);
 }
@@ -40,7 +89,7 @@ pub fn failed(check: u32) {
 
 fn bar(check: u32, color: u32) {
     let fb = unsafe { *FB.get() };
-    if fb.base == 0 || fb.format > 1 {
+    if fb.base == 0 || fb.format > 1 || GIVEN.load(Ordering::Relaxed) {
         return;
     }
     let width = fb.width / 2;

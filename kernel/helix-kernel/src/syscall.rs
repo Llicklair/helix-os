@@ -11,7 +11,7 @@ use crate::ipc::{self, Cap, DEVICE, GRANT, GRANT_PAGES, Grant, MESSAGE, Message,
 use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, RECEIVED, SHARED, USER, USER_END, WRITABLE};
 use crate::sched::{self, Personality};
 use crate::trap::{TICKS, TrapFrame};
-use crate::{immune, linux, pci, storage};
+use crate::{immune, input, linux, pci, storage};
 
 const WRITE: u64 = 0;
 const YIELD: u64 = 1;
@@ -29,6 +29,9 @@ const SHARE: u64 = 11;
 const UNMAP: u64 = 12;
 /// Hito N9: fresh pages for the task itself (the file server's memory).
 const MEMORY: u64 = 13;
+/// Hito N12: sleeping until a tick (a driver that polls, between looks). Woken, the call runs
+/// again, so it is given the tick and not a length.
+const SLEEP: u64 = 14;
 
 const NO_RIGHT: i64 = -1;
 const BAD_CAP: i64 = -9;
@@ -75,6 +78,8 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         SHARE => share(f),
         UNMAP => unmap(f.rdi, f.rsi),
         MEMORY => memory_call(f.rdi, f.rsi),
+        SLEEP if TICKS.load(Ordering::Relaxed) < f.rdi => return sched::wait_until(f.rdi, frame),
+        SLEEP => 0,
         _ => NO_CALL,
     };
     f.rax = result as u64;
@@ -185,11 +190,16 @@ fn send(f: &TrapFrame) -> i64 {
 }
 
 /// Puts `message` on `channel`, or hands it to the kernel if the kernel is who listens there
-/// (the file server's answers, storage.rs). In line: it is on the way of every send.
+/// (the file server's answers, storage.rs; a keyboard's or a mouse's events, input.rs). In
+/// line: it is on the way of every send.
 #[inline(always)]
 fn deliver(channel: u16, message: Message) -> i64 {
     if storage::listens(channel) {
         storage::answer(&message);
+        return 0;
+    }
+    if input::listens(channel) {
+        input::deliver(channel, &message);
         return 0;
     }
     if !ipc::push(channel, message) {

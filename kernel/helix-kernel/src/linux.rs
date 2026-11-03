@@ -58,7 +58,7 @@ use crate::storage::{self, NotSent, Pages};
 use crate::syscall::{copy_from_user, copy_to_user, copy_user};
 use crate::task::STACK_TOP;
 use crate::trap::{TICKS, TrapFrame};
-use crate::{immune, processes};
+use crate::{immune, input, processes, screen};
 
 /// The user and group every Linux program sees itself run as. Hélix has no root.
 pub const UID: u64 = 1000;
@@ -112,6 +112,10 @@ pub(crate) enum What {
     Null(u64),
     /// An AF_UNIX socket (sockets.rs, hito N8).
     Socket(Rc<RefCell<Socket>>),
+    /// /dev/fb0: the framebuffer the firmware left (hito N12, screen.rs).
+    Framebuffer,
+    /// /dev/input/eventN: a keyboard's or a mouse's events, as Linux's evdev (input.rs).
+    Event(usize),
 }
 
 impl Open {
@@ -518,6 +522,9 @@ const DUP3: u64 = 292;
 const PIPE2: u64 = 293;
 const PRLIMIT64: u64 = 302;
 const GETRANDOM: u64 = 318;
+// Hito N12: shared memory for Wayland's buffers.
+const MEMFD_CREATE: u64 = 319;
+const FALLOCATE: u64 = 285;
 const FACCESSAT2: u64 = 439;
 // Hito N9: writing files, and the names of the tree.
 const PWRITE64: u64 = 18;
@@ -602,6 +609,8 @@ pub const IMPLEMENTED: &[u64] = &[
     SET_ROBUST_LIST,
     PRLIMIT64,
     GETRANDOM,
+    MEMFD_CREATE,
+    FALLOCATE,
     FACCESSAT2,
     RT_SIGRETURN,
     PIPE,
@@ -681,6 +690,8 @@ const EISDIR: i64 = 21;
 const EINVAL: i64 = 22;
 const EMFILE: i64 = 24;
 const ENOTTY: i64 = 25;
+const EAGAIN: i64 = 11;
+const EOPNOTSUPP: i64 = 95;
 const ESPIPE: i64 = 29;
 const EPIPE: i64 = 32;
 const ERANGE: i64 = 34;
@@ -702,6 +713,8 @@ const O_NOFOLLOW: u64 = 0o400000;
 const O_DIRECTORY: u64 = 0o200000;
 const O_NONBLOCK: u64 = 0o4000;
 const O_CLOEXEC: u64 = 0o2000000;
+/// Linux's __O_TMPFILE (O_TMPFILE is it with O_DIRECTORY): a file with no name (hito N12).
+const O_TMPFILE: u64 = 0o20000000;
 
 /// Calls asked for that are not here: (program, number), each told once.
 static MISSING: Global<BTreeSet<(&'static str, u64)>> = Global::new(BTreeSet::new());
@@ -804,7 +817,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         POLL | PPOLL => return poll_wait(p, frame, nr),
         PWRITE64 | CREAT | TRUNCATE | FTRUNCATE | FSYNC | FDATASYNC | RENAME | MKDIR | RMDIR | UNLINK | SYMLINK
         | CHMOD | FCHMOD | MKDIRAT | UNLINKAT | RENAMEAT | SYMLINKAT | FCHMODAT | UTIMENSAT | RENAMEAT2 | SYNC
-        | SYNCFS => {
+        | SYNCFS | MEMFD_CREATE | FALLOCATE => {
             let step = files(p, id, name, nr, f);
             return finish(p, frame, step);
         }
@@ -854,6 +867,15 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
                     fd.cloexec = b == 0x5451;
                 }
                 0
+            }
+            // Hito N12: what the framebuffer is (FBIOGET_VSCREENINFO, FBIOGET_FSCREENINFO).
+            (Some(open), 0x4600 | 0x4602) if matches!(open.what, What::Framebuffer) => {
+                let copied = if b == 0x4600 {
+                    copy_to_user(c, &screen::variable_info())
+                } else {
+                    copy_to_user(c, &screen::fixed_info())
+                };
+                if copied { 0 } else { -EFAULT }
             }
             (Some(_), _) => -ENOTTY, // nothing here is a terminal
         },
@@ -1038,6 +1060,7 @@ fn files(p: &mut Task, id: u64, name: &'static str, nr: u64, f: &TrapFrame) -> S
         },
         OPEN => open(p, id, name, AT_FDCWD as u64, a, b, c),
         OPENAT => open(p, id, name, a, b, c, d),
+        MEMFD_CREATE => memfd(p, id, name, a, b),
         CREAT => open(p, id, name, AT_FDCWD as u64, a, O_CREAT | 1 | O_TRUNC, b),
         CLOSE => close(p, id, a),
         STAT => stat_path(p, id, AT_FDCWD as u64, a, b, true),
@@ -1211,6 +1234,8 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
             }
             return pipe.borrow_mut().read(id, buffers, open.nonblocking.get());
         }
+        What::Event(n) => return read_events(id, *n, buffers, open.nonblocking.get()),
+        What::Framebuffer => return Step::Done(-EINVAL),
         _ => return Step::Done(-EBADF),
     };
     let (bytes, read) = &mut *input.borrow_mut();
@@ -1224,6 +1249,33 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
         total += n as i64;
     }
     Step::Done(total)
+}
+
+/// A read of /dev/input/eventN (hito N12): whole events only, as evdev gives them; with none,
+/// EAGAIN, or the task waits for the next ones.
+fn read_events(id: u64, n: usize, buffers: &[(u64, u64)], nonblocking: bool) -> Step {
+    let room: u64 = buffers.iter().map(|b| b.1).sum();
+    let most = (room / input::EVENT as u64) as usize;
+    if most == 0 {
+        return Step::Done(-EINVAL);
+    }
+    let events = input::take(n, most);
+    if events.is_empty() {
+        if nonblocking {
+            return Step::Done(-EAGAIN);
+        }
+        input::wait(n, id);
+        return Step::Block;
+    }
+    let mut done = 0;
+    for &(at, len) in buffers {
+        let k = (len as usize).min(events.len() - done);
+        if !copy_to_user(at, &events[done..done + k]) {
+            return Step::Done(-EFAULT);
+        }
+        done += k;
+    }
+    Step::Done(done as i64)
 }
 
 /// write and writev: standard output or error, or a pipe.
@@ -1417,6 +1469,12 @@ pub fn absolute(p: &Task, dirfd: u64, name: &[u8]) -> Result<(Vec<u8>, bool), i6
     if out.is_empty() {
         out.push(b'/');
     }
+    // Hito N12: /dev/shm, where shm_open makes its files, is in /tmp, the layer's.
+    if let Some(rest) = out.strip_prefix(b"/dev/shm/") {
+        let mut moved = b"/tmp/.shm-".to_vec();
+        moved.extend(rest.iter().map(|&c| if c == b'/' { b'-' } else { c }));
+        out = moved;
+    }
     Ok((out, name.last() == Some(&b'/')))
 }
 
@@ -1439,6 +1497,33 @@ fn open(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, flags
         Ok(f) => f,
         Err(e) => return Step::Done(e),
     };
+    open_path(p, id, program, full, folder, flags, mode)
+}
+
+/// Hito N12: /dev/fb0 and /dev/input/eventN, the personality's own, as /dev/null is.
+fn device(path: &[u8]) -> Option<What> {
+    if path == b"/dev/fb0" {
+        return screen::framebuffer().map(|_| What::Framebuffer);
+    }
+    let n: usize = core::str::from_utf8(path.strip_prefix(b"/dev/input/event")?).ok()?.parse().ok()?;
+    (n < input::count()).then_some(What::Event(n))
+}
+
+/// memfd_create (hito N12): a file of the layer with no name, in /tmp (O_TMPFILE), to read and
+/// write. Its seals are taken and not kept (F_ADD_SEALS).
+fn memfd(p: &mut Task, id: u64, program: &'static str, name: u64, flags: u64) -> Step {
+    if let Err(e) = path(name) {
+        return Step::Done(e);
+    }
+    if flags & !3 != 0 {
+        return Step::Done(-EINVAL); // MFD_HUGETLB and the rest: not here
+    }
+    let cloexec = if flags & 1 != 0 { O_CLOEXEC } else { 0 }; // MFD_CLOEXEC
+    open_path(p, id, program, b"/tmp".to_vec(), false, 2 | O_TMPFILE | cloexec, 0o600)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_path(p: &mut Task, id: u64, program: &'static str, full: Vec<u8>, folder: bool, flags: u64, mode: u64) -> Step {
     // Writing: opened to write, or to create or empty it.
     let writes = flags & 3 != 0 || flags & (O_CREAT | O_TRUNC) != 0;
     if let Ok(path) = core::str::from_utf8(&full)
@@ -1446,6 +1531,16 @@ fn open(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, flags
         && !immune::law_allows_file(id, program, path, writes)
     {
         return Step::Done(-EACCES);
+    }
+    if let Some(what) = device(&full) {
+        let Some(fd) = p.free_fd(0) else { return Step::Done(-EMFILE) };
+        if matches!(what, What::Framebuffer) {
+            screen::give_away(); // the kernel's bars end: the screen is the program's now
+        }
+        let open = Open::new(what);
+        open.nonblocking.set(flags & O_NONBLOCK != 0);
+        p.put(fd, Fd { open, cloexec: flags & O_CLOEXEC != 0 });
+        return Step::Done(fd as i64);
     }
     let Some(disk_path) = on_disk(&full) else { return Step::Done(-ENOENT) };
     // /dev/null, as every Linux program expects it to be there (BusyBox's sh gives it to the
@@ -1464,7 +1559,7 @@ fn open(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, flags
     }
     let Some(fd) = p.free_fd(0) else { return Step::Done(-EMFILE) };
     let asked = if writes {
-        let kept = flags & (3 | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_DIRECTORY | O_NOFOLLOW);
+        let kept = flags & (3 | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_DIRECTORY | O_NOFOLLOW | O_TMPFILE);
         request(op::CREATE, 0, mode & 0o7777 & !p.umask, kept)
     } else {
         request(op::OPEN, 0, 0, (flags & O_DIRECTORY != 0 || folder) as u64)
@@ -1811,6 +1906,19 @@ fn fstat(p: &mut Task, id: u64, fd: u64, at: u64) -> Step {
         st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
         return Step::Done(if copy_to_user(at, &st) { 0 } else { -EFAULT });
     }
+    if let What::Framebuffer | What::Event(_) = what {
+        let rdev: u64 = match what {
+            What::Event(n) => 13 << 8 | (64 + *n as u64),
+            _ => 29 << 8,
+        };
+        let mut st = [0u8; 144];
+        st[8..16].copy_from_slice(&(rdev + 0x1000).to_le_bytes()); // st_ino
+        st[16..24].copy_from_slice(&1u64.to_le_bytes()); // st_nlink
+        st[24..28].copy_from_slice(&0o020660u32.to_le_bytes()); // st_mode
+        st[40..48].copy_from_slice(&rdev.to_le_bytes()); // st_rdev
+        st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
+        return Step::Done(if copy_to_user(at, &st) { 0 } else { -EFAULT });
+    }
     let (inode, mode) = match what {
         What::Reads(pipe) | What::Writes(pipe) => (pipe.borrow().number, 0o010600u32),
         What::Socket(socket) => (socket.borrow().number, 0o140777), // a socket, rwxrwxrwx
@@ -1989,6 +2097,23 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
             }
             Some(What::Disk { .. }) => Step::Done(-EISDIR),
             Some(_) => Step::Done(-ESPIPE),
+            None => Step::Done(-EBADF),
+        },
+        // fallocate (hito N12): only to make a file at least that long (mode 0), as a file of
+        // the layer has no blocks to set aside.
+        FALLOCATE if b != 0 => Step::Done(-EOPNOTSUPP),
+        FALLOCATE if (c as i64) < 0 || (d as i64) <= 0 || c.checked_add(d).is_none_or(|e| e as i64 <= 0) => {
+            Step::Done(-EINVAL)
+        }
+        FALLOCATE => match p.what(a) {
+            Some(What::Disk { handle, directory: false, access, .. }) if *access != 0 => {
+                let handle = *handle;
+                done(p, id, request(op::TRUNCATE, handle, c + d, 1), None)
+            }
+            Some(What::Disk { directory: false, .. }) => Step::Done(-EBADF),
+            Some(What::Disk { .. }) => Step::Done(-EISDIR),
+            Some(What::Reads(_) | What::Writes(_)) => Step::Done(-ESPIPE),
+            Some(_) => Step::Done(-ENODEV),
             None => Step::Done(-EBADF),
         },
         FTRUNCATE if (b as i64) < 0 => Step::Done(-EINVAL),
@@ -2211,6 +2336,7 @@ fn poll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
         match p.what(fd as u64) {
             Some(What::Reads(pipe) | What::Writes(pipe)) => pipe.borrow_mut().wait(id),
             Some(What::Socket(socket)) => socket.borrow_mut().wait(id),
+            Some(What::Event(n)) => input::wait(*n, id),
             _ => {}
         }
     }
@@ -2250,6 +2376,14 @@ fn poll(p: &Task, at: u64, count: u64) -> i64 {
                 let pipe = pipe.borrow();
                 (if pipe.len() < crate::pipes::SIZE { events & 4 } else { 0 }) | if pipe.readers() == 0 { 8 } else { 0 }
             }
+            Some(What::Framebuffer) => events & 5,
+            Some(What::Event(n)) => {
+                if input::ready(*n) {
+                    events & 1
+                } else {
+                    0
+                }
+            }
         };
         pfd[6..8].copy_from_slice(&revents.to_le_bytes());
         if !copy_to_user(at + i * 8, &pfd) {
@@ -2279,6 +2413,8 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
         }
         // F_GETFD and F_SETFD: FD_CLOEXEC.
         1 => p.fds[fd as usize].as_ref().is_some_and(|f| f.cloexec) as i64,
+        // F_ADD_SEALS and F_GET_SEALS (hito N12: Wayland's buffers): taken, and none kept.
+        1033 | 1034 if matches!(open.what, What::Disk { .. }) => 0,
         2 => {
             if let Some(f) = p.fds[fd as usize].as_mut() {
                 f.cloexec = arg & 1 != 0;
@@ -2293,7 +2429,8 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
                 What::Input(_) | What::Reads(_) => 0,
                 What::Disk { access, .. } => 0o100000 | *access as i64,
                 What::Null(access) => (*access as i64) | 0o100000,
-                What::Socket(_) => 2, // O_RDWR
+                What::Socket(_) | What::Framebuffer => 2, // O_RDWR
+                What::Event(_) => 0,
                 What::Output(_) | What::Writes(_) => 1,
             };
             mode | if open.nonblocking.get() { O_NONBLOCK as i64 } else { 0 }
@@ -2717,6 +2854,33 @@ fn mmap(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, fd: u
     Step::Done(reserve(p, start, len, prot))
 }
 
+/// mmap of /dev/fb0 (hito N12): the framebuffer's own pages, borrowed (they are not the task's,
+/// and are never freed with it), shared with whoever else maps them.
+fn map_framebuffer(p: &mut Task, hint: u64, len: u64, prot: u64, flags: u64, offset: u64) -> Step {
+    let Some(fb) = screen::framebuffer() else { return Step::Done(-ENODEV) };
+    let size = fb.size.div_ceil(PAGE) * PAGE;
+    if flags & MAP_SHARED == 0
+        || prot & PROT_EXEC != 0
+        || offset % PAGE != 0
+        || offset.checked_add(len).is_none_or(|e| e > size)
+    {
+        return Step::Done(-EINVAL);
+    }
+    let start = match place(p, hint, len, flags) {
+        Ok(start) => start,
+        Err(e) => return Step::Done(e),
+    };
+    let r = reserve(p, start, len, prot);
+    if r < 0 {
+        return Step::Done(r);
+    }
+    let root = sched::current_root();
+    for i in 0..len.div_ceil(PAGE) {
+        memory::map(root, start + i * PAGE, fb.base + offset + i * PAGE, page_flags(prot) | memory::BORROWED);
+    }
+    Step::Done(start as i64)
+}
+
 /// Where a mapping of `len` bytes goes, as `flags` say: at `hint` (fixed; what was there goes),
 /// or the next place down that nothing has (a fixed mapping may have taken some).
 fn place(p: &mut Task, hint: u64, len: u64, flags: u64) -> Result<u64, i64> {
@@ -2767,6 +2931,9 @@ fn reserve(p: &mut Task, start: u64, len: u64, prot: u64) -> i64 {
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn map_file(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, fd: u64, offset: u64) -> Step {
+    if matches!(p.what(fd), Some(What::Framebuffer)) {
+        return map_framebuffer(p, hint, len, prot, flags, offset);
+    }
     let (handle, inode, file_size, access, path) = match p.what(fd) {
         Some(What::Disk { handle, directory: false, inode, size, access, path }) => {
             (*handle, *inode, *size, *access, path.clone())

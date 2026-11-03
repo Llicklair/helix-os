@@ -14,6 +14,10 @@ name = "helix-bootinfo"
 version = "0.1.0"
 
 [[package]]
+name = "helix-display"
+version = "0.1.0"
+
+[[package]]
 name = "helix-immune"
 version = "0.1.0"
 

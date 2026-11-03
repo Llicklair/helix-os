@@ -54,10 +54,11 @@ echo "[kernel] build"
 RUSTFLAGS="-C relocation-model=static" cargo build -q --release -p helix-user --target x86_64-unknown-none --target-dir target/user
 # Linux's side of N2.6: a static program that is the whole of a Linux system's userspace.
 # And linux-check, the Linux program of N4.2, the same file on both.
-cargo build -q --release -p linux-bench -p linux-check -p helix-launch --target x86_64-unknown-linux-musl
+cargo build -q --release -p linux-bench -p linux-check -p helix-launch -p helix-display --target x86_64-unknown-linux-musl
 mkdir -p out/esp/EFI/BOOT out/esp/HELIX/PROGRAMS out/busybox out/packages
 cp target/x86_64-unknown-linux-musl/release/linux-bench out/linux-bench
 cp target/x86_64-unknown-linux-musl/release/helix-launch out/helix-launch
+cp target/x86_64-unknown-linux-musl/release/helix-display out/helix-display
 cp target/x86_64-unknown-linux-musl/release/linux-check out/esp/HELIX/PROGRAMS/linux-check
 if [ ! -f "out/busybox/$BUSYBOX_DEB" ]; then
   curl -fsSL -o "out/busybox/$BUSYBOX_DEB" "http://archive.ubuntu.com/ubuntu/pool/main/b/busybox/$BUSYBOX_DEB"
@@ -77,6 +78,12 @@ BUSYBOX_W32=busybox-w64-FRP-6354-g5f09fb446.exe
 BUSYBOX_W32_SHA256=95343c871869cc0ab57ecec26b2f9af0370eb9c954f7e5ddd017163e4e0d09a0
 mkdir -p out/wine
 grep -v '^#' wine-debs.txt | while read -r sha pool; do
+  file=out/packages/$(basename "$pool")
+  [ -f "$file" ] || curl -fsSL -o "$file" "http://archive.ubuntu.com/ubuntu/$pool"
+  echo "$sha  $file" | sha256sum -c --quiet -
+done
+# Hito N12: the Wayland programs of Ubuntu and their libraries (kernel/n12-debs.txt).
+grep -v '^#' n12-debs.txt | while read -r sha pool; do
   file=out/packages/$(basename "$pool")
   [ -f "$file" ] || curl -fsSL -o "$file" "http://archive.ubuntu.com/ubuntu/$pool"
   echo "$sha  $file" | sha256sum -c --quiet -
@@ -111,6 +118,11 @@ e51fc98d1215569a555c03c991835c234d6f05ded01a23ae99a33b8854270e86 usr/bin/false /
 6866ed711dab8927e1bf82bf1cd30e828bdfc34f3cc1e83b1c9eb01ce6c37d9a usr/lib/x86_64-linux-gnu/libcrypto.so.3 /lib/x86_64-linux-gnu/libcrypto.so.3
 0052ad741146f4c344e61a9606b37209df7113ae9d569c620d1640e176d982d3 usr/bin/sort /usr/bin/sort
 4d2db56c867e5324e0084c9e897f6360d37517de77ac96f2bd31494223d69a60 usr/bin/sha256sum /usr/bin/sha256sum
+c4174132ca23181293f4a60abd92b1b71c148566fef782a2ca3a9eda800f9c98 usr/bin/wev /usr/bin/wev
+bebef1213abf4919fda5b126cf89cc5c0faf39f31ab95ceeb7f872868e7550b1 usr/bin/weston-simple-shm /usr/bin/weston-simple-shm
+1c22abb422953442aa12822ea51ac76d1c8be92ed143e0159e0f830776cde2b2 usr/lib/x86_64-linux-gnu/libwayland-client.so.0.22.0 /lib/x86_64-linux-gnu/libwayland-client.so.0
+3eb6c7315985803a7c72cb81aa3293b763e6cfc907b70b7b2f641c2827cd90f9 usr/lib/x86_64-linux-gnu/libxkbcommon.so.0.0.0 /lib/x86_64-linux-gnu/libxkbcommon.so.0
+00f593fe192f2851b8ce23b25cec2488d769beb5a8f63e8c9e563071e1075153 usr/lib/x86_64-linux-gnu/libffi.so.8.1.4 /lib/x86_64-linux-gnu/libffi.so.8
 EOF
 docker build -q -t helix-os-builder -f ../os/Dockerfile.builder ../os > /dev/null
 # The disk first (hito N11): the kernel carries its seal.
@@ -124,6 +136,8 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   rm -rf /tmp/pk && mkdir /tmp/pk
   dpkg-deb -x "/out/packages/$LIBC_DEB" /tmp/pk && dpkg-deb -x "/out/packages/$COREUTILS_DEB" /tmp/pk \
     && dpkg-deb -x "/out/packages/$LIBSSL_DEB" /tmp/pk || exit 1
+  # Hito N12: the Wayland programs of Ubuntu and their libraries.
+  grep -v "^#" /k/n12-debs.txt | while read -r sha pool; do dpkg-deb -x "/out/packages/$(basename "$pool")" /tmp/pk; done
   files=()
   while read -r sha from to; do
     echo "$sha  /tmp/pk/$from" | sha256sum -c --quiet - || exit 1
@@ -135,6 +149,20 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   # linux-check-wx, linux-check by another name.
   files+=(--file /usr/bin/busybox=/out/esp/HELIX/PROGRAMS/busybox --link /bin/sh=/usr/bin/busybox)
   files+=(--file /usr/bin/linux-check-wx=/out/esp/HELIX/PROGRAMS/linux-check)
+  # Hito N12: the display server, and the steps of the test, the same for Linux.
+  files+=(--file /usr/bin/helix-display=/out/helix-display --text /usr/share/helix/n12-steps.sh=/k/n12-steps.sh)
+  files+=(--text /usr/share/X11/xkb/README.helix=/k/xkb-note.txt)
+  # And the same files, where they go on the disk, for the Linux of kernel/n12.sh.
+  rm -rf /out/n12-root && mkdir -p /out/n12-root
+  for f in /lib64/ld-linux-x86-64.so.2 /lib/x86_64-linux-gnu/libc.so.6 /usr/bin/wev /usr/bin/weston-simple-shm \
+    /lib/x86_64-linux-gnu/libwayland-client.so.0 /lib/x86_64-linux-gnu/libxkbcommon.so.0 /lib/x86_64-linux-gnu/libffi.so.8; do
+    from=$(awk -v to="$f" "\$3 == to { print \$2 }" /out/packages/files.txt)
+    mkdir -p "/out/n12-root$(dirname "$f")" && cp "/tmp/pk/$from" "/out/n12-root$f" || exit 1
+  done
+  mkdir -p /out/n12-root/usr/bin /out/n12-root/usr/share/helix
+  cp /out/helix-display /out/esp/HELIX/PROGRAMS/linux-check /out/esp/HELIX/PROGRAMS/busybox /out/n12-root/usr/bin/
+  cp /k/n12-steps.sh /out/n12-root/usr/share/helix/
+  mkdir -p /out/n12-root/usr/share/X11/xkb && cp /k/xkb-note.txt /out/n12-root/usr/share/X11/xkb/README.helix
   # Mejora 9: the service manager, and its services.
   files+=(--file /usr/bin/helix-launch=/out/helix-launch --text /etc/helix/services=/k/services.txt)
   # Mejora 10: the profiles, and caja, linux-check by another name, with one.
@@ -195,6 +223,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEO
   if [ -n "$ONLY" ]; then
     [ "$ONLY" = N11 ] && bash /k/n11.sh
     [ "$ONLY" = M11 ] && { bash /k/n11.sh; bash /k/m11.sh; }
+    [ "$ONLY" = N12 ] && bash /k/n12.sh
     exit 1
   fi
   # Hito N11: the boots of two disks the host changed.
@@ -211,6 +240,9 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEO
   # Mejora 11: the boot of a disk that is written, for C3.
   bash /k/m11.sh
   m11=$?
+  # Hito N12: the boot of the screen, the keyboard and the mouse, and the same on Linux.
+  bash /k/n12.sh
+  n12=$?
   # Linux gets an ext4 disk of its own, in the container as the written disk of mejora 7 is.
   rm -f /tmp/keep-ext4.img && truncate -s 64M /tmp/keep-ext4.img && mkfs.ext4 -q -F /tmp/keep-ext4.img
   bash /k/linux-bench/boot.sh /out/linux-bench /out /out/esp/HELIX/PROGRAMS/busybox /out/esp/HELIX/PROGRAMS/linux-check \
@@ -253,7 +285,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEO
   echo "[kernel] N10.1: the 12 cases identical to Windows 10 in $same of $RUNS boots"
   [ "$same" = "$RUNS" ] || n10=1
   [ "$pass" = "$RUNS" ] && [ "$n4" = 0 ] && [ "$n5" = 0 ] && [ "$n6" = 0 ] && [ "$n7" = 0 ] && [ "$n8" = 0 ] && [ "$n9" = 0 ] && [ "$n10" = 0 ] \
-    && [ "$n11" = 0 ] && [ "$m7" = 0 ] && [ "$m8" = 0 ] && [ "$m11" = 0 ]' || status=$?
+    && [ "$n11" = 0 ] && [ "$m7" = 0 ] && [ "$m8" = 0 ] && [ "$m11" = 0 ] && [ "$n12" = 0 ]' || status=$?
 
 # N1.6: everything that runs in ring 0 is in this folder, and none of it comes from outside.
 echo "[kernel] lines of Rust: kernel $(cat helix-kernel/src/*.rs | wc -l) (its boot tests $(cat helix-kernel/src/tests*.rs | wc -l)), boot info $(cat helix-bootinfo/src/*.rs | wc -l), loader $(cat helix-boot/src/*.rs | wc -l), user programs $(cat helix-user/src/*.rs helix-user/src/bin/*.rs helix-user/src/bin/fs/*.rs | wc -l) (the disk's driver $(wc -l < helix-user/src/bin/virtio-blk.rs), its file server $(cat helix-user/src/bin/fs.rs helix-user/src/bin/fs/*.rs | wc -l)), shared protocols $(cat fs-protocol.rs block-protocol.rs | wc -l)"

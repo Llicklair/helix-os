@@ -1,0 +1,4 @@
+Hito N12 (docs/nucleo.md): this folder is here so that libxkbcommon starts. Its context fails
+when none of its default folders is there (Ubuntu's xkb-data puts the keyboards' sources here),
+and wev does not check. The keyboard's map comes whole from helix-display (keymap-us.xkb), so
+nothing of this folder is read.

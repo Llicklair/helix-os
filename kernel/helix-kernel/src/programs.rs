@@ -25,6 +25,8 @@ program!(ROGUE, "rogue");
 program!(FPU, "fpu");
 // Hito N5: the disk's driver and file server, and two tasks that share pages.
 program!(VIRTIO_BLK, "virtio-blk");
+// Hito N12: the keyboard's and the mouse's driver.
+program!(VIRTIO_INPUT, "virtio-input");
 program!(FS, "fs");
 program!(LENDER, "lender");
 program!(BORROWER, "borrower");

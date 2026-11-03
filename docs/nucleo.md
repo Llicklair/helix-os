@@ -2662,6 +2662,39 @@ sus casos dan lo mismo que en Linux y en Windows:
 | Q5 | **Lo demás, igual.** N1 a N11 y las mejoras 6 a 12 pasan en los 3 arranques normales |
 | Q6 | **Medido**, en la misma máquina emulada, con el mismo servidor en Hélix y en Linux: los cuadros por segundo de `weston-simple-shm` y lo que tarda el servidor en componer y copiar la pantalla entera |
 
+**Cómo quedó, y lo que difiere del diseño fijado (antes de medir).** Cinco arranques de desarrollo
+(`ONLY=N12`, que nunca cuentan) llevaron a lo que se mide. En el último, Q1 a Q4 se cumplieron.
+- **El núcleo.**
+  - `/dev/fb0` y `/dev/input/eventN` son dos clases nuevas de descriptor de la personalidad Linux,
+    como `/dev/null`.
+  - `memfd_create` es abrir `/tmp` con `O_TMPFILE`: `fs` hace un fichero de la capa sin nombre,
+    que dura mientras alguien lo tiene abierto. `fallocate` es un `TRUNCATE` que solo alarga.
+  - `F_ADD_SEALS` se acepta y no se guarda.
+  - `/dev/shm/X` es `/tmp/.shm-X`.
+  - Los drivers de entrada duermen entre mirada y mirada con una llamada nativa nueva, `SLEEP`.
+    Sin ella, un driver que sondea siempre se habría quedado la CPU.
+- **Lo que no se esperaba.**
+  - libxkbcommon 1.6 no arranca si no hay ninguna de sus carpetas por defecto, y `wev` se caía. En
+    los dos sistemas hay `/usr/share/X11/xkb` con una nota (`kernel/xkb-note.txt`). El mapa llega
+    entero del servidor, y de la carpeta no se lee nada.
+  - QEMU 8.2 se cae (`abort`) con el `device` de `input-send-event` y `-display none`. La entrada
+    va sin él: QEMU la da al dispositivo activo de cada clase, que es el de virtio.
+  - El Linux de Ubuntu deja la consola del framebuffer para cuando alguien escriba en ella. Hasta
+    entonces nadie pone el modo, y lo que se escribe en `/dev/fb0` no llega a la pantalla. Por eso
+    arranca con `fbcon=nodefer` y sin cursor (`vt.global_cursor_default=0`). Es la configuración del
+    Linux con el que se compara, no de Hélix.
+  - `wev` escribe el número de serie de `modifiers` mal (es el grupo), por un fallo suyo de
+    `printf`. Sale igual en los dos sistemas.
+- **La entrada lleva una tecla más que la fijada**: F12 al final. Dice que la entrada ha
+  terminado: el arranque espera a que el servidor la suelte.
+- **Lo que no se compara**, y por qué:
+  - **los tiempos** (`time:`);
+  - **cuántos dispositivos de entrada hay**: Linux tiene además el teclado y el ratón PS/2 de la
+    máquina, a los que no llega nada;
+  - **por qué se fue cada cliente**: al matar a `weston-simple-shm`, Linux puede decir
+    `ECONNRESET` donde Hélix dice `EPIPE`;
+  - **el orden en que se van los dos `wev`** cuando se cierran a la vez.
+
 **Lo que N12 no cubre, y se dice**:
 - **Otra resolución** que la que deja el firmware, y la aceleración: se pinta con la CPU.
 - **El portapapeles y arrastrar**: `wl_data_device_manager` está, pero vacío.

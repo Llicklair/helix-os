@@ -26,6 +26,7 @@
 //! - mejora 10 (m10.rs), profiles: `caja <act>...`, `escucha <path> <seconds>`,
 //!   `abre <n> <path>`, and on Linux `landlock <place> abre <n> <path>`.
 //! - mejora 11 (m11.rs), the block cache: `reescribe <file>`.
+//! - hito N12, on kernel/n12.sh's Linux: `modulo <file>`, a compressed kernel module loaded.
 
 mod m10;
 mod m11;
@@ -55,6 +56,22 @@ fn cycles() -> u64 {
 
 const ENOSYS: i64 = -38;
 const EACCES: i64 = -13;
+
+/// Hito N12, on kernel/n12.sh's Linux only: loads the kernel module at `path`, compressed as
+/// Ubuntu keeps them, and Linux takes it out (finit_module, MODULE_INIT_COMPRESSED_FILE).
+fn modulo(path: &str) -> ! {
+    use std::os::fd::AsRawFd;
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) => {
+            println!("modulo {path}: {e}");
+            std::process::exit(1);
+        }
+    };
+    let r = unsafe { syscall(313, file.as_raw_fd() as u64, c"".as_ptr() as u64, 4, 0, 0, 0) };
+    println!("modulo {path}: {}", if r == 0 { "loaded".to_string() } else { format!("error {}", -r) });
+    std::process::exit(if r == 0 { 0 } else { 1 });
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -110,6 +127,7 @@ fn main() {
             args.get(5).map_or("/disk/dir/a.txt", |s| s),
         ),
         Some("reescribe") => m11::reescribe(args.get(2).map_or("/tmp/m11.txt", |s| s)),
+        Some("modulo") => modulo(args.get(2).map_or("", |s| s)),
         Some("commit") => {
             m7::commit(args.get(2).map_or("/tmp", |s| s), args.get(3).and_then(|n| n.parse().ok()).unwrap_or(20))
         }

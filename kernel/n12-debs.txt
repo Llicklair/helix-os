@@ -1,0 +1,7 @@
+# Hito N12: the Wayland programs of Ubuntu 24.04 and their libraries (kernel/run.sh), as
+# their packages were fixed: SHA-256 and where each is in the archive.
+40890fb07cba4f0a9e7f3b2885bed48a1091e6869b95a5b39d2f86c896ee4bf4 pool/universe/w/wev/wev_1.0.0-3_amd64.deb
+bcf6f344c6d5bede9f3f601be1015b0550fa31dd8c7b3e51ac0fe34702dac73c pool/universe/w/weston/weston_13.0.0-4build3_amd64.deb
+6af0aed41d75149bea22fa468f01eb058ffe3e35ef07ff2f13fb88a90387881d pool/main/w/wayland/libwayland-client0_1.22.0-2.1build1_amd64.deb
+2b9caeb423efb540296a1cb20b872cc630c23908407ecb5c1c787a617622d664 pool/main/libx/libxkbcommon/libxkbcommon0_1.6.0-1build1_amd64.deb
+637e6a7744de08cd331a41f4efd0d24e6ea9064843dea9d1c6ca87bdb5f038a2 pool/main/libf/libffi/libffi8_3.4.6-1build1_amd64.deb

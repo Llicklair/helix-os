@@ -1089,6 +1089,11 @@ pub fn running(id: u64) -> bool {
     without_interrupts(|| find(id).is_some_and(|t| t.ending.is_none()))
 }
 
+/// Whether task `id` is there and runs in ring 3 (hito N12: a driver is not the kernel's code).
+pub fn in_ring3(id: u64) -> bool {
+    without_interrupts(|| find(id).is_some_and(|t| t.user && t.ending.is_none()))
+}
+
 /// The address space of thread `id`.
 pub fn root_of(id: u64) -> Option<u64> {
     without_interrupts(|| find(id).map(|t| t.root))

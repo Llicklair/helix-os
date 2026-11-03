@@ -18,6 +18,7 @@ mod futex;
 mod gdt;
 mod heap;
 mod immune;
+mod input;
 mod ipc;
 mod linux;
 mod memory;
@@ -51,6 +52,7 @@ mod tests_m12;
 mod tests_m7;
 mod tests_m8;
 mod tests_m9;
+mod tests_n12;
 #[cfg(feature = "trace")]
 mod trace;
 mod trap;
