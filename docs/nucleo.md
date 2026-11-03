@@ -2356,6 +2356,42 @@ pasar otra tanda sin cambiar nada: con la causa sin entender, sería probar suer
 la rama `n5` y no en `main`, porque con él el arranque normal falla en C1 alrededor de una tanda de
 cada siete, y eso afectaría a quien pase `kernel/run.sh` en `main`.
 
+**QEMU, perfilado por dentro (2026-11-03, por la tarde).** Para comprobar la hipótesis del punto 4.
+- **Cómo**:
+  - Compilaciones que no se guardan, con 200 vueltas de `abre 1000` por arranque.
+  - Junto a QEMU, en otro contenedor, `perf`, una herramienta de Linux usada como herramienta de
+    desarrollo, con los símbolos de depuración del mismo QEMU (8.2.2+ds-0ubuntu1.18). Toma muestras
+    de dónde está cada hilo de QEMU y los contadores del procesador real.
+  - Desde Windows, la frecuencia y la carga de cada CPU.
+- **Lo que pasó: ninguna vuelta lenta.**
+  - 7 arranques con `perf` (1400 vueltas): medianas de 425 797 a 445 770 ciclos (`perf` cuesta
+    alrededor de un 8 %), y la peor, 675 223.
+  - 6 arranques sin `perf` (1200 vueltas): medianas de 393 446 a 402 380, y la peor, 510 849. C1, en
+    esos 6 arranques, de 388 441 a 415 743.
+  - Por la mañana, con el mismo código, se toparon con ella el arranque 1 de la segunda tanda
+    (hacia las 11:05) y 12 de las 240 medidas de las 12:10 a las 13:01.
+- **Lo que cambia.** Depende de algo que cambia con la hora y que está fuera del código de Hélix y
+  de QEMU: por la tarde, los mismos binarios no se toparon con ella ni una vez.
+  - El punto 2 («no es el anfitrión») solo miró dentro de la máquina virtual de WSL2 en la que
+    Docker corre QEMU. Lo que hacen Windows y Hyper-V por debajo no se ve desde ahí: si Hyper-V le
+    quita la CPU a esa máquina, o la memoria que tiene debajo va lenta, dentro se ve a QEMU
+    corriendo.
+  - Lo más probable es el anfitrión, por debajo de esa máquina, pero no está confirmado: no se ha
+    visto ninguna vuelta lenta con Windows vigilado.
+  - La hipótesis del punto 4, la TLB que emula QEMU, se queda sin base: su código se comportó igual
+    en las 2600 vueltas.
+  - Lo que la mejora 10 dejó sin explicar puede ser lo mismo.
+- **Una vuelta rápida, por dentro**, para que quede:
+  - Un tercio del tiempo del hilo de la CPU emulada está en el código traducido.
+  - Lo demás va sobre todo a llenar y buscar en esa TLB (`tlb_set_page_full` 6 %, `mmu_translate`
+    4 %) y a buscar bloques traducidos (`qht_lookup_custom` 4 %, `helper_lookup_tb_ptr` 4 %,
+    `tb_lookup` 3 %).
+  - En el procesador real, 1,80 instrucciones por ciclo.
+
+El estado no cambia: **no cumplida**, y los criterios no se mueven. Lo que podría cerrarla es una
+tercera tanda medida, con la máquina sin otra carga y Windows vigilado a la vez, y pasarla es
+decisión del usuario.
+
 **Lo que la mejora 11 no cubre, y se dice**:
 - Que el núcleo sirva `read` de las páginas que ya guarda (mejora 6) sin preguntar a `fs`: sería
   más rápido, pero cambiaría quién sabe del disco.
