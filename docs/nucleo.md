@@ -2314,6 +2314,48 @@ caché (`CACHE` con `length` 1). Lo mismo antes de la vuelta que mide N5.6, cuyo
 Hélix desde su disco». Después se repitió la tanda entera. Los brutos de la primera tanda están en
 [`evidence/mejora11/primera-tanda/`](evidence/mejora11/primera-tanda/).
 
+**Segunda tanda medida (2026-11-03): no cumplida.** Se pasó `bash kernel/run.sh` con el código del
+commit `ccd83ad`.
+- **Lo que pasó**: 2 de los 3 arranques normales, con C1 en 402 016 y 412 255 ciclos. N5.5 y N5.6,
+  en los tres. También los arranques de N11, las cadenas de las mejoras 7 y 8, `kernel/m11.sh` (C3)
+  y los casos que se comparan con Linux y con Windows 10. Linux, en esa tanda: 118 177 ciclos.
+- **Lo que falló: C1, en el arranque 1: 3 945 379 ciclos por vuelta.** Fue sin ir al disco: el
+  driver no recibió ninguna petición (C2), y la caché lo sirvió todo. Lo demás de ese arranque pasó.
+- **Lo que se ve**: unos 2,4 tics de reloj de más en cada vuelta, durante toda la orden. Se parece
+  a lo que la mejora 10 dejó sin explicar: «dos primeras rondas sin perfil que costaron casi el
+  doble», unos 4 millones de ciclos de más por vuelta.
+
+Los brutos están en [`evidence/mejora11/segunda-tanda/`](evidence/mejora11/segunda-tanda/).
+
+**Qué fue lo del arranque 1.** Se diagnosticó después de la segunda tanda, con compilaciones que no
+se guardan, en arranques completos que repiten `abre 1000` 8 o 16 veces:
+1. **No es el planificador de Hélix.**
+   - En una ronda lenta, la CPU va a la tarea ociosa las mismas veces que en una rápida: 4.
+   - Ninguna otra tarea se queda la CPU. En cada tic del reloj corre la misma tarea que en una ronda
+     rápida: `fs` o `linux-check`, en el anillo 3. Solo que necesitan unas seis veces más tics para lo
+     mismo.
+   - Ejemplo, en una ronda lenta frente a una rápida: `fs`, 792 tics frente a 121; `linux-check`, 852
+     frente a 165.
+2. **No es el anfitrión.** Durante dos rondas lentas, QEMU tuvo la CPU (98 % y 83 % de un núcleo), y
+   el reloj del invitado fue con el del anfitrión: 1762 tics en 1,03 s.
+3. **No es que se tradujera código otra vez, ni que se vaciara la TLB.** Las cuentas del traductor
+   de QEMU (`info jit`, por su monitor) en dos rondas lentas son las de una rápida:
+   - unos 287 bloques traducidos;
+   - ninguno invalidado;
+   - los mismos vaciados de TLB.
+4. **Lo que queda.** QEMU, a pleno, hace el mismo trabajo de 3 a 6 veces más despacio durante la vida
+   de un proceso, y el siguiente va bien.
+   - Pasó en 12 de 240 medidas de `abre 1000` en Hélix, un 5 %. Ninguna de Linux.
+   - Con 3 arranques por tanda, alrededor de una tanda de cada siete se topa con una.
+   - Una hipótesis, sin comprobar: los fallos de la TLB que emula QEMU, que es de correspondencia
+     directa, según dónde caen las direcciones de cada proceso. Comprobarlo pide perfilar QEMU por
+     dentro.
+
+**Estado (2026-11-03): no cumplida.** Ni la primera tanda ni la segunda cumplieron. No se ha vuelto a
+pasar otra tanda sin cambiar nada: con la causa sin entender, sería probar suerte. El código queda en
+la rama `n5` y no en `main`, porque con él el arranque normal falla en C1 alrededor de una tanda de
+cada siete, y eso afectaría a quien pase `kernel/run.sh` en `main`.
+
 **Lo que la mejora 11 no cubre, y se dice**:
 - Que el núcleo sirva `read` de las páginas que ya guarda (mejora 6) sin preguntar a `fs`: sería
   más rápido, pero cambiaría quién sabe del disco.
