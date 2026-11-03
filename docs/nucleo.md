@@ -2767,3 +2767,41 @@ esperar un hilo: 836 601 ciclos, frente a 512 899 en el arranque 3) y en N9.5 (1
 demás que se mide salió igual, con un ±5 %, salvo la segunda medida de N5.6, que en el 1 fue
 más rápida (0,71 veces). N8.6 ya dio 885 192 una vez en la tercera tanda de la
 mejora 11. No se ha encontrado por qué. Si la segunda tanda lo repite, se investiga antes de nada.
+
+**Segunda tanda medida (2026-11-03 y 04, de 23:54 a 00:11): no cumplida.** Se pasó
+`bash kernel/run.sh` con el código de `99d85fc`, el arreglo del pid incluido. Windows se vigiló a
+la vez (`kernel/out/perfdiag/win.ps1`), como en la mejora 11. Antes de empezar, el PC estaba al 14 %
+de CPU.
+- **Lo que se cumplió:**
+  - el cuelgue no volvió;
+  - en el arranque de `kernel/n12.sh`, Q1 a Q4: las fotos, iguales byte a byte; la trama de `wev`,
+    306 991 de 306 991 píxeles; 118 de 118 líneas iguales;
+  - los arranques 1 y 2: M11.1 en 395 210 y 421 893 ciclos; el 3, en 414 165;
+  - los arranques de N11, las cadenas de las mejoras 7 y 8 y `kernel/m11.sh`.
+- **Lo que falló: Q5, por el arranque 3. M12.2**, la K2 de la mejora 12: de 50 `abre 1000`, cada
+  uno un proceso nuevo, la mediana fue de 434 673 ciclos y el peor de 958 135. Son 2,2 veces la
+  mediana, y el máximo son 2.
+- **Lo que vio Windows en ese momento.** Por el tamaño de `serial-3.log`, M12.2 corrió de 00:05:11 a
+  00:05:21.
+  - A las 00:04:44 arrancó en el PC el cliente de un juego (Riot Client, y luego League of
+    Legends).
+  - De 00:05:09 a 00:05:15, las 12 CPU lógicas estuvieron al 76–100 %, y `RiotClientServices`
+    llegó a gastar casi 3 CPU.
+  - Antes de las 00:04, la carga media fue del 10 al 14 % (21 % en el primer minuto, el de la
+    compilación); después, del 37 al 58 %.
+  - Los arranques 1 y 2 (de 23:54 a 00:01) corrieron con el PC tranquilo, y pasaron.
+  - Bajo TCG, el reloj de ciclos del invitado sigue al del anfitrión: si al hilo de QEMU le quitan
+    la CPU, la medida crece.
+- **También salió distinto, y es de Linux: N7.2, el caso 5.** Linux escribió «Terminated» y los tres
+  arranques de Hélix no. Es la carrera del lado de Linux que describe N7, y que ya salió en N9 y N11.
+  Como en N11, se repetirá solo el arranque de Linux. Aún no se ha hecho, porque el PC está ocupado.
+- **Q6** se midió con el juego ya en marcha: `weston-simple-shm` hizo 467 cuadros en Hélix y 138 en
+  Linux (701 y 271 en la primera tanda), y la composición tardó 4194 µs y 6052 µs. No vale como
+  medida.
+
+Los brutos están en [`evidence/n12/segunda-tanda/`](evidence/n12/segunda-tanda/), con lo que vio
+Windows en `windows.log`.
+
+**Estado (2026-11-04, 00:20): no cumplido.** Ninguna de las dos tandas cumplió, y los criterios no se
+mueven. La tercera tanda se pasa cuando el PC esté libre: con un juego en marcha, la medida no vale y
+además le quita CPU.
