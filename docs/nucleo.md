@@ -53,7 +53,7 @@ Lo que se unifica:
 
 Piezas sueltas ya hay: Linux con Wine y Darling ejecuta algunos programas de los tres. Lo
 que no existe es un núcleo propio con las tres personalidades nativas, los drivers de los
-tres y un solo modelo de seguridad. El último hito (N14) lo demuestra.
+tres y un solo modelo de seguridad. El último hito (N16) lo demuestra.
 
 ### macOS: sus ideas, no sus programas (decidido el 2026-11-02)
 
@@ -124,9 +124,11 @@ derecho.
 | N9 | Lo que Wine pide a Linux: ficheros escribibles, enlaces, carpeta de trabajo, sockets con nombre, `MAP_SHARED`, pila de señales, GS, y W^X con permiso de alternar | **cumplido** (2026-11-02) |
 | N10 | Personalidad Windows: programas PE de consola de Windows, sin tocar, sobre Wine y la personalidad Linux | **cumplido** (2026-11-02) |
 | N11 | Lo mejor de macOS (1), **el sistema sellado**: el disco del sistema, sellado y comprobado al leerlo, de solo lectura, y solo corren sus programas | **cumplido** (2026-11-03) |
-| N12 | Pantalla, teclado, ratón y red: el escritorio de Hélix sobre el núcleo propio. **Se retira el andamio**: Hélix Live deja de necesitar Linux | — |
-| N13 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
-| N14 | **La unificación**: un programa de Linux y uno de Windows, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, en el sistema sellado, y medidos frente a cada sistema original | — |
+| N12 | Pantalla, teclado y ratón, fuera del núcleo, y un servidor de pantalla propio que habla Wayland: programas de Wayland de Ubuntu, sin tocar, se ven y reciben la entrada como en Linux | — |
+| N13 | El escritorio de Hélix sobre el núcleo propio: el `ui/` de hoy, en el WebKit de Ubuntu sin tocar, sobre ese servidor. **Se retira el andamio**: Hélix Live deja de necesitar Linux | — |
+| N14 | La red: un driver de red fuera del núcleo, y los programas de Linux hablan por ella | — |
+| N15 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
+| N16 | **La unificación**: un programa de Linux y uno de Windows, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, en el sistema sellado, y medidos frente a cada sistema original | — |
 
 El 2026-11-02, antes de empezarlo, el antiguo N2 se partió en dos (N2 y N3): era
 demasiado para un solo paso, y cada mitad se puede comprobar sola. Ese mismo día, con N3
@@ -145,7 +147,10 @@ resto de las ideas de macOS antes de N12, en este orden: las instantáneas del d
 que arrancan cuando se les llama y los perfiles de lo que cada programa puede hacer. Van como
 mejoras 8, 9 y 10 (en `docs/helixfs.md` la 8), para no correr otra vez los números de los hitos. Las tres
 se cumplieron ese mismo día. La mejora 11 (una caché de bloques en `fs`) destapó la 12 (las pilas
-del núcleo, a cero), y se cumplieron juntas, también el 2026-11-03.
+del núcleo, a cero), y se cumplieron juntas, también el 2026-11-03. Ese día, antes de empezarlo, N12
+(«pantalla, teclado, ratón y red: el escritorio») se partió en tres, como N2 y N5: la pantalla y la
+entrada con un servidor de Wayland (N12), el escritorio (N13) y la red (N14). Los dos últimos hitos
+corrieron dos números (N15 y N16). Donde una sección anterior dice «la red: N12», es ahora N14.
 
 ## Hito N1 · el núcleo arranca y se gobierna solo (fijado el 2026-11-01, antes de construirlo)
 
@@ -2575,3 +2580,92 @@ Windows 10. Los brutos están en [`evidence/mejora12/`](evidence/mejora12/), con
   firmware tuvo código en ellos, QEMU lo arrastra en todos los arranques por igual. No está medido.
 - **Que el núcleo no dé la vuelta a toda la memoria** antes de volver a usar un marco: sigue
   haciéndolo.
+
+## Hito N12 · pantalla, teclado y ratón, y un servidor de Wayland propio (fijado el 2026-11-03, antes de construirlo)
+
+**El camino (decidido el 2026-11-03).** El escritorio de Hélix (`ui/`) es hoy una página web que
+enseña WebKitGTK dentro de `cage`, sobre el Linux de Ubuntu. Para llevarlo al núcleo propio había
+tres caminos:
+1. Un servidor de pantalla propio, que hable Wayland (un protocolo público), y el WebKit de Ubuntu
+   sin tocar sobre la personalidad Linux.
+2. Reescribir el escritorio en Rust, dibujando directamente en la pantalla.
+3. Primero la pantalla y la entrada, y decidir después.
+
+Marcos dejó la decisión a esta sesión, y se tomó el camino 1:
+- Es la tesis del proyecto: programas de Linux sin tocar sobre el núcleo propio, como Wine para
+  Windows. Linux sigue siendo solo una personalidad.
+- El escritorio sigue siendo uno, el de `ui/`, con sus pruebas (`ui/test/desktop_test.py`). El
+  camino 2 lo partiría en dos, y pediría dibujar letras y gráficos desde cero.
+
+Como el camino entero es mucho para un hito, se parte: N12 es la pantalla, la entrada y el
+servidor, probado con programas de Wayland pequeños de Ubuntu; N13, el escritorio en WebKit.
+
+**Antes de fijar esto se miró lo que piden los programas**, en Linux como herramienta de
+desarrollo (Weston y sway sin pantalla, `WAYLAND_DEBUG` y `strace`):
+- **`wev`** (el visor de eventos de Wayland, 1.0.0, solo con libc, `libwayland-client` y
+  `libxkbcommon`): pinta su ventana con una trama fija, en franjas de 8 píxeles, y escribe por la
+  salida una línea por cada evento de teclado y de ratón. Pide `wl_compositor` (con
+  `damage_buffer`), `wl_shm`, `wl_seat`, `wl_data_device_manager` y `xdg_wm_base`. Sin un
+  `wl_seat`, se cae.
+- **`weston-simple-shm`** (Weston 13): una ventana animada que vuelve a pintar en cada cuadro.
+  Pide `wl_compositor`, `wl_shm` y `xdg_wm_base`.
+- **Llamadas al sistema**: las que ya tiene la personalidad Linux (`socket` y `connect` de
+  `AF_UNIX`, `sendmsg` y `recvmsg` con descriptores, `poll`, `mmap` con `MAP_SHARED`), más
+  `memfd_create` y `fallocate`, que aún no tiene. `wev` crea su memoria con `shm_open`, en
+  `/dev/shm`.
+
+**Diseño**:
+- **La pantalla es el framebuffer que deja el firmware (GOP)**, el que hoy pinta el núcleo con sus
+  barras.
+  - La personalidad Linux lo da como `/dev/fb0`, con `mmap` y los `ioctl` que dicen su forma
+    (`FBIOGET_VSCREENINFO` y `FBIOGET_FSCREENINFO`).
+  - En cuanto un programa lo abre, el núcleo deja de pintar sus barras.
+  - No hace falta driver: es memoria, como la de un BAR que el núcleo da al driver del disco.
+- **El teclado y el ratón son los de virtio** (`virtio-keyboard-pci` y `virtio-tablet-pci` de
+  QEMU).
+  - Su driver es una tarea de Hélix en el anillo 3, como el del disco (N5), y no un código del
+    núcleo.
+  - El núcleo da lo que manda el driver como `/dev/input/event0` y `event1` (evdev):
+    `struct input_event` por `read`, `poll`, y los `ioctl` que pida el servidor.
+- **El servidor de pantalla, `helix-display`**, es un programa de Rust para la personalidad Linux
+  (musl, solo la biblioteca estándar), en el disco sellado, como `helix-launch`.
+  - Habla Wayland por un socket de `XDG_RUNTIME_DIR`. Da `wl_compositor`, `wl_shm`, `wl_seat`
+    (teclado, con un mapa XKB «us» fijo, y ratón), `wl_data_device_manager` (sin portapapeles
+    aún), `wl_output` y `xdg_wm_base`.
+  - Compone en memoria y copia a `/dev/fb0`, y pinta su propio cursor.
+  - Lee `/dev/fb0` y `/dev/input/event*` como en Linux, así que corre también en Linux. Ese es el
+    Linux con el que se compara: **el mismo servidor y los mismos programas**, sobre el Linux 6.8
+    de Ubuntu arrancado con OVMF (su `simpledrm` da `/dev/fb0` sobre el mismo framebuffer del
+    firmware), con su módulo `virtio_input`.
+- **En la personalidad Linux entran** `memfd_create` y `fallocate`, y `/dev/shm`. Van en la capa de
+  `fs`, donde ya están los ficheros escribibles y `MAP_SHARED` (N9).
+- **Los programas son los de Ubuntu, sin tocar**: `wev`, `weston-simple-shm` y sus bibliotecas
+  (`libwayland-client`, `libxkbcommon`, `libffi`), cargados por el cargador de glibc (N6), en el
+  disco sellado.
+- **Se mide en un arranque aparte, `kernel/n12.sh`**, con los dispositivos de entrada y el monitor
+  de QEMU. Cuando el arranque lo dice por el puerto serie, el host manda por el monitor la misma
+  entrada a Hélix y a Linux:
+  - el ratón a tres sitios de la ventana de `wev` y un clic izquierdo;
+  - las teclas `h`, `o`, `l`, `a`, Mayúsculas con `a`, e Intro.
+
+  Después toma la foto de la pantalla (`screendump`). Los arranques normales no cambian.
+
+En QEMU con OVMF. N1 a N11 y las mejoras 6 a 12 se siguen cumpliendo en los 3 arranques normales, y
+sus casos dan lo mismo que en Linux y en Windows:
+
+| # | Criterio |
+|---|---|
+| Q1 | **La pantalla, del servidor.** Con `helix-display` y `wev` en marcha y la entrada mandada, la foto de la pantalla de Hélix es igual, byte a byte, a la de Linux. Y en ella, donde está la ventana de `wev`, está su trama, píxel a píxel (el host la calcula por su cuenta) |
+| Q2 | **El teclado y el ratón, fuera del núcleo.** Su driver es una tarea del anillo 3. Con la misma entrada, `wev` escribe lo mismo en Hélix que en Linux, línea a línea, salvo los tiempos (`time:`): entradas en la ventana, movimientos, el clic, las teclas con sus caracteres («h», «o», «l», «a», «A»), las Mayúsculas en los modificadores e Intro |
+| Q3 | **Programas de Wayland de Ubuntu, sin tocar.** `wev` y `weston-simple-shm`, con sus bibliotecas de Ubuntu, conectan y dibujan. `weston-simple-shm` hace al menos 10 cuadros, a la vez que `wev` |
+| Q4 | **Aislado.** Si `weston-simple-shm` muere de golpe (`SIGKILL`), el servidor sigue, quita su ventana y atiende al siguiente: un segundo `wev` conecta y recibe su configuración |
+| Q5 | **Lo demás, igual.** N1 a N11 y las mejoras 6 a 12 pasan en los 3 arranques normales |
+| Q6 | **Medido**, en la misma máquina emulada, con el mismo servidor en Hélix y en Linux: los cuadros por segundo de `weston-simple-shm` y lo que tarda el servidor en componer y copiar la pantalla entera |
+
+**Lo que N12 no cubre, y se dice**:
+- **Otra resolución** que la que deja el firmware, y la aceleración: se pinta con la CPU.
+- **El portapapeles y arrastrar**: `wl_data_device_manager` está, pero vacío.
+- **Que el driver de entrada vuelva a arrancar** si cae, como el del disco (N5.5).
+- **Ventanas que se mueven o se apilan con el ratón**: el servidor las pone, una tras otra, en
+  sitios fijos.
+- **El sonido.**
