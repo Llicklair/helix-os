@@ -2250,10 +2250,25 @@ y sus casos dan lo mismo que en Linux y en Windows:
 |---|---|
 | C1 | **Más barato.** Abrir, leer 1 byte y cerrar `/disk/dir/a.txt` (`linux-check abre 1000`) cuesta **a lo sumo 450 000 ciclos**: una décima parte, o menos, de lo que costaba en la mejora 10 |
 | C2 | **Sin ir al disco.** Durante esas 1000 vueltas, `fs` no pide ningún bloque al driver |
-| C3 | **Lo escrito, al día.** Se siguen cumpliendo las pruebas de las mejoras 7 y 8: lo escrito se guarda, un commit cortado deja el disco viejo o el nuevo, y las instantáneas. Y en este arranque, `linux-check` escribe un fichero en `/tmp` (un sitio de datos), lo guarda en el disco (`fsync`), lo vuelve a abrir y lo lee; y lo mismo dos veces más, cambiándolo: cada vez lee lo último que escribió |
+| C3 | **Lo escrito, al día.** Se siguen cumpliendo las pruebas de las mejoras 7 y 8: lo escrito se guarda, un commit cortado deja el disco viejo o el nuevo, y las instantáneas. Y en el arranque de un disco que se puede escribir (`kernel/m11.sh`), `linux-check` escribe un fichero en `/tmp` (un sitio de datos), lo guarda en el disco (`fsync`), lo vuelve a abrir y lo lee; y lo mismo dos veces más, cambiándolo: cada vez lee lo último que escribió. Después, el host lee esa imagen con código suyo (`helixfs.py --check`): el disco está bien, y el fichero tiene lo último que se escribió |
 | C4 | **El sello sigue.** N11 se sigue cumpliendo: un contenido cambiado en el disco da error al leerlo, también con la caché |
 | C5 | **Salud.** Tras las 1000 vueltas de C1, y tras 100 arranques de `/usr/bin/true` del disco, los marcos y el montón libres del núcleo son los mismos que antes. La caché no pasa de sus 2048 bloques |
 | C6 | **Medido**, en la misma máquina emulada: lo de C1 en Hélix y en Linux (el `abre` que mide la mejora 10), y cuántos bloques encontró la caché y cuántos no en todo el arranque |
+
+**Cambio antes de medir (2026-11-03).** C3 decía «en este arranque». Pero el disco de los
+arranques normales está sellado y QEMU lo da de solo lectura. Allí `fsync` deja lo escrito en
+`/tmp` en la capa de memoria, como un tmpfs, y nada de eso pasa por la caché. Por eso C3 se mide
+en un arranque aparte, `kernel/m11.sh`, con un disco de la versión 2 que `fs` escribe, como el de
+la mejora 7. Y se añade que el host mire la imagen al acabar. Se vio al escribir la prueba de
+arranque, antes de medir nada de la mejora 11.
+
+Además, en el arranque normal se dejan dichas dos cosas que el texto no fijaba:
+- **Lo de C1, C2 y C5 empieza tras una vuelta de calentamiento**: `abre 10` y un
+  `/usr/bin/true`. En el arranque normal, la mejora 10 acaba de leer esos mismos bloques, y así
+  `ONLY=M11` mide lo mismo. Los marcos y el montón de «antes» (C5) son los de después de esa
+  vuelta.
+- **C2 se cuenta en toda la orden**: `sh`, la carga de `linux-check` y las 1000 vueltas. Es más
+  que las vueltas solas.
 
 **Lo que la mejora 11 no cubre, y se dice**:
 - Que el núcleo sirva `read` de las páginas que ya guarda (mejora 6) sin preguntar a `fs`: sería
