@@ -322,9 +322,6 @@ pub fn spawn_linux(
     let task = Box::new(Task::new(stdin, image.end, image.stack_low, image.root));
     let id = sched::spawn_user(name, image.root, image.start, image.sp, 0, &[], Personality::Linux, Some(task))
         .ok_or("no free thread slot or kernel stack")?;
-    if let Some(t) = sched::linux_of(id) {
-        t.pid = id;
-    }
     immune::appears(id, name, Personality::Linux);
     Ok(id)
 }
@@ -488,9 +485,6 @@ pub fn spawn_from_disk_in(
     task.confinement = image.confinement.clone(); // its profile (mejora 10)
     let id = sched::spawn_user(image.name, image.root, image.start, image.sp, 0, &[], Personality::Linux, Some(task))
         .ok_or("no free thread slot or kernel stack")?;
-    if let Some(t) = sched::linux_of(id) {
-        t.pid = id;
-    }
     immune::appears(id, image.name, Personality::Linux);
     Ok(id)
 }

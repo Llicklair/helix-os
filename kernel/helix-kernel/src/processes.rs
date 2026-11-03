@@ -151,9 +151,6 @@ pub fn fork(p: &mut Task, frame: &TrapFrame, clone: bool) -> i64 {
     }
     let _ = me;
     let Some(id) = sched::fork_current(&registers, root, child) else { return -EAGAIN };
-    if let Some(c) = sched::linux_of(id) {
-        c.pid = id;
-    }
     immune::appears(id, name, Personality::Linux);
     let tid = (id as u32).to_le_bytes();
     if flags & CLONE_CHILD_SETTID != 0 && child_tid != 0 {

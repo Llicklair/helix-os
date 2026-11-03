@@ -334,6 +334,14 @@ fn insert_at(mut thread: Thread) -> Option<(u64, usize)> {
         thread.id = s.next_id;
         s.next_id += 1;
         let id = thread.id;
+        // A new Linux process (spawn_linux, fork: its pid still 0) has its first thread's
+        // number as its pid before it can run. A kernel thread that starts one may lose the CPU
+        // as soon as it is in, and the process saw a pid of 0 (N12's first run).
+        if let Some(l) = thread.linux.as_deref_mut()
+            && l.pid == 0
+        {
+            l.pid = id;
+        }
         s.slots[free] = Some(thread);
         Some((id, free))
     })

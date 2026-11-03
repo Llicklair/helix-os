@@ -2702,3 +2702,68 @@ sus casos dan lo mismo que en Linux y en Windows:
 - **Ventanas que se mueven o se apilan con el ratón**: el servidor las pone, una tras otra, en
   sitios fijos.
 - **El sonido.**
+
+**Primera tanda medida (2026-11-03, de 22:09 a 23:21): no cumplida.** Se pasó
+`bash kernel/run.sh` con el código de `d4327f2`. Antes de empezar, el PC estaba al 8 % de CPU, y la
+otra sesión, parada.
+- **Lo que se cumplió, en el arranque de `kernel/n12.sh`:**
+  - Q1: las dos fotos, iguales byte a byte, y la trama de `wev`, 306 991 de 306 991 píxeles;
+  - Q2: 118 de 118 líneas iguales;
+  - Q3 y Q4;
+  - Q6, medido:
+
+    | | `weston-simple-shm` | La pantalla entera, compuesta y copiada (mediana) |
+    |---|---|---|
+    | Hélix | 701 cuadros en 3,18 s | 3146 µs |
+    | Linux 6.8 | 271 cuadros en 3,08 s | 3208 µs |
+
+  También pasaron los arranques de N11, las cadenas de las mejoras 7 y 8 y `kernel/m11.sh`.
+- **Lo que falló: Q5. Pasó 1 de los 3 arranques normales.**
+  - **El arranque 1**, por M11.1, la C1 de la mejora 11: 532 222 ciclos por vuelta, y el máximo es
+    450 000. M12.3 cae con ella, porque pide que todo lo anterior pase. El arranque 3 dio 396 220.
+  - **El arranque 2** se colgó en N7.3, en `linux-check signal`, hasta que el límite de una hora lo
+    cortó (exit 124). Por eso los casos de N8, N9 y N10 salen iguales a Linux «en 2 de 3
+    arranques»: al 2 le faltan.
+
+Los brutos están en [`evidence/n12/primera-tanda/`](evidence/n12/primera-tanda/). El
+`serial-1.log` lo pisó el primer arranque de diagnóstico, pero sus líneas `HELIX-` están en
+`run.log`.
+
+**Qué era el cuelgue: un proceso que empezaba con pid 0.**
+- **Cómo se encontró.** Se hicieron arranques de diagnóstico con `ONLY=D7`, un parche que no se
+  sube (está en `diagnostico/`). Cada uno repite `linux-check signal` 320 veces, con pausas
+  distintas antes del `kill` del hijo, y tiene un vigilante que vuelca la tabla del planificador
+  si una vuelta tarda demasiado.
+  - De los cuatro, tres se colgaron, en las vueltas 27, 42 y 26. El padre giraba en su bucle sin
+    ninguna señal pendiente, y el hijo ya había terminado.
+  - El tercero escribía cada llamada en el puerto serie, y no se colgó en 320 vueltas: escribir
+    cambia los tiempos.
+  - El cuarto usó un anillo de eventos en memoria, que no escribe nada mientras corre: cada entrada
+    y salida de trampa de `linux-check`, y cada `kill`. Ahí estaba la causa (`d7-4-anillo-serial.log`).
+- **Lo que pasó.**
+  - El `getpid` del padre devolvió 0.
+  - El hijo hizo `kill(0, SIGUSR1)` y recibió ESRCH: en Hélix no hay grupos de procesos.
+  - El padre se quedó esperando la señal para siempre.
+- **Por qué 0.**
+  - `spawn_linux` metía la tarea en el planificador y le ponía el pid después. Se llama desde un
+    hilo del núcleo con las interrupciones abiertas.
+  - La entrada en el planificador se hace con las interrupciones cerradas. Un tic del reloj que
+    llegue mientras tanto se atiende nada más abrirlas, y el proceso nuevo puede correr antes de
+    tener su pid. `linux-check` hace sus 22 llamadas, `getpid` incluida, dentro del mismo tic.
+- **Viene de N8** (`cf003f3`), cuando el pid pasó a ser del proceso y a ponerse después de
+  crearlo. No es de N12. Es la primera vez que sale en una tanda medida.
+
+**Lo que cambia, antes de la segunda tanda.**
+- El pid se pone dentro de la entrada en el planificador (`sched.rs`, `insert_at`), en la misma
+  sección sin interrupciones: un proceso nuevo ya no corre nunca sin él.
+- Se quitan las tres asignaciones que venían después: dos en `task.rs` y la de `fork` en
+  `processes.rs`. La de `fork` no tenía carrera, porque corre dentro de una llamada con las
+  interrupciones cerradas.
+- Con el arreglo, el mismo diagnóstico, anillo incluido: 320 vueltas y ningún cuelgue
+  (`d7-5-arreglado-serial.log`).
+
+**M11.1 en el arranque 1, sin explicar.** Ese arranque también fue más lento en N8.6 (crear y
+esperar un hilo: 836 601 ciclos, frente a 512 899 en el arranque 3) y en N9.5 (1,14 veces). Lo
+demás que se mide salió igual, con un ±5 %, salvo la segunda medida de N5.6, que en el 1 fue
+más rápida (0,71 veces). N8.6 ya dio 885 192 una vez en la tercera tanda de la
+mejora 11. No se ha encontrado por qué. Si la segunda tanda lo repite, se investiga antes de nada.

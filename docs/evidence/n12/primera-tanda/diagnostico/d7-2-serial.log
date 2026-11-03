@@ -1,0 +1,340 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: failed to load Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x3,0x0): Not Found
+BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+HELIX-BOOT: helix-boot: kernel of 1668536 bytes inside
+HELIX-BOOT: helix-boot: 4 kernel segments loaded, entry 0xffffffff80092930
+HELIX-BOOT: helix-boot: program busybox (2124608 bytes)
+HELIX-BOOT: helix-boot: program disk.manifest (32182 bytes)
+HELIX-BOOT: helix-boot: program disk.seal (65 bytes)
+HELIX-BOOT: helix-boot: program disk.sha256 (65 bytes)
+HELIX-BOOT: helix-boot: program linux-check (960504 bytes)
+HELIX-BOOT: helix-boot: program only (3 bytes)
+HELIX-BOOT: helix-boot: physical memory mapped up to 4 GiB; leaving the firmware
+HELIX-KERNEL: Hélix kernel 0.1.0 starting
+HELIX-KERNEL: N1.1 boot: PASS (own UEFI loader, out of the firmware, serial; kernel at 0xffffffff80000000, 4 segments)
+HELIX-KERNEL: N1.2 memory: PASS (1011 MiB in 258956 frames, 254582 free; own page tables at 0x9000, physical memory mapped up to 4 GiB; frames ok, pages ok, heap ok)
+HELIX-KERNEL: N1.3 interrupts: PASS (breakpoint handled and returned: 1; timer ticks 0 -> 101)
+HELIX-KERNEL: N1.4 preemption: PASS (thread 1: 82612 -> 166396 spins, thread 2: 81793 -> 163528; 124 switches)
+HELIX-KERNEL: health: 0 of 100000 allocations, tick 225
+HELIX-KERNEL: health: 20000 of 100000 allocations, tick 381
+HELIX-KERNEL: health: 40000 of 100000 allocations, tick 525
+HELIX-KERNEL: health: 60000 of 100000 allocations, tick 669
+HELIX-KERNEL: health: 80000 of 100000 allocations, tick 813
+HELIX-KERNEL: health: allocations done at tick 960, 735 switches so far
+HELIX-KERNEL: N1.5 health: PASS (100000 verified allocations and frees: ok; 10002 context switches; free frames 254572 -> 254572, free heap 16759296 -> 16759296 bytes; no unexpected exception)
+HELIX-KERNEL: only D7 (a diagnostic, never a pass)
+DIAG: 10 sends 10 to 8: taker Some(8), tick 7229
+DIAG: 8 takes 10 at rip 0x555555584dfa rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6967000 root 0x6967000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 8 sigreturn to rip 0x555555584dfa rsp 0x7ffffffef960
+DIAG: 8 sends 12 to 8: taker None, tick 7235
+DIAG: 8 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6967000 root 0x6967000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 8 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 12 sends 10 to 11: taker Some(11), tick 7260
+DIAG: 11 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x69c0000 root 0x69c0000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 11 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 11 sends 12 to 11: taker None, tick 7263
+DIAG: 11 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x69c0000 root 0x69c0000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 11 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 14 sends 10 to 13: taker Some(13), tick 7274
+DIAG: 13 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6a00000 root 0x6a00000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 13 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 13 sends 12 to 13: taker None, tick 7278
+DIAG: 13 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6a00000 root 0x6a00000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 13 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 16 sends 10 to 15: taker Some(15), tick 7290
+DIAG: 15 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6a40000 root 0x6a40000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 15 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 15 sends 12 to 15: taker None, tick 7294
+DIAG: 15 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6a40000 root 0x6a40000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 15 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 18 sends 10 to 17: taker Some(17), tick 7303
+DIAG: 17 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6a80000 root 0x6a80000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 17 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 17 sends 12 to 17: taker None, tick 7307
+DIAG: 17 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6a80000 root 0x6a80000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 17 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 20 sends 10 to 19: taker Some(19), tick 7319
+DIAG: 19 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6ac0000 root 0x6ac0000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 19 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 19 sends 12 to 19: taker None, tick 7323
+DIAG: 19 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6ac0000 root 0x6ac0000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 19 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 22 sends 10 to 21: taker Some(21), tick 7334
+DIAG: 21 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6b00000 root 0x6b00000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 21 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 21 sends 12 to 21: taker None, tick 7338
+DIAG: 21 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6b00000 root 0x6b00000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 21 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 24 sends 10 to 23: taker Some(23), tick 7349
+DIAG: 23 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6b40000 root 0x6b40000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 23 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 23 sends 12 to 23: taker None, tick 7353
+DIAG: 23 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6b40000 root 0x6b40000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 23 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: round 0: 8 runs, 0 odd
+DIAG: 26 sends 10 to 25: taker Some(25), tick 7363
+DIAG: 25 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6b80000 root 0x6b80000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 25 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 25 sends 12 to 25: taker None, tick 7367
+DIAG: 25 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6b80000 root 0x6b80000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 25 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 28 sends 10 to 27: taker Some(27), tick 7378
+DIAG: 27 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6bc0000 root 0x6bc0000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 27 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 27 sends 12 to 27: taker None, tick 7382
+DIAG: 27 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6bc0000 root 0x6bc0000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 27 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 30 sends 10 to 29: taker Some(29), tick 7395
+DIAG: 29 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6c00000 root 0x6c00000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 29 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 29 sends 12 to 29: taker None, tick 7399
+DIAG: 29 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6c00000 root 0x6c00000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 29 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 32 sends 10 to 31: taker Some(31), tick 7410
+DIAG: 31 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6c40000 root 0x6c40000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 31 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 31 sends 12 to 31: taker None, tick 7414
+DIAG: 31 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6c40000 root 0x6c40000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 31 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 34 sends 10 to 33: taker Some(33), tick 7425
+DIAG: 33 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6c80000 root 0x6c80000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 33 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 33 sends 12 to 33: taker None, tick 7432
+DIAG: 33 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6c80000 root 0x6c80000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 33 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 36 sends 10 to 35: taker Some(35), tick 7443
+DIAG: 35 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6cc0000 root 0x6cc0000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 35 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 35 sends 12 to 35: taker None, tick 7447
+DIAG: 35 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6cc0000 root 0x6cc0000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 35 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 38 sends 10 to 37: taker Some(37), tick 7458
+DIAG: 37 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6d00000 root 0x6d00000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 37 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 37 sends 12 to 37: taker None, tick 7462
+DIAG: 37 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6d00000 root 0x6d00000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 37 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 40 sends 10 to 39: taker Some(39), tick 7472
+DIAG: 39 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6d40000 root 0x6d40000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 39 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 39 sends 12 to 39: taker None, tick 7476
+DIAG: 39 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6d40000 root 0x6d40000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 39 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: round 1: 16 runs, 0 odd
+DIAG: 42 sends 10 to 41: taker Some(41), tick 7488
+DIAG: 41 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6d80000 root 0x6d80000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 41 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 41 sends 12 to 41: taker None, tick 7491
+DIAG: 41 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6d80000 root 0x6d80000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 41 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 44 sends 10 to 43: taker Some(43), tick 7503
+DIAG: 43 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6dc0000 root 0x6dc0000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 43 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 43 sends 12 to 43: taker None, tick 7506
+DIAG: 43 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6dc0000 root 0x6dc0000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 43 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 46 sends 10 to 45: taker Some(45), tick 7515
+DIAG: 45 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6e00000 root 0x6e00000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 45 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 45 sends 12 to 45: taker None, tick 7519
+DIAG: 45 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6e00000 root 0x6e00000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 45 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 48 sends 10 to 47: taker Some(47), tick 7530
+DIAG: 47 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6e40000 root 0x6e40000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 47 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 47 sends 12 to 47: taker None, tick 7534
+DIAG: 47 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6e40000 root 0x6e40000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 47 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 50 sends 10 to 49: taker Some(49), tick 7546
+DIAG: 49 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6e80000 root 0x6e80000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 49 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 49 sends 12 to 49: taker None, tick 7550
+DIAG: 49 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6e80000 root 0x6e80000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 49 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 52 sends 10 to 51: taker Some(51), tick 7561
+DIAG: 51 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6ec0000 root 0x6ec0000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 51 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 51 sends 12 to 51: taker None, tick 7566
+DIAG: 51 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6ec0000 root 0x6ec0000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 51 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 54 sends 10 to 53: taker Some(53), tick 7578
+DIAG: 53 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6f00000 root 0x6f00000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 53 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 53 sends 12 to 53: taker None, tick 7582
+DIAG: 53 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6f00000 root 0x6f00000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 53 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 56 sends 10 to 55: taker Some(55), tick 7594
+DIAG: 55 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6f40000 root 0x6f40000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 55 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 55 sends 12 to 55: taker None, tick 7598
+DIAG: 55 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6f40000 root 0x6f40000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 55 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: round 2: 24 runs, 0 odd
+DIAG: 58 sends 10 to 57: taker Some(57), tick 7609
+DIAG: 57 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6f80000 root 0x6f80000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 57 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 57 sends 12 to 57: taker None, tick 7613
+DIAG: 57 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6f80000 root 0x6f80000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 57 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 60 sends 10 to 59: taker Some(59), tick 7628
+DIAG: 59 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x6fc0000 root 0x6fc0000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 59 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 59 sends 12 to 59: taker None, tick 7632
+DIAG: 59 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x6fc0000 root 0x6fc0000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 59 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 62 sends 10 to 61: taker Some(61), tick 7640
+DIAG: 61 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x7000000 root 0x7000000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 61 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 61 sends 12 to 61: taker None, tick 7644
+DIAG: 61 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x7000000 root 0x7000000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 61 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 64 sends 10 to 63: taker Some(63), tick 7655
+DIAG: 63 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x7040000 root 0x7040000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 63 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 63 sends 12 to 63: taker None, tick 7659
+DIAG: 63 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x7040000 root 0x7040000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 63 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 66 sends 10 to 65: taker Some(65), tick 7673
+DIAG: 65 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x7080000 root 0x7080000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 65 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 65 sends 12 to 65: taker None, tick 7676
+DIAG: 65 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x7080000 root 0x7080000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 65 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 68 sends 10 to 67: taker Some(67), tick 7686
+DIAG: 67 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x70c0000 root 0x70c0000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 67 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 67 sends 12 to 67: taker None, tick 7689
+DIAG: 67 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x70c0000 root 0x70c0000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 67 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 70 sends 10 to 69: taker Some(69), tick 7699
+DIAG: 69 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x7100000 root 0x7100000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 69 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 69 sends 12 to 69: taker None, tick 7703
+DIAG: 69 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x7100000 root 0x7100000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 69 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 72 sends 10 to 71: taker Some(71), tick 7714
+DIAG: 71 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x7140000 root 0x7140000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 71 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 71 sends 12 to 71: taker None, tick 7717
+DIAG: 71 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x7140000 root 0x7140000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 71 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: round 3: 32 runs, 0 odd
+DIAG: 74 sends 10 to 73: taker Some(73), tick 7729
+DIAG: 73 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x7180000 root 0x7180000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 73 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 73 sends 12 to 73: taker None, tick 7733
+DIAG: 73 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x7180000 root 0x7180000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 73 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 76 sends 10 to 75: taker Some(75), tick 7742
+DIAG: 75 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x71c0000 root 0x71c0000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 75 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 75 sends 12 to 75: taker None, tick 7746
+DIAG: 75 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x71c0000 root 0x71c0000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 75 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 78 sends 10 to 77: taker Some(77), tick 7756
+DIAG: 77 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x7200000 root 0x7200000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 77 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 77 sends 12 to 77: taker None, tick 7759
+DIAG: 77 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x7200000 root 0x7200000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 77 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 80 sends 10 to 79: taker Some(79), tick 7771
+DIAG: 79 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x7240000 root 0x7240000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 79 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 79 sends 12 to 79: taker None, tick 7775
+DIAG: 79 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x7240000 root 0x7240000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 79 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 82 sends 10 to 81: taker Some(81), tick 7786
+DIAG: 81 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x7280000 root 0x7280000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 81 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 81 sends 12 to 81: taker None, tick 7790
+DIAG: 81 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x7280000 root 0x7280000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 81 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 84 sends 10 to 83: taker Some(83), tick 7802
+DIAG: 83 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x72c0000 root 0x72c0000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 83 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 83 sends 12 to 83: taker None, tick 7806
+DIAG: 83 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x72c0000 root 0x72c0000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 83 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 86 sends 10 to 85: taker Some(85), tick 7817
+DIAG: 85 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x7300000 root 0x7300000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 85 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 85 sends 12 to 85: taker None, tick 7820
+DIAG: 85 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x7300000 root 0x7300000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 85 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: 88 sends 10 to 87: taker Some(87), tick 7831
+DIAG: 87 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x7340000 root 0x7340000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 87 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 87 sends 12 to 87: taker None, tick 7835
+DIAG: 87 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x7340000 root 0x7340000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 87 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+DIAG: round 4: 40 runs, 0 odd
+DIAG: 90 sends 10 to 89: taker Some(89), tick 7845
+DIAG: 89 takes 10 at rip 0x555555585166 rsp 0x7ffffffef960 vector 0x20 cs 0x23 cr3 0x7380000 root 0x7380000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 89 sigreturn to rip 0x555555585166 rsp 0x7ffffffef960
+DIAG: 89 sends 12 to 89: taker None, tick 7848
+DIAG: 89 takes 12 at rip 0x555555585301 rsp 0x7ffffffef960 vector 0x80 cs 0x23 cr3 0x7380000 root 0x7380000; the handler at rip 0x555555585400 rsp 0x7ffffffef4f8
+DIAG: 89 sigreturn to rip 0x555555585301 rsp 0x7ffffffef960
+HELIX-TASK fs: fs: the disk matches the seal the kernel carries; data places: /tmp /w /wine
+DIAG: run 42 has taken 41342 ticks
+DIAG: tick 49198 current slot 7 switches 29416
+DIAG: slot 0 id 0 `boot` user false ending None wake_at 49203 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 0 rip 0xffffffff80085c65 cs 0x8 rax 0xffffc00000000000 rsp 0xffff80003dffabc0 linux (pid, pending, blocked) None
+DIAG: slot 1 id 1 `idle` user false ending None wake_at 0 blocked_on None deadline 0 frozen false limited false idle true signal_ready false restarting false syscalls 0 rip 0xffffffff80087641 cs 0x8 rax 0x0 rsp 0xffffe00000004ff8 linux (pid, pending, blocked) None
+DIAG: slot 2 id 2 `spinner 1` user false ending None wake_at 1007143 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 0 rip 0xffffffff8004cf42 cs 0x8 rax 0x246 rsp 0xffffe0000000cff0 linux (pid, pending, blocked) None
+DIAG: slot 3 id 3 `spinner 2` user false ending None wake_at 1007143 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 0 rip 0xffffffff8004cf42 cs 0x8 rax 0x246 rsp 0xffffe00000014ff0 linux (pid, pending, blocked) None
+DIAG: slot 4 id 4 `virtio-blk` user true ending None wake_at 0 blocked_on Some(0) deadline 0 frozen false limited false idle false signal_ready false restarting true syscalls 4575 rip 0x400f91 cs 0x23 rax 0x7 rsp 0x7ffffffefb80 linux (pid, pending, blocked) None
+DIAG: slot 5 id 5 `fs` user true ending None wake_at 0 blocked_on Some(3) deadline 0 frozen false limited false idle false signal_ready false restarting true syscalls 21 rip 0x418ca4 cs 0x23 rax 0x7 rsp 0x7ffffffefb80 linux (pid, pending, blocked) None
+DIAG: slot 6 id 6 `disk keeper` user false ending None wake_at 51196 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 0 rip 0xffffffff8002d7d2 cs 0x8 rax 0x202 rsp 0xffffe0000002cf10 linux (pid, pending, blocked) None
+DIAG: slot 7 id 7 `watchdog` user false ending None wake_at 49196 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 0 rip 0x216 cs 0xffffe00000034fa8 rax 0x0 rsp 0x0 linux (pid, pending, blocked) None
+DIAG: id 91 root 0x73c0000: HANDLED at Some(
+    0x73cc450,
+) holds Some(0); its rip maps to Some(
+    (
+        0x3db8e166,
+        0x4,
+    ),
+)
+DIAG: slot 8 id 91 `linux-check` user true ending None wake_at 0 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 22 rip 0x555555585166 cs 0x23 rax 0x55555560a450 rsp 0x7ffffffef960 linux (pid, pending, blocked) Some((91, 0, 0))
+DIAG: slot 9 id 9 `linux keeper` user false ending None wake_at 49232 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 0 rip 0xffffffff800320a2 cs 0x8 rax 0x206 rsp 0xffffe00000044da0 linux (pid, pending, blocked) None
+DIAG: slot 10 id 92 `linux-check` user true ending Some(Exited(0)) wake_at 7858 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 3 rip 0x555555584e62 cs 0x23 rax 0x3c rsp 0x7ffffffef960 linux (pid, pending, blocked) Some((92, 0, 0))
+DIAG: run 42 has taken 43346 ticks
+DIAG: tick 51202 current slot 7 switches 29466
+DIAG: slot 0 id 0 `boot` user false ending None wake_at 51203 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 0 rip 0xffffffff80085c65 cs 0x8 rax 0xffffc00000000000 rsp 0xffff80003dffabc0 linux (pid, pending, blocked) None
+DIAG: slot 1 id 1 `idle` user false ending None wake_at 0 blocked_on None deadline 0 frozen false limited false idle true signal_ready false restarting false syscalls 0 rip 0xffffffff80087641 cs 0x8 rax 0x0 rsp 0xffffe00000004ff8 linux (pid, pending, blocked) None
+DIAG: slot 2 id 2 `spinner 1` user false ending None wake_at 1007143 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 0 rip 0xffffffff8004cf42 cs 0x8 rax 0x246 rsp 0xffffe0000000cff0 linux (pid, pending, blocked) None
+DIAG: slot 3 id 3 `spinner 2` user false ending None wake_at 1007143 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 0 rip 0xffffffff8004cf42 cs 0x8 rax 0x246 rsp 0xffffe00000014ff0 linux (pid, pending, blocked) None
+DIAG: slot 4 id 4 `virtio-blk` user true ending None wake_at 0 blocked_on Some(0) deadline 0 frozen false limited false idle false signal_ready false restarting true syscalls 4575 rip 0x400f91 cs 0x23 rax 0x7 rsp 0x7ffffffefb80 linux (pid, pending, blocked) None
+DIAG: slot 5 id 5 `fs` user true ending None wake_at 0 blocked_on Some(3) deadline 0 frozen false limited false idle false signal_ready false restarting true syscalls 21 rip 0x418ca4 cs 0x23 rax 0x7 rsp 0x7ffffffefb80 linux (pid, pending, blocked) None
+DIAG: slot 6 id 6 `disk keeper` user false ending None wake_at 53196 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 0 rip 0xffffffff8002d7d2 cs 0x8 rax 0x202 rsp 0xffffe0000002cf10 linux (pid, pending, blocked) None
+DIAG: slot 7 id 7 `watchdog` user false ending None wake_at 51200 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 0 rip 0x212 cs 0xffffe00000034fa8 rax 0x0 rsp 0x1 linux (pid, pending, blocked) None
+DIAG: id 91 root 0x73c0000: HANDLED at Some(
+    0x73cc450,
+) holds Some(0); its rip maps to Some(
+    (
+        0x3db8e166,
+        0x4,
+    ),
+)
+DIAG: slot 8 id 91 `linux-check` user true ending None wake_at 0 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 22 rip 0x555555585166 cs 0x23 rax 0x55555560a450 rsp 0x7ffffffef960 linux (pid, pending, blocked) Some((91, 0, 0))
+DIAG: slot 9 id 9 `linux keeper` user false ending None wake_at 51232 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 0 rip 0xffffffff800320a2 cs 0x8 rax 0x206 rsp 0xffffe00000044da0 linux (pid, pending, blocked) None
+DIAG: slot 10 id 92 `linux-check` user true ending Some(Exited(0)) wake_at 7858 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 3 rip 0x555555584e62 cs 0x23 rax 0x3c rsp 0x7ffffffef960 linux (pid, pending, blocked) Some((92, 0, 0))
+DIAG: run 42 has taken 45350 ticks
+DIAG: tick 53206 current slot 7 switches 29516
+DIAG: slot 0 id 0 `boot` user false ending None wake_at 53304 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 0 rip 0xffffffff80085c65 cs 0x8 rax 0xffffc00000000000 rsp 0xffff80003dffabc0 linux (pid, pending, blocked) None
+DIAG: slot 1 id 1 `idle` user false ending None wake_at 0 blocked_on None deadline 0 frozen false limited false idle true signal_ready false restarting false syscalls 0 rip 0xffffffff80087641 cs 0x8 rax 0x0 rsp 0xffffe00000004ff8 linux (pid, pending, blocked) None
+DIAG: slot 2 id 2 `spinner 1` user false ending None wake_at 1007143 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 0 rip 0xffffffff8004cf42 cs 0x8 rax 0x246 rsp 0xffffe0000000cff0 linux (pid, pending, blocked) None
+DIAG: slot 3 id 3 `spinner 2` user false ending None wake_at 1007143 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 0 rip 0xffffffff8004cf42 cs 0x8 rax 0x246 rsp 0xffffe00000014ff0 linux (pid, pending, blocked) None
+DIAG: slot 4 id 4 `virtio-blk` user true ending None wake_at 0 blocked_on Some(0) deadline 0 frozen false limited false idle false signal_ready false restarting true syscalls 4575 rip 0x400f91 cs 0x23 rax 0x7 rsp 0x7ffffffefb80 linux (pid, pending, blocked) None
+DIAG: slot 5 id 5 `fs` user true ending None wake_at 0 blocked_on Some(3) deadline 0 frozen false limited false idle false signal_ready false restarting true syscalls 21 rip 0x418ca4 cs 0x23 rax 0x7 rsp 0x7ffffffefb80 linux (pid, pending, blocked) None
+DIAG: slot 6 id 6 `disk keeper` user false ending None wake_at 55196 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 0 rip 0xffffffff8002d7d2 cs 0x8 rax 0x202 rsp 0xffffe0000002cf10 linux (pid, pending, blocked) None
+DIAG: slot 7 id 7 `watchdog` user false ending None wake_at 53204 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 0 rip 0x212 cs 0xffffe00000034fa8 rax 0x0 rsp 0x2 linux (pid, pending, blocked) None
+DIAG: id 91 root 0x73c0000: HANDLED at Some(
+    0x73cc450,
+) holds Some(0); its rip maps to Some(
+    (
+        0x3db8e166,
+        0x4,
+    ),
+)
+DIAG: slot 8 id 91 `linux-check` user true ending None wake_at 0 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 22 rip 0x555555585166 cs 0x23 rax 0x55555560a450 rsp 0x7ffffffef960 linux (pid, pending, blocked) Some((91, 0, 0))
+DIAG: slot 9 id 9 `linux keeper` user false ending None wake_at 53232 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 0 rip 0xffffffff800320a2 cs 0x8 rax 0x206 rsp 0xffffe00000044da0 linux (pid, pending, blocked) None
+DIAG: slot 10 id 92 `linux-check` user true ending Some(Exited(0)) wake_at 7858 blocked_on None deadline 0 frozen false limited false idle false signal_ready false restarting false syscalls 3 rip 0x555555584e62 cs 0x23 rax 0x3c rsp 0x7ffffffef960 linux (pid, pending, blocked) Some((92, 0, 0))

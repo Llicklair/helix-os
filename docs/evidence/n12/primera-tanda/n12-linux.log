@@ -1,0 +1,123 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01Hmodulo /virtio_input.ko.zst: loaded
+HELIX-N12-LINUX: /dev/fb0 1, input devices event0 event1 event2 event3 mice mouse0 
+N12 helix-display: ready on /tmp/run/wayland-0, the screen 1280x800
+N12 helix-display: window wev at 32,32, 640x480
+N12 ready
+N12 helix-display: pointer at 100,100
+N12 helix-display: pointer at 300,200
+N12 helix-display: pointer at 500,400
+N12 helix-display: button 272 down
+N12 helix-display: button 272 up
+N12 helix-display: key 35 down
+N12 helix-display: key 35 up
+N12 helix-display: key 24 down
+N12 helix-display: key 24 up
+N12 helix-display: key 38 down
+N12 helix-display: key 38 up
+N12 helix-display: key 30 down
+N12 helix-display: key 30 up
+N12 helix-display: key 42 down
+N12 helix-display: key 30 down
+N12 helix-display: key 30 up
+N12 helix-display: key 42 up
+N12 helix-display: key 28 down
+N12 helix-display: key 28 up
+N12 helix-display: key 88 down
+N12 helix-display: key 88 up
+N12 helix-display: window org.freedesktop.weston.simple-shm at 80,80, 250x250
+N12 helix-display: client 1: org.freedesktop.weston.simple-shm: frames
+N12 helix-display: window wev at 128,128, 640x480
+N12-MEASURED helix-display: client 1 (its socket broke): org.freedesktop.weston.simple-shm: 271 frames in 3083 ms; the whole screen composed and shown in 3208 us (median of 278)
+N12 wev1: [06:         wl_seat] capabilities: pointer keyboard 
+N12 wev1: [06:         wl_seat] name: seat0
+N12 wev1: [10:    xdg_toplevel] configure: width: 0; height: 0
+N12 wev1: [09:     xdg_surface] configure: serial: 2
+N12 wev1: [14:     wl_keyboard] keymap: format: 1 (xkb v1), size: 64757
+N12 wev1: [14:     wl_keyboard] repeat_info: rate: 25 keys/sec; delay: 600 ms
+N12 wev1: [14:     wl_keyboard] enter: serial: 4; surface: 3
+N12 wev1: [14:     wl_keyboard] modifiers: serial: 0; group: 0
+N12 wev1:                       depressed: 00000000
+N12 wev1:                       latched: 00000000
+N12 wev1:                       locked: 00000000
+N12 wev1: [13:      wl_pointer] enter: serial: 5; surface: 3, x, y: 608.000000, 368.000000
+N12 wev1: [13:      wl_pointer] frame
+N12 wev1: [13:      wl_pointer] motion: time: -; x, y: 68.000000, 68.000000
+N12 wev1: [13:      wl_pointer] frame
+N12 wev1: [13:      wl_pointer] motion: time: -; x, y: 268.000000, 168.000000
+N12 wev1: [13:      wl_pointer] frame
+N12 wev1: [13:      wl_pointer] motion: time: -; x, y: 468.000000, 368.000000
+N12 wev1: [13:      wl_pointer] frame
+N12 wev1: [13:      wl_pointer] button: serial: 6; time: -; button: 272 (left), state: 1 (pressed)
+N12 wev1: [13:      wl_pointer] frame
+N12 wev1: [13:      wl_pointer] button: serial: 7; time: -; button: 272 (left), state: 0 (released)
+N12 wev1: [13:      wl_pointer] frame
+N12 wev1: [14:     wl_keyboard] key: serial: 8; time: -; key: 43; state: 1 (pressed)
+N12 wev1:                       sym: h            (104), utf8: 'h'
+N12 wev1: [14:     wl_keyboard] key: serial: 9; time: -; key: 43; state: 0 (released)
+N12 wev1:                       sym: h            (104), utf8: ''
+N12 wev1: [14:     wl_keyboard] key: serial: 10; time: -; key: 32; state: 1 (pressed)
+N12 wev1:                       sym: o            (111), utf8: 'o'
+N12 wev1: [14:     wl_keyboard] key: serial: 11; time: -; key: 32; state: 0 (released)
+N12 wev1:                       sym: o            (111), utf8: ''
+N12 wev1: [14:     wl_keyboard] key: serial: 12; time: -; key: 46; state: 1 (pressed)
+N12 wev1:                       sym: l            (108), utf8: 'l'
+N12 wev1: [14:     wl_keyboard] key: serial: 13; time: -; key: 46; state: 0 (released)
+N12 wev1:                       sym: l            (108), utf8: ''
+N12 wev1: [14:     wl_keyboard] key: serial: 14; time: -; key: 38; state: 1 (pressed)
+N12 wev1:                       sym: a            (97), utf8: 'a'
+N12 wev1: [14:     wl_keyboard] key: serial: 15; time: -; key: 38; state: 0 (released)
+N12 wev1:                       sym: a            (97), utf8: ''
+N12 wev1: [14:     wl_keyboard] key: serial: 16; time: -; key: 50; state: 1 (pressed)
+N12 wev1:                       sym: Shift_L      (65505), utf8: ''
+N12 wev1: [14:     wl_keyboard] modifiers: serial: 0; group: 0
+N12 wev1:                       depressed: 00000001: Shift 
+N12 wev1:                       latched: 00000000
+N12 wev1:                       locked: 00000000
+N12 wev1: [14:     wl_keyboard] key: serial: 18; time: -; key: 38; state: 1 (pressed)
+N12 wev1:                       sym: A            (65), utf8: 'A'
+N12 wev1: [14:     wl_keyboard] key: serial: 19; time: -; key: 38; state: 0 (released)
+N12 wev1:                       sym: A            (65), utf8: ''
+N12 wev1: [14:     wl_keyboard] key: serial: 20; time: -; key: 50; state: 0 (released)
+N12 wev1:                       sym: Shift_L      (65505), utf8: ''
+N12 wev1: [14:     wl_keyboard] modifiers: serial: 0; group: 0
+N12 wev1:                       depressed: 00000000
+N12 wev1:                       latched: 00000000
+N12 wev1:                       locked: 00000000
+N12 wev1: [14:     wl_keyboard] key: serial: 22; time: -; key: 36; state: 1 (pressed)
+N12 wev1:                       sym: Return       (65293), utf8: ''
+N12 wev1: [14:     wl_keyboard] key: serial: 23; time: -; key: 36; state: 0 (released)
+N12 wev1:                       sym: Return       (65293), utf8: ''
+N12 wev1: [14:     wl_keyboard] key: serial: 24; time: -; key: 96; state: 1 (pressed)
+N12 wev1:                       sym: F12          (65481), utf8: ''
+N12 wev1: [14:     wl_keyboard] key: serial: 25; time: -; key: 96; state: 0 (released)
+N12 wev1:                       sym: F12          (65481), utf8: ''
+N12 wev1: [14:     wl_keyboard] leave: serial: 29; surface: 3
+N12 wev1: [14:     wl_keyboard] enter: serial: 31; surface: 3
+N12 wev1: [14:     wl_keyboard] modifiers: serial: 0; group: 0
+N12 wev1:                       depressed: 00000000
+N12 wev1:                       latched: 00000000
+N12 wev1:                       locked: 00000000
+N12 wev1: [14:     wl_keyboard] leave: serial: 35; surface: 3
+N12 wev1: [13:      wl_pointer] leave: surface: 3
+N12 wev1: [13:      wl_pointer] frame
+N12 wev1: [10:    xdg_toplevel] close
+N12 wev2: [06:         wl_seat] capabilities: pointer keyboard 
+N12 wev2: [06:         wl_seat] name: seat0
+N12 wev2: [10:    xdg_toplevel] configure: width: 0; height: 0
+N12 wev2: [09:     xdg_surface] configure: serial: 33
+N12 wev2: [14:     wl_keyboard] keymap: format: 1 (xkb v1), size: 64757
+N12 wev2: [14:     wl_keyboard] repeat_info: rate: 25 keys/sec; delay: 600 ms
+N12 wev2: [14:     wl_keyboard] enter: serial: 36; surface: 3
+N12 wev2: [14:     wl_keyboard] modifiers: serial: 0; group: 0
+N12 wev2:                       depressed: 00000000
+N12 wev2:                       latched: 00000000
+N12 wev2:                       locked: 00000000
+N12 wev2: [13:      wl_pointer] enter: serial: 38; surface: 3, x, y: 372.000000, 272.000000
+N12 wev2: [13:      wl_pointer] frame
+N12 wev2: [10:    xdg_toplevel] close
+N12 helix-display: client 0: wev: frames
+N12 helix-display: client 1: org.freedesktop.weston.simple-shm: frames
+N12 helix-display: client 2: wev: frames
+N12 helix-display: ended
+HELIX-N12-LINUX: done
+[   21.611498] reboot: Power down
