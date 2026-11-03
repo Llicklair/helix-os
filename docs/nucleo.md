@@ -1958,3 +1958,73 @@ leer y los sitios de datos.
 - Wine no puede mapear código de sus ficheros temporales, y no se sabe qué deja de hacer por eso.
 - Comprobar es lento: no hay SHA-256 con instrucciones de la CPU (SHA-NI), y cada fichero se lee
   dos veces la primera vez (para comprobarlo, y para dar lo pedido).
+
+
+## Mejora 9 · servicios que arrancan cuando se les llama, lo mejor de macOS (3) (fijada el 2026-11-03, antes de escribir el código)
+
+De macOS, lo tercero: **`launchd`**. En macOS ningún servicio se arranca «por si acaso». Cada uno
+se declara en un fichero, y `launchd` tiene abierto su socket desde el principio: el servicio
+arranca con la primera conexión, puede irse cuando no tiene trabajo, y la conexión siguiente lo
+vuelve a arrancar. Los que tienen que estar siempre vivos (`KeepAlive`) se vuelven a arrancar si
+caen, pero no más de una vez por intervalo (`ThrottleInterval`), para que uno que falla nada más
+arrancar no se coma la máquina.
+
+**Diseño**:
+
+- **El gestor, `helix-launch`**: un programa de Hélix, en Rust (`kernel/helix-launch`), sin nada
+  de fuera, que corre sobre la personalidad Linux y va en el disco sellado
+  (`/usr/bin/helix-launch`). Es lo que `launchd` es en macOS: un programa del espacio de usuario,
+  no el núcleo.
+- **Los servicios, en `/etc/helix/services`**, en el disco sellado: uno por línea, con su nombre,
+  cómo arranca y su programa con sus argumentos.
+  - `on-demand RUTA`: el gestor hace el socket `AF_UNIX` en RUTA, escucha, y arranca el programa
+    con la primera conexión que espera.
+  - `keep-alive`: arranca con el gestor y, cada vez que termina, otra vez.
+- **El socket, como lo esperan los programas de Linux**: el servicio lo recibe como con la
+  activación por socket de systemd, que es el contrato que ya hablan los demonios de Linux:
+  `LISTEN_FDS=1`, `LISTEN_PID` (su número de proceso) y el descriptor 3. Mientras corre, el gestor
+  no mira su socket; cuando termina, vuelve a mirarlo. Lo que llegue entretanto espera en la cola
+  del socket.
+- **El intervalo mínimo es de 1 s**: ningún servicio arranca dos veces en menos de 1 s (en macOS,
+  10 s por omisión).
+- **El estado**, en `/tmp/servicios/estado`, que el gestor reescribe con cada cambio: cada
+  servicio, si espera o corre, su número de proceso, cuántas veces arrancó y su último código.
+- **Con `SIGTERM`**, el gestor manda `SIGTERM` a sus servicios, espera a que terminen (1 s, y
+  después `SIGKILL`), borra sus sockets y termina con 0.
+- **Los servicios de prueba son modos nuevos de `linux-check`**: `eco`, que recibe el socket,
+  contesta cada línea con su número de proceso y se va tras 2 s sin conexiones; `mira`, igual,
+  pero contesta lo que pasa al leer `/disk/etc/os-release`; `latido`, que escribe una línea cada
+  100 ms y no termina nunca; `cae`, que termina con 1 nada más arrancar; y el cliente, `pide`.
+
+**Cómo se prueba**: en los 3 arranques normales, con el disco sellado (N11). El núcleo lanza el
+gestor, y `sh` hace de cliente con `linux-check pide`. El fichero de servicios queda fijado en
+`kernel/services.txt`:
+
+| Servicio | Cómo | Programa |
+|---|---|---|
+| `eco` | `on-demand /tmp/servicios/eco.sock` | `linux-check eco` |
+| `mira` | `on-demand /tmp/servicios/mira.sock` | `linux-check mira` |
+| `latido` | `keep-alive` | `linux-check latido /tmp/servicios/latido.log` |
+| `cae` | `keep-alive` | `linux-check cae` |
+
+| # | Criterio |
+|---|---|
+| L1 | **Bajo demanda.** Con el gestor en marcha, `eco` no corre: su socket existe, y no hay ningún proceso de `eco`. La primera conexión lo arranca y recibe «eco PID hola». Una segunda, mientras sigue en marcha, la atiende el mismo proceso. `eco` dice que recibió el socket como en systemd: `LISTEN_FDS=1`, su `LISTEN_PID` y el descriptor 3 |
+| L2 | **Se va, y vuelve cuando se le llama.** Tras 2 s sin conexiones, `eco` termina solo, el gestor lo anota (código 0) y vuelve a esperar en su socket. La conexión siguiente lo arranca otra vez, con otro número de proceso, y recibe su respuesta: no se pierde ninguna |
+| L3 | **Siempre vivo.** `latido` corre desde que arranca el gestor. Muerto con `kill -9`, el gestor lo vuelve a arrancar, no antes de 1 s desde su arranque anterior, y su fichero sigue creciendo, con el número de proceso nuevo |
+| L4 | **Sin tormentas.** `cae`, que termina con 1 nada más arrancar, arranca como mucho 6 veces en 5 s, y el estado dice que su último código fue 1 |
+| L5 | **Ningún permiso de más, y se para entero.** (a) Con «linux-check cannot read /disk/etc/os-release», `mira`, arrancado por el gestor, contesta «Permission denied», y el bloqueo queda anotado: un servicio no tiene más permisos que cualquier programa. (b) Con `SIGTERM`, el gestor para sus servicios, borra sus sockets y termina con 0, y no queda ninguna tarea de Linux. (c) Dos rondas enteras (el gestor, las pruebas y pararlo) dejan los marcos libres, el montón y la capa de `fs` como tras la primera |
+| L6 | **Medido**, en la misma máquina emulada, en Hélix y en Linux 6.8 (el mismo gestor y los mismos servicios): la primera conexión a `eco`, que lo arranca, y otra con `eco` ya en marcha |
+
+Y N1 a N11 (y las mejoras 5 a 8) se siguen cumpliendo.
+
+**Lo que la mejora 9 no cubre, y se dice**:
+- **El gestor no es aún el primer proceso**: lo lanza la prueba de arranque, no el núcleo al
+  empezar.
+- **Los servicios propios de Hélix** (el driver del disco y `fs`) siguen arrancándolos el núcleo y
+  su guardián, no el gestor.
+- **Lo demás de `launchd`**: arrancar a una hora (`StartCalendarInterval`), al cambiar un fichero
+  (`WatchPaths`), los puertos de Mach y XPC, y un usuario o un perfil por servicio (los perfiles
+  son la mejora 10).
+- **Pedirle cosas al gestor** (cargar o parar un servicio, como `launchctl`): solo lee su fichero al
+  empezar.
