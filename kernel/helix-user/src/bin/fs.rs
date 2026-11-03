@@ -1760,7 +1760,12 @@ impl Server {
                 self.cold = false;
                 Ok(n as i64)
             }
-            op::CACHE => Ok(cache::report(data) as i64),
+            op::CACHE => {
+                if r.length == 1 {
+                    cache::empty();
+                }
+                Ok(cache::report(data) as i64)
+            }
             op::DISK => Ok(self.disk_info().encode(data) as i64),
             op::SNAPSHOT => self.snapshot(&path, data),
             op::ROLLBACK => self.rollback(&path, data),

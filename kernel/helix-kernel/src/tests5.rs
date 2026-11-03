@@ -249,6 +249,8 @@ pub fn run(r: &mut Report) {
     // (b) the driver stopped in the middle of a read: started again, the same output.
     let (restarts_before, _) = storage::restarts();
     let (frames_before_crash, _) = memory::frame_counts();
+    // Mejora 11: the 8 MiB file was just read, and the file server keeps it: from the disk again.
+    cold_cache();
     let failing = storage::fail_after(20);
     let again = case(3, false);
     let (restarts, stopped) = storage::restarts();
@@ -274,6 +276,8 @@ pub fn run(r: &mut Report) {
     for _ in 0..2 {
         case(3, false);
     }
+    // From the disk, through the driver, as it says (mejora 11: not from the file server's cache).
+    cold_cache();
     let t0 = arch::cycles();
     let timed = case(3, false);
     let sha_cycles = arch::cycles() - t0;
@@ -281,6 +285,24 @@ pub fn run(r: &mut Report) {
         "reading 8 MiB of the raw disk, the driver in ring 3: {} cycles (reads of {} KiB; the whole image of {} bytes, {} cycles); `busybox sha256sum` of the 8 MiB file from the disk, through `fs` and the driver: {sha_cycles} cycles (start to end, rdtsc in the kernel); Linux's side by kernel/run.sh, this emulated machine; what the disk takes (its two tasks, their DMA and transfer pages): {} frames",
         report.cycles_8mib, storage::block::WINDOW_PAGES * 4, report.bytes, report.cycles,
         frames_start as i64 - memory::frame_counts().0 as i64));
+}
+
+/// Mejora 11: the file server's cache emptied, so that what is read next comes from the disk,
+/// through the driver.
+fn cold_cache() {
+    let request = protocol::Request {
+        op: protocol::op::CACHE,
+        slot: 0,
+        tag: 0,
+        handle: 0,
+        position: 0,
+        length: 1,
+        path: 0,
+        confined: 0,
+    };
+    if let Ok((_, slot)) = storage::call(request, None) {
+        storage::free(slot);
+    }
 }
 
 fn channel() -> u16 {

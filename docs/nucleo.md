@@ -2296,6 +2296,24 @@ cosas, y es lo que difiere del diseño fijado:
 Con eso, el segundo arranque de desarrollo dio 386 140 ciclos. C1 sigue pidiendo lo mismo: a lo
 sumo 450 000.
 
+**Primera tanda medida (2026-11-03): no cumplida.** Se pasó `bash kernel/run.sh` con el código del
+commit `202e76f`.
+- **Lo que pasó**: los seis criterios de la mejora 11, en los 3 arranques (C1: 405 829, 393 472 y
+  389 334 ciclos). También los arranques de N11, las cadenas de las mejoras 7 y 8, el de
+  `kernel/m11.sh` y los casos que se comparan con Linux y con Windows 10.
+- **Lo que falló: N5.5, en los 3 arranques normales.** Con él falló M10.5, que pide que todo lo
+  anterior pase.
+- **Por qué falló.** N5.5 para el driver a mitad de su lectura número 20 y mira que el núcleo lo
+  vuelva a arrancar. Lo hace mientras `sha256sum` lee el fichero de 8 MiB, que se acababa de leer.
+  Con la caché, `fs` lo tenía casi entero, y no llegó a pedir 20 lecturas. El fallo quedó armado y
+  saltó después, en las medidas de N5.6. Allí el driver volvió a arrancar bien.
+- **Por qué no se vio antes**: los arranques de desarrollo (`ONLY=M11`) no pasan por N5.
+
+**Se cambió la prueba, no el criterio.** Antes de armar el fallo, el núcleo pide a `fs` que vacíe su
+caché (`CACHE` con `length` 1). Lo mismo antes de la vuelta que mide N5.6, cuyo criterio dice «en
+Hélix desde su disco». Después se repitió la tanda entera. Los brutos de la primera tanda están en
+[`evidence/mejora11/primera-tanda/`](evidence/mejora11/primera-tanda/).
+
 **Lo que la mejora 11 no cubre, y se dice**:
 - Que el núcleo sirva `read` de las páginas que ya guarda (mejora 6) sin preguntar a `fs`: sería
   más rápido, pero cambiaría quién sabe del disco.

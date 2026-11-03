@@ -166,7 +166,8 @@ pub mod op {
     pub const CONFINE: u8 = 39;
     /// Mejora 11: what the server's block cache says, as u64s in the slot's data: blocks found
     /// in it, blocks not found, blocks put in it, times it was emptied, requests asked of the
-    /// driver, blocks it holds now, and the most it holds.
+    /// driver, blocks it holds now, and the most it holds. With length 1, the cache is emptied
+    /// first: what is read next comes from the disk (N5.5 and N5.6, which are about the driver).
     pub const CACHE: u8 = 40;
 }
 
