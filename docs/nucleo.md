@@ -2434,8 +2434,86 @@ que vio Windows en `windows.log`.
 **Estado (2026-11-03, 19:16): no cumplida.** Ninguna de las tres tandas cumplió. El código sigue en
 la rama `n5`, y los criterios no se mueven.
 
+**Qué era (2026-11-03, por la noche): la pila del núcleo, sin poner a cero.** Se comprobó con
+compilaciones de diagnóstico que no se guardan, en arranques completos, 200 vueltas de `abre 1000`
+en cada uno, con `perf` junto a QEMU:
+- **Pasa en arranques completos**: 11 de 200 vueltas lentas en el primero, de 2,1 a 7,6 millones
+  de ciclos (la mediana, 474 517 con `perf`).
+- **El perfil de QEMU en las vueltas lentas es otro.** Va al camino con el que QEMU detecta el
+  código que se cambia a sí mismo:
+
+  | Función de QEMU | Vueltas lentas | Rápidas |
+  |---|---|---|
+  | `tb_tc_cmp` | 8,4 % | 0,5 % |
+  | `tb_invalidate_phys_page_range__locked` | 7,0 % | 0,3 % |
+  | `page_trylock_add` | 6,3 % | 0,3 % |
+  | `page_collection_lock` | 4,8 % | 0,3 % |
+  | `notdirty_write` | 3,7 % | 0,1 % |
+
+- **Por qué.**
+  - QEMU recuerda qué marcos físicos tienen código que tradujo. Mientras un marco tenga algo
+    traducido, cada escritura en él va por ese camino lento, para ver si hay que tirar algo.
+  - El núcleo da los marcos uno tras otro, dando la vuelta a toda la memoria, y en un arranque
+    completo muchos tuvieron antes el código de otros programas.
+  - Las páginas de los procesos y las tablas de páginas se ponen a cero al darlas, y con eso QEMU
+    tira lo traducido. Las 4 páginas de la pila del núcleo de cada hilo nuevo no se ponen a cero.
+  - Si a una pila le tocan marcos con código traducido, su parte de abajo, que casi nunca se
+    escribe, lo guarda durante toda la vida del hilo. Así, cada escritura del núcleo en esa pila va
+    lenta: cada petición, cada interrupción y cada cambio de tarea.
+- **Lo que explica.**
+  - Que dure lo que vive un proceso, y que dependa de los marcos que le tocan.
+  - Que salga en arranques completos y no en los `M11D`.
+  - Que QEMU no invalide nada: las escrituras no caen donde está lo traducido.
+  - Que los tics caigan en `fs` y en `linux-check` en el anillo 3: el núcleo trabaja con las
+    interrupciones cerradas, y el tic llega al volver al anillo 3.
+- **Comprobado.** La misma compilación, poniendo a cero los 4 marcos de cada pila del núcleo al
+  darlos, en 3 arranques completos:
+  - 0 vueltas lentas de 600, y la peor, 501 684 ciclos;
+  - C1 de esos arranques, 390 078, 394 642 y 414 628.
+  - Sin ese cambio, con un 5,5 % de vueltas lentas, que no salga ninguna en 600 tiene una
+    probabilidad de alrededor de 2·10⁻¹⁵.
+
+Es del núcleo, no de la caché de `fs`. En hardware real no costaría nada: es un efecto de la
+emulación. Pero C1 se mide en QEMU. Por eso se arregla aparte, como la **mejora 12**, con sus
+criterios fijados antes, y después se repite la tanda medida de la mejora 11.
+
 **Lo que la mejora 11 no cubre, y se dice**:
 - Que el núcleo sirva `read` de las páginas que ya guarda (mejora 6) sin preguntar a `fs`: sería
   más rápido, pero cambiaría quién sabe del disco.
 - Escribir al disco más tarde (*write-back*): lo escrito va al disco como hasta ahora.
 - Interrupciones del disco: el driver sigue sondeando su cola.
+
+## Mejora 12 · las pilas del núcleo, a cero (fijada el 2026-11-03, antes de escribir el código)
+
+La mejora 11 encontró por qué, en arranques completos, una de cada veinte órdenes iba de 4 a 17
+veces más despacio. Cada hilo nuevo recibe una pila del núcleo de 4 páginas, y esos marcos no se
+ponen a cero. Si tuvieron código que QEMU tradujo, QEMU lo sigue guardando, y cada escritura en esa
+pila va por su camino lento durante toda la vida del hilo. Una compilación de diagnóstico que las
+ponía a cero no tuvo ninguna orden lenta en 600 (sección de la mejora 11).
+
+**Diseño**:
+- **`alloc_kernel_stack` pone a cero cada uno de sus 4 marcos antes de darlo.** Lo mismo hacen ya
+  las tablas de páginas y las páginas de los procesos.
+- **Linux, como vara de medir, también da sus pilas a cero**: `THREADINFO_GFP` lleva `__GFP_ZERO`,
+  y una pila que vuelve a usar se limpia con `memset`.
+- **Lo que cuesta**: escribir 16 KiB por hilo nuevo.
+- **En hardware real no cambia la velocidad**: lo que arregla es un efecto de la emulación (QEMU
+  TCG). De paso, ninguna pila empieza con bytes de otra tarea.
+- **Nada más cambia.**
+
+En QEMU con OVMF, **en 3 arranques seguidos**. N1 a N11 y las mejoras 6 a 11 se siguen cumpliendo,
+y sus casos dan lo mismo que en Linux y en Windows. Esa misma tanda es la que se repite de la
+mejora 11:
+
+| # | Criterio |
+|---|---|
+| K1 | **A cero, aunque hubiera datos.** El núcleo llena 4 marcos libres con `0xA5`, los suelta y toma una pila del núcleo. Le tocan esos 4 marcos, y sus 16 KiB son ceros. Se suelta otra vez |
+| K2 | **Sin órdenes lentas.** `linux-check abre 1000 /disk/dir/a.txt` 50 veces seguidas, cada una un proceso nuevo: ninguna cuesta más de dos veces la mediana de las 50 |
+| K3 | **Lo demás, igual.** Todo lo anterior a la mejora 12 pasa en cada arranque, también la mejora 11 |
+| K4 | **Medido**, en la misma máquina emulada: los ciclos que tarda el núcleo en dar una pila, con la puesta a cero, y la mediana y la peor de las 50 de K2 |
+
+**Lo que la mejora 12 no cubre, y se dice**:
+- **El montón del núcleo** se toma una sola vez al arrancar, y sus marcos no se ponen a cero. Si el
+  firmware tuvo código en ellos, QEMU lo arrastra en todos los arranques por igual. No está medido.
+- **Que el núcleo no dé la vuelta a toda la memoria** antes de volver a usar un marco: sigue
+  haciéndolo.
