@@ -41,6 +41,9 @@ every SHA-256 above it made again (T2: a disk that matches itself but not the se
 
     helixfs.py IMAGE --tamper OUT --path PATH [--path PATH ...] [--rehash]
 
+Mejora 9: each --text puts SOURCE's bytes at DEST as a file to read (0644), not a program:
+the services of /etc/helix/services.
+
 Mejora 8: version 3 (--version 3) is version 2 with a list of snapshots, each the inode table of
 a state kept, under the superblock: it starts empty, and --check checks every snapshot's tree as
 the live one's.
@@ -124,7 +127,7 @@ def kind_of(content):
 DATA_PLACES = b"/tmp\n/w\n/wine\n"
 
 
-def tree(extra=(), links=()):
+def tree(extra=(), links=(), texts=()):
     """The fixed tree: {name: bytes} for a file, {name: dict} for a folder. N5's under /disk,
     each (path, bytes) of `extra` as a program, and each (path, target) of `links` as a
     symbolic link."""
@@ -144,7 +147,8 @@ def tree(extra=(), links=()):
         # Hito N11: what can be written on the sealed system.
         "etc": {"helix": {"data": DATA_PLACES}},
     }
-    for path, content in [(p, Program(d)) for p, d in extra] + [(p, Link(t)) for p, t in links]:
+    entries = [(p, Program(d)) for p, d in extra] + [(p, Link(t)) for p, t in links] + [(p, bytes(d)) for p, d in texts]
+    for path, content in entries:
         *folders, name = [p for p in path.split("/") if p]
         here = root
         for folder in folders:
@@ -586,6 +590,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("image")
     ap.add_argument("--file", action="append", default=[], metavar="DEST=SOURCE")
+    ap.add_argument("--text", action="append", default=[], metavar="DEST=SOURCE")
     ap.add_argument("--link", action="append", default=[], metavar="DEST=TARGET")
     ap.add_argument("--import", dest="imports", action="append", default=[], metavar="DIR")
     ap.add_argument("--cpio")
@@ -619,7 +624,12 @@ def main():
         with open(source, "rb") as f:
             extra.append((dest, f.read()))
     links = [tuple(spec.split("=", 1)) for spec in args.link]
-    root = tree(extra, [(dest, target.encode()) for dest, target in links])
+    texts = []
+    for spec in args.text:
+        dest, source = spec.split("=", 1)
+        with open(source, "rb") as f:
+            texts.append((dest, f.read()))
+    root = tree(extra, [(dest, target.encode()) for dest, target in links], texts)
     for folder in args.imports:
         import_tree(root, folder)
     image, nodes = build(root, args.version, args.free_mib * (1 << 20) // BLOCK)

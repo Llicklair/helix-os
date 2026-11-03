@@ -441,6 +441,31 @@ fn main() {
             session / 1_000_000
         );
     }
+    // Mejora 9: the same manager and services as on Hélix (/etc/helix/services in the tree):
+    // what the first connection to `eco`, which starts it, costs, and one with it running.
+    if std::path::Path::new("/usr/bin/helix-launch").exists() {
+        let _ = std::fs::remove_dir_all("/tmp/servicios");
+        if let Ok(mut manager) = Command::new("/usr/bin/helix-launch").env_clear().env("PATH", "/bin").spawn() {
+            for _ in 0..100 {
+                let state = std::fs::read_to_string("/tmp/servicios/estado").unwrap_or_default();
+                if state.lines().any(|l| l.starts_with("latido corre")) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            let ask = |text: &[u8]| {
+                let (_, out, _) =
+                    run_at("/usr/bin/linux-check", &[b"linux-check", b"pide", b"/tmp/servicios/eco.sock", text], b"");
+                String::from_utf8_lossy(&out).trim().to_string()
+            };
+            let (first, warm) = (ask(b"hola"), ask(b"otra"));
+            unsafe { syscall(62, manager.id() as u64, 15, 0, 0, 0) }; // kill(SIGTERM)
+            let ended = manager.wait().map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
+            println!(
+                "HELIX-LINUX: Linux {release}: helix-launch: the first connection to eco, which starts it: {first:?}; one with eco running: {warm:?}; the manager ended with {ended} after SIGTERM"
+            );
+        }
+    }
     // Mejora 7: writing 1 MiB and keeping it with fsync, on ext4 over a virtio disk of its own
     // (/dev/vdb, made by kernel/run.sh with mkfs.ext4), as Hélix does on its writable disk.
     if std::path::Path::new("/usr/bin/linux-check").exists() {

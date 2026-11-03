@@ -46,6 +46,7 @@ mod tests8;
 mod tests9;
 mod tests_m7;
 mod tests_m8;
+mod tests_m9;
 #[cfg(feature = "trace")]
 mod trace;
 mod trap;

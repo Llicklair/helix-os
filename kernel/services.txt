@@ -1,0 +1,7 @@
+# Mejora 9 (docs/nucleo.md, fixed before writing the code): the services helix-launch keeps,
+# on the sealed disk at /etc/helix/services. One a line: NAME, how it starts (on-demand SOCKET,
+# or keep-alive), and its program with its arguments.
+eco     on-demand /tmp/servicios/eco.sock   /usr/bin/linux-check eco
+mira    on-demand /tmp/servicios/mira.sock  /usr/bin/linux-check mira
+latido  keep-alive                          /usr/bin/linux-check latido /tmp/servicios/latido.log
+cae     keep-alive                          /usr/bin/linux-check cae

@@ -1006,6 +1006,11 @@ pub fn reap(id: u64) -> Option<Ending> {
     reap_or_wait(id, false).map(|(ending, _)| ending)
 }
 
+/// As `reap`, and gives back what the task wrote, if it was a Linux process.
+pub fn reap_full(id: u64) -> Option<(Ending, Option<Output>)> {
+    reap_or_wait(id, false)
+}
+
 /// Linux tasks not freed yet: (running, ended).
 pub fn linux_tasks() -> (usize, usize) {
     without_interrupts(|| {

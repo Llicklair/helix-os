@@ -21,8 +21,11 @@
 //! - hito N9 (n9.rs): `shared`, `altstack`, `gs`, `unixpath` and `spawn` (said the same on
 //!   Hélix and Linux), `procexe`, `wxflip`, `churn <n>` and `measure-files`.
 //! - mejora 7 (m7.rs): `fsync <file>`, `commit <dir> <n>` and `churn-sync <dir> <n>`.
+//! - mejora 9 (m9.rs), services for helix-launch: `eco`, `mira`, `latido <file>`, `cae`, and
+//!   the client `pide <socket> <text>`.
 
 mod m7;
+mod m9;
 mod n8;
 mod n9;
 
@@ -82,6 +85,11 @@ fn main() {
         Some("churn") => n9::churn(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(1000)),
         Some("measure-files") => n9::measure(),
         Some("fsync") => m7::fsync(args.get(2).map_or("/tmp/f", |s| s)),
+        Some("eco") => m9::eco(),
+        Some("mira") => m9::mira(),
+        Some("latido") => m9::latido(args.get(2).map_or("/tmp/latido", |s| s)),
+        Some("cae") => m9::cae(),
+        Some("pide") => m9::pide(args.get(2).map_or("", |s| s), args.get(3).map_or("hola", |s| s)),
         Some("commit") => {
             m7::commit(args.get(2).map_or("/tmp", |s| s), args.get(3).and_then(|n| n.parse().ok()).unwrap_or(20))
         }

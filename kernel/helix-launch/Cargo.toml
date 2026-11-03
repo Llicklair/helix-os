@@ -1,0 +1,10 @@
+[package]
+name = "helix-launch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Mejora 9 (docs/nucleo.md): Hélix's service manager, as macOS's launchd, a program of the
+# user space on the Linux personality (x86_64-unknown-linux-musl, the standard library, nothing
+# from outside), on the sealed disk at /usr/bin/helix-launch.
+[dependencies]
