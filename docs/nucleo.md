@@ -144,7 +144,8 @@ macOS, y N14 ya no lleva un programa de macOS. El 2026-11-03, con N11 cumplido, 
 resto de las ideas de macOS antes de N12, en este orden: las instantáneas del disco, los servicios
 que arrancan cuando se les llama y los perfiles de lo que cada programa puede hacer. Van como
 mejoras 8, 9 y 10 (en `docs/helixfs.md` la 8), para no correr otra vez los números de los hitos. Las tres
-se cumplieron ese mismo día.
+se cumplieron ese mismo día. La mejora 11 (una caché de bloques en `fs`) destapó la 12 (las pilas
+del núcleo, a cero), y se cumplieron juntas, también el 2026-11-03.
 
 ## Hito N1 · el núcleo arranca y se gobierna solo (fijado el 2026-11-01, antes de construirlo)
 
@@ -2477,6 +2478,31 @@ Es del núcleo, no de la caché de `fs`. En hardware real no costaría nada: es 
 emulación. Pero C1 se mide en QEMU. Por eso se arregla aparte, como la **mejora 12**, con sus
 criterios fijados antes, y después se repite la tanda medida de la mejora 11.
 
+**Resultado (2026-11-03, cuarta tanda medida): cumplida**, los seis criterios. Se pasó
+`bash kernel/run.sh` con el código de la mejora 12 (commit `98ce8ec`), con Windows vigilado como en
+la tercera. Los 3 arranques normales pasan, y también los de N11 (T1 y T2), las cadenas de las
+mejoras 7 y 8, `kernel/m11.sh` y los casos que se comparan con Linux y con Windows 10. Los brutos
+están en [`evidence/mejora12/`](evidence/mejora12/), porque la tanda es la misma.
+
+| # | Resultado |
+|---|---|
+| C1 | ✓ 406 285, 407 562 y 423 365 ciclos por vuelta, tras el calentamiento, con 1000 de 1000 aperturas y lecturas; a lo sumo 450 000 |
+| C2 | ✓ En toda la orden (`sh`, la carga de `linux-check` y sus 1000 vueltas), `fs` no pidió nada al driver: la caché encontró 1002 bloques y no le faltó ninguno, en los 3 arranques |
+| C3 | ✓ En `kernel/m11.sh`, las tres lecturas dieron lo último escrito, y el host encontró en `/tmp/m11.txt` «tres» 3000 veces (15 000 bytes), con el disco bien |
+| C4 | ✓ N11.1, N11.4, N11.5 y N11.6 pasaron en cada arranque, con la caché, y N11.2 y N11.3 en los de `kernel/n11.sh` |
+| C5 | ✓ Los marcos y el montón libres, igual antes y después (en el primer arranque, 215 075 marcos y 14 408 928 bytes); la caché, en sus 2048 bloques; ninguna tarea de Linux quedó |
+| C6 | ✓ Abajo |
+
+| Medido, en la misma máquina emulada | Hélix (3 arranques) | Linux 6.8 |
+|---|---|---|
+| Abrir, leer 1 byte y cerrar `/disk/dir/a.txt` (`linux-check abre 1000`) | de 406 285 a 423 365 ciclos (en la mejora 10, sin la caché, de 4,45 a 4,62 millones) | 110 446 ciclos |
+| Bloques que la caché encontró y no, en todo el arranque | unos 340 000 y unos 191 500 | — |
+
+**Cómo hay que leerlo**: abrir un fichero en Hélix pasa de unas 37 veces lo de Linux a unas 3,7.
+Lo que queda es sobre todo el viaje: en la medida de antes del cambio de diseño, unos 357 000
+ciclos por vuelta estaban fuera de `fs`, en el núcleo, los mensajes y los cambios de tarea. Linux
+lo resuelve dentro del núcleo.
+
 **Lo que la mejora 11 no cubre, y se dice**:
 - Que el núcleo sirva `read` de las páginas que ya guarda (mejora 6) sin preguntar a `fs`: sería
   más rápido, pero cambiaría quién sabe del disco.
@@ -2511,6 +2537,38 @@ mejora 11:
 | K2 | **Sin órdenes lentas.** `linux-check abre 1000 /disk/dir/a.txt` 50 veces seguidas, cada una un proceso nuevo: ninguna cuesta más de dos veces la mediana de las 50 |
 | K3 | **Lo demás, igual.** Todo lo anterior a la mejora 12 pasa en cada arranque, también la mejora 11 |
 | K4 | **Medido**, en la misma máquina emulada: los ciclos que tarda el núcleo en dar una pila, con la puesta a cero, y la mediana y la peor de las 50 de K2 |
+
+Antes de medir se pasaron dos arranques de desarrollo (`ONLY=M12`, que nunca cuentan). Con el
+cambio, los cuatro criterios pasaron. Sin la puesta a cero, en un arranque hecho a propósito, K1
+falló como debía: «its 16 KiB are zeros (FAILED)».
+
+**Resultado (2026-11-03): cumplida**, los cuatro criterios. Lo comprueba `bash kernel/run.sh` (la
+misma tanda que cumple la mejora 11): los 3 arranques normales pasan, y también los de N11 (T1 y
+T2), las cadenas de las mejoras 7 y 8, `kernel/m11.sh` y los casos que se comparan con Linux y con
+Windows 10. Los brutos están en [`evidence/mejora12/`](evidence/mejora12/), con lo que vio Windows en
+`windows.log`.
+
+| # | Resultado |
+|---|---|
+| K1 | ✓ En los 3 arranques, a la pila le tocaron los 4 marcos llenos de `0xA5` al primer intento, y sus 16 KiB eran ceros |
+| K2 | ✓ Las 50 órdenes, con 1000 de 1000 aperturas cada una. Medianas de 405 318, 399 128 y 399 337 ciclos; las peores, 439 872, 481 327 y 450 429: ninguna llegó a 1,21 veces su mediana |
+| K3 | ✓ Todo lo anterior pasó en cada arranque, la mejora 11 también |
+| K4 | ✓ Abajo |
+
+| Medido, en la misma máquina emulada | Hélix (3 arranques) |
+|---|---|
+| Dar una pila del núcleo, con la puesta a cero (16 seguidas) | 501 948, 526 666 y 140 945 ciclos cada una; en el arranque de desarrollo, 46 364 (y 45 155 sin ponerla a cero) |
+| `linux-check abre 1000`, 50 procesos nuevos (K2) | medianas de 399 128 a 405 318 ciclos; la peor, 481 327 |
+
+**Cómo hay que leerlo**:
+- **La lentitud de la mejora 11 no volvió**: en las tres tandas anteriores, 2 de 9 arranques se
+  toparon con ella. Ahora, ninguna de las 150 órdenes de K2, ni C1.
+- **Dar una pila cuesta más en un arranque completo** (de 141 000 a 527 000 ciclos) que en uno de
+  desarrollo (46 000). Es lo esperado. Poner a cero un marco con código traducido es justo lo que
+  hace a QEMU tirarlo, por el mismo camino lento, pero una vez, al dar la pila, y no durante toda la
+  vida del hilo.
+- **Sin código traducido de por medio, poner a cero 16 KiB cuesta poco**: en el arranque de
+  desarrollo, unos 1200 ciclos de diferencia (46 364 frente a 45 155).
 
 **Lo que la mejora 12 no cubre, y se dice**:
 - **El montón del núcleo** se toma una sola vez al arrancar, y sus marcos no se ponen a cero. Si el

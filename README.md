@@ -77,9 +77,13 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >   - **perfiles de lo que cada programa puede hacer**, el *sandbox* de macOS: el disco sellado dice
 >     qué puede leer, escribir, ejecutar y a qué puede conectar un programa, y lo demás se le niega.
 >     Lo heredan sus hijos, no hay forma de quitarlo, y el servidor de ficheros lo aplica sobre la
->     ruta que alcanza, con los enlaces seguidos.
+>     ruta que alcanza, con los enlaces seguidos;
+>   - **abrir un fichero, unas diez veces más barato**: el servidor de ficheros guarda en una caché
+>     los bloques del disco que lee y las rutas que resuelve. Abrir, leer un byte y cerrar baja de
+>     4,5 millones de ciclos a unos 410 000, sin ir al disco (Linux, en la misma máquina, unos
+>     110 000). Y las pilas del núcleo se dan a cero, como en Linux.
 >
->   En 15 769 líneas. Su objetivo es **la unificación**: los programas y los drivers de
+>   En 16 095 líneas. Su objetivo es **la unificación**: los programas y los drivers de
 >   Linux y de Windows sobre un solo núcleo y un solo modelo de seguridad, con lo mejor de macOS
 >   dentro (hitos N4 a N14). De macOS se toman sus ideas, no sus programas: sin un Mac no se
 >   pueden hacer ni comparar (decidido el 2026-11-02).

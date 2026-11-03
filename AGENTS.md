@@ -48,7 +48,7 @@ bash kernel/run.sh                              # el núcleo de Hélix (docs/nuc
 RUNS=1 bash kernel/run.sh                       # un solo arranque
 ONLY=N10 RUNS=1 bash kernel/run.sh              # desarrollo: un arranque que solo prueba N10 (nunca cuenta como pasada)
 ONLY=N11 RUNS=1 bash kernel/run.sh              # lo mismo con N11, y los arranques T1 y T2 de kernel/n11.sh
-BOOT_TIMEOUT=900 ONLY=M9 RUNS=1 bash kernel/run.sh   # lo mismo con la mejora 9 (o M10), y cada arranque cortado a los 900 s (3600 por defecto)
+BOOT_TIMEOUT=900 ONLY=M9 RUNS=1 bash kernel/run.sh   # lo mismo con la mejora 9 (o M10, M11, M12), y cada arranque cortado a los 900 s (3600 por defecto)
 TRACE=1 ONLY=N10 RUNS=1 bash kernel/run.sh      # lo mismo, y el núcleo escribe por el puerto serie cada llamada que le falla a Wine
 MSYS_NO_PATHCONV=1 python kernel/helixfs.py disk.img --tree out/   # la imagen helixfs (docs/helixfs.md) y su árbol; con --file DESTINO=ORIGEN, programas (N6)
 
@@ -359,6 +359,16 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     primer programa del disco, por la ranura y no con `storage::read_file`: así no cambian las
     páginas guardadas ni lo que N6 cuenta de lo leído.
   - Un `request(...)` nuevo del protocolo lleva `confined: 0`.
+  - Mejora 11, la caché de bloques de `fs` (`fs/cache.rs`) y las rutas que ya resolvió: `op::CACHE`
+    (40) dice lo que encontró, y con `length` 1 la vacía antes. N5.5 y N5.6 la vacían antes de
+    medir el driver (`tests5::cold_cache`): con ella, `fs` casi no le pide nada. C3 se mide en
+    `kernel/m11.sh`, con un disco que se puede escribir. `ONLY=M11` no pasa por N5: antes de una
+    tanda medida, un arranque completo.
+  - Bajo QEMU TCG, un marco que tuvo código traducido hace lenta cada escritura en él mientras QEMU
+    guarde algo de lo traducido. Por eso un marco que el núcleo da para escribir en él se pone a
+    cero al darlo: las pilas del núcleo, desde la mejora 12. Una orden que va varias veces más
+    lenta solo en arranques completos se mira con `perf` junto a QEMU, con los símbolos de su
+    versión (`tb_invalidate_phys_page_range`, `notdirty_write`): así se encontró en la mejora 11.
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).
