@@ -1,0 +1,92 @@
+[update] the disk now: entries ['helix-a.conf']; slot A version 1, B version None
+[update] 1: version 1 is updated to 2 from a disk, and boots it
+[update] 14:22:41 1-to-2: QEMU, KVM: no, software
+grep: /out/update/1-to-2/serial.log: No data available
+grep: /out/update/1-to-2/serial.log: No data available
+[update] 14:25:17 1-to-2: done
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026 (Ubuntu 6.8.0-147.147-generic 6.8.12)
+HELIX-UPDATE: version 1 runs from slot A; no update asked for
+helix login: HELIX-UPDATECHECK: boot e082bd8a: version 1 from slot A (entry helix-a.conf, counting none); entries none; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: none
+HELIX-UPDATECHECK: boot e082bd8a: /dev/vdb: helix-update --reboot (its version 2, this one 1)
+HELIX-UPDATE: version 2 checked; writing it into slot B (this one, 1, runs from slot A)
+HELIX-UPDATECHECK: boot e082bd8a: done on version 1
+Traceback (most recent call last):
+  File "/src/os/update-judge.py", line 271, in <module>
+    measure(sys.argv[2], sys.argv[3])
+  File "/src/os/update-judge.py", line 74, in measure
+    m = {"partitions": parts, "esp": esp_files(disk, parts["helix-esp"]["offset"]), "slots": {}}
+                                                     ~~~~~^^^^^^^^^^^^^
+KeyError: 'helix-esp'
+[update] 2: version 2 boots again, with every check of the other hitos
+[boot] 14:25:17 QEMU, UEFI (OVMF), KVM: no, software
+[boot] 14:28:43 checks (SELFTEST QUIET DESKTOP USER SETUP-CHECK): fail
+HELIX-UPDATE: version 1 runs from slot A; no update asked for
+helix login: HELIX-UPDATECHECK: boot b3db62e8: version 1 from slot A (entry helix-a.conf, counting none); entries none; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: none
+HELIX-UPDATECHECK: boot b3db62e8: done on version 1
+HELIX-SELFTEST: kernel 6.8.0-147-generic; watching (sensor /usr/lib/helix/helix-sensor); 6 policy rules (5 blocked in the kernel, the rest reactive); thresholds [0.5, 1.0, 2.0, 4.0] bits/syscall with evidence [1, 1, 10, 30]; 0 remembered threats
+HELIX-SELFTEST: inside watched, read /etc/shadow: blocked (want blocked); outside: read (want read); in the audit: yes (want yes); syscalls seen: 4159
+HELIX-SELFTEST: PASS
+HELIX-QUIET: watching 300s of normal traffic
+HELIX-USER: system_check could not run: HTTP Error 423: Locked
+HELIX-USER: processes_check could not run: HTTP Error 423: Locked
+HELIX-USER: files_check could not run: HTTP Error 423: Locked
+HELIX-USER: H1 lock: password set (423), the machine keeps a derivation and not the password (True); locked (200), the server refused {'GET /vfs': 423, 'GET /processes': 423, 'GET /system': 423, 'POST /power': 423}; a wrong password 403, the right one 403; the files again 423; password taken away (423)
+HELIX-USER: FAIL
+[boot] picture: /out/update/2-again/tty1.png (1280x800)
+[boot] picture: /out/update/2-again/tty2.png (1280x800)
+Traceback (most recent call last):
+  File "/src/os/update-judge.py", line 271, in <module>
+    measure(sys.argv[2], sys.argv[3])
+  File "/src/os/update-judge.py", line 74, in measure
+    m = {"partitions": parts, "esp": esp_files(disk, parts["helix-esp"]["offset"]), "slots": {}}
+                                                     ~~~~~^^^^^^^^^^^^^
+KeyError: 'helix-esp'
+[update] 3: an update with a piece changed, and one that is not newer
+[update] 14:29:06 3-refused: QEMU, KVM: no, software
+[update] 14:30:22 3-refused: done
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026 (Ubuntu 6.8.0-147.147-generic 6.8.12)
+HELIX-UPDATE: version 1 runs from slot A; no update asked for
+helix login: HELIX-UPDATECHECK: boot 89123720: version 1 from slot A (entry helix-a.conf, counting none); entries none; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: none
+HELIX-UPDATECHECK: boot 89123720: /dev/vdb: helix-update --reboot (its version 3, this one 1)
+HELIX-UPDATE: refused: vmlinuz does not match its SHA-256: nothing written
+HELIX-UPDATECHECK: boot 89123720: /dev/vdc: helix-update --reboot (its version 1, this one 1)
+HELIX-UPDATE: refused: version 1 is not newer than 1, which runs: nothing written
+HELIX-UPDATECHECK: boot 89123720: done on version 1
+Traceback (most recent call last):
+  File "/src/os/update-judge.py", line 271, in <module>
+    measure(sys.argv[2], sys.argv[3])
+  File "/src/os/update-judge.py", line 74, in measure
+    m = {"partitions": parts, "esp": esp_files(disk, parts["helix-esp"]["offset"]), "slots": {}}
+                                                     ~~~~~^^^^^^^^^^^^^
+KeyError: 'helix-esp'
+[update] 4: version 3, with helix broken: it has to go back to 2 by itself
+[update] 14:30:22 4-to-3-back: QEMU, KVM: no, software
+[update] 16:10:29 4-to-3-back: timeout
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026 (Ubuntu 6.8.0-147.147-generic 6.8.12)
+HELIX-UPDATE: version 1 runs from slot A; no update asked for
+helix login: HELIX-UPDATECHECK: boot f928eed7: version 1 from slot A (entry helix-a.conf, counting none); entries none; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: none
+HELIX-UPDATECHECK: boot f928eed7: /dev/vdb: helix-update --reboot (its version 3, this one 1)
+HELIX-UPDATE: version 3 checked; writing it into slot B (this one, 1, runs from slot A)
+HELIX-UPDATECHECK: boot f928eed7: done on version 1
+Traceback (most recent call last):
+  File "/src/os/update-judge.py", line 271, in <module>
+    measure(sys.argv[2], sys.argv[3])
+  File "/src/os/update-judge.py", line 74, in measure
+    m = {"partitions": parts, "esp": esp_files(disk, parts["helix-esp"]["offset"]), "slots": {}}
+                                                     ~~~~~^^^^^^^^^^^^^
+KeyError: 'helix-esp'
+Traceback (most recent call last):
+  File "/src/os/update-judge.py", line 275, in <module>
+    sys.exit(judge(sys.argv[2]))
+             ^^^^^^^^^^^^^^^^^^
+  File "/src/os/update-judge.py", line 114, in judge
+    m0, m1, m2, m3, m4 = (load(f"disk-{n}.json") for n in ("0-before", "1-after-2", "2-again", "3-refused", "4-back"))
+    ^^^^^^^^^^^^^^^^^^
+  File "/src/os/update-judge.py", line 114, in <genexpr>
+    m0, m1, m2, m3, m4 = (load(f"disk-{n}.json") for n in ("0-before", "1-after-2", "2-again", "3-refused", "4-back"))
+                          ^^^^^^^^^^^^^^^^^^^^^^
+  File "/src/os/update-judge.py", line 99, in load
+    with open(os.path.join(outdir, name)) as f:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '/out/update/disk-1-after-2.json'
+exit 1

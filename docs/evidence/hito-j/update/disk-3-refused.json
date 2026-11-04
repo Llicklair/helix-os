@@ -1,0 +1,73 @@
+{
+ "partitions": {
+  "helix-esp": {
+   "number": 1,
+   "offset": 1048576,
+   "bytes": 268435456,
+   "type": "EFI system partition",
+   "partuuid": "41e71ea0-992c-48a3-9364-899729527342"
+  },
+  "helix-a": {
+   "number": 2,
+   "offset": 269484032,
+   "bytes": 2684354560,
+   "type": "Linux x86-64 root (/",
+   "partuuid": "16064cb3-9255-4180-8eaf-18908a4bef11"
+  },
+  "helix-b": {
+   "number": 3,
+   "offset": 2953838592,
+   "bytes": 2684354560,
+   "type": "Linux x86-64 root (/",
+   "partuuid": "c3314099-1e15-4f59-bfba-1bb45ee457d7"
+  },
+  "helix-data": {
+   "number": 4,
+   "offset": 5638193152,
+   "bytes": 1073741824,
+   "type": "Linux filesystem",
+   "partuuid": "9dfd4293-d774-4cb7-a9c0-e5b1b3ffa490"
+  }
+ },
+ "esp": {
+  "EFI/BOOT/BOOTX64.EFI": {
+   "sha256": "7249f158361155d814533d6771aa9734ae7a5041fd4bfbc5990479baf9571a22"
+  },
+  "loader/loader.conf": {
+   "sha256": "c57eb71f54087db6cda80d680d667b4324ea9989157ca680b9fa33ba541f3008",
+   "text": "default helix-*\ntimeout 0\n"
+  },
+  "loader/entries/helix-a.conf": {
+   "sha256": "7858c8115dca84626d53a1128bc01031e97a8c202b7e825dd63909e93c74b5df",
+   "text": "title H\u00e9lix 1 (ranura A)\nsort-key helix\nversion 1\nlinux /A/vmlinuz\ninitrd /A/initrd.img\noptions root=PARTUUID=16064cb3-9255-4180-8eaf-18908a4bef11 rw console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 panic=10\n"
+  },
+  "loader/entries/helix-b.conf": {
+   "sha256": "bb1b5da6f15237d826a16a1e0247363af7bf95ea2a23d4181783c423f9971f1a",
+   "text": "title H\u00e9lix 2 (ranura B)\nsort-key helix\nversion 2\nlinux /B/vmlinuz\ninitrd /B/initrd.img\noptions root=PARTUUID=c3314099-1e15-4f59-bfba-1bb45ee457d7 rw console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 panic=10\n"
+  },
+  "A/vmlinuz": {
+   "sha256": "41ba36d860aa0b0cd995f4ca8856d80249b244577e704929b55be13fbd1ebd2f"
+  },
+  "A/initrd.img": {
+   "sha256": "fb23d2b37365806c7fd3f049d12e675885c223642e1e4b933c4856088f472957"
+  },
+  "B/vmlinuz": {
+   "sha256": "41ba36d860aa0b0cd995f4ca8856d80249b244577e704929b55be13fbd1ebd2f"
+  },
+  "B/initrd.img": {
+   "sha256": "fb23d2b37365806c7fd3f049d12e675885c223642e1e4b933c4856088f472957"
+  }
+ },
+ "slots": {
+  "A": {
+   "sha256": "094eecec28d72ad75da54b9cb5d5d92569303f74a63dac24e7f40cb14ff2879a",
+   "version": "1",
+   "fsck": 0
+  },
+  "B": {
+   "sha256": "30e93d4664146300d35e9e03a681f03a223241677cff9cccaa0d6729a6f7faf8",
+   "version": "2",
+   "fsck": 0
+  }
+ }
+}

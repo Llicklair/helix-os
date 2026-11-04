@@ -20,8 +20,8 @@ Va por delante del orden de fases: la puerta 1 no está cruzada, y Marcos decidi
 | **Arranque del espacio de usuario (init)** | «Nada oculto: ningún servicio arranca sin que algo lo pida», «mínimo por defecto» | — | systemd por ahora. helix es su propia unidad, con un subárbol de cgroups **delegado** (`Delegate=yes`), así que no choca con systemd (`docs/despliegue.md`) |
 | **Sistema inmune desde el arranque** | La capa inmune es parte del sistema, no un añadido | **Hito A cumplido**: helix arranca con el sistema y bloquea en el kernel desde el primer momento | Aprender en la propia máquina en el primer arranque: un perfil traído de fuera congela el servicio al arrancar |
 | **Instalador** | — | **Hito B cumplido**: `helix-install` desde Hélix Live, probado en una máquina virtual | Un asistente gráfico para elegir el disco; cifrado |
-| **Discos y sistema de ficheros** | Sistema base **inmutable** de solo lectura | — | Primero ext4, para el hito B. Después, la raíz en una imagen de solo lectura (EROFS o squashfs) con `/var` y `/home` aparte, y cifrado LUKS2 atado al TPM |
-| **Actualizaciones** | Atómicas, con reversión automática si fallan | En construcción (hito J) | Dos ranuras A/B de la imagen base: la nueva se escribe en la que no está en uso y, si no arranca, se vuelve a la anterior (hito J); después, firmadas |
+| **Discos y sistema de ficheros** | Sistema base **inmutable** de solo lectura | ext4. Desde el hito J, dos ranuras del sistema (A y B) y Datos aparte, con lo de la persona | La raíz en una imagen de solo lectura (EROFS o squashfs) y cifrado LUKS2 atado al TPM |
+| **Actualizaciones** | Atómicas, con reversión automática si fallan | **Hito J cumplido**: `helix-update` escribe la versión nueva en la ranura que no está en uso, con 3 intentos, y si no arranca bien el equipo vuelve solo a la anterior, sin perder nada de la persona | Firmarlas, con el arranque verificado (Secure Boot con claves del propio usuario) |
 | **Configuración** | El estado del sistema se describe de forma declarativa; todo cambio se puede deshacer | La composición declarativa del escritorio, con historial (`ui/`) | Una composición del sistema entero (servicios, políticas, capacidades) con el mismo historial |
 | **Usuarios y permisos** | Sin root todopoderoso: cada proceso nace sin permisos y recibe las capacidades que su manifiesto declara y el usuario aprueba | Capacidades de las apps de la shell (prototipo) y la ley de helix (LSM BPF) | Manifiestos de capacidades para los servicios, aplicados por la ley en el kernel |
 | **Primer arranque** | — | **Hito I cumplido**: un asistente pregunta el teclado, la zona horaria, el nombre y la contraseña, lo aplica en el equipo y explica lo que aprende el sistema inmune (hito C) | El idioma (el escritorio solo está en español) y el cifrado del disco |
@@ -29,7 +29,7 @@ Va por delante del orden de fases: la puerta 1 no está cruzada, y Marcos decidi
 | **Gráficos y escritorio** | Entorno gráfico propio y ligero (perfil local) | La shell, en el navegador | Una sesión gráfica mínima que arranque directamente en la shell (un compositor Wayland en modo quiosco) |
 | **Controladores** | Drivers como procesos aislados, reiniciables (núcleo propio) | Los de Linux | Hasta el núcleo propio, los de Linux, igual que el whitepaper propone para la compatibilidad |
 | **Compatibilidad** | POSIX, binarios de Linux, OCI, WebAssembly | — | Llega con el núcleo propio; hoy todo es Linux |
-| **Recuperación** | Todo es reversible | — | Entrada de arranque de rescate y la ranura anterior de A/B |
+| **Recuperación** | Todo es reversible | La ranura anterior (hito J): una versión que no arranca bien deja paso sola a la que funcionaba | Una entrada de arranque de rescate |
 | **Auditoría** | Registro encadenado que no se puede borrar sin dejar rastro | `helix-audit` | Que el registro sobreviva a reinicios y que su cabeza quede anclada fuera del disco (TPM o papel) |
 
 ## Hito A · Hélix Live arranca y vigila desde el arranque (fijado el 2026-11-01, antes de construirlo)
@@ -609,3 +609,75 @@ En una máquina virtual, sin red:
 - **Bajar las actualizaciones**: no hay red (R9). Llegan en un disco.
 - **El sistema de solo lectura**: las ranuras siguen siendo ext4 escribibles. Lo que no es de la
   persona se pierde al cambiar de ranura, como debe.
+
+**Resultado (2026-11-04): cumplido**, los siete criterios, en la tercera pasada. Las dos primeras
+fallaron, y se cuenta abajo. Lo comprueba `INSTALL=1 bash os/os.sh`. Los brutos están en
+[`evidence/hito-j/`](evidence/hito-j/):
+- `machine.txt`: lo que dijeron la máquina y sus comprobaciones;
+- el puerto serie de cada arranque, en `boot1` a `boot3` (el primer arranque) y en `update/` (las
+  cuatro fases);
+- lo que se leyó del disco desde fuera, en `update/disk-*.json`;
+- lo que cada arranque escribió en Datos, en `update/facts.jsonl`;
+- la instalación, en `install/`, y el navegador, en `desktop-test.txt`;
+- las pasadas que fallaron, en `pasada-0/` y `pasada-1/`.
+
+Contar los intentos y marcar buena una entrada lo hace systemd (systemd-boot y systemd-bless-boot),
+la base Linux de Hélix Live. Lo de Hélix es decidir qué es arrancar bien (`helix-health`),
+escribir y comprobar la versión nueva (`helix-update`) y contar qué pasó.
+
+| # | Resultado |
+|---|---|
+| J1 | ✓ Las particiones son `helix-esp`, `helix-a`, `helix-b` y `helix-data`, con A y B de 2560 MiB. El disco arrancó de A con la versión 1 (entrada `helix-a.conf`). `/var/lib/helix`, `/var/lib/private` y `/home` vienen de Datos (`/dev/vda4[/helix]`…), y Datos guarda el teclado (`XKB_DEFAULT_LAYOUT=es`), la zona (`Europe/Madrid`), lo aprendido, el fichero de G4 y la contraseña del escritorio |
+| J2 | ✓ `helix-update` dijo «version 2 checked; writing it into slot B» y «version 2 written into slot B, its entry with 3 tries (helix-b+3.conf); slot A and its entry untouched». El arranque siguiente fue de B, con la versión 2, contando en `helix-b+2-1.conf` (el primer intento). Leídos desde fuera, la entrada, el núcleo y el `initrd` de A no cambiaron, y A sigue con la versión 1, sin errores (`e2fsck` 0) |
+| J3 | ✓ En la versión 2, Hélix no volvió a aprender: lo aprendido tiene el mismo SHA-256. Siguen el fichero de G4, el teclado `es` y la zona `Europe/Madrid`. La contraseña puesta justo antes de actualizar sigue (el mismo fichero) y abrió el escritorio (200) |
+| J4 | ✓ `helix-health` dijo «PASS: version 2 came up well», y la entrada quedó `helix-b.conf`, sin contador. El arranque siguiente fue otra vez de ella, sin contar, y pasó las comprobaciones de los otros hitos (SELFTEST, QUIET, DESKTOP, USER y SETUP-CHECK) |
+| J5 | ✓ `helix-update` escribió la 3 en A, con `helix-a+3.conf`. En la misma máquina hubo cinco arranques: primero la 2. Luego la 3, tres veces; `helix-health` dijo cada vez «FAIL: version 3: helix does not run (it failed, 3 restarts)», y el equipo se reinició solo. Al final, otra vez la 2, que dijo «version 3 did not come up well in 3 tries: back on version 2 (slot B) by itself». La entrada de A quedó `helix-a+0-3.conf`, marcada mala. «Acerca de este equipo» lee «La versión 3 no arrancó bien en 3 intentos: el equipo volvió solo a la 2. No se ha perdido nada tuyo.», y lo de la persona sigue como en J3. Todo, en 9 min 27 s, en QEMU sin KVM |
+| J6 | ✓ La actualización con una pieza cambiada (versión 3, con `vmlinuz` cambiado después de sumarlo) dijo «refused: vmlinuz does not match its SHA-256: nothing written». La de la versión 1 dijo «refused: version 1 is not newer than 2, which runs: nothing written». La partición EFI y la ranura A tienen el mismo SHA-256 antes y después |
+| J7 | ✓ En el primer arranque (hito I), los arranques 1 y 2 pasan SELFTEST, QUIET, DESKTOP, USER y SETUP-CHECK, y el 3 lo apaga el escritorio (G1). Los de la versión 2 pasan lo mismo. En el navegador pasan H1 a H6, I7 y J5 (8 de 8). La instalación se hizo desde el disco de prueba, con la versión 2 en B. El disco instalado tiene las mismas cuatro particiones, la versión 2 en A, B vacía y solo la entrada de A. En su Datos no queda nada de la sesión live: ni `updatecheck.jsonl`, ni `update.json`, ni la auditoría. Arrancó solo y pasó las mismas comprobaciones |
+
+**Lo que cambió del diseño fijado**:
+- **La partición EFI se monta por su nombre** (`PARTLABEL=helix-esp`) en `/etc/fstab`, a
+  demanda. En la primera pasada no la montaba nadie, y `helix-update` no tenía dónde escribir la
+  entrada. Iba a hacerlo `systemd-gpt-auto-generator`.
+- **`helix-update` busca la otra ranura en el disco del propio sistema.** En la prueba de la
+  instalación hay dos discos de Hélix, con ranuras que se llaman igual.
+- **Si `helix-update` falla a medias, quita la entrada de esa ranura y lo dice.** En la primera
+  pasada se paró sin decir nada después de «writing it into slot B».
+- **`helix-health` también cuenta los reinicios de helix.** `helix.service` se reinicia si falla.
+  Si se ha reiniciado 3 veces, el arranque no fue bien, aunque en ese instante esté en marcha.
+- **La prueba reinicia ella misma** después de guardar lo que dijo `helix-update`, en vez de
+  usar `helix-update --reboot`.
+- **El juez lee Datos de una copia, con su diario rehecho** (`e2fsck`). QEMU se para con Datos
+  montado, y lo último escrito puede estar solo en el diario.
+- **La instalación también se mira desde fuera** (J7): las particiones, las ranuras, las entradas
+  y lo que queda en Datos, antes de arrancarla.
+
+**Lectura honesta**:
+- **Tres pasadas.**
+  - **La 0**, antes de montar la partición EFI por su nombre, falló en todas las fases de
+    actualización. `/efi` estaba vacío: `helix-update` escribió B y se paró sin decir nada al ir
+    a escribir la entrada. Además, la contraseña de la prueba se quedó puesta. Escribir una ranura
+    en QEMU sin KVM tarda más de los 5 minutos del bloqueo por inactividad (H1), y quitarla con el
+    escritorio bloqueado dio 423. Así, el arranque siguiente falló H1.
+  - **La 1** dio 4 de 6: J2 y J5 fallaron porque a la prueba le faltaba lo que dijo `helix-update`.
+    `--reboot` reiniciaba el equipo antes de que la prueba lo guardara. El puerto serie ya decía
+    que la versión 2 estaba escrita en B y que la 3 había vuelto sola a la 2.
+  - **La 2** las pasó todas.
+- **No sé por qué `gpt-auto` no montó la partición EFI.** Creía que la ranura B vacía estropeaba
+  su lectura del disco. Pero en la máquina, con un `/etc/fstab` vacío y B vacía, el generador sí
+  añade `/efi` («Adding /efi: … fstype=vfat»). Qué cambia en el arranque no lo he averiguado. El
+  arreglo no depende de saberlo.
+- **Las versiones 2 y 3 son la misma imagen con otro número.** La 3, además, tiene `helix`
+  cambiado por un fichero de texto. La prueba demuestra el mecanismo, no una versión nueva de
+  verdad.
+- **`helix-health` mira el arranque, no lo de después.** Una versión que arranca bien y falla al
+  cabo de una hora se queda. Para volver a la anterior a mano no hay todavía una entrada de
+  rescate.
+- **La foto de «Acerca de este equipo» es del navegador**, con la respuesta de `/system` que dio la
+  máquina al volver a la 2 (`J5-about.png`). En la máquina se comprueba esa respuesta, no la
+  pantalla.
+- **El disco se lee desde fuera sin dispositivos de bucle**, que no hay en el Docker de este
+  equipo: con `sgdisk`, `mtools` y `debugfs`.
+- **La prueba del navegador falló una vez en H4** mientras se hacía este hito: el aviso del
+  temporizador de 6 s no llegó. Pasó las dos siguientes. Es el mismo fallo de H e I, y sigo sin
+  saber por qué.
