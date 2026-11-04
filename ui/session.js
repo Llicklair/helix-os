@@ -32,7 +32,7 @@ export async function lockState() {
 function showLock(user) {
   $("lock").hidden = false;
   $("lock").classList.add("asking");
-  $("lock-user").textContent = user || "";
+  $("lock-user").textContent = user || state.user || "";
   const tick = () => {
     const d = new Date();
     $("lock-time").textContent = d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });

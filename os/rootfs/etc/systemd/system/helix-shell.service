@@ -7,8 +7,10 @@ After=helix.service
 Type=simple
 # It only reads what helix watch writes (its status and its audit log) and /proc, and keeps
 # the composition and the desktop's files in its own state folder; it runs as a user of its
-# own. It may leave one request in /run/helix-ui/power, which helix-power.path carries out.
-ExecStart=/usr/bin/python3 /usr/lib/helix/ui/serve.py --control /run/helix --audit /var/lib/helix/audit.jsonl --learned /var/lib/helix/learn.txt --state-dir /var/lib/helix-ui --power-dir /run/helix-ui --port 8090
+# own. It may leave one request in /run/helix-ui/power, which helix-power.path carries out, and
+# (hito I) one in /run/helix-ui/setup, the assistant's keyboard and time zone, which
+# helix-setup.path applies.
+ExecStart=/usr/bin/python3 /usr/lib/helix/ui/serve.py --control /run/helix --audit /var/lib/helix/audit.jsonl --learned /var/lib/helix/learn.txt --state-dir /var/lib/helix-ui --power-dir /run/helix-ui --setup-dir /run/helix-ui --port 8090
 DynamicUser=yes
 StateDirectory=helix-ui
 RuntimeDirectory=helix-ui

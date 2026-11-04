@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Boots Hélix Live in QEMU (UEFI with OVMF, no network) and waits on the serial console for
 # the checks that run inside it (docs/sistema.md): the boot self-test (A3), the quiet check
-# (C2), the desktop check (D2, D3) and the user check (G2-G4). Then it takes a picture of
-# the first screen, the desktop (D1), and of the second console, helix top (A4).
+# (C2), the desktop check (D2, D3), the user check (G2-G4) and the first boot's assistant (hito
+# I), to which it sends one key through the monitor when it says it is ready for it (I2). Then
+# it takes a picture of the first screen, the desktop (D1), and of the second console, helix
+# top (A4).
 #   boot-test.sh <disk image> <out dir> [minutes]     CHECKS="SELFTEST QUIET" waits on fewer
 # With POWER=1 the machine gets the helix.powertest credential: the desktop's shell is
 # asked to power it off (G1), and the boot passes if it goes down by itself.
@@ -11,7 +13,7 @@ set -uo pipefail
 DISK=$1
 OUT=$2
 MINUTES=${3:-40}
-CHECKS=${CHECKS:-SELFTEST QUIET DESKTOP USER}
+CHECKS=${CHECKS:-SELFTEST QUIET DESKTOP USER SETUP-CHECK}
 EXTRA=()
 [ -n "${POWER:-}" ] && EXTRA=(-smbios type=11,value=io.systemd.credential:helix.powertest=1)
 # UEFI firmware as two flash chips, code (read-only) and this machine's own variables:
@@ -82,7 +84,14 @@ if [ -n "${POWER:-}" ]; then
   [ "$result" = pass ]
   exit
 fi
+key_sent=no
 for _ in $(seq $((MINUTES * 12))); do
+  # Hito I2: the key that is `;` on an English keyboard, to the quick note.
+  if [ "$key_sent" = no ] && grep -aq "HELIX-SETUP-CHECK: ready for the key" "$SERIAL"; then
+    monitor "sendkey semicolon"
+    key_sent=yes
+    echo "[boot] $(date +%T) sent the key semicolon (I2)"
+  fi
   # Every check has to pass; any one failing ends the boot.
   passed=yes
   for c in $CHECKS; do

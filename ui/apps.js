@@ -4,6 +4,7 @@
 import { addAlarm, addTimer, cancelTimer, clockData, onClockChange, removeAlarm, toggleAlarm } from "./clock.js";
 import { icon } from "./icons.js";
 import { hasPassword, lockState, setPassword } from "./session.js";
+import { chooseSetup, setupState } from "./setup.js";
 import { makeTerminal } from "./terminal.js";
 import { PLACES, vfs } from "./vfs.js";
 
@@ -263,7 +264,7 @@ export function makeApps(sys) {
       responsible: "tú", caps: ["escribir: la composición del escritorio"],
       mount(body, _sys, arg) {
         let page = arg?.page || "look";
-        const pages = { look: "Personalización", lock: "Bloqueo", privacy: "Privacidad y permisos", agent: "Agente", advanced: "Avanzado", about: "Acerca de" };
+        const pages = { look: "Personalización", time: "Teclado y hora", lock: "Bloqueo", privacy: "Privacidad y permisos", agent: "Agente", advanced: "Avanzado", about: "Acerca de" };
         const set = (why, change) => { const c = structuredClone(sys.comp()); change(c); sys.applyDirect(c, why); };
         const draw = () => {
           const comp = sys.comp();
@@ -274,7 +275,15 @@ export function makeApps(sys) {
             const choice = (label, options, current, onPick) => el("div", { class: "setting" }, el("h3", { text: label }),
               el("div", { class: "row" }, options.map(([value, text]) => el("button", {
                 class: "btn" + (value === current ? " primary" : ""), type: "button", text, "aria-pressed": String(value === current), on: { click: () => onPick(value) } }))));
+            // Hito I: the name the start menu and the lock show.
+            const name = el("input", { class: "field", type: "text", maxlength: "40", "aria-label": "Tu nombre", value: comp.user || "" });
+            const saveName = () => {
+              const n = name.value.trim();
+              if (n && n !== comp.user) set(`tu nombre: ${n}`, (c) => { c.user = n; });
+            };
+            name.addEventListener("keydown", (e) => { if (e.key === "Enter") saveName(); });
             main.append(
+              el("div", { class: "setting" }, el("h3", { text: "Tu nombre" }), el("div", { class: "row" }, name, btn("Guardar", saveName))),
               choice("Modo", [["light", "Claro"], ["dark", "Oscuro"]], comp.theme.mode, (v) => set(`modo ${v === "light" ? "claro" : "oscuro"}`, (c) => { c.theme.mode = v; })),
               el("div", { class: "setting" }, el("h3", { text: "Color de acento" }), el("div", { class: "row" },
                 Object.entries(sys.COLORS).map(([n, hex]) => el("button", {
@@ -287,6 +296,30 @@ export function makeApps(sys) {
               choice("Barra de tareas", [["bottom", "Abajo"], ["top", "Arriba"]], comp.bar.position, (v) => set(`barra ${v === "top" ? "arriba" : "abajo"}`, (c) => { c.bar.position = v; })),
               choice("Efectos", [["light", "Ligeros (más fluido)"], ["full", "Completos (cristal y auroras en movimiento)"]], comp.theme.effects === "full" ? "full" : "light",
                 (v) => set(`efectos ${v === "full" ? "completos" : "ligeros"}`, (c) => { c.theme.effects = v; })));
+          } else if (page === "time") {
+            // Hito I: the keyboard layout and the time zone, as the first boot's assistant asks
+            // them; on a Hélix machine a root unit applies them and the desktop opens again.
+            const box = el("div", {}, el("p", { class: "muted", text: "Leyendo el equipo…" }));
+            const say = el("p", { class: "muted", role: "status" });
+            const pick = async (body) => {
+              const r = await chooseSetup(body);
+              say.textContent = r.status !== 200 ? "No he podido hablar con el equipo."
+                : r.data.applying ? "Lo aplico en el equipo: el escritorio se vuelve a abrir en unos segundos."
+                  : "En este navegador no se aplica; en un equipo Hélix, sí.";
+            };
+            setupState().then((st) => {
+              if (!st) return box.replaceChildren(el("p", { class: "muted", text: "No he podido hablar con el equipo." }));
+              const keyboard = st.keyboard || st.applied.keyboard;
+              const zone = el("select", { class: "field", "aria-label": "Zona horaria", on: { change: (e) => pick({ timezone: e.target.value }) } },
+                st.zones.map(([id, label]) => el("option", { value: id, text: label })));
+              zone.value = st.timezone || st.applied.timezone;
+              box.replaceChildren(
+                el("div", { class: "setting" }, el("h3", { text: "Teclado" }), el("div", { class: "row" }, st.layouts.map(([id, label]) => el("button", {
+                  class: "btn" + (id === keyboard ? " primary" : ""), type: "button", text: label, "aria-pressed": String(id === keyboard),
+                  on: { click: () => pick({ keyboard: id }).then(draw) } })))),
+                el("div", { class: "setting" }, el("h3", { text: "Zona horaria" }), zone));
+            });
+            main.append(box, say);
           } else if (page === "lock") {
             const has = hasPassword();
             const say = el("p", { class: "muted", role: "status" });

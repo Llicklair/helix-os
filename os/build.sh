@@ -32,7 +32,7 @@ chroot "$ROOT" apt-get update -q
 chroot "$ROOT" env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
   linux-image-virtual initramfs-tools systemd-sysv udev kmod libbpf1 libelf1t64 zlib1g python3 procps less \
   gdisk dosfstools e2fsprogs systemd-boot-efi util-linux iproute2 \
-  cage seatd python3-gi gir1.2-webkit2-4.1 fonts-dejavu-core
+  cage seatd python3-gi gir1.2-webkit2-4.1 fonts-dejavu-core tzdata
 chroot "$ROOT" apt-get clean
 
 # --- 2. Hélix ----------------------------------------------------------------------------
@@ -49,7 +49,8 @@ rm -f "$ROOT/var/lib/helix/state.json" "$ROOT/var/lib/helix/audit.jsonl"
 install -D -m 644 /src/lab/traffic.py "$ROOT/usr/lib/helix/demo/traffic.py"
 # The desktop (hito D): the shell of ui/, served on 127.0.0.1 to its kiosk session.
 install -d "$ROOT/usr/lib/helix/ui"
-install -m 644 /src/ui/*.html /src/ui/*.css /src/ui/*.js /src/ui/composition.json /src/ui/serve.py "$ROOT/usr/lib/helix/ui/"
+install -m 644 /src/ui/*.html /src/ui/*.css /src/ui/*.js /src/ui/composition.json /src/ui/setup-lists.json \
+  /src/ui/serve.py "$ROOT/usr/lib/helix/ui/"
 # The first console is the desktop's now; helix top moved to the second one.
 rm -rf "$ROOT/etc/systemd/system/getty@tty1.service.d"
 cp -r /src/os/rootfs/. "$ROOT/"
@@ -58,7 +59,8 @@ find "$ROOT/etc/systemd/system" -type f -exec chmod 644 {} +
 chmod 644 "$ROOT/root/.profile" "$ROOT/etc/helix/helix.conf" "$ROOT/etc/helix/desktop.conf"
 chmod 755 "$ROOT/usr/lib/helix/start.sh" "$ROOT/usr/lib/helix/selftest.sh" "$ROOT/usr/lib/helix/quietcheck.sh" \
   "$ROOT/usr/lib/helix/desktopcheck.sh" "$ROOT/usr/lib/helix/desktop/kiosk.py" "$ROOT/usr/sbin/helix-install" \
-  "$ROOT/usr/lib/helix/power.sh" "$ROOT/usr/lib/helix/usercheck.py" "$ROOT/usr/lib/helix/powercheck.py"
+  "$ROOT/usr/lib/helix/power.sh" "$ROOT/usr/lib/helix/usercheck.py" "$ROOT/usr/lib/helix/powercheck.py" \
+  "$ROOT/usr/lib/helix/setup.py" "$ROOT/usr/lib/helix/setupcheck.py"
 # The desktop session's user: no password and no shell, it only runs the kiosk. seatd lets
 # the video group have the seat.
 chroot "$ROOT" id helix > /dev/null 2>&1 || chroot "$ROOT" useradd -m -s /usr/sbin/nologin helix
@@ -67,7 +69,7 @@ rm -f "$ROOT/etc/pam.d/helix-desktop"   # the first desktop used a logind sessio
 chroot "$ROOT" systemctl enable helix.service helix-selftest.service helix-autoinstall.service \
   helix-quietcheck.service helix-demo-traffic.service \
   helix-shell.service helix-desktop.service helix-desktopcheck.service getty@tty2.service seatd.service \
-  helix-power.path helix-usercheck.service helix-powercheck.service
+  helix-power.path helix-usercheck.service helix-powercheck.service helix-setup.path helix-setupcheck.service
 chroot "$ROOT" systemctl disable getty@tty1.service
 chroot "$ROOT" systemctl set-default graphical.target
 echo helix > "$ROOT/etc/hostname"

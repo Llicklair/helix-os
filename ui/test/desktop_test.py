@@ -1,6 +1,9 @@
 """Hito H (docs/sistema.md): the desktop, used as a person would, in a headless Edge
 (Playwright) against ui/serve.py with a state folder of its own. Each criterion writes one
 line, PASS or FAIL, and what the machine (the server's state) kept. Screenshots go to OUT.
+Hito I7: the first boot's assistant, walked with the mouse and the keyboard on a fresh state
+folder, skipped on another, and its choices changed afterwards in Ajustes. (H's state folder
+starts with the first boot done, as a machine that already had it.)
 
     python ui/test/desktop_test.py [OUT]
 """
@@ -111,9 +114,98 @@ def tree(server):
     return (server.kept("vfs.local.json") or {}).get("tree", {})
 
 
+def first_boot(browser):
+    """I7: the assistant, walked (A), skipped (B), and what it chose changed in Ajustes (on B)."""
+    state_a = tempfile.mkdtemp(prefix="helix-i-a-")
+    a = Server(state_a).start()
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    PAGES.append(page)
+    page.goto(a.url)
+    page.wait_for_selector("#setup:not([hidden]) .setup-card")
+    shown = page.locator(".setup-steps li.on").inner_text()
+    # The keyboard, with the keyboard: Tab to "Español", Enter.
+    page.locator("#setup-try").focus()
+    for _ in range(12):
+        if page.evaluate("document.activeElement?.textContent") == "Español":
+            break
+        page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Enter")
+    page.wait_for_selector(".setup-said")
+    told_keyboard = page.locator(".setup-said").inner_text()
+    page.fill("#setup-try", "eñe")
+    page.click("text=Siguiente")
+    page.select_option("select[aria-label='Zona horaria']", "Europe/Madrid")
+    page.wait_for_selector("text=Allí son las")
+    page.click("text=Siguiente")
+    # You: the name and the password, Enter in the last field.
+    page.fill("#setup-name", "Ana")
+    page.fill("#setup-password", PASSWORD)
+    page.fill("#setup-again", PASSWORD)
+    page.press("#setup-again", "Enter")
+    page.wait_for_selector("#setup-immune-head")
+    immune = page.locator("#setup-immune-head").inner_text()
+    page.screenshot(path=os.path.join(OUT, "I7-assistant.png"))
+    page.click("text=Empezar")
+    page.wait_for_selector("#setup", state="hidden")
+    walked = a.kept("setup.local.json") or {}
+    named = page.locator("#start-user").inner_text()
+    lock = a.kept("lock.local.json") or {}
+    # The next boot (the shell server again): with a password the desktop starts locked; the
+    # password opens it, and there is no assistant.
+    a.stop()
+    a = Server(state_a).start()
+    page.goto(a.url)
+    page.wait_for_selector("#lock:not([hidden])")
+    on_lock = page.locator("#lock-user").inner_text()
+    page.click("#lock")
+    page.fill("#lock-password", PASSWORD)
+    page.press("#lock-password", "Enter")
+    page.wait_for_selector("#start-button svg")
+    page.wait_for_timeout(1500)
+    again = page.locator("#setup").is_visible()
+    a_ok = (shown.lower().endswith("teclado") and "no se aplica" in told_keyboard and walked.get("keyboard") == "es"
+            and walked.get("timezone") == "Europe/Madrid" and walked.get("done") is True and named == "Ana" and on_lock == "Ana"
+            and "hash" in lock and PASSWORD not in json.dumps(lock) and not again)
+    a.stop()
+    # B: skipped at once; then Ajustes changes the keyboard, the zone and the name.
+    b = Server(tempfile.mkdtemp(prefix="helix-i-b-")).start()
+    page.goto(b.url)
+    page.wait_for_selector("#setup:not([hidden]) .setup-card")
+    page.click("text=Saltar")
+    page.wait_for_selector("#setup", state="hidden")
+    skipped = b.kept("setup.local.json") or {}
+    no_password = b.kept("lock.local.json") is None
+    open_app(page, "Ajustes")
+    page.click("text=Teclado y hora")
+    page.click("button:text-is('Alemán')")
+    page.wait_for_timeout(500)
+    page.select_option("select[aria-label='Zona horaria']", "America/Bogota")
+    page.wait_for_timeout(500)
+    page.click("text=Personalización")
+    page.fill("input[aria-label='Tu nombre']", "Luis")
+    page.click("button:text-is('Guardar')")
+    page.wait_for_timeout(800)
+    changed = b.kept("setup.local.json") or {}
+    comp = b.kept("composition.local.json") or {}
+    start_user = page.locator("#start-user").inner_text()
+    page.screenshot(path=os.path.join(OUT, "I7-settings.png"))
+    b_ok = (skipped.get("done") is True and no_password and changed.get("keyboard") == "de" and changed.get("timezone") == "America/Bogota"
+            and comp.get("user") == "Luis" and start_user == "Luis")
+    b.stop()
+    check("I7 the assistant in the browser", a_ok and b_ok,
+          f"walked: first step {shown!r}, the keyboard said {told_keyboard!r}, kept {walked}, the name {named!r} in the menu "
+          f"and {on_lock!r} on the lock, a derivation of the password kept ({'hash' in lock and PASSWORD not in json.dumps(lock)}), "
+          f"the immune step said {immune!r}, no assistant again ({not again}); skipped: kept {skipped}, no password ({no_password}); "
+          f"in Ajustes: kept {changed}, the name {comp.get('user')!r} (start menu {start_user!r})")
+    page.close()
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     state = tempfile.mkdtemp(prefix="helix-h-")
+    # H's machine had its first boot already (hito I).
+    with open(os.path.join(state, "setup.local.json"), "w", encoding="utf-8") as f:
+        json.dump({"done": True}, f)
     server = Server(state).start()
     with sync_playwright() as p:
         browser = p.chromium.launch(channel="msedge", headless=True)
@@ -326,6 +418,8 @@ def main():
 
         # The lock after a while without use: its own server, which locks after 6 s here.
         idle_state = tempfile.mkdtemp(prefix="helix-h-idle-")
+        with open(os.path.join(idle_state, "setup.local.json"), "w", encoding="utf-8") as f:
+            json.dump({"done": True}, f)
         idle = Server(idle_state, idle=6).start()
         idle.status("POST", "/password", {"password": PASSWORD})
         idle.status("POST", "/unlock", {"password": PASSWORD})
@@ -340,6 +434,9 @@ def main():
         check("H1 the lock", lock_ok and idle_refused == 423,
               h1 + f"; with no use it locked itself, and the server refused the files ({idle_refused})")
         check("H6 the keyboard", keyboard_ok, h6)
+        browser = p.chromium.launch(channel="msedge", headless=True)
+        first_boot(browser)
+        browser.close()
     server.stop()
     print(f"{sum(results)} of {len(results)} passed; screenshots in {OUT}")
     return 0 if all(results) else 1
