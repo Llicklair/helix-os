@@ -87,7 +87,7 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >
 >   En 16 095 líneas. Su objetivo es **la unificación**: los programas y los drivers de
 >   Linux y de Windows sobre un solo núcleo y un solo modelo de seguridad, con lo mejor de macOS
->   dentro (hitos N4 a N16). De macOS se toman sus ideas, no sus programas: sin un Mac no se
+>   dentro (hitos N4 a N17). De macOS se toman sus ideas, no sus programas: sin un Mac no se
 >   pueden hacer ni comparar (decidido el 2026-11-02).
 >
 > - Puerta 1a″ (LID-DS 2021, con un modelo por programa, como trabaja en vivo):

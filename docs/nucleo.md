@@ -53,7 +53,7 @@ Lo que se unifica:
 
 Piezas sueltas ya hay: Linux con Wine y Darling ejecuta algunos programas de los tres. Lo
 que no existe es un núcleo propio con las tres personalidades nativas, los drivers de los
-tres y un solo modelo de seguridad. El último hito (N16) lo demuestra.
+tres y un solo modelo de seguridad. El último hito (N17) lo demuestra.
 
 ### macOS: sus ideas, no sus programas (decidido el 2026-11-02)
 
@@ -97,7 +97,7 @@ la decisión a esta sesión, y la personalidad se queda dentro, con esta línea:
   - las pilas de red;
   - el servidor de pantalla (el núcleo solo pinta sus barras de arranque, hasta que alguien abre
     `/dev/fb0`);
-  - y todo código que no esté escrito en este repositorio. Los drivers ajenos de N15 son procesos
+  - y todo código que no esté escrito en este repositorio. Los drivers ajenos de N16 son procesos
     aislados.
 
 **Por qué**:
@@ -174,10 +174,11 @@ derecho.
 | N10 | Personalidad Windows: programas PE de consola de Windows, sin tocar, sobre Wine y la personalidad Linux | **cumplido** (2026-11-02) |
 | N11 | Lo mejor de macOS (1), **el sistema sellado**: el disco del sistema, sellado y comprobado al leerlo, de solo lectura, y solo corren sus programas | **cumplido** (2026-11-03) |
 | N12 | Pantalla, teclado y ratón, fuera del núcleo, y un servidor de pantalla propio que habla Wayland: programas de Wayland de Ubuntu, sin tocar, se ven y reciben la entrada como en Linux | — |
-| N13 | El escritorio de Hélix sobre el núcleo propio: el `ui/` de hoy, en el WebKit de Ubuntu sin tocar, sobre ese servidor. **Se retira el andamio**: Hélix Live deja de necesitar Linux | — |
-| N14 | La red: un driver de red fuera del núcleo, y los programas de Linux hablan por ella | — |
-| N15 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
-| N16 | **La unificación**: un programa de Linux y uno de Windows, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, en el sistema sellado, y medidos frente a cada sistema original | — |
+| N13 | El escritorio de Hélix sobre el núcleo propio: el `ui/` de hoy y su servidor, en el WebKit y el Python de Ubuntu sin tocar, sobre ese servidor de pantalla, igual que en Linux | — |
+| N14 | **Se retira el andamio**: Hélix Live sobre su núcleo, sin Linux debajo: arranca en el escritorio, se instala, se apaga, aprende en su primer arranque, y el escritorio enseña el sistema inmune del núcleo | — |
+| N15 | La red: un driver de red fuera del núcleo, y los programas de Linux hablan por ella | — |
+| N16 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
+| N17 | **La unificación**: un programa de Linux y uno de Windows, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, en el sistema sellado, y medidos frente a cada sistema original | — |
 
 El 2026-11-02, antes de empezarlo, el antiguo N2 se partió en dos (N2 y N3): era
 demasiado para un solo paso, y cada mitad se puede comprobar sola. Ese mismo día, con N3
@@ -200,6 +201,10 @@ del núcleo, a cero), y se cumplieron juntas, también el 2026-11-03. Ese día, 
 («pantalla, teclado, ratón y red: el escritorio») se partió en tres, como N2 y N5: la pantalla y la
 entrada con un servidor de Wayland (N12), el escritorio (N13) y la red (N14). Los dos últimos hitos
 corrieron dos números (N15 y N16). Donde una sección anterior dice «la red: N12», es ahora N14.
+El 2026-11-04, antes de empezarlo, N13 se partió en dos: el escritorio (N13) y retirar el andamio
+(N14), que es mucho más que el escritorio. Los tres últimos corrieron un número: la red es N15, los
+drivers ajenos N16 y la unificación N17. Donde una sección anterior dice N14, N15 o N16 para esos,
+es ahora N15, N16 y N17.
 
 ## Hito N1 · el núcleo arranca y se gobierna solo (fijado el 2026-11-01, antes de construirlo)
 
@@ -2854,3 +2859,126 @@ Windows en `windows.log`.
 **Estado (2026-11-04, 00:20): no cumplido.** Ninguna de las dos tandas cumplió, y los criterios no se
 mueven. La tercera tanda se pasa cuando el PC esté libre: con un juego en marcha, la medida no vale y
 además le quita CPU.
+
+## Hito N13 · el escritorio de Hélix sobre su núcleo (fijado el 2026-11-04, antes de construirlo)
+
+El escritorio de Hélix Live es hoy `ui/`, una página que sirve `ui/serve.py` en 127.0.0.1:8090.
+La enseña WebKitGTK, en una ventana a pantalla completa (`os/rootfs/usr/lib/helix/desktop/kiosk.py`),
+dentro de `cage` y sobre el Linux de Ubuntu. N13 lo lleva al núcleo de Hélix: el mismo `ui/` y el
+mismo `serve.py`, sobre `helix-display` (N12), con el WebKit y el Python de Ubuntu sin tocar sobre
+la personalidad Linux. Retirar el andamio entero, con el arranque, la instalación y el sistema
+inmune en el escritorio, es N14 (se partió antes de empezar, en la sección de los hitos).
+
+**Antes de fijar esto se miró lo que piden los programas**, en Linux como herramienta de
+desarrollo. La sesión de Hélix Live corrió bajo `cage` sin pantalla, en un contenedor de Ubuntu
+24.04, con `strace` y `WAYLAND_DEBUG`. Los paquetes de ese día: WebKitGTK 2.52.6, GTK 3.24.41,
+GLib 2.80.0, Mesa 25.2.8 y Python 3.12.3.
+- **Procesos.**
+  - El quiosco, `WebKitNetworkProcess` y `WebKitWebProcess`, con unos 40 hilos entre los tres, y
+    una vez `gst-plugin-scanner`, de GStreamer.
+  - Unos 470 MB de memoria residente entre los tres.
+  - Sin `bubblewrap` (la API 4.1 de WebKitGTK no aísla por defecto) y sin D-Bus (lo busca y
+    sigue sin él).
+- **Wayland.** GTK 3 se ata a `wl_compositor`, `wl_shm`, `wl_subcompositor`, `wl_seat`,
+  `wl_output`, `wl_data_device_manager` y `xdg_wm_base`, y a dos opcionales
+  (`zxdg_output_manager_v1` y la decoración de KDE). `helix-display` no tiene `wl_subcompositor`.
+- **La red.**
+  - El quiosco habla con `serve.py` por TCP a 127.0.0.1:8090: 27 conexiones al cargar.
+  - GLib pide además dos sockets `AF_NETLINK`, para saber si hay red, que pueden fallar.
+- **Llamadas que faltan en la personalidad.**
+  - Sin alternativa:
+    - `timerfd_create` y `timerfd_settime`, que WebKit usa en sus tres procesos;
+    - `eventfd2`, `prctl`, `statx`, `statfs`, `fstatfs` y `sysinfo`;
+    - las de prioridad (`sched_setscheduler` y sus vecinas), `getresuid` y `getresgid`;
+    - `close_range`, `mremap`, `mlock`, `fadvise64`, `flock` y `fchown`.
+  - Con alternativa: glibc o GLib la usan si reciben `ENOSYS`.
+    - `rseq`, `clone3`, `pidfd_open` e `inotify_init1`;
+    - `epoll_create1`: Python solo lo prueba al importar `selectors`, y si no está usa `poll`.
+- **`/proc` y `/sys`.**
+  - `/proc/self/maps`: glibc lo lee para saber dónde está la pila del hilo principal, y
+    JavaScriptCore se lo pide.
+  - Además `statm`, `status`, `cmdline`, `mounts` y `meminfo`, y `/sys/devices/system/cpu`.
+  - Hélix no tiene un `/proc` propio, solo los enlaces de N10.
+- **Dos cosas que chocan con las reglas de Hélix**, y está bien que choquen:
+  - **JavaScriptCore reserva 1 GiB escribible y ejecutable a la vez** para su JIT, y Mesa compila
+    sus *shaders* con LLVM (llvmpipe). Sin EGL, WebKit 2.52 no arranca («Could not create default
+    EGL display»).
+  - **`kiosk.py`**: los *callbacks* de PyGObject pasan por libffi, que pide una página
+    escribible y ejecutable. Si se le niega, mapea dos veces un memfd, una para escribir y otra
+    para ejecutar. Hélix niega las dos cosas: W^X (N4 y N9), y que solo corra código del disco
+    sellado (N11).
+- **Las dos tienen salida sin tocar WebKit ni Mesa.**
+  - JavaScriptCore sin JIT (`JSC_useJIT=0`), con su intérprete.
+  - Mesa con `softpipe`, que interpreta en vez de compilar (`GALLIUM_DRIVER=softpipe`,
+    `DRAW_USE_LLVM=0`).
+  - Skia dibujando en la CPU (`WEBKIT_SKIA_ENABLE_CPU_RENDERING=1`).
+  - El quiosco, en C: `kernel/helix-kiosk/kiosk.c` hace lo mismo que `kiosk.py`.
+
+  Con eso, en la traza no queda ninguna página escribible y ejecutable, ni código que no venga de
+  un fichero. El escritorio se ve igual. La sonda del quiosco sigue parada dos veces: por la CSP
+  de la página y por el propio quiosco.
+- **Las fotos pueden ser iguales.**
+  - Las animaciones se paran y la hora de la página se fija.
+  - Si Skia pinta en un solo hilo (`WEBKIT_SKIA_CPU_PAINTING_THREADS=0`), dos arranques dan la
+    misma foto, byte a byte.
+  - Con varios hilos, difieren 10 píxeles, en un punto, en las esquinas redondeadas.
+
+**Diseño**:
+- **Los programas.**
+  - `helix-display` (N12).
+  - `serve.py`, en el Python de Ubuntu.
+  - `helix-kiosk`, en C y nuestro, sobre el WebKitGTK de Ubuntu.
+  - Los paquetes de Ubuntu, con su SHA-256, en `kernel/n13-debs.txt`, en el disco sellado.
+  - Lo que los paquetes generan al instalarse (la caché de fontconfig, los cargadores de
+    gdk-pixbuf, los esquemas de GLib y los módulos de GIO) se genera al hacer el disco, con las
+    herramientas de Ubuntu en el ordenador de desarrollo, y se lista.
+- **La configuración**, igual en Hélix y en Linux:
+  - sin JIT, con `softpipe` y Skia en un hilo de la CPU;
+  - sin *dmabuf* ni modo compuesto, como en Hélix Live.
+
+  Es lo que piden las reglas de Hélix, no un arreglo para la prueba.
+- **127.0.0.1 en la personalidad Linux.**
+  - `AF_INET` con `SOCK_STREAM` a 127.0.0.1 es comunicación entre procesos, como un socket
+    `AF_UNIX`, sin paquetes, sin IP y sin TCP. Por eso entra en el anillo 0, dentro de la línea
+    fijada arriba («Qué entra en el anillo 0»). La red de verdad, con su pila, sigue fuera (N15).
+  - Cualquier otra dirección da `ENETUNREACH`, y `AF_INET6` y `AF_NETLINK`, `EAFNOSUPPORT`.
+- **Lo que falta de la personalidad.** Entran las llamadas de la lista que no tienen
+  alternativa, cada una como dice su página de manual. Las que la tienen siguen dando `ENOSYS`.
+- **`/proc`.** Lo que haga falta de `/proc/self` y de `/proc/<pid>` lo genera la personalidad con
+  lo que sabe el núcleo, como `/dev/fb0`. Lo demás sigue sin estar.
+- **`helix-display`**: `wl_subcompositor`, si GTK la pide de verdad, y pantalla completa para la
+  ventana que la pida (`xdg_toplevel.set_fullscreen`).
+- **La hora.**
+  - Hoy los relojes de Hélix empiezan en el arranque, y el escritorio diría 1970.
+  - `helix-boot` pide la hora al firmware (`GetTime`, de UEFI) antes de salir de él, y el núcleo
+    la da como `CLOCK_REALTIME`.
+  - No es un driver: la hora la da el firmware, como el mapa de memoria.
+- **Se mide en un arranque aparte, `kernel/n13.sh`**, como `n12.sh`.
+  - Arranca Hélix y luego el Linux 6.8 de Ubuntu con OVMF. Los dos llevan 2 GiB, el mismo
+    servidor de pantalla, los mismos programas y la misma configuración.
+  - La página va en modo de prueba (`HELIX_DESKTOP_TEST=1`, en `kiosk.c`): sin animaciones y con la
+    hora fija.
+  - Cuando el escritorio ha cargado, el host toma la foto. Luego manda la misma entrada a los dos:
+    un clic en la nota rápida, las teclas `h`, `o`, `l` y `a`, y un doble clic en el icono
+    «Archivos». Después, otra foto.
+  - Los arranques normales no cambian.
+
+En QEMU con OVMF:
+
+| # | Criterio |
+|---|---|
+| E1 | **El escritorio, igual.** Con `helix-display`, `serve.py` y `helix-kiosk` en marcha, la foto de la pantalla de Hélix es igual, byte a byte, a la de Linux |
+| E2 | **Se usa igual.** Tras la misma entrada, la segunda foto es igual, byte a byte, en los dos, y en ella está abierta la ventana de Archivos. Lo escrito en la nota llega a `serve.py`: en los dos, su carpeta de estado guarda «hola» en `Documentos/Nota rápida.txt` |
+| E3 | **Programas de Ubuntu, sin tocar.** WebKitGTK, GTK, GLib, Mesa, Python y sus bibliotecas son los ficheros de los paquetes de `kernel/n13-debs.txt`, cada uno con su SHA-256 comprobado. Lo nuestro es `helix-kiosk`, `helix-display` y `ui/` |
+| E4 | **Las reglas de Hélix, sin excepciones.** Ninguno de estos programas puede alternar (no están en `MAY_ALTERNATE`). Durante la sesión, el núcleo no da ninguna página escribible y ejecutable, ni ningún mapeo ejecutable que no sea de un fichero del disco sellado. Los rechazos se cuentan y salen en el puerto serie. La página no sale de la máquina: la sonda del quiosco (`HELIX_DESKTOP_PROBE=1`) dice «refused by the page's CSP» y «refused to leave the machine» |
+| E5 | **Aislado.** Si `WebKitWebProcess` muere de golpe (`SIGKILL`), `helix-display` y `serve.py` siguen, el quiosco vuelve a cargar el escritorio, y la foto vuelve a ser la de E1 |
+| E6 | **La hora de la máquina.** Con el reloj de QEMU a una hora fija, `date` en Hélix da esa hora más lo que lleva arrancado, con 5 s de margen por el firmware y el cargador. En Linux, igual |
+| E7 | **Lo demás, igual.** N1 a N12 y las mejoras 6 a 12 pasan en los 3 arranques normales |
+| E8 | **Medido**, en la misma máquina emulada, en Hélix y en Linux: lo que tarda el escritorio en cargar desde que arranca el quiosco, y la memoria que usa la sesión |
+
+**Lo que N13 no cubre, y se dice**:
+- **El sistema inmune del núcleo en el escritorio**, instalar, apagar y el primer arranque: es
+  N14. Hasta entonces, el escritorio dice «No estoy conectado».
+- **La red** (N15).
+- **El JIT de JavaScript y la aceleración gráfica.**
+- **Más de una ventana movida con el ratón, y el sonido.**

@@ -1,0 +1,10 @@
+    PID    PPID   RSS NLWP COMMAND
+      1       0  3328    1 bash /src/kernel/out/n13probe/probe.sh
+   3288       1  4128    1 strace -f -ff -tt -s 200 -o /out/soft/trace/serve python3 /src/ui/serve.py --state-dir /tmp/ui
+   3289       1 16804    1 cage -d -- env WAYLAND_DEBUG=client JSC_useJIT=0 GALLIUM_DRIVER=softpipe DRAW_USE_LLVM=0 WEBKIT_SKIA_ENABLE_CPU_RENDERING=1 strace -f -ff -tt -s 200 -o /out/soft/trace/kiosk python3 /src/os/rootfs/usr/lib/helix/desktop/kiosk.py
+   3295    3288 22296    1 python3 /src/ui/serve.py --state-dir /tmp/ui
+   3296    3289  4364    1 strace -f -ff -tt -s 200 -o /out/soft/trace/kiosk python3 /src/os/rootfs/usr/lib/helix/desktop/kiosk.py
+   3299    3296 216332  11 python3 /src/os/rootfs/usr/lib/helix/desktop/kiosk.py
+   3320    3299 57340   12 /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitNetworkProcess 2 10
+   3323    3299 196328  18 /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess 4 10
+   3410       1  3852    1 ps -eo pid,ppid,rss,nlwp,args

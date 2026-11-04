@@ -1,0 +1,8 @@
+helix-desktop: test mode: no animations, the page's clock fixed at 1793786400000
+libEGL warning: failed to get driver name for fd -1
+libEGL warning: MESA-LOADER: failed to retrieve device information
+libEGL warning: failed to get driver name for fd -1
+helix-desktop: session started, showing http://127.0.0.1:8090/?unlock&open=security
+helix-desktop: shell loaded: http://127.0.0.1:8090/?unlock&open=security
+helix-desktop: shows: No estoy conectado | No veo el sistema inmune de este equipo.
+cage: ../src/wayland-server.c:1483: wl_display_terminate: Assertion `ret >= 0 || errno == EAGAIN' failed.
