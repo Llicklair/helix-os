@@ -123,6 +123,9 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     manda las de Linux directas a `linux::dispatch`. Ese `dispatch` lleva solo lo más común;
     lo demás va en `linux::other`, fuera de línea. Con las llamadas de N8 dentro, `getppid`
     pasó de ~735 a 816 ciclos; sacarlas sin fijar el orden, a 989; con las dos cosas, 648.
+  - Antes de meter algo en el anillo 0, mira la línea de `docs/nucleo.md` («Qué entra en el
+    anillo 0»): drivers, formatos de disco, lógica de ficheros, pilas de red, servidor de pantalla y código
+    de fuera van siempre en el anillo 3.
   - La personalidad Linux (N4) está en `helix-kernel/src/linux.rs`. Los programas de Linux
     llegan como ficheros de la partición de arranque (`\HELIX\PROGRAMS`, `files.rs`), no
     dentro del núcleo. Sus páginas de solo lectura son las del fichero, prestadas

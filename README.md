@@ -39,8 +39,10 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >   de Ubuntu, el andamio de la fase 1. Arranca vigilando y aprende lo propio de cada
 >   máquina en su primer arranque. Abre directamente el escritorio de Hélix y se
 >   **instala desde el arranque** en otro disco. Probado en una máquina virtual (hitos A-D).
-> - **El núcleo de Hélix** (`kernel/`, `docs/nucleo.md`): un microkernel propio en Rust,
->   con su propio cargador UEFI y **ningún paquete de fuera**. Hitos N1 a N11 cumplidos:
+> - **El núcleo de Hélix** (`kernel/`, `docs/nucleo.md`): un núcleo propio en Rust, con su
+>   propio cargador UEFI y **ningún paquete de fuera**. Es híbrido: los drivers, los ficheros y
+>   el servidor de pantalla van fuera, como procesos, y la personalidad Linux, dentro (decidido el
+>   2026-11-04). Hitos N1 a N11 cumplidos:
 >   - memoria, interrupciones y planificación con desalojo;
 >   - tareas aisladas en el anillo 3, con llamadas al sistema;
 >   - mensajes con capacidades, y la ley y el sistema inmune dentro del núcleo;

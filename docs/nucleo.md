@@ -12,7 +12,7 @@ andamio, la vía que el whitepaper da para la fase 1. A partir de aquí:
 
 | El whitepaper | En el núcleo |
 |---|---|
-| Microkernel en Rust: el núcleo solo gestiona memoria, planificación, interrupciones y comunicación entre procesos | Eso y nada más. Drivers, sistemas de ficheros y red, fuera, como procesos (hitos posteriores) |
+| Microkernel en Rust: el núcleo solo gestiona memoria, planificación, interrupciones y comunicación entre procesos | Eso, y la traducción de las llamadas de cada personalidad a esas cuatro cosas. Drivers, sistemas de ficheros y red, fuera, como procesos (la línea exacta, en «Qué entra en el anillo 0», abajo) |
 | Unos pocos miles de líneas, para poder verificarlo | Se cuenta en cada hito. **Ninguna dependencia de fuera del repositorio**: todo lo que se ejecuta en el anillo 0 está aquí y se puede leer |
 | Capacidades no falsificables; no hay root | Cada tarea solo puede usar lo que su tabla de capacidades le da (hito N3) |
 | La capa inmune observa los eventos del núcleo | El motor (`helix-immune`, ya `no_std`) ve las llamadas al sistema directamente, sin eBPF (hito N3) |
@@ -75,6 +75,55 @@ Lo que Hélix toma de macOS:
 
 La unificación queda en Linux y Windows: sus programas y sus drivers, sobre un solo núcleo y un
 solo modelo de seguridad, con lo mejor de macOS dentro.
+
+## Qué entra en el anillo 0 (decidido el 2026-11-04)
+
+Al contar el núcleo durante N12 salió algo que no estaba escrito: la personalidad Linux vive en el
+anillo 0, y es la mitad del núcleo. De unas 12 150 líneas, sin las pruebas de arranque, unas 6 100
+son suyas: la traducción de las llamadas (`linux.rs`), los procesos, las señales, las tuberías, los
+sockets `AF_UNIX` y `futex`. En un microkernel estricto, esa capa sería un proceso más. Marcos dejó
+la decisión a esta sesión, y la personalidad se queda dentro, con esta línea:
+
+- **En el anillo 0**:
+  - memoria, planificación, interrupciones y comunicación entre procesos;
+  - la traducción de las llamadas de cada personalidad a esas cuatro cosas. Los procesos, los
+    hilos, las señales, las tuberías, los sockets locales y `futex` de Linux son planificación y
+    comunicación, con la forma de Linux;
+  - las páginas de los ficheros que el núcleo guarda (mejora 6), que son memoria;
+  - la ley y el sistema inmune, que juzgan cada llamada, como pide el whitepaper.
+- **Fuera, siempre**:
+  - todo lo que habla con un dispositivo (los drivers);
+  - todo formato de disco y la lógica de los ficheros (`fs`);
+  - las pilas de red;
+  - el servidor de pantalla (el núcleo solo pinta sus barras de arranque, hasta que alguien abre
+    `/dev/fb0`);
+  - y todo código que no esté escrito en este repositorio. Los drivers ajenos de N15 son procesos
+    aislados.
+
+**Por qué**:
+- **Sacarla convertiría cada llamada de Linux en un mensaje de ida y vuelta** a otro proceso. En
+  la misma máquina emulada, una llamada de Linux cuesta hoy unos 650 ciclos en Hélix y 2087 en
+  Linux (N4.6, N8). Un mensaje de ida y vuelta entre dos tareas cuesta unos 90 000 (N3.6). Con eso,
+  `getppid` pasaría de costar tres veces menos que en Linux a costar unas 40 veces más. Wine, que
+  hace miles de llamadas, lo notaría entero.
+- **Lo que el microkernel protege, para la unificación, sigue fuera**: el código ajeno y los
+  drivers. Es ahí donde entran los millones de líneas.
+- **No es un diseño nuevo.** XNU lleva su capa BSD dentro del núcleo, junto a Mach, y WSL1
+  traducía las llamadas de Linux dentro del núcleo de Windows (`lxcore.sys`). NT 4.0 metió la parte
+  gráfica de Win32 en el núcleo por lo mismo: el coste de los mensajes.
+
+**Lo que cuesta, dicho**:
+- **La personalidad es la mayor superficie del anillo 0.** Todo programa de Linux entra por ella,
+  y Wine con él, y un fallo suyo es un fallo del núcleo.
+- **Lo que la contiene**:
+  - está escrita aquí, en Rust, desde lo publicado y sin código de fuera;
+  - la ley y el sistema inmune ven cada llamada;
+  - sus líneas se cuentan en cada hito.
+- **Hélix es, por tanto, un núcleo híbrido**: microkernel en lo que lleva fuera, y con las
+  personalidades dentro.
+
+**Se vuelve a mirar** cuando un mensaje de ida y vuelta cueste del orden de una llamada de Linux en
+Linux.
 
 ### Cómo se conoce lo cerrado
 
