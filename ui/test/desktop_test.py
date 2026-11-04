@@ -3,7 +3,8 @@
 line, PASS or FAIL, and what the machine (the server's state) kept. Screenshots go to OUT.
 Hito I7: the first boot's assistant, walked with the mouse and the keyboard on a fresh state
 folder, skipped on another, and its choices changed afterwards in Ajustes. (H's state folder
-starts with the first boot done, as a machine that already had it.)
+starts with the first boot done, as a machine that already had it.) Hito J5: «Acerca de este
+equipo» with a machine back on its version after an update that did not come up.
 
     python ui/test/desktop_test.py [OUT]
 """
@@ -112,6 +113,50 @@ def term(page, line):
 
 def tree(server):
     return (server.kept("vfs.local.json") or {}).get("tree", {})
+
+
+# Hito J5: a machine back on version 2 after version 3 did not come up, as /system tells it there
+# (helix-update-report). HELIX_SYSTEM_JSON may name what a machine's /system said instead
+# (os/update-test.sh keeps it in its evidence).
+SAMPLE_SYSTEM = {
+    "available": True, "system": "Ubuntu 24.04.3 LTS", "hostname": "helix", "kernel": "6.8.0-87-generic",
+    "machine": "x86_64", "cpu": "QEMU Virtual CPU", "cpus": 2, "memory_total": 2 << 30, "memory_available": 1 << 30,
+    "disk_total": 2560 << 20, "disk_free": 1 << 30, "uptime_s": 300,
+    "helix": {"version": 2, "slot": "B", "entries": {"A": "helix-a+0-3.conf", "B": "helix-b.conf"},
+              "update": {"state": "failed", "from": 2, "to": 3, "to_slot": "A", "entry": "helix-a+0-3.conf",
+                         "text": "La versión 3 no arrancó bien en 3 intentos: el equipo volvió solo a la 2. No se ha perdido nada tuyo."}},
+}
+
+
+def about_update(browser):
+    """J5: «Acerca de este equipo» says which version runs, from which slot, and how the last
+    update went, as the machine's /system tells it."""
+    path = os.environ.get("HELIX_SYSTEM_JSON")
+    system = json.load(open(path, encoding="utf-8")) if path else SAMPLE_SYSTEM
+    h = system["helix"]
+    state = tempfile.mkdtemp(prefix="helix-j-")
+    with open(os.path.join(state, "setup.local.json"), "w", encoding="utf-8") as f:
+        json.dump({"done": True}, f)
+    server = Server(state).start()
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    PAGES.append(page)
+    # Off a Linux machine the server has no machine to describe: the page gets the machine's answer.
+    page.route("**/system", lambda route: route.fulfill(status=200, content_type="application/json",
+                                                        body=json.dumps(system, ensure_ascii=False)))
+    page.goto(server.url)
+    page.wait_for_selector("#start-button svg")
+    open_app(page, "Ajustes")
+    page.click("text=Acerca de")
+    page.wait_for_selector(".facts dd.update")
+    version = page.locator(".facts dt:text-is('Versión de Hélix') + dd").inner_text()
+    update = page.locator(".facts dd.update")
+    shown, kind = update.inner_text(), update.get_attribute("class")
+    page.screenshot(path=os.path.join(OUT, "J5-about.png"))
+    page.close()
+    server.stop()
+    check("J5 «Acerca de este equipo»", version == f"{h['version']} · ranura {h['slot']}" and shown == h["update"]["text"]
+          and h["update"]["state"] in kind.split(),
+          f"Versión de Hélix {version!r}; Actualizaciones {shown!r} (as {kind!r}){' from ' + path if path else ''}")
 
 
 def first_boot(browser):
@@ -436,6 +481,7 @@ def main():
         check("H6 the keyboard", keyboard_ok, h6)
         browser = p.chromium.launch(channel="msedge", headless=True)
         first_boot(browser)
+        about_update(browser)
         browser.close()
     server.stop()
     print(f"{sum(results)} of {len(results)} passed; screenshots in {OUT}")

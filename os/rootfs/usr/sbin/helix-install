@@ -1,12 +1,15 @@
 #!/bin/sh
-# Installs the running Hélix Live onto a disk (docs/sistema.md, hito B):
+# Installs the running Hélix Live onto a disk (docs/sistema.md, hitos B and J):
 #
 #   helix-install /dev/vdb          asks for confirmation
 #   helix-install --yes /dev/vdb    does not ask
 #
-# GPT with an EFI system partition (systemd-boot, kernel and initrd) and an ext4 root;
-# the running system is copied over, without this live session's audit log and evidence,
-# and the boot entry points at the new root by its PARTUUID. The disk is wiped.
+# The same disk as Hélix Live's own (hito J): GPT with the EFI system partition (systemd-boot),
+# Hélix A and Hélix B (the two system slots, as big as the one running) and Datos (the rest).
+# The running slot is copied into A, with its version, and its kernel and initrd into the EFI
+# system partition's /A; B stays empty until the first update. Datos gets what the person and the
+# machine have now, without this live session's audit log and evidence, nor its record of
+# updates. The entry points at A by its PARTUUID. The disk is wiped.
 set -eu
 
 YES=no
@@ -16,49 +19,66 @@ ESP_MB=256
 say() { echo "helix-install: $*"; }
 
 [ -b "$DISK" ] || { say "$DISK is not a disk"; exit 2; }
-LIVE=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")
+SLOT=$(findmnt -no SOURCE /)
+LIVE=$(lsblk -no PKNAME "$SLOT")
 [ "/dev/$LIVE" != "$DISK" ] || { say "$DISK holds the running system: refusing"; exit 2; }
+SLOT_MB=$(( $(blockdev --getsize64 "$SLOT") / 1048576 ))
+NEED_MB=$(( 2 + ESP_MB + 2 * SLOT_MB + 256 ))
+HAVE_MB=$(( $(blockdev --getsize64 "$DISK") / 1048576 ))
+[ "$HAVE_MB" -ge "$NEED_MB" ] || { say "$DISK has $HAVE_MB MiB: two slots of $SLOT_MB MiB and Datos need $NEED_MB"; exit 2; }
 if [ "$YES" != yes ]; then
   printf 'helix-install: this wipes %s (%s). Type YES to go on: ' "$DISK" "$(lsblk -dno SIZE,MODEL "$DISK")"
   read -r answer
   [ "$answer" = YES ] || { say "nothing done"; exit 1; }
 fi
 
-say "partitioning $DISK (GPT: EFI system ${ESP_MB} MiB, root the rest)"
-ROOT_UUID=$(cat /proc/sys/kernel/random/uuid)
+say "partitioning $DISK (GPT: EFI system ${ESP_MB} MiB, Hélix A and B ${SLOT_MB} MiB each, Datos the rest)"
+A_UUID=$(cat /proc/sys/kernel/random/uuid)
+B_UUID=$(cat /proc/sys/kernel/random/uuid)
 # Not sgdisk -q: with it, the new partitions are silently dropped.
 sgdisk -Z "$DISK" > /dev/null
-sgdisk -n 1:2048:+${ESP_MB}M -t 1:ef00 -c 1:"EFI system" \
-       -n 2:0:0 -t 2:8304 -c 2:"Helix root" -u 2:"$ROOT_UUID" "$DISK" > /dev/null
+sgdisk -n 1:2048:+${ESP_MB}M -t 1:ef00 -c 1:helix-esp \
+       -n 2:0:+${SLOT_MB}M -t 2:8304 -c 2:helix-a -u 2:"$A_UUID" \
+       -n 3:0:+${SLOT_MB}M -t 3:8304 -c 3:helix-b -u 3:"$B_UUID" \
+       -n 4:0:0 -t 4:8300 -c 4:helix-data "$DISK" > /dev/null
 udevadm settle
 case "$DISK" in *[0-9]) P="${DISK}p" ;; *) P="$DISK" ;; esac
 ESP=${P}1
-ROOT=${P}2
+A=${P}2
+DATA=${P}4
 
 say "formatting"
 mkfs.vfat -F 32 -n HELIX-ESP "$ESP" > /dev/null
-mkfs.ext4 -q -F -L helix-root "$ROOT"
+mkfs.ext4 -q -F -L helix-a "$A"
+mkfs.ext4 -q -F -L helix-data "$DATA"
 
 TARGET=$(mktemp -d)
-mount "$ROOT" "$TARGET"
-trap 'umount "$TARGET/boot/efi" 2> /dev/null; umount "$TARGET" 2> /dev/null; rmdir "$TARGET" 2> /dev/null' EXIT
+mount "$A" "$TARGET"
+trap 'umount "$TARGET/efi" "$TARGET/var/lib/helix-data" 2> /dev/null; umount "$TARGET" 2> /dev/null; rmdir "$TARGET" 2> /dev/null' EXIT
 
-say "copying the system"
+say "copying the system into slot A (version $(cat /etc/helix/version))"
+# One file system: the slot, with empty folders where Datos and the EFI system partition mount.
 cp -ax / "$TARGET/"
-# A fresh machine: its own identity, an empty audit log, no evidence from the live session.
+# A fresh machine: its own identity.
 : > "$TARGET/etc/machine-id"
-rm -rf "$TARGET/var/lib/helix/audit.jsonl" "$TARGET/var/lib/helix/evidence" "$TARGET/tmp/"* 2> /dev/null || true
+rm -rf "$TARGET/tmp/"* 2> /dev/null || true
+
+say "Datos: what the person and the machine have"
+mount "$DATA" "$TARGET/var/lib/helix-data"
+D=$TARGET/var/lib/helix-data
+cp -a /var/lib/helix-data/. "$D/"
+rm -rf "$D/helix/audit.jsonl" "$D/helix/evidence" "$D/update.json" \
+  "$D/updatecheck.jsonl" "$D/updatecheck-password" 2> /dev/null || true
 
 say "boot loader (systemd-boot) on the EFI system partition"
-mkdir -p "$TARGET/boot/efi"
-mount "$ESP" "$TARGET/boot/efi"
-E=$TARGET/boot/efi
-mkdir -p "$E/EFI/BOOT" "$E/loader/entries"
+mount "$ESP" "$TARGET/efi"
+E=$TARGET/efi
+mkdir -p "$E/EFI/BOOT" "$E/loader/entries" "$E/A" "$E/B"
 cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi "$E/EFI/BOOT/BOOTX64.EFI"
-cp "$(ls /boot/vmlinuz-* | sort -V | tail -1)" "$E/vmlinuz"
-cp "$(ls /boot/initrd.img-* | sort -V | tail -1)" "$E/initrd.img"
-printf 'default helix.conf\ntimeout 0\n' > "$E/loader/loader.conf"
-printf 'title Hélix\nlinux /vmlinuz\ninitrd /initrd.img\noptions root=PARTUUID=%s rw console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1\n' \
-  "$ROOT_UUID" > "$E/loader/entries/helix.conf"
-echo "PARTUUID=$ROOT_UUID / ext4 defaults 0 1" > "$TARGET/etc/fstab"
-say "installed on $DISK (root PARTUUID $ROOT_UUID): boot from it"
+cp "$(ls /boot/vmlinuz-* | sort -V | tail -1)" "$E/A/vmlinuz"
+cp "$(ls /boot/initrd.img-* | sort -V | tail -1)" "$E/A/initrd.img"
+printf 'default helix-*\ntimeout 0\n' > "$E/loader/loader.conf"
+VERSION=$(cat /etc/helix/version)
+printf 'title Hélix %s (ranura A)\nsort-key helix\nversion %s\nlinux /A/vmlinuz\ninitrd /A/initrd.img\noptions root=PARTUUID=%s rw console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 panic=10\n' \
+  "$VERSION" "$VERSION" "$A_UUID" > "$E/loader/entries/helix-a.conf"
+say "installed on $DISK (slot A PARTUUID $A_UUID, version $VERSION; slot B empty): boot from it"

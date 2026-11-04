@@ -53,6 +53,9 @@ NOTIFICATIONS = os.path.join(HERE, "notifications.local.json")
 SETUP = os.path.join(HERE, "setup.local.json")
 POWER_DIR = None
 SETUP_DIR = None
+# Hito J: which version of Hélix runs, from which slot, and how the last update went
+# (helix-update-report.service writes it on every boot).
+UPDATE_STATUS = "/run/helix-update/status.json"
 # Hito I: what the assistant may choose, and where the machine says what it has now.
 LISTS = json.load(open(os.path.join(HERE, "setup-lists.json"), encoding="utf-8"))
 LAYOUTS = dict(LISTS["layouts"])
@@ -170,6 +173,7 @@ def system_info():
         "disk_total": disk.f_blocks * disk.f_frsize,
         "disk_free": disk.f_bavail * disk.f_frsize,
         "uptime_s": float(read("/proc/uptime").split()[0] or 0),
+        "helix": read_json(UPDATE_STATUS),
     }
 
 
@@ -554,7 +558,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def main():
-    global LOCAL, HISTORY, VFS, LOCK_FILE, CLOCK, NOTIFICATIONS, SETUP, POWER_DIR, SETUP_DIR, LOCK, IDLE_LOCK_S
+    global LOCAL, HISTORY, VFS, LOCK_FILE, CLOCK, NOTIFICATIONS, SETUP, POWER_DIR, SETUP_DIR, LOCK, IDLE_LOCK_S, UPDATE_STATUS
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", help="a lab run folder (lab/out/<run>) to show live")
     ap.add_argument("--control", help="the control folder of a running helix watch (its status.json)")
@@ -563,6 +567,7 @@ def main():
     ap.add_argument("--state-dir", help="where to keep the composition you change and its history")
     ap.add_argument("--power-dir", help="where to leave power-off and restart requests for a root unit")
     ap.add_argument("--setup-dir", help="where to leave the assistant's keyboard and time zone for a root unit (hito I)")
+    ap.add_argument("--update-status", help="what helix-update-report says of the version and the last update (hito J)")
     ap.add_argument("--port", type=int, default=8090)
     ap.add_argument("--idle-lock", type=int, default=IDLE_LOCK_S, help="seconds without use before it locks (for tests)")
     args = ap.parse_args()
@@ -578,6 +583,7 @@ def main():
         SETUP = os.path.join(args.state_dir, "setup.local.json")
     POWER_DIR = args.power_dir
     SETUP_DIR = args.setup_dir
+    UPDATE_STATUS = args.update_status or UPDATE_STATUS
     LOCK = Lock()
     if args.run:
         Handler.run = os.path.basename(os.path.normpath(args.run))

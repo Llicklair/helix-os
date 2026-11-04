@@ -18,7 +18,8 @@ ACCEL=tcg
 [ -e /dev/kvm ] && ACCEL=kvm
 mkdir -p "$OUT"
 rm -f "$TARGET"
-truncate -s 4G "$TARGET"
+# Two slots as big as the live one, and Datos (hito J).
+truncate -s 8G "$TARGET"
 LOG=$OUT/install-serial.log
 : > "$LOG"
 
@@ -34,8 +35,13 @@ if ! grep -aq "HELIX-INSTALL: DONE" "$LOG"; then
   exit 1
 fi
 
+# Hito J: the same disk as Hélix Live's, read from outside before it boots.
+python3 "$(dirname "$0")/update-judge.py" installed "$TARGET" "$OUT/installed-disk.json"
+layout=$?
+
 echo "[install] $(date +%T) booting the installed disk alone"
 bash "$(dirname "$0")/boot-test.sh" "$TARGET" "$OUT/installed"
 status=$?
+[ $layout = 0 ] || status=1
 echo "$([ $status = 0 ] && echo pass || echo fail)" > "$OUT/install-result.txt"
 exit $status

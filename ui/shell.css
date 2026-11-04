@@ -340,6 +340,7 @@ body.searching .search-bar kbd { display: none; }
 /* Ajustes > Acerca de, Monitor, Archivos */
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0; }
 .facts dt { color: var(--muted); } .facts dd { margin: 0; }
+.facts dd.update.failed { color: var(--watch); } .facts dd.update.good { color: var(--accent); }
 .procs { width: 100%; border-collapse: collapse; font-size: 13px; }
 .procs th { text-align: left; font: 600 11px var(--display); letter-spacing: 1.5px; text-transform: uppercase; color: var(--muted); padding: 6px 8px; border-bottom: 1px solid var(--edge); }
 .procs td { padding: 5px 8px; border-bottom: 1px solid var(--edge); }

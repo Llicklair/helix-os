@@ -371,8 +371,12 @@ export function makeApps(sys) {
                 return;
               }
               const row = (k, v) => [el("dt", { text: k }), el("dd", { text: v })];
+              // Hito J: the version, its slot and how the last update went (helix-update-report).
+              const h = s.helix;
+              const helix = h ? [row("Versión de Hélix", `${h.version} · ranura ${h.slot}`),
+                [el("dt", { text: "Actualizaciones" }), el("dd", { class: `update ${h.update?.state ?? ""}`, text: h.update?.text ?? "" })]] : [];
               machine.replaceChildren(el("h3", { text: "Este equipo" }), el("dl", { class: "facts" },
-                row("Nombre", s.hostname), row("Sistema", s.system), row("Núcleo", `${s.kernel} (${s.machine})`),
+                row("Nombre", s.hostname), row("Sistema", s.system), ...helix, row("Núcleo", `${s.kernel} (${s.machine})`),
                 row("Procesador", `${s.cpu} · ${s.cpus} ${s.cpus === 1 ? "núcleo" : "núcleos"}`),
                 row("Memoria", `${bytes(s.memory_total)} · ${bytes(s.memory_available)} libres`),
                 row("Disco", `${bytes(s.disk_total)} · ${bytes(s.disk_free)} libres`),

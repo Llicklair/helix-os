@@ -5,7 +5,8 @@ helix-shell leaves its request in /run/helix-ui/setup: a line `keyboard=LAYOUT`,
 the shell server and the page read). Anything else, or a request that is a link, is refused
 whole, and nothing of it is applied. Then the desktop's session starts again, to take them: the
 keyboard layout through /etc/helix/keyboard.conf (helix-desktop.service reads it), the time zone
-through /etc/localtime."""
+through /etc/localtime. Both are kept in Datos too (hito J), so that every slot boots with them
+(helix-settings.service)."""
 
 import json
 import os
@@ -16,6 +17,7 @@ REQUEST = "/run/helix-ui/setup"
 LISTS = "/usr/lib/helix/ui/setup-lists.json"
 KEYBOARD_CONF = "/etc/helix/keyboard.conf"
 ZONEINFO = "/usr/share/zoneinfo"
+SETTINGS = "/var/lib/helix-data/settings"  # Datos (hito J): the same for both slots
 
 
 def say(text):
@@ -63,13 +65,19 @@ def main():
         return refuse(f"a time zone not on the list ({zone[:60]!r})")
     if not asked:
         return 0
+    kept = os.path.isdir(SETTINGS)
     if "keyboard" in asked:
-        replace(KEYBOARD_CONF, f"# Hito I: the desktop's keyboard layout, as the first boot's assistant chose it.\n"
-                               f"XKB_DEFAULT_LAYOUT={asked['keyboard']}\n")
+        conf = (f"# Hito I: the desktop's keyboard layout, as the first boot's assistant chose it.\n"
+                f"XKB_DEFAULT_LAYOUT={asked['keyboard']}\n")
+        replace(KEYBOARD_CONF, conf)
+        if kept:
+            replace(os.path.join(SETTINGS, "keyboard.conf"), conf)
     if zone is not None:
         os.symlink(os.path.join(ZONEINFO, zone), "/etc/localtime.new")
         os.replace("/etc/localtime.new", "/etc/localtime")
         replace("/etc/timezone", zone + "\n")
+        if kept:
+            replace(os.path.join(SETTINGS, "timezone"), zone + "\n")
     said = ", ".join(f"{'keyboard' if k == 'keyboard' else 'time zone'} {v}" for k, v in asked.items())
     say(f"applied: {said}; the desktop's session starts again")
     subprocess.run(["systemctl", "restart", "helix-desktop.service"], check=False)

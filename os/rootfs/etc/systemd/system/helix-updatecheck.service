@@ -1,0 +1,16 @@
+[Unit]
+Description=Hélix test image: what this boot is, for the update test; and the update it is given (hito J)
+RequiresMountsFor=/var/lib/helix-data
+After=helix-update-report.service systemd-bless-boot.service helix-shell.service
+# The desktop's password of J3 is checked and taken away before the other checks lock it.
+Before=helix-usercheck.service helix-setupcheck.service helix-desktopcheck.service
+
+[Service]
+Type=oneshot
+ImportCredential=helix.update
+ExecStart=/usr/bin/python3 /usr/lib/helix/updatecheck.py
+StandardOutput=journal
+TimeoutStartSec=30min
+
+[Install]
+WantedBy=graphical.target
