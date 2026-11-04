@@ -24,7 +24,7 @@ Va por delante del orden de fases: la puerta 1 no está cruzada, y Marcos decidi
 | **Actualizaciones** | Atómicas, con reversión automática si fallan | — | Dos ranuras A/B de la imagen base: la nueva se escribe en la que no está en uso y, si no arranca, se vuelve a la anterior |
 | **Configuración** | El estado del sistema se describe de forma declarativa; todo cambio se puede deshacer | La composición declarativa del escritorio, con historial (`ui/`) | Una composición del sistema entero (servicios, políticas, capacidades) con el mismo historial |
 | **Usuarios y permisos** | Sin root todopoderoso: cada proceso nace sin permisos y recibe las capacidades que su manifiesto declara y el usuario aprueba | Capacidades de las apps de la shell (prototipo) y la ley de helix (LSM BPF) | Manifiestos de capacidades para los servicios, aplicados por la ley en el kernel |
-| **Primer arranque** | — | Aprende «lo propio» de la máquina (hito C); el asistente, en construcción (hito I) | Asistente: teclado, zona horaria, nombre y contraseña, y el aprendizaje inicial explicado (hito I); después, idioma y cifrado |
+| **Primer arranque** | — | **Hito I cumplido**: un asistente pregunta el teclado, la zona horaria, el nombre y la contraseña, lo aplica en el equipo y explica lo que aprende el sistema inmune (hito C) | El idioma (el escritorio solo está en español) y el cifrado del disco |
 | **Red** | Cero telemetría: nada sale sin una acción explícita | La shell lo impone por CSP; helix no tiene red (R9) | La imagen arranca sin red: ni hora por NTP ni actualizaciones automáticas sin pedirlo |
 | **Gráficos y escritorio** | Entorno gráfico propio y ligero (perfil local) | La shell, en el navegador | Una sesión gráfica mínima que arranque directamente en la shell (un compositor Wayland en modo quiosco) |
 | **Controladores** | Drivers como procesos aislados, reiniciables (núcleo propio) | Los de Linux | Hasta el núcleo propio, los de Linux, igual que el whitepaper propone para la compatibilidad |
@@ -512,3 +512,42 @@ En una máquina virtual, sin red:
 - **Cifrar el disco**: es otro hito, con el instalador.
 - **El teclado de la consola de texto** (tty2), que tiene el suyo.
 - **Más de una persona**: el escritorio tiene un solo usuario.
+
+**Resultado (2026-11-04): cumplido**, los ocho criterios, en la primera pasada. Lo comprueba
+`bash os/os.sh`, y los brutos están en [`evidence/hito-i/`](evidence/hito-i/): `machine.txt` (lo que
+dijeron la máquina y sus comprobaciones), el puerto serie de cada arranque y
+`desktop-test.txt` (el navegador).
+
+| # | Resultado |
+|---|---|
+| I1 | ✓ En el arranque 1, la página enseñó el asistente desde el principio (11 informes de la sesión). En el arranque 2, del mismo disco, no salió: fue directo al escritorio |
+| I2 | ✓ Con «español» elegido, la unidad de root escribió `XKB_DEFAULT_LAYOUT=es` y la sesión volvió a arrancar con ella (lo dice el entorno de `cage`). La tecla `;` (`sendkey semicolon`, por el monitor de QEMU) dejó «ñ» en la nota rápida del equipo. En el arranque 2, la «ñ» sigue en la nota, y la distribución, en la sesión |
+| I3 | ✓ Con «Europe/Madrid» elegida, `/etc/localtime` es esa zona. La página dice esa zona, y su reloj marcaba las 14:17, como el equipo en Madrid (en UTC eran las 13:17). En el arranque 2 sigue igual |
+| I4 | ✓ «Ana» en el menú de inicio y en la pantalla de bloqueo. Bloqueado, el servidor respondió 423 a lo demás; una contraseña mala, 403; la buena lo abrió. El equipo guarda una derivación scrypt y no la contraseña |
+| I5 | ✓ Mientras aprendía, el asistente decía «Estoy aprendiendo cómo es este equipo. Me quedan 0:37…». Al acabar, «He aprendido 659 trazas de 3 programas (python3, sh, wc)»; `learn.txt` dice «learned 659 traces (352 set aside for calibration), 3 lineages, 3 programs» |
+| I6 | ✓ La unidad de root rechazó, sin aplicar nada, la distribución «xx», la zona `../../etc/passwd`, una petición con una línea `shell=/bin/sh` junto a un teclado válido, y una petición que era un enlace (a `/etc/shadow`). El teclado y la zona quedaron como estaban |
+| I7 | ✓ En Edge, el asistente se recorrió con el teclado (Tab hasta «Español», Intro) y con el ratón: zona, nombre y contraseña, y «Empezar». En el siguiente arranque del servidor, el escritorio pidió la contraseña con «Ana» en la pantalla de bloqueo, y no volvió el asistente. En otra pasada se saltó (sin nombre ni contraseña), y en Ajustes se cambiaron el teclado (alemán), la zona (Bogotá) y el nombre (Luis) |
+| I8 | ✓ En los tres arranques, A3, C2, D2, D3, G2, G3 y G4 pasan, H1 en la máquina, y el tercero lo apaga el escritorio (G1). En el navegador, H1 a H6 pasan con el código del hito I |
+
+**Lo que cambió del diseño fijado, antes de esta pasada**:
+- **`GET /lock` dice también el nombre.** Con el servidor bloqueado, la página no puede leer la
+  composición, y la pantalla de bloqueo del arranque no tenía nombre. Ahora el bloqueo da solo
+  eso, el nombre, como hace cualquier pantalla de bloqueo.
+- **La sesión de la imagen de prueba dice también si la página está en la pantalla de bloqueo**,
+  y con qué nombre, para I4.
+
+**Lectura honesta**:
+- **I2 prueba una tecla**, la que distingue el español del inglés en esa posición, no la
+  distribución entera.
+- **El primer informe del aprendizaje llegó con 0:37 por delante.** La sesión del escritorio tarda
+  en arrancar en la máquina emulada, y los dos primeros minutos de aprendizaje pasan casi antes de
+  que la página exista.
+- **En el navegador no se aplica nada**: no hay root. El asistente lo dice («En este navegador no
+  se aplica; en un equipo Hélix, sí»), y aplicarlo se prueba en la máquina.
+- **La foto del arranque 1 salió a medio cargar.** Se tomó cuando la página se recargaba después
+  de desbloquearla. La del arranque 2 enseña el escritorio, con la «ñ» en la nota.
+- **La prueba del navegador falló 3 veces en partes de H** mientras se hacía este hito (dos en
+  H4, el aviso del temporizador de 6 s que no llegó; una en H1, esperando la pantalla de bloqueo),
+  y pasó las 6 siguientes. Ya fallaba así en H (2 de 15), y sigo sin saber por qué.
+- **Lo que necesita root pasa por un fichero y una unidad**, como apagar (G1). La shell no puede
+  pedir nada fuera de las dos listas.

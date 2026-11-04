@@ -38,7 +38,9 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 > - **Hélix Live** (`os/`, `docs/sistema.md`): una imagen UEFI sobre el núcleo Linux 6.8
 >   de Ubuntu, el andamio de la fase 1. Arranca vigilando y aprende lo propio de cada
 >   máquina en su primer arranque. Abre directamente el escritorio de Hélix y se
->   **instala desde el arranque** en otro disco. Probado en una máquina virtual (hitos A-D).
+>   **instala desde el arranque** en otro disco. La primera vez, un asistente pregunta el teclado,
+>   la zona horaria, tu nombre y la contraseña, lo aplica en el equipo y explica lo que el sistema
+>   inmune está aprendiendo. Probado en una máquina virtual (hitos A-D, G, H e I).
 > - **El núcleo de Hélix** (`kernel/`, `docs/nucleo.md`): un microkernel propio en Rust,
 >   con su propio cargador UEFI y **ningún paquete de fuera**. Hitos N1 a N11 cumplidos:
 >   - memoria, interrupciones y planificación con desalojo;
