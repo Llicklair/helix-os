@@ -297,6 +297,8 @@ pub struct Program {
     pub name: &'static str,
     /// The program file that runs, for /proc/self/exe (a script's interpreter, hito N10).
     pub exe: Vec<u8>,
+    /// Hito N13: its arguments, each with its ending 0 (/proc/<pid>/cmdline).
+    pub cmdline: Vec<u8>,
     /// Mejora 10: the files that run, their links followed (a script, and its interpreter),
     /// and the confinement of the process that runs them (its profiles, and theirs).
     pub runs: Vec<Vec<u8>>,
@@ -420,6 +422,7 @@ fn build_linux(
         stack_low,
         name,
         exe: Vec::new(),
+        cmdline: argv.iter().flat_map(|a| a.iter().copied().chain([0])).collect(),
         runs: Vec::new(),
         confinement: None,
     })
@@ -482,6 +485,7 @@ pub fn spawn_from_disk_in(
     let mut task = Box::new(Task::new(stdin, image.end, image.stack_low, image.root));
     task.cwd = dir.to_vec();
     task.exe = image.exe.clone(); // /proc/self/exe (hito N9)
+    task.cmdline = image.cmdline.clone(); // /proc/self/cmdline (hito N13)
     task.confinement = image.confinement.clone(); // its profile (mejora 10)
     let id = sched::spawn_user(image.name, image.root, image.start, image.sp, 0, &[], Personality::Linux, Some(task))
         .ok_or("no free thread slot or kernel stack")?;

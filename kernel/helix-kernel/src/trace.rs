@@ -1,10 +1,14 @@
 //! A trace of the Linux calls of Wine's tasks (those whose name starts with "wine"), for building
-//! hito N10: only with the `trace` feature (kernel/run.sh with TRACE=1), never in a boot test
-//! that counts. Each call that fails, and each execve, clone and exit, one line on the serial
+//! hito N10, and of the desktop's (helix-kiosk and WebKit's processes, hito N13): only with the
+//! `trace` feature (kernel/run.sh with TRACE=1), never in a boot test that counts. Each call that fails, and each execve, clone and exit, one line on the serial
 //! port, with the path it named if it named one.
 
 use crate::sched;
 use crate::trap::TrapFrame;
+
+fn traced(name: &str) -> bool {
+    name.starts_with("wine") || name == "helix-kiosk" || name.starts_with("WebKit")
+}
 
 /// Where the call's path is, if it takes one: its argument's number.
 fn path_argument(nr: u64) -> Option<usize> {
@@ -17,7 +21,7 @@ fn path_argument(nr: u64) -> Option<usize> {
 
 pub fn done(nr: u64, f: &TrapFrame, result: i64) {
     let (id, name) = sched::current_task();
-    if !name.starts_with("wine") {
+    if !traced(name) {
         return;
     }
     // A file mapped: where, and which file (to know whose code a fault is in).
@@ -52,7 +56,7 @@ pub fn done(nr: u64, f: &TrapFrame, result: i64) {
 /// A Linux task of Wine stopped by a fault: its registers and the code where it was.
 pub fn fault(f: &TrapFrame, address: u64) {
     let (id, name) = sched::current_task();
-    if !name.starts_with("wine") {
+    if !traced(name) {
         return;
     }
     let mut code = [0u8; 16];

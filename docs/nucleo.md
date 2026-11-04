@@ -2982,3 +2982,39 @@ En QEMU con OVMF:
 - **La red** (N15).
 - **El JIT de JavaScript y la aceleración gráfica.**
 - **Más de una ventana movida con el ratón, y el sonido.**
+
+**Estado (2026-11-04, 13:00): en construcción.** Ocho arranques de desarrollo (`ONLY=N13`, que nunca
+cuentan), solo de Hélix. Llegan a esto: `helix-display` a pantalla completa, `serve.py` en el Python
+de Ubuntu sirviendo en 127.0.0.1, GTK abriendo la ventana del quiosco y WebKit lanzando su proceso
+de red, que se para con una comprobación suya (un `int3`) por una causa aún sin ver. Lo que salió
+por el camino, y difiere del diseño fijado o no se esperaba:
+- **La configuración**, igual en los dos: además de lo fijado, GStreamer sin plugins
+  (`GST_PLUGIN_SYSTEM_PATH_1_0` a una carpeta que no existe). WebKit arranca igual, y la sesión
+  abre 441 ficheros en vez de 593.
+- **El modo de prueba del quiosco**, además de lo fijado: con `SIGUSR1` para los temporizadores de
+  la página y la pinta entera otra vez («settled»). Sin eso, cada temporizador repinta una parte, y
+  10 píxeles de las esquinas de las tarjetas salen ±1 según cuál fue la última (en un mismo
+  arranque, A, A, B, A, A, B, A). Con eso, 14 fotos de dos arranques, iguales.
+- **La lista de paquetes** (`kernel/n13-debs.sh`): los dueños de lo que la sesión abrió en la sonda,
+  más `python3.12-minimal` (la sonda lanzó `python3`, un enlace de otro paquete) y
+  `shared-mime-info`. gdk-pixbuf sabe el formato de una imagen por la detección MIME de GIO, y GTK
+  carga así los iconos de su barra de título; bajo `cage`, con decoraciones del servidor, no cargó
+  ninguna.
+- **`/sys`**: las CPUs que hay (`online` y `possible`), que leen glibc, GLib y WebKit, como los
+  ficheros de `/proc`.
+- **Lo que no se esperaba**:
+  - **`/dev/urandom`**: el generador aleatorio de WebKit lo abre, y se para con `CRASH()` (escribe
+    en 0xbbadbeef) si no está. La personalidad lo da, como `/dev/null`, con lo que da `getrandom`.
+  - **AVX**: libatomic elige sus operaciones atómicas de 16 bytes con AVX si CPUID dice que la CPU lo
+    tiene, sin mirar si el sistema guarda sus registros (OSXSAVE). Hélix no lo activaba, y la
+    instrucción daba `#UD`. Ahora el núcleo activa AVX y guarda sus registros con XSAVE (x87, SSE y
+    AVX), como Linux. Así glibc, Skia y los demás van por el mismo camino de código en los dos
+    sistemas.
+  - **Un fallo en un hilo de un proceso de Linux paraba solo ese hilo**, y los demás seguían: el
+    proceso no terminaba nunca. Ahora termina entero, como con la señal en Linux sin manejador.
+  - **`madvise` no hacía nada.** `MADV_DONTNEED` y `MADV_FREE` devuelven ya las páginas de la memoria
+    anónima privada, que vuelve a cero al tocarla, como en Linux (el `calloc` de glibc cuenta con
+    ello en las arenas de sus hilos).
+
+Los criterios no se mueven. Falta que el escritorio cargue, el lado de Linux de `kernel/n13.sh`, y
+después la tanda medida, con el PC libre.

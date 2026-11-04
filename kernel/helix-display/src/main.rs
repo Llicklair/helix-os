@@ -6,8 +6,8 @@
 //! - wl_seat 6: a keyboard, with the XKB keymap «us» of keymap-us.xkb, and a pointer;
 //! - wl_output 3, and wl_data_device_manager 3, empty (no clipboard yet).
 //!
-//! It puts every window on the screen (/dev/fb0) at a fixed place, one after the other, gives
-//! the keyboard to the last one, and the pointer to the one under it, from the evdev devices
+//! It puts every window on the screen (/dev/fb0) at a fixed place, one after the other (hito
+//! N13: or over the whole screen, if it asks to be fullscreen), gives the keyboard to the last one, and the pointer to the one under it, from the evdev devices
 //! (/dev/input/event*). It draws its own cursor. It runs on Linux as it is, which is what
 //! Hélix is compared with. What it does goes to its standard output, a line each.
 
@@ -106,6 +106,8 @@ struct Surface {
     xdg: Option<u32>,
     configure_sent: bool,
     acked: bool,
+    /// Hito N13: it asked for the whole screen (xdg_toplevel.set_fullscreen).
+    fullscreen: bool,
     mapped: bool,
     at: (i32, i32),
     app_id: String,
@@ -456,6 +458,21 @@ impl Server {
                     surf.app_id = app;
                 }
             }
+            // Hito N13: set_fullscreen (11) and unset_fullscreen (12), configured again if the
+            // first configure went already.
+            (Kind::Toplevel, 11 | 12) => {
+                let s = self.client(c).objects[&id].surface;
+                let again = match self.client(c).surfaces.get_mut(&s) {
+                    Some(surf) => {
+                        surf.fullscreen = opcode == 11;
+                        surf.configure_sent
+                    }
+                    None => false,
+                };
+                if again {
+                    self.configure(c, s);
+                }
+            }
             (Kind::Toplevel, _) => {}
             (k, op) => {
                 return Err(format!("request {op} to a {}, not known", name_of(k)));
@@ -530,14 +547,9 @@ impl Server {
             cl.send(Ev::new(b, 0));
         }
         let s = cl.surfaces.get_mut(&id).unwrap();
-        if let (Some(t), Some(x)) = (s.toplevel, s.xdg)
-            && !s.configure_sent
-        {
+        if s.toplevel.is_some() && s.xdg.is_some() && !s.configure_sent {
             s.configure_sent = true;
-            let serial = self.next_serial();
-            let cl = self.client(c);
-            cl.send(Ev::new(t, 0).i(0).i(0).array(&[]));
-            cl.send(Ev::new(x, 0).u(serial));
+            self.configure(c, id);
         }
         let s = self.client(c).surfaces.get(&id).unwrap();
         let (ready, has, mapped) = (s.acked && s.toplevel.is_some(), s.content.is_some(), s.mapped);
@@ -550,9 +562,29 @@ impl Server {
         Ok(())
     }
 
+    /// xdg_toplevel.configure and xdg_surface.configure: the size the client chooses (0, 0), or,
+    /// fullscreen, the screen's, with the states FULLSCREEN (2) and ACTIVATED (4).
+    fn configure(&mut self, c: usize, id: u32) {
+        let (w, h) = (self.screen.width as i32, self.screen.height as i32);
+        let serial = self.next_serial();
+        let cl = self.client(c);
+        let Some(s) = cl.surfaces.get(&id) else { return };
+        let (Some(t), Some(x), full) = (s.toplevel, s.xdg, s.fullscreen) else { return };
+        if full {
+            let states: Vec<u8> = [2u32, 4].iter().flat_map(|v| v.to_le_bytes()).collect();
+            cl.send(Ev::new(t, 0).i(w).i(h).array(&states));
+        } else {
+            cl.send(Ev::new(t, 0).i(0).i(0).array(&[]));
+        }
+        cl.send(Ev::new(x, 0).u(serial));
+    }
+
     fn map(&mut self, c: usize, id: u32) {
-        let at = (FIRST.0 + STEP.0 * self.placed, FIRST.1 + STEP.1 * self.placed);
-        self.placed += 1;
+        let full = self.client(c).surfaces.get(&id).is_some_and(|s| s.fullscreen);
+        let at = if full { (0, 0) } else { (FIRST.0 + STEP.0 * self.placed, FIRST.1 + STEP.1 * self.placed) };
+        if !full {
+            self.placed += 1;
+        }
         let s = self.client(c).surfaces.get_mut(&id).unwrap();
         s.mapped = true;
         s.at = at;

@@ -9,8 +9,12 @@
 // the web process dies, it loads the shell again. HELIX_DESKTOP_PROBE=1 tries once to reach
 // outside the machine from the page, and says what stopped it. HELIX_DESKTOP_TEST=1 (the
 // boot that compares Hélix with Linux) stops every animation and fixes the page's clock at
-// HELIX_DESKTOP_NOW (milliseconds since 1970), so that two screenshots can be equal.
+// HELIX_DESKTOP_NOW (milliseconds since 1970); on SIGUSR1 it stops the page's timers and paints
+// the whole page again, and says "settled" and which windows are open, so that two screenshots
+// can be equal.
+#include <glib-unix.h>
 #include <gtk/gtk.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -41,9 +45,21 @@ static const char *FIXED_CLOCK =
     "  class Fixed extends Real { constructor(...a) { if (a.length === 0) super(fixed); else super(...a); }\n"
     "    static now() { return fixed; } }\n"
     "  globalThis.Date = Fixed; })();";
+// The page repaints part of the screen with each of its timers (its clock, what it asks the
+// shell server), and the edges of a card come out one level apart depending on which part was
+// painted last. Before a screenshot (SIGUSR1) the page's timers stop and the whole page is
+// painted again: what is on the screen no longer depends on when the picture is taken.
+static const char *SETTLE =
+    "for (let id = 1; id < 100000; id++) { clearTimeout(id); clearInterval(id); }\n"
+    "document.documentElement.style.visibility = 'hidden';\n"
+    "await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));\n"
+    "document.documentElement.style.visibility = '';\n"
+    "await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));\n"
+    "return [...document.querySelectorAll('section.window')].map((w) => w.getAttribute('aria-label')).join(', ');\n";
 
 static const char *home;
 static gboolean probe_pending;
+static WebKitWebView *shown;
 
 static void say(const char *fmt, ...) G_GNUC_PRINTF(1, 2);
 static void say(const char *fmt, ...) {
@@ -168,6 +184,27 @@ static gboolean report(gpointer view) {
     return G_SOURCE_CONTINUE;
 }
 
+static void settled(GObject *view, GAsyncResult *result, gpointer data) {
+    (void)data;
+    GError *error = NULL;
+    JSCValue *value = webkit_web_view_call_async_javascript_function_finish(WEBKIT_WEB_VIEW(view), result, &error);
+    if (value) {
+        char *windows = jsc_value_to_string(value);
+        say("settled; windows: %s", windows);
+        g_free(windows);
+        g_object_unref(value);
+    } else {
+        say("could not settle the page: %s", error->message);
+        g_error_free(error);
+    }
+}
+
+static gboolean settle(gpointer data) {
+    (void)data;
+    webkit_web_view_call_async_javascript_function(shown, SETTLE, -1, NULL, NULL, NULL, NULL, settled, NULL);
+    return G_SOURCE_CONTINUE;
+}
+
 static void hold_still(WebKitWebView *view) {
     const char *now = getenv("HELIX_DESKTOP_NOW");
     char *clock = g_strdup_printf(FIXED_CLOCK, now && *now ? now : "1793786400000");
@@ -181,6 +218,7 @@ static void hold_still(WebKitWebView *view) {
     webkit_user_style_sheet_unref(still);
     webkit_user_script_unref(fixed);
     g_free(clock);
+    g_unix_signal_add(SIGUSR1, settle, NULL);
     say("test mode: no animations, the page's clock fixed at %s", now && *now ? now : "1793786400000");
 }
 
@@ -192,6 +230,7 @@ int main(int argc, char **argv) {
     probe_pending = g_strcmp0(getenv("HELIX_DESKTOP_PROBE"), "1") == 0;
 
     WebKitWebView *view = WEBKIT_WEB_VIEW(webkit_web_view_new());
+    shown = view;
     // A local page: no developer tools, nothing that reaches the files directly.
     WebKitSettings *settings = webkit_web_view_get_settings(view);
     webkit_settings_set_enable_developer_extras(settings, FALSE);

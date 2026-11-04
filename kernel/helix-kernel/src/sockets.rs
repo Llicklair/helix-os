@@ -1,6 +1,6 @@
 //! AF_UNIX sockets of the Linux personality (hito N8), as Linux's unix(7) describes them:
-//! sockets that never leave the machine, the personality's own. Any other family is
-//! EAFNOSUPPORT: there is no network (it is hito N11).
+//! sockets that never leave the machine, the personality's own. There is no network (it is
+//! hito N15): AF_INET is only 127.0.0.1 (hito N13, below), and any other family is EAFNOSUPPORT.
 //!
 //! - Stream and datagram sockets, a connected pair (socketpair), and names in the abstract
 //!   namespace (those that start with a 0): bind, listen, connect, accept.
@@ -14,6 +14,12 @@
 //!   who sent them). A reader of an empty inbox waits while the other end may still send; a
 //!   writer to a full one waits while it is read.
 //! - Writing to a stream whose other end is gone is EPIPE, and SIGPIPE (but with MSG_NOSIGNAL).
+//! - Hito N13: SOCK_SEQPACKET, as WebKit's processes talk: connected one to one as a stream (listen,
+//!   accept, the other end gone), and whole messages as datagrams.
+//! - Hito N13: AF_INET with SOCK_STREAM to 127.0.0.1, as the desktop's kiosk reaches its shell
+//!   server: communication between processes, as an AF_UNIX stream is, with a port for its name,
+//!   and no packets, no IP and no TCP (docs/nucleo.md, "Qué entra en el anillo 0"). Any other
+//!   address is ENETUNREACH; a socket of another kind of AF_INET, ESOCKTNOSUPPORT.
 
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
@@ -30,8 +36,11 @@ use crate::signals::{self, Info, SI_USER, SIGPIPE};
 use crate::syscall::{copy_from_user, copy_to_user, copy_user};
 
 const AF_UNIX: u64 = 1;
+const AF_INET: u64 = 2;
 const SOCK_STREAM: u64 = 1;
 const SOCK_DGRAM: u64 = 2;
+const SOCK_SEQPACKET: u64 = 5;
+const IPPROTO_TCP: u64 = 6;
 const SOCK_NONBLOCK: u64 = 0o4000;
 const SOCK_CLOEXEC: u64 = 0o2000000;
 
@@ -65,6 +74,8 @@ const EADDRINUSE: i64 = 98;
 const EISCONN: i64 = 106;
 const ENOTCONN: i64 = 107;
 const ECONNREFUSED: i64 = 111;
+const EADDRNOTAVAIL: i64 = 99;
+const ENETUNREACH: i64 = 101;
 
 /// What an inbox holds at most, as Linux's default buffer.
 const INBOX: usize = 212_992;
@@ -75,6 +86,27 @@ const MAX_FDS: usize = 253;
 enum Kind {
     Stream,
     Datagram,
+    SeqPacket,
+}
+
+impl Kind {
+    /// Connected one to one, with listen and accept: a stream and a seqpacket socket.
+    fn connected(self) -> bool {
+        self != Kind::Datagram
+    }
+
+    /// Whole messages: a datagram and a seqpacket socket.
+    fn messages(self) -> bool {
+        self != Kind::Stream
+    }
+
+    fn number(self) -> u64 {
+        match self {
+            Kind::Stream => SOCK_STREAM,
+            Kind::Datagram => SOCK_DGRAM,
+            Kind::SeqPacket => SOCK_SEQPACKET,
+        }
+    }
 }
 
 enum State {
@@ -113,6 +145,9 @@ pub struct Socket {
     /// The process that made it (SO_PEERCRED), and a number of its own (fstat).
     pub owner: u64,
     pub number: u64,
+    /// Hito N13: an AF_INET socket of 127.0.0.1, and its port (0 until it has one).
+    inet: bool,
+    port: u16,
 }
 
 /// The abstract namespace: each name, and the socket bound to it.
@@ -120,6 +155,10 @@ static NAMES: Global<BTreeMap<Vec<u8>, Weak<RefCell<Socket>>>> = Global::new(BTr
 /// The names in folders (hito N9): the inode of each socket's file, and the socket bound to it.
 static PATHS: Global<BTreeMap<u64, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
 static NUMBERS: AtomicU64 = AtomicU64::new(0x2000);
+/// Hito N13: the ports of 127.0.0.1 bound, and the socket bound to each; and the next port a
+/// socket that has none gets (Linux's first of ip_local_port_range).
+static PORTS: Global<BTreeMap<u16, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
+static EPHEMERAL: AtomicU64 = AtomicU64::new(32768);
 /// Names given to sockets that asked for any (autobind), as Linux's: five hex digits.
 static AUTOBIND: AtomicU64 = AtomicU64::new(1);
 
@@ -129,6 +168,50 @@ fn names() -> &'static mut BTreeMap<Vec<u8>, Weak<RefCell<Socket>>> {
 
 fn paths() -> &'static mut BTreeMap<u64, Weak<RefCell<Socket>>> {
     unsafe { &mut *PATHS.get() }
+}
+
+fn ports() -> &'static mut BTreeMap<u16, Weak<RefCell<Socket>>> {
+    unsafe { &mut *PORTS.get() }
+}
+
+/// A port of 127.0.0.1 nobody has bound, from 32768 to 60999.
+fn ephemeral() -> u16 {
+    loop {
+        let n = 32768 + (EPHEMERAL.fetch_add(1, Ordering::Relaxed) - 32768) % (61000 - 32768);
+        if !ports().get(&(n as u16)).is_some_and(|w| w.strong_count() > 0) {
+            return n as u16;
+        }
+    }
+}
+
+/// A sockaddr_in of 127.0.0.1 and `port`.
+fn inet_address(port: u16) -> Vec<u8> {
+    let mut a = vec![0u8; 16];
+    a[0] = AF_INET as u8;
+    a[2..4].copy_from_slice(&port.to_be_bytes());
+    a[4..8].copy_from_slice(&[127, 0, 0, 1]);
+    a
+}
+
+/// The address and port of the sockaddr_in at `at`.
+fn inet_of(at: u64, len: u64) -> Result<([u8; 4], u16), i64> {
+    if len < 16 {
+        return Err(-EINVAL);
+    }
+    let mut a = [0u8; 16];
+    if !copy_from_user(at, &mut a) {
+        return Err(-EFAULT);
+    }
+    if u16::from_le_bytes([a[0], a[1]]) as u64 != AF_INET {
+        return Err(-EAFNOSUPPORT);
+    }
+    Ok(([a[4], a[5], a[6], a[7]], u16::from_be_bytes([a[2], a[3]])))
+}
+
+/// This machine, as AF_INET says it: 127.0.0.0/8, and 0.0.0.0 (any of its addresses, which
+/// here is the one).
+fn this_machine(addr: [u8; 4]) -> bool {
+    addr[0] == 127 || addr == [0; 4]
 }
 
 impl Socket {
@@ -146,6 +229,8 @@ impl Socket {
             waiting: Vec::new(),
             owner,
             number: NUMBERS.fetch_add(1, Ordering::Relaxed),
+            inet: false,
+            port: 0,
         }))
     }
 
@@ -164,6 +249,9 @@ impl Socket {
     /// Its address, as a sockaddr_un says it: the family, and its name (abstract, with its
     /// first 0, or a path, with its ending 0), if it has one.
     fn address(&self) -> Vec<u8> {
+        if self.inet {
+            return inet_address(self.port);
+        }
         let mut a = vec![AF_UNIX as u8, 0];
         if let Some(name) = &self.name {
             a.push(0);
@@ -196,8 +284,7 @@ impl Socket {
                 }
             }
             _ => {
-                let gone =
-                    self.kind == Kind::Stream && matches!(self.state, State::Connected(_)) && self.peer().is_none();
+                let gone = self.kind.connected() && matches!(self.state, State::Connected(_)) && self.peer().is_none();
                 if !self.inbox.is_empty() || self.peer_done || self.reads_shut || gone {
                     r |= POLLIN;
                 }
@@ -232,6 +319,9 @@ impl Drop for Socket {
         {
             paths().remove(inode);
         }
+        if self.inet && ports().get(&self.port).is_some_and(|w| w.strong_count() == 0) {
+            ports().remove(&self.port);
+        }
         if let Some(peer) = self.peer()
             && let Ok(mut peer) = peer.try_borrow_mut()
         {
@@ -261,15 +351,25 @@ fn install(p: &mut Task, socket: Rc<RefCell<Socket>>, flags: u64) -> Result<u64,
 }
 
 fn kind_of(domain: u64, ty: u64, protocol: u64) -> Result<Kind, i64> {
+    let ty = ty & !(SOCK_NONBLOCK | SOCK_CLOEXEC);
+    // Hito N13: 127.0.0.1, as a stream; no network (hito N15).
+    if domain == AF_INET {
+        return match (ty, protocol) {
+            (SOCK_STREAM, 0 | IPPROTO_TCP) => Ok(Kind::Stream),
+            (SOCK_STREAM, _) => Err(-EPROTONOSUPPORT),
+            _ => Err(-ESOCKTNOSUPPORT),
+        };
+    }
     if domain != AF_UNIX {
-        return Err(-EAFNOSUPPORT); // no network: hito N11
+        return Err(-EAFNOSUPPORT);
     }
     if protocol != 0 {
         return Err(-EPROTONOSUPPORT);
     }
-    match ty & !(SOCK_NONBLOCK | SOCK_CLOEXEC) {
+    match ty {
         SOCK_STREAM => Ok(Kind::Stream),
         SOCK_DGRAM => Ok(Kind::Datagram),
+        SOCK_SEQPACKET => Ok(Kind::SeqPacket),
         _ => Err(-ESOCKTNOSUPPORT),
     }
 }
@@ -277,13 +377,20 @@ fn kind_of(domain: u64, ty: u64, protocol: u64) -> Result<Kind, i64> {
 /// socket(domain, type, protocol).
 pub fn socket(p: &mut Task, domain: u64, ty: u64, protocol: u64) -> i64 {
     match kind_of(domain, ty, protocol) {
-        Ok(kind) => install(p, Socket::new(kind, p.pid), ty).map_or_else(|e| e, |fd| fd as i64),
+        Ok(kind) => {
+            let socket = Socket::new(kind, p.pid);
+            socket.borrow_mut().inet = domain == AF_INET;
+            install(p, socket, ty).map_or_else(|e| e, |fd| fd as i64)
+        }
         Err(e) => e,
     }
 }
 
 /// socketpair(domain, type, protocol, sv): two sockets connected to each other.
 pub fn socketpair(p: &mut Task, domain: u64, ty: u64, protocol: u64, at: u64) -> i64 {
+    if domain == AF_INET {
+        return -EOPNOTSUPP;
+    }
     let kind = match kind_of(domain, ty, protocol) {
         Ok(kind) => kind,
         Err(e) => return e,
@@ -366,8 +473,25 @@ pub fn bind(p: &mut Task, id: u64, fd: u64, at: u64, len: u64) -> Step {
         Ok(s) => s,
         Err(e) => return Step::Done(e),
     };
-    if socket.borrow().name.is_some() || socket.borrow().path.is_some() {
+    if socket.borrow().name.is_some() || socket.borrow().path.is_some() || socket.borrow().port != 0 {
         return Step::Done(-EINVAL);
+    }
+    // Hito N13: a port of 127.0.0.1 (0: any one nobody has).
+    if socket.borrow().inet {
+        let (addr, port) = match inet_of(at, len) {
+            Ok(a) => a,
+            Err(e) => return Step::Done(e),
+        };
+        if !this_machine(addr) {
+            return Step::Done(-EADDRNOTAVAIL);
+        }
+        let port = if port == 0 { ephemeral() } else { port };
+        if ports().get(&port).is_some_and(|w| w.strong_count() > 0) {
+            return Step::Done(-EADDRINUSE);
+        }
+        ports().insert(port, Rc::downgrade(&socket));
+        socket.borrow_mut().port = port;
+        return Step::Done(0);
     }
     let name = match address(at, len) {
         Ok(Name::Abstract(name)) => name,
@@ -410,11 +534,17 @@ pub fn listen(p: &mut Task, fd: u64) -> i64 {
         Err(e) => return e,
     };
     let mut s = socket.borrow_mut();
-    if s.kind != Kind::Stream {
+    if !s.kind.connected() {
         return -EOPNOTSUPP;
     }
+    // An AF_INET socket with no port gets one, as on Linux.
+    if s.inet && s.port == 0 {
+        let port = ephemeral();
+        ports().insert(port, Rc::downgrade(&socket));
+        s.port = port;
+    }
     match s.state {
-        State::Fresh if s.name.is_some() || s.path.is_some() => {
+        State::Fresh if s.name.is_some() || s.path.is_some() || s.port != 0 => {
             s.state = State::Listening(VecDeque::new());
             0
         }
@@ -431,6 +561,21 @@ pub fn connect(p: &mut Task, id: u64, fd: u64, at: u64, len: u64) -> Step {
         Ok(s) => s,
         Err(e) => return Step::Done(e),
     };
+    // Hito N13: the socket listening on that port of this machine; nothing else is reachable.
+    if socket.borrow().inet {
+        let (addr, port) = match inet_of(at, len) {
+            Ok(a) => a,
+            Err(e) => return Step::Done(e),
+        };
+        if !this_machine(addr) {
+            return Step::Done(-ENETUNREACH);
+        }
+        let there = ports().get(&port).and_then(Weak::upgrade).filter(|t| t.borrow().inet);
+        if socket.borrow().port == 0 {
+            socket.borrow_mut().port = ephemeral();
+        }
+        return Step::Done(connect_to(&socket, there));
+    }
     let there = match address(at, len) {
         // Mejora 10: a name of the abstract namespace is no place a profile can let it reach.
         Ok(Name::Abstract(name)) if p.confinement.is_some() => {
@@ -468,12 +613,15 @@ fn connect_to(socket: &Rc<RefCell<Socket>>, there: Option<Rc<RefCell<Socket>>>) 
     }
     let mut listener = there.borrow_mut();
     let (owner, name, path) = (listener.owner, listener.name.clone(), listener.path.clone());
+    let (inet, port) = (listener.inet, listener.port);
     let State::Listening(queue) = &mut listener.state else { return -ECONNREFUSED };
-    let server = Socket::new(Kind::Stream, owner);
+    let server = Socket::new(kind, owner);
     {
         let mut end = server.borrow_mut();
         end.name = name;
         end.path = path;
+        end.inet = inet;
+        end.port = port;
         end.state = State::Connected(Rc::downgrade(socket));
     }
     socket.borrow_mut().state = State::Connected(Rc::downgrade(&server));
@@ -502,7 +650,11 @@ pub fn accept(p: &mut Task, id: u64, fd: u64, at: u64, len_at: u64, flags: u64) 
         return Step::Block;
     };
     drop(s);
-    let peer = server.borrow().peer().map_or_else(|| vec![AF_UNIX as u8, 0], |c| c.borrow().address());
+    let peer = match server.borrow().peer() {
+        Some(c) => c.borrow().address(),
+        None if s_inet(&server) => inet_address(0),
+        None => vec![AF_UNIX as u8, 0],
+    };
     if let Err(e) = put_address(at, len_at, &peer) {
         return Step::Done(e);
     }
@@ -510,6 +662,10 @@ pub fn accept(p: &mut Task, id: u64, fd: u64, at: u64, len_at: u64, flags: u64) 
         Ok(fd) => Step::Done(fd as i64),
         Err(e) => Step::Done(e),
     }
+}
+
+fn s_inet(socket: &Rc<RefCell<Socket>>) -> bool {
+    socket.borrow().inet
 }
 
 /// shutdown(fd, how): no more reading (SHUT_RD), writing (SHUT_WR), or both.
@@ -569,8 +725,11 @@ pub fn setsockopt(p: &mut Task, fd: u64, level: u64, option: u64) -> i64 {
         return e;
     }
     match (level, option) {
-        // SO_REUSEADDR, SO_SNDBUF, SO_RCVBUF, SO_KEEPALIVE, SO_PASSCRED, SO_RCVTIMEO, SO_SNDTIMEO
-        (SOL_SOCKET, 2 | 7 | 8 | 9 | 16 | 20 | 21) => 0,
+        // SO_REUSEADDR, SO_SNDBUF, SO_RCVBUF, SO_KEEPALIVE, SO_LINGER, SO_REUSEPORT, SO_PASSCRED,
+        // SO_RCVTIMEO, SO_SNDTIMEO
+        (SOL_SOCKET, 2 | 7 | 8 | 9 | 13 | 15 | 16 | 20 | 21) => 0,
+        // Hito N13: TCP_NODELAY and the keepalive's times, IP_TOS: nothing to change here.
+        (IPPROTO_TCP, 1 | 4 | 5 | 6) | (0, 1) => 0,
         _ => -ENOPROTOOPT,
     }
 }
@@ -583,14 +742,14 @@ pub fn getsockopt(p: &mut Task, fd: u64, level: u64, option: u64, at: u64, len_a
     };
     let s = socket.borrow();
     let value: Vec<u8> = match (level, option) {
-        (SOL_SOCKET, 3) => {
-            (if s.kind == Kind::Stream { SOCK_STREAM } else { SOCK_DGRAM } as u32).to_le_bytes().to_vec()
-        }
+        (SOL_SOCKET, 3) => (s.kind.number() as u32).to_le_bytes().to_vec(),
+        (SOL_SOCKET, 9) => 0u32.to_le_bytes().to_vec(), // SO_KEEPALIVE
+        (IPPROTO_TCP, 1) if s.inet => 1u32.to_le_bytes().to_vec(), // TCP_NODELAY
         (SOL_SOCKET, 4) => 0u32.to_le_bytes().to_vec(), // SO_ERROR
         (SOL_SOCKET, 7 | 8) => (INBOX as u32).to_le_bytes().to_vec(), // SO_SNDBUF, SO_RCVBUF
         (SOL_SOCKET, 30) => (matches!(s.state, State::Listening(_)) as u32).to_le_bytes().to_vec(),
         (SOL_SOCKET, 38) => 0u32.to_le_bytes().to_vec(), // SO_PROTOCOL
-        (SOL_SOCKET, 39) => (AF_UNIX as u32).to_le_bytes().to_vec(), // SO_DOMAIN
+        (SOL_SOCKET, 39) => ((if s.inet { AF_INET } else { AF_UNIX }) as u32).to_le_bytes().to_vec(), // SO_DOMAIN
         (SOL_SOCKET, 17) => {
             // SO_PEERCRED: who made the other end, and Hélix's one user.
             let pid = s.peer().map_or(0, |o| o.borrow().owner) as u32;
@@ -649,23 +808,22 @@ pub fn send(
             Some(_) => return Step::Done(-EPROTOTYPE),
             None => return Step::Done(-ECONNREFUSED),
         },
-        (Some(_), Kind::Stream) if !matches!(socket.borrow().state, State::Connected(_)) => {
+        (Some(_), k) if k.connected() && !matches!(socket.borrow().state, State::Connected(_)) => {
             return Step::Done(-EOPNOTSUPP);
         }
         _ => match socket.borrow().peer() {
             Some(peer) => peer,
-            None if kind == Kind::Stream && matches!(socket.borrow().state, State::Connected(_)) => return broken(p),
-            None if kind == Kind::Stream => return Step::Done(-ENOTCONN),
+            None if kind.connected() && matches!(socket.borrow().state, State::Connected(_)) => return broken(p),
             None => return Step::Done(-ENOTCONN),
         },
     };
     let mut q = peer.borrow_mut();
-    if kind == Kind::Stream && q.reads_shut {
+    if kind.connected() && q.reads_shut {
         drop(q);
         return broken(p);
     }
     let room = INBOX.saturating_sub(q.inbox_bytes);
-    if kind == Kind::Datagram {
+    if kind.messages() {
         if total as usize > INBOX {
             return Step::Done(-EMSGSIZE);
         }
@@ -735,6 +893,8 @@ pub struct Got {
     pub from: Option<Vec<u8>>,
     pub fds: Vec<Rc<Open>>,
     pub truncated: bool,
+    /// Of a socket of 127.0.0.1 (hito N13): recvmsg gives no name, as a TCP socket's.
+    pub inet: bool,
 }
 
 /// recv, recvfrom, recvmsg and read on `socket`, into `buffers` (already checked writable):
@@ -751,12 +911,13 @@ pub fn recv(
     let peek = flags & MSG_PEEK != 0;
     let mut s = socket.borrow_mut();
     let room: u64 = buffers.iter().map(|&(_, len)| len).sum();
+    got.inet = s.inet;
     if s.inbox.is_empty() {
-        let gone = s.kind == Kind::Stream && matches!(s.state, State::Connected(_)) && s.peer().is_none();
+        let gone = s.kind.connected() && matches!(s.state, State::Connected(_)) && s.peer().is_none();
         if s.reads_shut || s.peer_done || gone || room == 0 {
             return Step::Done(0);
         }
-        if s.kind == Kind::Stream && !matches!(s.state, State::Connected(_)) {
+        if s.kind.connected() && !matches!(s.state, State::Connected(_)) {
             return Step::Done(-ENOTCONN);
         }
         if nonblocking {
@@ -766,7 +927,7 @@ pub fn recv(
         return Step::Block;
     }
     let mut copied = 0usize;
-    if s.kind == Kind::Datagram {
+    if s.kind.messages() {
         let packet = if peek { s.inbox.front().map(|p| (p.data.clone(), p.from.clone())) } else { None };
         let (data, from, fds) = match packet {
             Some((data, from)) => (data, from, Vec::new()),
@@ -781,7 +942,8 @@ pub fn recv(
         got.from = from;
         got.fds = fds;
         s.changed();
-        return Step::Done(copied as i64);
+        // MSG_TRUNC: the message's whole length, even if it did not fit, as Linux says it.
+        return Step::Done(if flags & MSG_TRUNC as u64 != 0 { data.len() } else { copied } as i64);
     }
     // A stream: from packet to packet, but never past one that brings descriptors once
     // something is read (they go with the bytes they came with, as on Linux).
@@ -911,7 +1073,9 @@ pub fn rights(p: &Task, h: &Header) -> Result<Vec<Rc<Open>>, i64> {
 /// not), and msg_flags.
 pub fn finish_recvmsg(p: &mut Task, at: u64, h: &Header, got: Got, flags: u64) -> Result<(), i64> {
     let mut msg_flags = if got.truncated { MSG_TRUNC } else { 0 };
-    if h.name != 0 {
+    if got.inet {
+        copy_to_user(at + 8, &0u32.to_le_bytes());
+    } else if h.name != 0 {
         let mut a = vec![AF_UNIX as u8, 0];
         if let Some(name) = &got.from {
             a.push(0);
@@ -952,6 +1116,11 @@ pub fn finish_recvmsg(p: &mut Task, at: u64, h: &Header, got: Got, flags: u64) -
 /// A name from a sendto's or sendmsg's address, if it gives one.
 pub fn destination(at: u64, len: u64) -> Result<Option<Vec<u8>>, i64> {
     if at == 0 || len == 0 {
+        return Ok(None);
+    }
+    // Hito N13: an address of 127.0.0.1 on a connected stream: taken no notice of, as TCP does.
+    let mut family = [0u8; 2];
+    if len >= 2 && copy_from_user(at, &mut family) && u16::from_le_bytes(family) as u64 == AF_INET {
         return Ok(None);
     }
     match address(at, len) {

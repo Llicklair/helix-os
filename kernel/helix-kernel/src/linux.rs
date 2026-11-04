@@ -74,7 +74,7 @@ const BRK_MAX: u64 = 256 << 20;
 /// What a program may write to its standard output or error and the kernel keeps.
 const OUTPUT_MAX: usize = 1 << 20;
 /// Nanoseconds a timer tick lasts (apic.rs: 0x8000 · 16 counts of QEMU's 1 GHz clock).
-const NS_PER_TICK: u64 = 524_288;
+pub(crate) const NS_PER_TICK: u64 = 524_288;
 
 /// What a Linux program's standard output or error gathers, for whoever started it (at most
 /// OUTPUT_MAX bytes): shared by every process that writes there.
@@ -116,6 +116,16 @@ pub(crate) enum What {
     Framebuffer,
     /// /dev/input/eventN: a keyboard's or a mouse's events, as Linux's evdev (input.rs).
     Event(usize),
+    /// /dev/urandom and /dev/random (hito N13): what getrandom gives.
+    Random,
+    /// An eventfd, and a timerfd (timers.rs, hito N13).
+    Counter(Rc<RefCell<crate::timers::Counter>>),
+    Timer(Rc<RefCell<crate::timers::Timer>>),
+    /// A file of /proc, made by the personality when it was opened (procfs.rs, hito N13): its
+    /// bytes, and how much has been read; or a folder of it: its entries (name, and d_type), and
+    /// how many have been read.
+    Made(RefCell<(Vec<u8>, usize)>),
+    MadeFolder(RefCell<(Vec<(Vec<u8>, u8)>, usize)>),
 }
 
 impl Open {
@@ -177,6 +187,8 @@ pub struct Process {
     /// of the program it runs (/proc/self/exe; empty for a boot file's).
     pub cwd: Vec<u8>,
     pub exe: Vec<u8>,
+    /// Hito N13: its arguments, each with its ending 0 (/proc/<pid>/cmdline).
+    pub cmdline: Vec<u8>,
     /// Hito N9: the permissions files and folders it makes do not get (umask).
     pub umask: u64,
     /// Hito N9: a child of clone with CLONE_VM | CLONE_VFORK runs in its parent's memory, which
@@ -187,6 +199,25 @@ pub struct Process {
     /// Mejora 10: what its profiles let it do (none: everything), kept through fork, clone and
     /// execve; only a program with a profile of its own adds to it.
     pub confinement: Option<Rc<crate::profiles::Confinement>>,
+}
+
+/// In /proc/<pid>/maps (procfs.rs): the program break's part.
+pub(crate) const BREAK: u64 = 1 << 34;
+
+impl Process {
+    /// Hito N13: its memory, as /proc/<pid>/maps says it: what mmap gave, the program break
+    /// (BREAK) and its first thread's stack, each (start, end, protection), in order. The
+    /// program's own segments are not in it.
+    pub(crate) fn memory_map(&self) -> Vec<(u64, u64, u64)> {
+        let mut map: Vec<(u64, u64, u64)> = self.regions.iter().map(|&(s, e, prot)| (s, e, prot & 7)).collect();
+        let brk_end = self.brk.div_ceil(PAGE) * PAGE;
+        if brk_end > self.brk_start {
+            map.push((self.brk_start, brk_end, PROT_READ | PROT_WRITE | BREAK));
+        }
+        map.push((self.stack_low, crate::task::STACK_TOP, PROT_READ | PROT_WRITE));
+        map.sort_unstable_by_key(|&(s, _, _)| s);
+        map
+    }
 }
 
 impl Drop for Process {
@@ -227,6 +258,8 @@ pub struct Task {
     pub clear_tid: u64,
     /// The futex it waits on (futex.rs).
     pub futex: Option<crate::futex::Waiting>,
+    /// Hito N13: the name prctl(PR_SET_NAME) gave the thread (/proc's comm).
+    pub thread_name: Option<Vec<u8>>,
 }
 
 impl Deref for Task {
@@ -290,6 +323,7 @@ impl Task {
             first_ended: None,
             cwd: b"/".to_vec(),
             exe: Vec::new(),
+            cmdline: Vec::new(),
             umask: 0o022,
             borrowed_root: false,
             vfork_parent: None,
@@ -314,6 +348,7 @@ impl Task {
             signals,
             clear_tid: 0,
             futex: None,
+            thread_name: None,
         }
     }
 
@@ -341,6 +376,7 @@ impl Task {
             first_ended: None,
             cwd: p.cwd.clone(),
             exe: p.exe.clone(),
+            cmdline: p.cmdline.clone(),
             umask: p.umask,
             borrowed_root: false,
             vfork_parent: None,
@@ -553,6 +589,39 @@ const MINCORE: u64 = 27;
 // Mejora 7: what is written is kept on the disk.
 const SYNC: u64 = 162;
 const SYNCFS: u64 = 306;
+// Hito N13: what the desktop's programs ask for besides (WebKit, GTK, GLib, Python).
+const CHOWN: u64 = 92;
+const FCHOWN: u64 = 93;
+const LCHOWN: u64 = 94;
+const FLOCK: u64 = 73;
+const SYSINFO: u64 = 99;
+const GETRESUID: u64 = 118;
+const GETRESGID: u64 = 120;
+const STATFS: u64 = 137;
+const FSTATFS: u64 = 138;
+const GETPRIORITY: u64 = 140;
+const SETPRIORITY: u64 = 141;
+const SCHED_SETPARAM: u64 = 142;
+const SCHED_GETPARAM: u64 = 143;
+const SCHED_SETSCHEDULER: u64 = 144;
+const SCHED_GETSCHEDULER: u64 = 145;
+const SCHED_GET_PRIORITY_MAX: u64 = 146;
+const SCHED_GET_PRIORITY_MIN: u64 = 147;
+const MLOCK: u64 = 149;
+const MUNLOCK: u64 = 150;
+const MLOCKALL: u64 = 151;
+const MUNLOCKALL: u64 = 152;
+const PRCTL: u64 = 157;
+const FADVISE64: u64 = 221;
+const FCHOWNAT: u64 = 260;
+const TIMERFD_CREATE: u64 = 283;
+const EVENTFD: u64 = 284;
+const TIMERFD_SETTIME: u64 = 286;
+const TIMERFD_GETTIME: u64 = 287;
+const EVENTFD2: u64 = 290;
+const MLOCK2: u64 = 325;
+const STATX: u64 = 332;
+const CLOSE_RANGE: u64 = 436;
 
 /// Every call the personality answers (published with hito N4.3; hito N7's at the end).
 pub const IMPLEMENTED: &[u64] = &[
@@ -672,12 +741,45 @@ pub const IMPLEMENTED: &[u64] = &[
     MINCORE,
     SYNC,
     SYNCFS,
+    CHOWN,
+    FCHOWN,
+    LCHOWN,
+    FLOCK,
+    SYSINFO,
+    GETRESUID,
+    GETRESGID,
+    STATFS,
+    FSTATFS,
+    GETPRIORITY,
+    SETPRIORITY,
+    SCHED_SETPARAM,
+    SCHED_GETPARAM,
+    SCHED_SETSCHEDULER,
+    SCHED_GETSCHEDULER,
+    SCHED_GET_PRIORITY_MAX,
+    SCHED_GET_PRIORITY_MIN,
+    MLOCK,
+    MUNLOCK,
+    MLOCKALL,
+    MUNLOCKALL,
+    PRCTL,
+    FADVISE64,
+    FCHOWNAT,
+    TIMERFD_CREATE,
+    EVENTFD,
+    TIMERFD_SETTIME,
+    TIMERFD_GETTIME,
+    EVENTFD2,
+    MLOCK2,
+    STATX,
+    CLOSE_RANGE,
 ];
 
 // Linux's error numbers, returned negated.
 const ENOENT: i64 = 2;
 const ESRCH: i64 = 3;
 const EINTR: i64 = 4;
+const EPERM: i64 = 1;
 const EIO: i64 = 5;
 const EBADF: i64 = 9;
 const ENOMEM: i64 = 12;
@@ -737,9 +839,9 @@ pub fn not_here_now(nr: u64) -> i64 {
     not_here(sched::current_name(), nr)
 }
 
-/// The tick a timespec at `at` says: from now (relative), or since boot (`absolute`: the
-/// clocks all start at boot here).
-pub fn deadline(at: u64, absolute: bool) -> Result<u64, i64> {
+/// The tick a timespec at `at` says: from now (relative), or since boot (`absolute`), or, of
+/// CLOCK_REALTIME (`realtime`, hito N13), since 1970: the firmware's time at boot is taken off.
+pub fn deadline(at: u64, absolute: bool, realtime: bool) -> Result<u64, i64> {
     let mut ts = [0u8; 16];
     if !copy_from_user(at, &mut ts) {
         return Err(-EFAULT);
@@ -748,7 +850,10 @@ pub fn deadline(at: u64, absolute: bool) -> Result<u64, i64> {
     if n >= 1_000_000_000 || (s as i64) < 0 {
         return Err(-EINVAL);
     }
-    let ns = s.saturating_mul(1_000_000_000).saturating_add(n);
+    let mut ns = s.saturating_mul(1_000_000_000).saturating_add(n);
+    if absolute && realtime {
+        ns = ns.saturating_sub(realtime_base_ns());
+    }
     let now = TICKS.load(Ordering::Relaxed);
     Ok(if absolute { ns.div_ceil(NS_PER_TICK) } else { now + ns.div_ceil(NS_PER_TICK) })
 }
@@ -786,6 +891,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
                 Step::Wait => return signals::wait(frame, false),
                 Step::Retry => return signals::wait(frame, true),
                 Step::Block => return signals::block(frame, true),
+                Step::BlockUntil(tick) => return signals::block_until(frame, true, Some(tick)),
                 Step::Wrote(n) => return written_so_far(p, frame, n),
             }
         }
@@ -817,7 +923,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         POLL | PPOLL => return poll_wait(p, frame, nr),
         PWRITE64 | CREAT | TRUNCATE | FTRUNCATE | FSYNC | FDATASYNC | RENAME | MKDIR | RMDIR | UNLINK | SYMLINK
         | CHMOD | FCHMOD | MKDIRAT | UNLINKAT | RENAMEAT | SYMLINKAT | FCHMODAT | UTIMENSAT | RENAMEAT2 | SYNC
-        | SYNCFS | MEMFD_CREATE | FALLOCATE => {
+        | SYNCFS | MEMFD_CREATE | FALLOCATE | STATX | STATFS => {
             let step = files(p, id, name, nr, f);
             return finish(p, frame, step);
         }
@@ -845,6 +951,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         ACCEPT | ACCEPT4 | SENDTO | RECVFROM | SENDMSG | RECVMSG => match net(p, id, nr, f) {
             Step::Done(result) => result,
             Step::Block => return signals::block(frame, true),
+            Step::BlockUntil(tick) => return signals::block_until(frame, true, Some(tick)),
             Step::Wrote(n) => return written_so_far(p, frame, n),
             Step::Wait | Step::Retry => -EIO,
         },
@@ -890,7 +997,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         MINCORE => mincore(p, a, b, c),
         MUNMAP => munmap(p, a, b),
         BRK => brk(p, a),
-        MADVISE => 0,
+        MADVISE => madvise(p, a, b, c),
         RT_SIGACTION => signals::action(p, a, b, c, d),
         RT_SIGPROCMASK => signals::mask(p, a, b, c, d),
         RT_SIGPENDING => signals::pending(p, a, b),
@@ -937,7 +1044,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         GETRANDOM => random(a, b),
         CLOCK_GETRES => clock(a, b, true),
         GETTIMEOFDAY => {
-            let ns = now_ns();
+            let ns = realtime_ns();
             if a != 0 && !copy_to_user(a, &timespec(ns / 1_000_000_000, ns % 1_000_000_000 / 1000)) {
                 -EFAULT
             } else {
@@ -945,7 +1052,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
             }
         }
         TIME => {
-            let seconds = now_ns() / 1_000_000_000;
+            let seconds = realtime_ns() / 1_000_000_000;
             if a != 0 && !copy_to_user(a, &seconds.to_le_bytes()) { -EFAULT } else { seconds as i64 }
         }
         NANOSLEEP | CLOCK_NANOSLEEP => return nanosleep(p, frame),
@@ -956,6 +1063,49 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         EXIT => return processes::exit_thread(a & 0xff),
         EXIT_GROUP => return processes::exit_group(a & 0xff),
         FUTEX => return crate::futex::futex(frame),
+        EVENTFD => crate::timers::eventfd(p, a, 0),
+        EVENTFD2 => crate::timers::eventfd(p, a, b),
+        TIMERFD_CREATE => crate::timers::timerfd_create(p, a, b),
+        TIMERFD_SETTIME => crate::timers::timerfd_settime(p, a, b, c, d),
+        TIMERFD_GETTIME => crate::timers::timerfd_gettime(p, a, b),
+        SYSINFO => sysinfo(a),
+        PRCTL => prctl(p, id, a, b),
+        FSTATFS if p.open(a) => statfs(b),
+        FSTATFS => -EBADF,
+        CLOSE_RANGE => close_range(p, a, b, c),
+        GETRESUID | GETRESGID => {
+            let ok = [a, b, c].iter().all(|&at| copy_to_user(at, &(UID as u32).to_le_bytes()));
+            if ok { 0 } else { -EFAULT }
+        }
+        // One user, and nothing of it to change: done, as root would be told.
+        CHOWN | FCHOWN | LCHOWN | FCHOWNAT => 0,
+        // Whole-file locks of flock, between the processes of one user on one machine: taken.
+        FLOCK if p.open(a) => 0,
+        FLOCK => -EBADF,
+        // Memory is never swapped out here: locked already. And advice on a file is taken.
+        MLOCK | MUNLOCK | MLOCKALL | MUNLOCKALL | MLOCK2 | FADVISE64 => 0,
+        // The scheduler has one policy (SCHED_OTHER, with its batch and idle forms) and no
+        // priorities: a real-time one is not for a program to take (EPERM, as for a user).
+        GETPRIORITY => 20,
+        SETPRIORITY | SCHED_SETPARAM | SCHED_GETSCHEDULER => 0,
+        SCHED_SETSCHEDULER => match b & !0x4000_0000 {
+            0 | 3 | 5 => 0,
+            1 | 2 => -EPERM,
+            _ => -EINVAL,
+        },
+        SCHED_GETPARAM => {
+            if copy_to_user(b, &0u32.to_le_bytes()) {
+                0
+            } else {
+                -EFAULT
+            }
+        }
+        SCHED_GET_PRIORITY_MAX | SCHED_GET_PRIORITY_MIN => match a {
+            1 | 2 if nr == SCHED_GET_PRIORITY_MAX => 99,
+            1 | 2 => 1,
+            0 | 3 | 5 => 0,
+            _ => -EINVAL,
+        },
         SCHED_SETAFFINITY => 0,
         SCHED_GETAFFINITY => {
             // One CPU, the first.
@@ -980,6 +1130,7 @@ fn finish(p: &mut Task, frame: *mut TrapFrame, step: Step) -> *mut TrapFrame {
         Step::Wait => signals::wait(frame, false),
         Step::Retry => signals::wait(frame, true),
         Step::Block => signals::block(frame, true),
+        Step::BlockUntil(tick) => signals::block_until(frame, true, Some(tick)),
         Step::Wrote(n) => written_so_far(p, frame, n),
     }
 }
@@ -1018,7 +1169,8 @@ fn nanosleep(p: &mut Task, frame: *mut TrapFrame) -> *mut TrapFrame {
             }
             let mut ns = s.saturating_mul(1_000_000_000).saturating_add(n);
             if absolute {
-                ns = ns.saturating_sub(now_ns());
+                let clock = if f.rax == NANOSLEEP { 1 } else { f.rdi };
+                ns = ns.saturating_sub(if realtime(clock) { realtime_ns() } else { now_ns() });
             }
             let until = now + ns.div_ceil(NS_PER_TICK);
             p.sleep_until = Some(until);
@@ -1071,6 +1223,12 @@ fn files(p: &mut Task, id: u64, name: &'static str, nr: u64, f: &TrapFrame) -> S
             Err(e) => Step::Done(e),
         },
         FSTAT => fstat(p, id, a, b),
+        STATX => statx(p, id, a, b, c, f.r8),
+        // Hito N13: statfs of a path that is there (the file server says so).
+        STATFS => match look_up(p, id, AT_FDCWD as u64, a, true) {
+            Ok(_) => Step::Done(statfs(b)),
+            Err(step) => step,
+        },
         ACCESS => access(p, id, AT_FDCWD as u64, a, b),
         FACCESSAT | FACCESSAT2 => access(p, id, a, b, c),
         READLINK => readlink(p, id, AT_FDCWD as u64, a, b, c),
@@ -1080,7 +1238,7 @@ fn files(p: &mut Task, id: u64, name: &'static str, nr: u64, f: &TrapFrame) -> S
         GETDENTS64 => entries(p, id, a, b, c),
         LSEEK => match p.disk(a) {
             Some((handle, _)) => seek(p, id, handle, b, c),
-            None if matches!(p.what(a), Some(What::Null(_))) => Step::Done(0),
+            None if matches!(p.what(a), Some(What::Null(_) | What::Random)) => Step::Done(0),
             None if p.open(a) => Step::Done(-ESPIPE),
             None => Step::Done(-EBADF),
         },
@@ -1143,7 +1301,7 @@ fn net(p: &mut Task, id: u64, nr: u64, f: &TrapFrame) -> Step {
             if !copy_user(b, c, true, |_, _, _| {}) {
                 return Step::Done(-EFAULT);
             }
-            let mut got = Got { from: None, fds: Vec::new(), truncated: false };
+            let mut got = Got { from: None, fds: Vec::new(), truncated: false, inet: false };
             let step = sockets::recv(id, &socket, nonblocking, &[(b, c)], d, &mut got);
             if let Step::Done(n) = step
                 && n >= 0
@@ -1176,7 +1334,7 @@ fn net(p: &mut Task, id: u64, nr: u64, f: &TrapFrame) -> Step {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
                 return Step::Done(-EFAULT);
             }
-            let mut got = Got { from: None, fds: Vec::new(), truncated: false };
+            let mut got = Got { from: None, fds: Vec::new(), truncated: false, inet: false };
             match sockets::recv(id, &socket, nonblocking, &buffers, c, &mut got) {
                 Step::Done(n) if n >= 0 => match sockets::finish_recvmsg(p, b, &h, got, c) {
                     Ok(()) => Step::Done(n),
@@ -1210,12 +1368,25 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
     let Some(open) = p.file(fd) else { return Step::Done(-EBADF) };
     let input = match &open.what {
         What::Null(access) if access & 3 != 1 => return Step::Done(0),
-        What::Input(_) | What::Reads(_) | What::Socket(_) if at.is_some() => return Step::Done(-ESPIPE),
+        What::Input(_) | What::Reads(_) | What::Socket(_) | What::Counter(_) | What::Timer(_) | What::Made(_)
+            if at.is_some() =>
+        {
+            return Step::Done(-ESPIPE);
+        }
+        What::Counter(c) => {
+            let (ptr, len) = buffers.first().copied().unwrap_or((0, 0));
+            return crate::timers::read_counter(c, id, open.nonblocking.get(), ptr, len);
+        }
+        What::Timer(t) => {
+            let (ptr, len) = buffers.first().copied().unwrap_or((0, 0));
+            return crate::timers::read_timer(t, id, open.nonblocking.get(), ptr, len);
+        }
+        What::Made(made) => made,
         What::Socket(socket) => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
                 return Step::Done(-EFAULT);
             }
-            let mut got = Got { from: None, fds: Vec::new(), truncated: false };
+            let mut got = Got { from: None, fds: Vec::new(), truncated: false, inet: false };
             return sockets::recv(id, socket, open.nonblocking.get(), buffers, 0, &mut got);
         }
         What::Input(input) => input,
@@ -1235,6 +1406,17 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
             return pipe.borrow_mut().read(id, buffers, open.nonblocking.get());
         }
         What::Event(n) => return read_events(id, *n, buffers, open.nonblocking.get()),
+        What::Random => {
+            let mut total = 0;
+            for &(ptr, len) in buffers {
+                let n = random(ptr, len);
+                if n < 0 {
+                    return Step::Done(if total > 0 { total } else { n });
+                }
+                total += n;
+            }
+            return Step::Done(total);
+        }
         What::Framebuffer => return Step::Done(-EINVAL),
         _ => return Step::Done(-EBADF),
     };
@@ -1284,6 +1466,10 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
     let Some(open) = p.file(fd) else { return Step::Done(-EBADF) };
     match &open.what {
         What::Output(sink) => Step::Done(write_out(sink, buffers)),
+        What::Counter(c) => {
+            let (ptr, len) = buffers.first().copied().unwrap_or((0, 0));
+            crate::timers::write_counter(c, id, open.nonblocking.get(), ptr, len)
+        }
         What::Disk { access: 0, .. } => Step::Done(-EBADF), // opened only to read
         What::Disk { handle, .. } => write_disk(p, id, *handle, buffers, None),
         What::Socket(socket) => {
@@ -1300,7 +1486,13 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
                 step => step,
             }
         }
-        // /dev/null takes it all, and keeps nothing.
+        // /dev/null takes it all, and keeps nothing; and so do the random devices (hito N13).
+        What::Random => {
+            if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, false, |_, _, _| {})) {
+                return Step::Done(-EFAULT);
+            }
+            Step::Done(buffers.iter().map(|&(_, len)| len as i64).sum())
+        }
         What::Null(access) if access & 3 != 0 => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, false, |_, _, _| {})) {
                 return Step::Done(-EFAULT);
@@ -1380,6 +1572,8 @@ pub enum Step {
     Block,
     /// A pipe write waits for room, with this much of it written.
     Wrote(u64),
+    /// It waits as Block does, but at most until this tick (a timerfd's next alarm, hito N13).
+    BlockUntil(u64),
 }
 
 /// The file server's answer to this very call, if the task asked it before and the answer
@@ -1500,8 +1694,13 @@ fn open(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, flags
     open_path(p, id, program, full, folder, flags, mode)
 }
 
-/// Hito N12: /dev/fb0 and /dev/input/eventN, the personality's own, as /dev/null is.
+/// Hito N12: /dev/fb0 and /dev/input/eventN, the personality's own, as /dev/null is; and hito
+/// N13's /dev/urandom and /dev/random.
 fn device(path: &[u8]) -> Option<What> {
+    // Hito N13: the random devices, as WebKit's random device and GLib read them.
+    if path == b"/dev/urandom" || path == b"/dev/random" {
+        return Some(What::Random);
+    }
     if path == b"/dev/fb0" {
         return screen::framebuffer().map(|_| What::Framebuffer);
     }
@@ -1540,6 +1739,19 @@ fn open_path(p: &mut Task, id: u64, program: &'static str, full: Vec<u8>, folder
         let open = Open::new(what);
         open.nonblocking.set(flags & O_NONBLOCK != 0);
         p.put(fd, Fd { open, cloexec: flags & O_CLOEXEC != 0 });
+        return Step::Done(fd as i64);
+    }
+    // Hito N13: what the personality makes of /proc (procfs.rs).
+    if let Some(made) = crate::procfs::open(p, &full, writes) {
+        let what = match made {
+            Ok(what) => what,
+            Err(e) => return Step::Done(e),
+        };
+        if matches!(what, What::Made(_)) && (folder || flags & O_DIRECTORY != 0) {
+            return Step::Done(-ENOTDIR);
+        }
+        let Some(fd) = p.free_fd(0) else { return Step::Done(-EMFILE) };
+        p.put(fd, Fd { open: Open::new(what), cloexec: flags & O_CLOEXEC != 0 });
         return Step::Done(fd as i64);
     }
     let Some(disk_path) = on_disk(&full) else { return Step::Done(-ENOENT) };
@@ -1789,6 +2001,10 @@ fn seek(p: &mut Task, id: u64, handle: u64, offset: u64, whence: u64) -> Step {
 /// getdents64: the folder's next entries, in the server's records (the same layout).
 #[inline(never)]
 fn entries(p: &mut Task, id: u64, fd: u64, at: u64, count: u64) -> Step {
+    // Hito N13: a folder of /proc the personality made.
+    if let Some(What::MadeFolder(made)) = p.what(fd) {
+        return Step::Done(crate::procfs::entries(made, at, count));
+    }
     let handle = match p.disk(fd) {
         Some((handle, true)) => handle,
         Some((_, false)) => return Step::Done(-ENOTDIR),
@@ -1873,6 +2089,20 @@ fn look_up_as(p: &mut Task, id: u64, dirfd: u64, name: &[u8], follow: bool, why:
 /// of a link itself).
 #[inline(never)]
 fn stat_path(p: &mut Task, id: u64, dirfd: u64, at: u64, out: u64, follow: bool) -> Step {
+    // Hito N13: a file or folder of /proc the personality makes.
+    if let Ok(name) = path(at)
+        && let Ok((full, _)) = absolute(p, dirfd, &name)
+        && let Some(mode) = crate::procfs::mode(p, &full)
+    {
+        let mut st = [0u8; 144];
+        st[8..16].copy_from_slice(&(0x9000 + full.len() as u64).to_le_bytes()); // st_ino
+        st[16..24].copy_from_slice(&1u64.to_le_bytes()); // st_nlink
+        st[24..28].copy_from_slice(&mode.to_le_bytes()); // st_mode
+        st[28..32].copy_from_slice(&(UID as u32).to_le_bytes());
+        st[32..36].copy_from_slice(&(UID as u32).to_le_bytes());
+        st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
+        return Step::Done(if copy_to_user(out, &st) { 0 } else { -EFAULT });
+    }
     match look_up(p, id, dirfd, at, follow) {
         Ok(a) => Step::Done(if copy_to_user(out, &stat_of(&a)) { 0 } else { -EFAULT }),
         Err(step) => step,
@@ -1896,13 +2126,14 @@ fn fstat(p: &mut Task, id: u64, fd: u64, at: u64) -> Step {
         return Step::Done(if copy_to_user(at, &stat_of(&attributes)) { 0 } else { -EFAULT });
     }
     let Some(what) = p.what(fd) else { return Step::Done(-EBADF) };
-    if let What::Null(_) = what {
-        // A character device, rw-rw-rw-, number 1:3, as Linux's /dev/null.
+    if let What::Null(_) | What::Random = what {
+        // A character device, rw-rw-rw-, number 1:3, as Linux's /dev/null (1:9, /dev/urandom).
+        let rdev: u64 = if matches!(what, What::Random) { 0x109 } else { 0x103 };
         let mut st = [0u8; 144];
-        st[8..16].copy_from_slice(&4u64.to_le_bytes()); // st_ino
+        st[8..16].copy_from_slice(&(rdev & 0xff).to_le_bytes()); // st_ino
         st[16..24].copy_from_slice(&1u64.to_le_bytes()); // st_nlink
         st[24..28].copy_from_slice(&0o020666u32.to_le_bytes()); // st_mode
-        st[40..48].copy_from_slice(&0x103u64.to_le_bytes()); // st_rdev
+        st[40..48].copy_from_slice(&rdev.to_le_bytes()); // st_rdev
         st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
         return Step::Done(if copy_to_user(at, &st) { 0 } else { -EFAULT });
     }
@@ -1922,6 +2153,11 @@ fn fstat(p: &mut Task, id: u64, fd: u64, at: u64) -> Step {
     let (inode, mode) = match what {
         What::Reads(pipe) | What::Writes(pipe) => (pipe.borrow().number, 0o010600u32),
         What::Socket(socket) => (socket.borrow().number, 0o140777), // a socket, rwxrwxrwx
+        // Hito N13: a file of /proc is r--r--r--, and says it is empty, as Linux's; a folder r-xr-xr-x;
+        // an eventfd and a timerfd, rw------- with no kind, as Linux's anonymous inodes.
+        What::Made(_) => (fd + 1, 0o100444),
+        What::MadeFolder(_) => (fd + 1, 0o040555),
+        What::Counter(_) | What::Timer(_) => (fd + 1, 0o600),
         _ => (fd + 1, 0o010600),
     };
     let mut st = [0u8; 144];
@@ -2291,7 +2527,7 @@ fn poll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
             } else if f.rdx == 0 {
                 None
             } else {
-                match deadline(f.rdx, false) {
+                match deadline(f.rdx, false, false) {
                     Ok(until) => Some(until),
                     Err(e) => return signals::done(frame, e),
                 }
@@ -2325,8 +2561,9 @@ fn poll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
         p.poll_until = None;
         return signals::interrupted(frame, false);
     }
-    // Woken by any of them when it changes.
+    // Woken by any of them when it changes, or by the first timerfd's alarm (hito N13).
     let id = sched::current_task().0;
+    let mut until = until;
     for i in 0..count.min(1024) {
         let mut pfd = [0u8; 8];
         if !copy_from_user(at + i * 8, &mut pfd) {
@@ -2337,6 +2574,14 @@ fn poll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
             Some(What::Reads(pipe) | What::Writes(pipe)) => pipe.borrow_mut().wait(id),
             Some(What::Socket(socket)) => socket.borrow_mut().wait(id),
             Some(What::Event(n)) => input::wait(*n, id),
+            Some(What::Counter(c)) => c.borrow_mut().wait(id),
+            Some(What::Timer(t)) => {
+                let mut t = t.borrow_mut();
+                t.wait(id);
+                if let Some(next) = t.next() {
+                    until = Some(until.map_or(next, |u| u.min(next)));
+                }
+            }
             _ => {}
         }
     }
@@ -2377,6 +2622,9 @@ fn poll(p: &Task, at: u64, count: u64) -> i64 {
                 (if pipe.len() < crate::pipes::SIZE { events & 4 } else { 0 }) | if pipe.readers() == 0 { 8 } else { 0 }
             }
             Some(What::Framebuffer) => events & 5,
+            Some(What::Made(_) | What::MadeFolder(_) | What::Random) => events & 5,
+            Some(What::Counter(c)) => c.borrow().events(events),
+            Some(What::Timer(t)) => t.borrow_mut().events(events),
             Some(What::Event(n)) => {
                 if input::ready(*n) {
                     events & 1
@@ -2429,8 +2677,8 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
                 What::Input(_) | What::Reads(_) => 0,
                 What::Disk { access, .. } => 0o100000 | *access as i64,
                 What::Null(access) => (*access as i64) | 0o100000,
-                What::Socket(_) | What::Framebuffer => 2, // O_RDWR
-                What::Event(_) => 0,
+                What::Socket(_) | What::Framebuffer | What::Counter(_) | What::Random => 2, // O_RDWR
+                What::Event(_) | What::Timer(_) | What::Made(_) | What::MadeFolder(_) => 0,
                 What::Output(_) | What::Writes(_) => 1,
             };
             mode | if open.nonblocking.get() { O_NONBLOCK as i64 } else { 0 }
@@ -2617,9 +2865,31 @@ fn random(at: u64, len: u64) -> i64 {
     len as i64
 }
 
-/// Time since boot. There is no real-time clock yet: the wall clock starts at 1970 too.
+/// Time since boot (the wall clock is it and the firmware's time at boot, below: hito N13).
 fn now_ns() -> u64 {
     TICKS.load(Ordering::Relaxed) * NS_PER_TICK
+}
+
+/// Hito N13: the wall clock when the kernel started counting its ticks, as the firmware said it
+/// to helix-boot (UEFI's GetTime), in nanoseconds since 1970; 0 if it said nothing.
+static REALTIME_BASE: AtomicU64 = AtomicU64::new(0);
+
+pub fn set_realtime_base(seconds: u64) {
+    REALTIME_BASE.store(seconds.saturating_mul(1_000_000_000), Ordering::Relaxed);
+}
+
+pub(crate) fn realtime_base_ns() -> u64 {
+    REALTIME_BASE.load(Ordering::Relaxed)
+}
+
+/// CLOCK_REALTIME and the clocks that are it (_COARSE, _ALARM, and TAI, with no leap seconds).
+fn realtime(clock: u64) -> bool {
+    matches!(clock, 0 | 5 | 8 | 11)
+}
+
+/// The wall clock now, in nanoseconds since 1970.
+fn realtime_ns() -> u64 {
+    realtime_base_ns() + now_ns()
 }
 
 fn timespec(seconds: u64, fraction: u64) -> [u8; 16] {
@@ -2633,8 +2903,187 @@ fn clock(clock: u64, at: u64, resolution: bool) -> i64 {
     if clock > 11 {
         return -EINVAL;
     }
-    let ns = if resolution { NS_PER_TICK } else { now_ns() };
+    let ns = if resolution {
+        NS_PER_TICK
+    } else if realtime(clock) {
+        realtime_ns()
+    } else {
+        now_ns()
+    };
     if at != 0 && !copy_to_user(at, &timespec(ns / 1_000_000_000, ns % 1_000_000_000)) { -EFAULT } else { 0 }
+}
+
+/// statx (hito N13): what stat says, in statx's form. The struct stat is made first where the
+/// statx goes (it is bigger), then made into it.
+#[inline(never)]
+fn statx(p: &mut Task, id: u64, dirfd: u64, at: u64, flags: u64, out: u64) -> Step {
+    if !copy_user(out, 256, true, |_, _, _| {}) {
+        return Step::Done(-EFAULT);
+    }
+    let step = match path(at) {
+        Ok(path) if path.is_empty() && flags & AT_EMPTY_PATH != 0 => fstat(p, id, dirfd, out),
+        Ok(_) => stat_path(p, id, dirfd, at, out, flags & AT_SYMLINK_NOFOLLOW == 0),
+        Err(e) => Step::Done(e),
+    };
+    if !matches!(step, Step::Done(0)) {
+        return step;
+    }
+    let mut st = [0u8; 144];
+    if !copy_from_user(out, &mut st) {
+        return Step::Done(-EFAULT);
+    }
+    let w = |i: usize| u64::from_le_bytes(st[i..i + 8].try_into().unwrap());
+    let h = |i: usize| u32::from_le_bytes(st[i..i + 4].try_into().unwrap());
+    let (dev, rdev) = (w(0), w(40));
+    let mut x = [0u8; 256];
+    x[0..4].copy_from_slice(&0x7ffu32.to_le_bytes()); // STATX_BASIC_STATS
+    x[4..8].copy_from_slice(&(w(56) as u32).to_le_bytes()); // stx_blksize
+    x[16..20].copy_from_slice(&(w(16) as u32).to_le_bytes()); // stx_nlink
+    x[20..24].copy_from_slice(&h(28).to_le_bytes()); // stx_uid
+    x[24..28].copy_from_slice(&h(32).to_le_bytes()); // stx_gid
+    x[28..30].copy_from_slice(&(h(24) as u16).to_le_bytes()); // stx_mode
+    x[32..40].copy_from_slice(&w(8).to_le_bytes()); // stx_ino
+    x[40..48].copy_from_slice(&w(48).to_le_bytes()); // stx_size
+    x[48..56].copy_from_slice(&w(64).to_le_bytes()); // stx_blocks
+    // stx_atime, stx_btime (none: the change's), stx_ctime and stx_mtime: seconds and nanoseconds.
+    for (to, from) in [(64, 72), (80, 104), (96, 104), (112, 88)] {
+        x[to..to + 8].copy_from_slice(&w(from).to_le_bytes());
+        x[to + 8..to + 12].copy_from_slice(&(w(from + 8) as u32).to_le_bytes());
+    }
+    // A device number's major and minor, as Linux's MAJOR and MINOR.
+    let split = |d: u64| -> (u32, u32) {
+        (((d >> 8) & 0xfff | (d >> 32) & !0xfff) as u32, ((d & 0xff) | ((d >> 12) & !0xff)) as u32)
+    };
+    let (rmaj, rmin) = split(rdev);
+    let (dmaj, dmin) = split(dev);
+    x[128..132].copy_from_slice(&rmaj.to_le_bytes());
+    x[132..136].copy_from_slice(&rmin.to_le_bytes());
+    x[136..140].copy_from_slice(&dmaj.to_le_bytes());
+    x[140..144].copy_from_slice(&dmin.to_le_bytes());
+    Step::Done(if copy_to_user(out, &x) { 0 } else { -EFAULT })
+}
+
+/// statfs and fstatfs (hito N13): one file system for every path, 1 GiB of 4 KiB blocks, half of
+/// them free, and Hélix's own type ("HELX").
+fn statfs(out: u64) -> i64 {
+    let mut f = [0u8; 120];
+    let put = |f: &mut [u8; 120], i: usize, v: u64| f[i..i + 8].copy_from_slice(&v.to_le_bytes());
+    put(&mut f, 0, 0x4845_4c58); // f_type
+    put(&mut f, 8, PAGE); // f_bsize
+    put(&mut f, 16, 1 << 18); // f_blocks: 1 GiB
+    put(&mut f, 24, 1 << 17); // f_bfree
+    put(&mut f, 32, 1 << 17); // f_bavail
+    put(&mut f, 40, 1 << 16); // f_files
+    put(&mut f, 48, 1 << 15); // f_ffree
+    put(&mut f, 64, 255); // f_namelen
+    put(&mut f, 72, PAGE); // f_frsize
+    if copy_to_user(out, &f) { 0 } else { -EFAULT }
+}
+
+/// sysinfo (hito N13): the time since boot, the memory (in bytes), and how many processes.
+fn sysinfo(out: u64) -> i64 {
+    let (free, total) = memory::frame_counts();
+    let mut info = [0u8; 112];
+    let put = |info: &mut [u8; 112], i: usize, v: u64| info[i..i + 8].copy_from_slice(&v.to_le_bytes());
+    put(&mut info, 0, now_ns() / 1_000_000_000); // uptime
+    put(&mut info, 32, total as u64 * PAGE); // totalram
+    put(&mut info, 40, free as u64 * PAGE); // freeram
+    info[80..82].copy_from_slice(&(processes::count() as u16).to_le_bytes()); // procs
+    info[104..108].copy_from_slice(&1u32.to_le_bytes()); // mem_unit
+    if copy_to_user(out, &info) { 0 } else { -EFAULT }
+}
+
+/// prctl (hito N13): a thread's name (PR_SET_NAME and PR_GET_NAME, /proc's comm), and the
+/// options programs set and read that change nothing here.
+fn prctl(p: &mut Task, id: u64, option: u64, arg: u64) -> i64 {
+    match option {
+        // PR_SET_NAME: 16 bytes at most, with its ending 0, as Linux keeps it.
+        15 => {
+            let mut name = [0u8; 16];
+            for (i, b) in name.iter_mut().enumerate().take(15) {
+                let mut c = [0u8; 1];
+                if !copy_from_user(arg + i as u64, &mut c) {
+                    return -EFAULT;
+                }
+                if c[0] == 0 {
+                    break;
+                }
+                *b = c[0];
+            }
+            let len = name.iter().position(|&c| c == 0).unwrap_or(15);
+            p.thread_name = Some(name[..len].to_vec());
+            let _ = id;
+            0
+        }
+        // PR_GET_NAME.
+        16 => {
+            let mut name = [0u8; 16];
+            let own = crate::procfs::comm_of(p);
+            name[..own.len().min(15)].copy_from_slice(&own[..own.len().min(15)]);
+            if copy_to_user(arg, &name) { 0 } else { -EFAULT }
+        }
+        // PR_SET_PDEATHSIG, PR_SET_DUMPABLE, PR_SET_TIMERSLACK, PR_SET_CHILD_SUBREAPER and
+        // PR_SET_NO_NEW_PRIVS: taken.
+        1 | 4 | 29 | 36 | 38 => 0,
+        // PR_GET_PDEATHSIG: none.
+        2 => {
+            if copy_to_user(arg, &0u32.to_le_bytes()) {
+                0
+            } else {
+                -EFAULT
+            }
+        }
+        // PR_GET_DUMPABLE: yes. PR_GET_NO_NEW_PRIVS: no. PR_CAPBSET_READ: no capability is
+        // anyone's (there is no root).
+        3 => 1,
+        39 | 23 => 0,
+        _ => -EINVAL,
+    }
+}
+
+/// close_range (hito N13): the descriptors from `first` to `last`, closed, or with
+/// CLOSE_RANGE_CLOEXEC, closed when the process runs another program.
+fn close_range(p: &mut Task, first: u64, last: u64, flags: u64) -> i64 {
+    if first > last || flags & !(2 | 4) != 0 {
+        return -EINVAL;
+    }
+    let end = last.min(p.fds.len() as u64 - 1);
+    for fd in first..=end {
+        if flags & 4 != 0 {
+            if let Some(f) = p.fds[fd as usize].as_mut() {
+                f.cloexec = true;
+            }
+        } else {
+            p.close_fd(fd);
+        }
+    }
+    0
+}
+
+/// madvise: MADV_DONTNEED and MADV_FREE give back the pages of anonymous private memory, which
+/// is zero when touched next, as on Linux (glibc's calloc counts on it); any other advice, or
+/// memory of a file, is taken and changes nothing.
+fn madvise(p: &mut Task, at: u64, len: u64, advice: u64) -> i64 {
+    if at % PAGE != 0 {
+        return -EINVAL;
+    }
+    if advice != 4 && advice != 8 || len == 0 {
+        return 0;
+    }
+    let Some((start, end)) = span(at, len) else { return -EINVAL };
+    let root = sched::current_root();
+    let anonymous: Vec<(u64, u64)> = p
+        .regions
+        .iter()
+        .filter(|&&(s, e, prot)| s < end && e > start && prot & ANONYMOUS != 0)
+        .map(|&(s, e, _)| (s.max(start), e.min(end)))
+        .collect();
+    for (s, e) in anonymous {
+        for a in memory::mapped_in(root, s, e) {
+            release(root, a);
+        }
+    }
+    0
 }
 
 // --- Memory --------------------------------------------------------------------------------------
@@ -2670,6 +3119,36 @@ pub static BOTH_AT_ONCE: AtomicU64 = AtomicU64::new(0);
 /// Mappings and mprotects asked for writable and executable at once, given (with leave to
 /// alternate) as pages that are one or the other.
 pub static BOTH_ASKED: AtomicU64 = AtomicU64::new(0);
+/// Hito N13: mappings and mprotects asked for writable and executable at once, and refused (W^X).
+pub static BOTH_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// Hito N13: what the kernel refused to the programs, so far: memory writable and executable at
+/// once (W^X), and code that is not of a file of the sealed disk (seal.rs).
+#[derive(Clone, Copy)]
+pub struct Refused {
+    pub writable_executable: u64,
+    pub unsealed_code: u64,
+}
+
+impl Refused {
+    pub fn since(&self, before: &Refused) -> Refused {
+        Refused {
+            writable_executable: self.writable_executable - before.writable_executable,
+            unsealed_code: self.unsealed_code - before.unsealed_code,
+        }
+    }
+
+    pub fn none(&self) -> bool {
+        self.writable_executable == 0 && self.unsealed_code == 0
+    }
+}
+
+pub fn refused() -> Refused {
+    Refused {
+        writable_executable: BOTH_REFUSED.load(Ordering::Relaxed),
+        unsealed_code: crate::seal::REFUSED.load(Ordering::Relaxed),
+    }
+}
 
 /// W^X, with leave to alternate (hito N9). A page of a region asked for writable and
 /// executable, of a program on MAY_ALTERNATE, is one or the other, never both: running it
@@ -2771,7 +3250,7 @@ fn set_prot(p: &mut Task, start: u64, end: u64, prot: u64) {
         .regions
         .iter()
         .filter(|&&(s, e, _)| s < end && e > start)
-        .map(|&(s, e, old)| (s.max(start), e.min(end), old & FROM_LAYER))
+        .map(|&(s, e, old)| (s.max(start), e.min(end), old & (FROM_LAYER | ANONYMOUS)))
         .collect();
     for (s, e, kept) in inside {
         forget(p, s, e);
@@ -2840,6 +3319,7 @@ fn mmap(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, fd: u
     }
     if prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 {
         if !may_alternate(p) {
+            BOTH_REFUSED.fetch_add(1, Ordering::Relaxed);
             return Step::Done(-EACCES); // W^X
         }
         BOTH_ASKED.fetch_add(1, Ordering::Relaxed);
@@ -2851,7 +3331,8 @@ fn mmap(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, fd: u
         Ok(start) => start,
         Err(e) => return Step::Done(e),
     };
-    Step::Done(reserve(p, start, len, prot))
+    let anonymous = if flags & MAP_SHARED == 0 { ANONYMOUS } else { 0 };
+    Step::Done(reserve(p, start, len, prot | anonymous))
 }
 
 /// mmap of /dev/fb0 (hito N12): the framebuffer's own pages, borrowed (they are not the task's,
@@ -3056,6 +3537,8 @@ fn map_kept(p: &mut Task, fill: Fill, prot: u64, inode: u64, first: u64, in_file
 /// In a region's protection: a mapping of a file of the writable layer, which with a seal can
 /// never become executable (hito N11). Above Linux's PROT_ bits.
 const FROM_LAYER: u64 = 1 << 32;
+/// In a region's protection: anonymous private memory, which madvise can give back (hito N13).
+const ANONYMOUS: u64 = 1 << 33;
 
 /// mmap of a file of the writable layer (hito N9): the server says where its pages are, made
 /// if missing (PAGES), and a shared mapping maps those very pages, so that what one process
@@ -3131,6 +3614,7 @@ fn mprotect(p: &mut Task, at: u64, len: u64, prot: u64) -> i64 {
     }
     if prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 {
         if !may_alternate(p) {
+            BOTH_REFUSED.fetch_add(1, Ordering::Relaxed);
             return -EACCES; // W^X
         }
         BOTH_ASKED.fetch_add(1, Ordering::Relaxed);

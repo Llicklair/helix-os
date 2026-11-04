@@ -2,6 +2,7 @@
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 /// A kernel global. The kernel runs on one CPU for now, and whoever touches one does it
 /// with interrupts off (`without_interrupts`) or before they are on.
@@ -87,10 +88,54 @@ pub unsafe fn fxsave(area: *mut u8) {
     unsafe { asm!("fxsave64 [{}]", in(reg) area, options(nostack, preserves_flags)) }
 }
 
-/// Loads them back from `area`.
-pub unsafe fn fxrstor(area: *const u8) {
-    unsafe { asm!("fxrstor64 [{}]", in(reg) area, options(nostack, preserves_flags)) }
+/// Hito N13: whether the kernel keeps AVX's registers too (`enable_avx`).
+static XSAVE: AtomicBool = AtomicBool::new(false);
+/// What XSAVE keeps: x87, SSE and AVX (XCR0's bits 0 to 2).
+const XSAVE_MASK: u32 = 7;
+
+/// Hito N13: AVX, if the CPU has it (and XSAVE): the kernel says it keeps its registers
+/// (CR4.OSXSAVE, and XCR0 with x87, SSE and AVX), as Linux does, so that a program that sees AVX
+/// in CPUID can use it (libatomic does, without asking whether the system keeps it). Whether it
+/// is on. Its registers go with XSAVE from then on (`save_registers`).
+pub fn enable_avx() -> bool {
+    let ecx = cpuid(1)[2];
+    if ecx & (1 << 26) == 0 || ecx & (1 << 28) == 0 {
+        return false;
+    }
+    unsafe {
+        set_cr4(cr4() | 1 << 18);
+        asm!("xsetbv", in("ecx") 0u32, in("eax") XSAVE_MASK, in("edx") 0u32, options(nostack, preserves_flags));
+    }
+    XSAVE.store(true, Ordering::Relaxed);
+    true
 }
+
+/// Saves a thread's floating point, SSE and (with `enable_avx`) AVX registers into `area`
+/// (REGISTERS bytes, 64-byte aligned): XSAVE, or FXSAVE (its first 512 bytes).
+pub unsafe fn save_registers(area: *mut u8) {
+    if XSAVE.load(Ordering::Relaxed) {
+        unsafe {
+            asm!("xsave64 [{}]", in(reg) area, in("eax") XSAVE_MASK, in("edx") 0u32, options(nostack, preserves_flags))
+        }
+    } else {
+        unsafe { fxsave(area) }
+    }
+}
+
+/// Loads them back from `area`.
+pub unsafe fn restore_registers(area: *const u8) {
+    if XSAVE.load(Ordering::Relaxed) {
+        unsafe {
+            asm!("xrstor64 [{}]", in(reg) area, in("eax") XSAVE_MASK, in("edx") 0u32, options(nostack, preserves_flags))
+        }
+    } else {
+        unsafe { asm!("fxrstor64 [{}]", in(reg) area, options(nostack, preserves_flags)) }
+    }
+}
+
+/// The bytes of a thread's registers as `save_registers` leaves them: XSAVE's legacy region
+/// (FXSAVE's 512), its header (64) and AVX's upper halves (256), with room.
+pub const REGISTERS: usize = 1024;
 
 /// The base of the FS segment in ring 3: where a task's thread-local storage starts.
 pub const FS_BASE: u32 = 0xc000_0100;

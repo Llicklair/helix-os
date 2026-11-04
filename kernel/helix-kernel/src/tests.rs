@@ -112,6 +112,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_n12::run(&mut r);
         verdict(r)
     }
+    // Hito N13: the boot of the desktop (kernel/n13.sh).
+    if crate::tests_n13::boot() {
+        arch::enable_interrupts();
+        crate::tests_n13::run(&mut r);
+        verdict(r)
+    }
     // Mejora 11: the boot of a disk that can be written (kernel/m11.sh) tests only its C3.
     if crate::tests_m11::written_boot() {
         arch::enable_interrupts();

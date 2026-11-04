@@ -53,9 +53,9 @@ pub fn futex(frame: *mut TrapFrame) -> *mut TrapFrame {
     let (at, op, val, timeout, at2, val3) = (f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9);
     let root = t.root;
     match op & !(PRIVATE | CLOCK_REALTIME) {
-        WAIT => wait(t, frame, at, val as u32, timeout, false, u32::MAX),
+        WAIT => wait(t, frame, at, val as u32, timeout, false, false, u32::MAX),
         WAIT_BITSET if val3 as u32 == 0 => signals::done(frame, -EINVAL),
-        WAIT_BITSET => wait(t, frame, at, val as u32, timeout, true, val3 as u32),
+        WAIT_BITSET => wait(t, frame, at, val as u32, timeout, true, op & CLOCK_REALTIME != 0, val3 as u32),
         WAKE => signals::done(frame, wake(root, at, val as u32 as u64, u32::MAX)),
         WAKE_BITSET if val3 as u32 == 0 => signals::done(frame, -EINVAL),
         WAKE_BITSET => signals::done(frame, wake(root, at, val as u32 as u64, val3 as u32)),
@@ -92,6 +92,7 @@ fn wait(
     val: u32,
     timeout: u64,
     absolute: bool,
+    realtime: bool,
     bits: u32,
 ) -> *mut TrapFrame {
     let now = TICKS.load(Ordering::Relaxed);
@@ -125,7 +126,7 @@ fn wait(
     let until = if timeout == 0 {
         None
     } else {
-        match linux::deadline(timeout, absolute) {
+        match linux::deadline(timeout, absolute, realtime) {
             Ok(until) => Some(until),
             Err(e) => return signals::done(frame, e),
         }

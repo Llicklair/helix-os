@@ -32,6 +32,7 @@ mod m10;
 mod m11;
 mod m7;
 mod m9;
+mod n13;
 mod n8;
 mod n9;
 
@@ -128,6 +129,8 @@ fn main() {
         ),
         Some("reescribe") => m11::reescribe(args.get(2).map_or("/tmp/m11.txt", |s| s)),
         Some("modulo") => modulo(args.get(2).map_or("", |s| s)),
+        Some("now") => n13::now(),
+        Some("kill-named") => n13::kill_named(args.get(2).map_or("", |s| s)),
         Some("commit") => {
             m7::commit(args.get(2).map_or("/tmp", |s| s), args.get(3).and_then(|n| n.parse().ok()).unwrap_or(20))
         }

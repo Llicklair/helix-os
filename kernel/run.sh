@@ -88,6 +88,20 @@ grep -v '^#' n12-debs.txt | while read -r sha pool; do
   [ -f "$file" ] || curl -fsSL -o "$file" "http://archive.ubuntu.com/ubuntu/$pool"
   echo "$sha  $file" | sha256sum -c --quiet -
 done
+# Hito N13: the desktop's packages of Ubuntu (kernel/n13-debs.txt); and, made once in a container
+# (kernel/n13-build.sh: Linux as a tool of the development machine), what those packages make when
+# they are installed, and the kiosk, kept in out/n13.
+grep -v '^#' n13-debs.txt | while read -r sha pool; do
+  file=out/packages/$(basename "$pool")
+  [ -f "$file" ] || curl -fsSL -o "$file" "http://archive.ubuntu.com/ubuntu/$pool"
+  echo "$sha  $file" | sha256sum -c --quiet -
+done
+if [ ! -f out/n13/generated.tar ] || [ ! -f out/n13/helix-kiosk ] || [ helix-kiosk/kiosk.c -nt out/n13/helix-kiosk ] \
+  || [ n13-debs.txt -nt out/n13/generated.tar ] || [ n13-build.sh -nt out/n13/generated.tar ]; then
+  MSYS_NO_PATHCONV=1 docker run --rm -v "$HERE/out:/out" -v "$HERE:/k:ro" ubuntu:24.04 bash /k/n13-build.sh
+fi
+# The shell, ui/, for the disk: the builder container sees only this folder.
+rm -rf out/n13/ui && cp -r ../ui out/n13/ui
 [ -f out/wine/busybox.exe ] || curl -fsSL -o out/wine/busybox.exe "https://frippery.org/files/busybox/$BUSYBOX_W32"
 echo "$BUSYBOX_W32_SHA256  out/wine/busybox.exe" | sha256sum -c --quiet -
 cargo build -q --release -p windows-check --target x86_64-pc-windows-gnu
@@ -170,6 +184,15 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   # Hito N10: Wine and its prefix, and the Windows programs and their folder (kernel/wine-tree.sh).
   bash /k/wine-tree.sh /out /tmp/wine || exit 1
   files+=(--import /tmp/wine)
+  # Hito N13: the desktop (kernel/n13-tree.sh), on the disk only: the Linux of the other hitos does
+  # not need it. Its Linux (kernel/n13.sh) gets the same tree, with what the desktop uses of the
+  # rest: the server and files of N12, BusyBox, linux-check, and the user of the machine.
+  bash /k/n13-tree.sh /out /tmp/n13 || exit 1
+  files+=(--import-disk /tmp/n13)
+  # (Ubuntu keeps /lib and /lib64 as links into /usr: what N12 has there goes through them.)
+  rm -rf /out/n13-root && cp -a /tmp/n13 /out/n13-root \
+    && tar -C /out/n12-root -cf - . | tar -C /out/n13-root -xf - --keep-directory-symlink \
+    && cp /tmp/wine/etc/passwd /tmp/wine/etc/group /out/n13-root/etc/ || exit 1
   # Hito N5: the disk, and what the host says of it, with its own tools.
   rm -rf /tmp/tree && python3 /k/helixfs.py /out/disk.img "${files[@]}" --cpio /out/disk.cpio --tree /tmp/tree \
     --seal /out/disk.seal || exit 1
@@ -198,7 +221,7 @@ mkdir -p out/unsealed
 cp target/unsealed/x86_64-unknown-uefi/release/helix-boot.efi out/unsealed/BOOTX64.EFI
 
 status=0
-MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e ONLY="${ONLY:-}" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
+MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
   set -o pipefail
   pass=0
@@ -224,6 +247,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEO
     [ "$ONLY" = N11 ] && bash /k/n11.sh
     [ "$ONLY" = M11 ] && { bash /k/n11.sh; bash /k/m11.sh; }
     [ "$ONLY" = N12 ] && bash /k/n12.sh
+    [ "$ONLY" = N13 ] && bash /k/n13.sh
     exit 1
   fi
   # Hito N11: the boots of two disks the host changed.
@@ -243,6 +267,9 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEO
   # Hito N12: the boot of the screen, the keyboard and the mouse, and the same on Linux.
   bash /k/n12.sh
   n12=$?
+  # Hito N13: the boot of the desktop, and the same on Linux.
+  bash /k/n13.sh
+  n13=$?
   # Linux gets an ext4 disk of its own, in the container as the written disk of mejora 7 is.
   rm -f /tmp/keep-ext4.img && truncate -s 64M /tmp/keep-ext4.img && mkfs.ext4 -q -F /tmp/keep-ext4.img
   bash /k/linux-bench/boot.sh /out/linux-bench /out /out/esp/HELIX/PROGRAMS/busybox /out/esp/HELIX/PROGRAMS/linux-check \
@@ -285,7 +312,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEO
   echo "[kernel] N10.1: the 12 cases identical to Windows 10 in $same of $RUNS boots"
   [ "$same" = "$RUNS" ] || n10=1
   [ "$pass" = "$RUNS" ] && [ "$n4" = 0 ] && [ "$n5" = 0 ] && [ "$n6" = 0 ] && [ "$n7" = 0 ] && [ "$n8" = 0 ] && [ "$n9" = 0 ] && [ "$n10" = 0 ] \
-    && [ "$n11" = 0 ] && [ "$m7" = 0 ] && [ "$m8" = 0 ] && [ "$m11" = 0 ] && [ "$n12" = 0 ]' || status=$?
+    && [ "$n11" = 0 ] && [ "$m7" = 0 ] && [ "$m8" = 0 ] && [ "$m11" = 0 ] && [ "$n12" = 0 ] && [ "$n13" = 0 ]' || status=$?
 
 # N1.6: everything that runs in ring 0 is in this folder, and none of it comes from outside.
 echo "[kernel] lines of Rust: kernel $(cat helix-kernel/src/*.rs | wc -l) (its boot tests $(cat helix-kernel/src/tests*.rs | wc -l)), boot info $(cat helix-bootinfo/src/*.rs | wc -l), loader $(cat helix-boot/src/*.rs | wc -l), user programs $(cat helix-user/src/*.rs helix-user/src/bin/*.rs helix-user/src/bin/fs/*.rs | wc -l) (the disk's driver $(wc -l < helix-user/src/bin/virtio-blk.rs), its file server $(cat helix-user/src/bin/fs.rs helix-user/src/bin/fs/*.rs | wc -l)), shared protocols $(cat fs-protocol.rs block-protocol.rs | wc -l)"

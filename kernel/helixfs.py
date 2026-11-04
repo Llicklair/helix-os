@@ -39,6 +39,10 @@ its inode table, the root of its Merkle tree, which kernel/run.sh builds the ker
 boots of kernel/n11.sh: as it is (T1: the file no longer matches its inode), or with --rehash,
 every SHA-256 above it made again (T2: a disk that matches itself but not the seal).
 
+Hito N13: --import-disk puts a folder into the tree as --import does, but only on the disk: its
+files are not in --cpio or --tree (the desktop's 450 MiB, which the Linux of the other hitos
+does not need, and has 1 GiB for; kernel/n13.sh gives its Linux a root of its own).
+
     helixfs.py IMAGE --tamper OUT --path PATH [--path PATH ...] [--rehash]
 
 Mejora 9: each --text puts SOURCE's bytes at DEST as a file to read (0644), not a program:
@@ -186,6 +190,17 @@ def import_tree(root, folder):
                 assert type(old) is type(content) and old == content, f"{full}: not what the tree has"
                 continue
             here[name] = content
+
+
+def paths_of(root, at="/"):
+    """Every path of the tree, as walk() names its nodes."""
+    yield at
+    for name, content in root.items():
+        path = at.rstrip("/") + "/" + name
+        if isinstance(content, dict):
+            yield from paths_of(content, path)
+        else:
+            yield path
 
 
 class Node:
@@ -593,6 +608,7 @@ def main():
     ap.add_argument("--text", action="append", default=[], metavar="DEST=SOURCE")
     ap.add_argument("--link", action="append", default=[], metavar="DEST=TARGET")
     ap.add_argument("--import", dest="imports", action="append", default=[], metavar="DIR")
+    ap.add_argument("--import-disk", dest="disk_imports", action="append", default=[], metavar="DIR")
     ap.add_argument("--cpio")
     ap.add_argument("--tree")
     ap.add_argument("--version", type=int, default=VERSION, choices=(1, 2, 3))
@@ -632,7 +648,11 @@ def main():
     root = tree(extra, [(dest, target.encode()) for dest, target in links], texts)
     for folder in args.imports:
         import_tree(root, folder)
+    before = set(paths_of(root))
+    for folder in args.disk_imports:
+        import_tree(root, folder)
     image, nodes = build(root, args.version, args.free_mib * (1 << 20) // BLOCK)
+    shown = [n for n in nodes if n.path in before]
     with open(args.image, "wb") as f:
         f.write(image)
     if args.seal:
@@ -640,9 +660,9 @@ def main():
             f.write(image[56:88].hex() + "\n")
     if args.cpio:
         with open(args.cpio, "wb") as f:
-            f.write(cpio(nodes))
+            f.write(cpio(shown))
     if args.tree:
-        write_tree(nodes, args.tree)
+        write_tree(shown, args.tree)
     files = sum(kind_of(n.content) == FILE for n in nodes)
     links = sum(kind_of(n.content) == SYMLINK for n in nodes)
     print(f"helixfs: {args.image}: {len(image) // BLOCK} blocks of {BLOCK} bytes, {len(nodes)} inodes ({files} files, {links} links)")

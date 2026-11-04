@@ -82,6 +82,22 @@ pub fn threads(pid: u64) -> Vec<u64> {
     v
 }
 
+/// The processes that have not ended, by number (/proc and sysinfo, hito N13).
+pub fn pids() -> Vec<u64> {
+    let mut v = Vec::new();
+    sched::each_linux(|_, ended, t| {
+        if !ended && !v.contains(&t.pid) {
+            v.push(t.pid);
+        }
+    });
+    v.sort_unstable();
+    v
+}
+
+pub fn count() -> usize {
+    pids().len()
+}
+
 /// The program process `pid` runs (/proc/<pid>/exe, hito N9), while it has not ended.
 pub fn exe_of(pid: u64) -> Option<alloc::vec::Vec<u8>> {
     let mut exe = None;
@@ -379,6 +395,7 @@ pub fn execve(frame: *mut TrapFrame) -> *mut TrapFrame {
     p.actions.exec();
     p.signals.altstack = None;
     p.exe = image.exe;
+    p.cmdline = image.cmdline;
     p.confinement = image.confinement; // mejora 10: its profiles, and the new program's
     p.exec_path = Vec::new();
     p.clear_tid = 0;

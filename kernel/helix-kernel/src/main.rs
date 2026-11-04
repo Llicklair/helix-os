@@ -25,6 +25,7 @@ mod memory;
 mod pci;
 mod pipes;
 mod processes;
+mod procfs;
 mod profiles;
 mod programs;
 mod sched;
@@ -53,6 +54,8 @@ mod tests_m7;
 mod tests_m8;
 mod tests_m9;
 mod tests_n12;
+mod tests_n13;
+mod timers;
 #[cfg(feature = "trace")]
 mod trace;
 mod trap;
@@ -69,6 +72,9 @@ extern "sysv64" fn _start(info: &'static BootInfo) -> ! {
     }
     gdt::init();
     arch::enable_sse();
+    if arch::enable_avx() {
+        kprintln!("HELIX-KERNEL: AVX on: its registers are kept with XSAVE");
+    }
     trap::init();
     trap::init_syscalls();
     memory::init(info); // from here on, the kernel's own page tables
@@ -77,6 +83,7 @@ extern "sysv64" fn _start(info: &'static BootInfo) -> ! {
     screen::init(info);
     apic::init();
     sched::init();
+    linux::set_realtime_base(info.time); // hito N13: the wall clock, from the firmware
     tests::run(info)
 }
 
