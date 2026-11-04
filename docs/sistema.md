@@ -21,7 +21,7 @@ Va por delante del orden de fases: la puerta 1 no está cruzada, y Marcos decidi
 | **Sistema inmune desde el arranque** | La capa inmune es parte del sistema, no un añadido | **Hito A cumplido**: helix arranca con el sistema y bloquea en el kernel desde el primer momento | Aprender en la propia máquina en el primer arranque: un perfil traído de fuera congela el servicio al arrancar |
 | **Instalador** | — | **Hito B cumplido**: `helix-install` desde Hélix Live, probado en una máquina virtual | Un asistente gráfico para elegir el disco; cifrado |
 | **Discos y sistema de ficheros** | Sistema base **inmutable** de solo lectura | — | Primero ext4, para el hito B. Después, la raíz en una imagen de solo lectura (EROFS o squashfs) con `/var` y `/home` aparte, y cifrado LUKS2 atado al TPM |
-| **Actualizaciones** | Atómicas, con reversión automática si fallan | — | Dos ranuras A/B de la imagen base: la nueva se escribe en la que no está en uso y, si no arranca, se vuelve a la anterior |
+| **Actualizaciones** | Atómicas, con reversión automática si fallan | En construcción (hito J) | Dos ranuras A/B de la imagen base: la nueva se escribe en la que no está en uso y, si no arranca, se vuelve a la anterior (hito J); después, firmadas |
 | **Configuración** | El estado del sistema se describe de forma declarativa; todo cambio se puede deshacer | La composición declarativa del escritorio, con historial (`ui/`) | Una composición del sistema entero (servicios, políticas, capacidades) con el mismo historial |
 | **Usuarios y permisos** | Sin root todopoderoso: cada proceso nace sin permisos y recibe las capacidades que su manifiesto declara y el usuario aprueba | Capacidades de las apps de la shell (prototipo) y la ley de helix (LSM BPF) | Manifiestos de capacidades para los servicios, aplicados por la ley en el kernel |
 | **Primer arranque** | — | **Hito I cumplido**: un asistente pregunta el teclado, la zona horaria, el nombre y la contraseña, lo aplica en el equipo y explica lo que aprende el sistema inmune (hito C) | El idioma (el escritorio solo está en español) y el cifrado del disco |
@@ -551,3 +551,61 @@ dijeron la máquina y sus comprobaciones), el puerto serie de cada arranque y
   y pasó las 6 siguientes. Ya fallaba así en H (2 de 15), y sigo sin saber por qué.
 - **Lo que necesita root pasa por un fichero y una unidad**, como apagar (G1). La shell no puede
   pedir nada fuera de las dos listas.
+
+## Hito J · actualizar sin miedo: dos ranuras y vuelta atrás sola (fijado el 2026-11-04, antes de construirlo)
+
+El whitepaper pide actualizaciones atómicas, con reversión automática si fallan. Hoy Hélix Live
+tiene un solo sistema en el disco, y en él vive también lo de la persona. El hito J le da dos
+ranuras: la versión nueva se escribe en la que no está en uso, y si no arranca bien, el equipo
+vuelve solo a la que funcionaba, sin perder nada de la persona.
+
+**Diseño**:
+- **El disco**: la partición EFI, **Hélix A**, **Hélix B** (las dos ranuras, del mismo tamaño) y
+  **Datos**.
+  - En Datos vive lo de la persona y la máquina: lo aprendido y la auditoría (`/var/lib/helix`), el
+    escritorio y sus ficheros, con la contraseña (`/var/lib/private`, la carpeta de estado de la
+    shell), y el teclado y la zona del hito I. Cada ranura lo monta igual (`/etc/fstab`), y una
+    unidad pone el teclado y la zona en la ranura que arranca.
+  - Cada ranura tiene en la partición EFI su núcleo y su `initrd` (`/A`, `/B`) y su entrada, con la
+    versión de Hélix (`/etc/helix/version`). systemd-boot arranca la versión más nueva que no
+    esté marcada mala.
+- **Actualizar** (`helix-update`, de root): una actualización es un disco con la versión, la
+  imagen de la ranura, el núcleo, el `initrd` y el SHA-256 de cada pieza.
+  - `helix-update` la comprueba, escribe la imagen en la ranura que no está en uso y su núcleo en
+    la partición EFI, y le pone una entrada con **3 intentos** (el recuento de systemd-boot). No toca
+    la ranura en uso ni su entrada.
+  - Rechaza, sin escribir nada, una pieza cuyo SHA-256 no cuadra y una versión que no es más nueva.
+- **Arrancar bien**: `helix-health` comprueba que Hélix vigila, que el servidor de la shell
+  contesta y que el escritorio cargó.
+  - Si es así, se llega a `boot-complete.target`, y systemd marca buena la entrada (le quita el
+    contador).
+  - Si no, el equipo se reinicia solo. Con los 3 intentos gastados, la entrada queda mala, y
+    systemd-boot arranca la anterior.
+  - La versión que arranca después dice qué pasó, en el puerto serie y en «Acerca de este equipo».
+- **La prueba**, `os/update-test.sh`, con `bash os/os.sh`:
+  - la imagen trae las versiones 2 y 3 de prueba: la 2, la misma con su número; la 3, con
+    `helix` roto, para que arranque pero Hélix no vigile;
+  - se arranca la 1, se actualiza a la 2 (por una credencial, como la instalación del hito B), se
+    arranca la 2 dos veces, y se actualiza a la 3, que tiene que fallar sola.
+
+En una máquina virtual, sin red:
+
+| # | Criterio |
+|---|---|
+| J1 | **El disco.** La imagen tiene la partición EFI, Hélix A, Hélix B y Datos, y arranca de A, con la versión 1. Lo aprendido, el escritorio y sus ficheros, la contraseña, el teclado y la zona están en Datos |
+| J2 | **Actualizar.** `helix-update` comprueba la versión 2 y la escribe en B, con 3 intentos, sin tocar A ni su entrada. El arranque siguiente es de B, con la versión 2 |
+| J3 | **Nada se pierde.** En la versión 2, Hélix no vuelve a aprender, y siguen los ficheros del escritorio, la contraseña, el teclado y la zona |
+| J4 | **La buena se queda.** La versión 2 arranca bien, su entrada queda marcada buena (sin contador), y el arranque siguiente vuelve a ser de ella |
+| J5 | **Vuelta atrás sola.** La versión 3 arranca pero Hélix no vigila. El equipo se reinicia solo, la intenta 3 veces y vuelve solo a la versión 2, que arranca bien, con lo de la persona, y dice que la 3 no arrancó: en el puerto serie y en «Acerca de este equipo» |
+| J6 | **Solo lo comprobado.** Una actualización con una pieza cambiada (su SHA-256 no cuadra) y otra de una versión que no es más nueva se rechazan, sin escribir nada |
+| J7 | **Lo demás, igual.** A, C, D, G, H e I se siguen cumpliendo en `bash os/os.sh`, y la instalación del hito B deja el mismo disco, con dos ranuras y Datos, que arranca y pasa las mismas comprobaciones |
+
+**Lo que el hito J no cubre, y se dice**:
+- **Quién hizo la actualización.** El SHA-256 dice que la actualización es la que dice ser, no
+  quién la hizo: eso es firmarla, con el arranque verificado (Secure Boot con las claves del propio
+  usuario).
+- **Un fallo antes de que arranque el sistema**, en el núcleo o el `initrd`. La entrada lleva
+  `panic=10` y se reinicia, pero la prueba no lo provoca.
+- **Bajar las actualizaciones**: no hay red (R9). Llegan en un disco.
+- **El sistema de solo lectura**: las ranuras siguen siendo ext4 escribibles. Lo que no es de la
+  persona se pierde al cambiar de ranura, como debe.
