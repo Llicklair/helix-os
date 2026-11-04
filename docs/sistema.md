@@ -24,7 +24,7 @@ Va por delante del orden de fases: la puerta 1 no está cruzada, y Marcos decidi
 | **Actualizaciones** | Atómicas, con reversión automática si fallan | — | Dos ranuras A/B de la imagen base: la nueva se escribe en la que no está en uso y, si no arranca, se vuelve a la anterior |
 | **Configuración** | El estado del sistema se describe de forma declarativa; todo cambio se puede deshacer | La composición declarativa del escritorio, con historial (`ui/`) | Una composición del sistema entero (servicios, políticas, capacidades) con el mismo historial |
 | **Usuarios y permisos** | Sin root todopoderoso: cada proceso nace sin permisos y recibe las capacidades que su manifiesto declara y el usuario aprueba | Capacidades de las apps de la shell (prototipo) y la ley de helix (LSM BPF) | Manifiestos de capacidades para los servicios, aplicados por la ley en el kernel |
-| **Primer arranque** | — | — | Asistente: idioma y teclado, usuario, cifrado y aprendizaje inicial del sistema inmune («lo propio» de esa máquina) |
+| **Primer arranque** | — | Aprende «lo propio» de la máquina (hito C); el asistente, en construcción (hito I) | Asistente: teclado, zona horaria, nombre y contraseña, y el aprendizaje inicial explicado (hito I); después, idioma y cifrado |
 | **Red** | Cero telemetría: nada sale sin una acción explícita | La shell lo impone por CSP; helix no tiene red (R9) | La imagen arranca sin red: ni hora por NTP ni actualizaciones automáticas sin pedirlo |
 | **Gráficos y escritorio** | Entorno gráfico propio y ligero (perfil local) | La shell, en el navegador | Una sesión gráfica mínima que arranque directamente en la shell (un compositor Wayland en modo quiosco) |
 | **Controladores** | Drivers como procesos aislados, reiniciables (núcleo propio) | Los de Linux | Hasta el núcleo propio, los de Linux, igual que el whitepaper propone para la compatibilidad |
@@ -453,3 +453,62 @@ tercero lo apaga el escritorio.
   que usa Hélix Live. En la máquina solo se probó H1.
 - **La hora de las alarmas es la del navegador.** En la máquina virtual de Hélix Live, la
   zona horaria es UTC.
+
+## Hito I · el primer arranque (fijado el 2026-11-04, antes de construirlo)
+
+Hoy, la primera vez que arranca, Hélix Live va directo al escritorio. Aprende durante dos minutos
+lo propio del equipo (hito C), con el teclado que trae `cage` (inglés de EE. UU.) y la hora en UTC;
+no sabe cómo se llama quien lo usa, y la contraseña se pone después, en Ajustes (H1). El hito I
+recibe a la persona: un asistente que, la primera vez, pregunta lo que hace falta y lo aplica de
+verdad en el equipo.
+
+**Diseño**:
+- **El asistente es del escritorio** (`ui/`). Mientras el servidor de la shell no tenga hecho el
+  primer arranque (en su carpeta de estado), la página lo enseña por encima de todo, como la
+  pantalla de bloqueo. Tiene cuatro pasos:
+  1. **El teclado**: la distribución, de una lista fija (español, inglés de EE. UU. y del Reino
+     Unido, francés, alemán, italiano y portugués), con un campo para probarla.
+  2. **La zona horaria**, de una lista fija de zonas de Europa, de América y UTC.
+  3. **Tu nombre y la contraseña del escritorio.** El nombre lo enseñan el menú de inicio y la
+     pantalla de bloqueo. La contraseña es la del bloqueo de H1: el servidor guarda solo su
+     derivación scrypt. Se puede dejar sin poner.
+  4. **El sistema inmune, aprendiendo**: lo que hace mientras el asistente se rellena, cuánto le
+     falta y, cuando acaba, lo que aprendió (de `learn.txt`), en palabras.
+
+  El asistente se puede saltar. Todo se cambia después en Ajustes: una página nueva, «Teclado y
+  hora», y el nombre en «Personalización».
+- **Lo que necesita root lo hace una unidad de root**, como apagar (G1):
+  - el servidor de la shell deja la petición (teclado y zona) en `/run/helix-ui/setup`;
+  - `helix-setup.path` lanza `helix-setup.service`, que solo acepta una distribución y una zona de
+    sus listas;
+  - escribe la distribución en `/etc/helix/keyboard.conf` (la lee `helix-desktop.service`, como
+    `XKB_DEFAULT_LAYOUT`) y la zona en `/etc/localtime` (con `tzdata` en la imagen);
+  - y vuelve a arrancar la sesión del escritorio, para que los tome.
+- **La prueba** va en la imagen de prueba (`bash os/os.sh`):
+  - una comprobación dentro de la máquina (`helix-setupcheck`) rellena el asistente como lo hace
+    la página, con las mismas peticiones al servidor, y comprueba lo que queda en el equipo;
+  - la sesión de la imagen de prueba (`kiosk.py`) dice además lo que enseña la página: el
+    asistente, la zona del reloj y el nombre;
+  - `boot-test.sh` manda por el monitor de QEMU una tecla a la nota rápida, y la nota que guarda el
+    equipo tiene el carácter de la distribución elegida;
+  - en el navegador (`ui/test/desktop_test.py`), el asistente se recorre con el ratón y el teclado,
+    como una persona.
+
+En una máquina virtual, sin red:
+
+| # | Criterio |
+|---|---|
+| I1 | **Solo la primera vez.** En el primer arranque, el escritorio abre el asistente por encima de todo. En el segundo, del mismo disco, va directo al escritorio |
+| I2 | **El teclado, de verdad.** Con «español» elegido, la sesión vuelve a arrancar con esa distribución. La tecla que en inglés es `;`, mandada por el monitor de QEMU a la nota rápida, deja «ñ» en la nota que guarda el equipo |
+| I3 | **La hora del sitio.** Con «Europe/Madrid» elegida, `/etc/localtime` es esa zona y el escritorio la usa: la zona de su reloj es esa, y su hora es la del equipo en esa zona, no en UTC |
+| I4 | **Tu nombre y tu contraseña.** El nombre sale en el menú de inicio y en la pantalla de bloqueo. Con contraseña, el escritorio se bloquea con ella: el servidor rechaza lo demás con 423, y ella lo abre. El equipo guarda su derivación, nunca la contraseña |
+| I5 | **El sistema inmune, explicado.** Mientras aprende, el asistente dice cuánto le falta. Cuando acaba, dice lo que aprendió, con los mismos números que `learn.txt` |
+| I6 | **Solo lo de la lista.** La unidad de root rechaza, sin aplicar nada, una distribución o una zona que no están en su lista, y una petición que es un enlace. La shell no gana ningún otro poder |
+| I7 | **En el navegador, como una persona.** `ui/test/desktop_test.py` recorre el asistente con el ratón y el teclado, lo salta en otra pasada, y cambia después el teclado, la zona y el nombre en Ajustes |
+| I8 | **Lo demás, igual.** C, D, G y H se siguen cumpliendo en los arranques de `bash os/os.sh` |
+
+**Lo que el hito I no cubre, y se dice**:
+- **Otros idiomas**: el escritorio solo está en español, y el asistente no ofrece lo que no hay.
+- **Cifrar el disco**: es otro hito, con el instalador.
+- **El teclado de la consola de texto** (tty2), que tiene el suyo.
+- **Más de una persona**: el escritorio tiene un solo usuario.
