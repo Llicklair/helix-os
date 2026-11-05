@@ -928,3 +928,87 @@ mío, y se cuenta abajo. Los brutos están en [`evidence/hito-l/`](evidence/hito
 - **Se verifica lo que se lee.** L2 cambia un bloque que se lee en cada arranque. Uno que nadie lee
   no se descubre hasta que alguien lo lea.
 - **La prueba del navegador no se repitió**: el hito L no toca `ui/`.
+
+## Hito M · el rescate: una ranura rota no deja el equipo atascado (fijado el 2026-11-05, antes de construirlo)
+
+Los hitos J, K y L dejaron tres huecos, dichos en su día:
+- **Una ranura que ya arrancó bien no cuenta sus intentos** (L). Si deja de arrancar, por
+  ejemplo con un byte cambiado, el equipo la intenta una y otra vez.
+- **Una UKI que el firmware rechaza no deja paso a la otra ranura** (K). systemd-boot le devuelve
+  el error al firmware, y el firmware se para.
+- **Con las dos ranuras rotas no hay a qué volver**, ni con qué arreglarlo sin reinstalar y
+  perder Datos.
+
+El hito M los cierra: cada arranque cuenta, también el de una UKI rechazada. Y si ninguna
+ranura tiene intentos, arranca una entrada de rescate: dice qué pasa y puede escribir una versión
+desde un disco de actualización.
+
+systemd-boot (con su `reboot-on-error`), el núcleo y el `initrd` son de la base Linux de Hélix
+Live. Lo de Hélix es cuándo cuenta un arranque, qué hace el rescate y comprobarlo.
+
+**Diseño**:
+- **Cada arranque cuenta.**
+  - Al arrancar bien (`helix-health`, hito J), la entrada de la ranura recupera sus 3 intentos
+    (`helix-b+3.efi`), en vez de quedarse sin contador. Lo hace `helix-boot-good`, en lugar de
+    `systemd-bless-boot`.
+  - Una ranura que ya arrancó bien y deja de arrancar gasta sus 3 intentos como una versión
+    nueva, y el equipo vuelve a la otra.
+  - Datos guarda qué versión arrancó bien en cada ranura, para decir «ya no arranca» y no «no
+    arrancó».
+- **Una UKI rechazada también cuenta.**
+  - systemd-boot pasa a ser el de Ubuntu 26.04 (systemd 259): solo su programa EFI, firmado
+    con db, como en K.
+  - Desde la 258, con `reboot-on-error auto`, si el firmware rechaza la UKI de una entrada con
+    intentos, systemd-boot reinicia en vez de devolverle el error al firmware. El intento cuenta.
+- **La entrada de rescate** (`helix-rescue.efi`): una UKI firmada con db, con el mismo núcleo y
+  el mismo `initrd` que la versión del disco, y `helix.rescue` en su línea de arranque.
+  - systemd-boot la pone detrás de toda ranura con intentos y delante de las que no tienen. Así
+    arranca sola cuando ninguna ranura tiene intentos, y también se puede elegir en el menú de
+    systemd-boot.
+  - Corre desde la memoria, en el `initrd`, y no monta ninguna ranura ni Datos.
+  - De cada ranura dice, en la pantalla y en el puerto serie:
+    - qué versión tiene;
+    - cuántos intentos le quedan;
+    - si su UKI la firmó db;
+    - si sus bloques cuadran con la raíz de hashes de esa UKI, y cuál no.
+  - Busca discos de actualización y comprueba cada uno como `helix-update`: la firma de
+    `SHA256SUMS`, la UKI firmada con db y el SHA-256 de cada pieza. La versión no puede ser más
+    vieja que la más nueva del disco.
+  - Con una tecla, escribe una actualización comprobada en una ranura que no cuadra, con 3
+    intentos, y reinicia. Si las dos cuadran, la escribe en la de versión más vieja. Con otra
+    tecla, apaga. Si no se pulsa nada, espera y no reinicia.
+  - Lo que escribió queda en la partición EFI, para que la versión que arranque lo diga.
+- `helix-install` copia también la entrada de rescate.
+
+**Cómo se comprueba**: `os/rescue-test.sh`, en `bash os/os.sh`, sobre copias del disco del primer
+arranque. La versión 2 se escribe en B y arranca bien. Después:
+- M1: se cambia un byte en B, dentro de helix;
+- M2: en otra copia de ese disco, se cambia un byte en la UKI de B;
+- M3 y M4: después de M1, se cambia también un byte en A. La máquina arranca con dos discos de
+  actualización conectados: uno sin firma y la versión 2.
+
+`update-judge.py rescue` lo juzga.
+
+En una máquina virtual, con Secure Boot y sin red:
+
+| # | Criterio |
+|---|---|
+| M1 | **Lo que ya arrancó bien también cuenta.** Al arrancar bien, la entrada de la versión 2 en B vuelve a tener 3 intentos (`helix-b+3.efi`). Con un byte cambiado en B, dentro de helix, dm-verity para tres intentos. Después, el equipo vuelve solo a la versión 1 en A, que dice que la 2 arrancó bien antes y ahora no. No hay un cuarto intento de B |
+| M2 | **Una UKI rechazada también deja paso.** Con un byte cambiado en la UKI de B (la versión 2, que arrancó bien), el firmware la rechaza tres veces, y systemd-boot reinicia cada vez en vez de pararse. Después arranca la versión 1 en A, que lo dice. El núcleo de B no llega a correr |
+| M3 | **Con las dos ranuras rotas, arranca el rescate, solo.** Con un byte cambiado también en A, después de los tres intentos de A arranca la entrada de rescate, sin montar ninguna ranura ni Datos. De cada ranura dice, en la pantalla y en el puerto serie: su versión, que no le quedan intentos, que su UKI la firmó db, y qué bloque no cuadra (el que se cambió). Después espera 3 minutos sin reiniciar |
+| M4 | **El rescate arregla desde un disco de actualización.** Rechaza el disco sin firma, y dice por qué. Ofrece la versión 2 y, con la tecla, la comprueba entera, la escribe en una ranura que no cuadra, con 3 intentos, y reinicia. La versión 2 arranca bien desde esa ranura y dice que la escribió el rescate. Lo de la persona sigue igual (J3) |
+| M5 | **Lo demás, igual.** A, C, D, G, H, I, J, K y L se siguen cumpliendo en `INSTALL=1 bash os/os.sh`, con systemd-boot 259 y la entrada de rescate en el disco. Cambia, y se fija aquí, lo que J4 llamaba marcar buena: la entrada recupera sus 3 intentos en vez de quedarse sin contador. Por eso el juez mira cada entrada por su ranura y su contenido, no por su nombre exacto (J1, J2, J4, J7 y K2). La instalación lleva la entrada de rescate, arranca y pasa las mismas comprobaciones |
+
+**Lo que el hito M no cubre, y se dice**:
+- **Una entrada sin intentos que el firmware rechaza** (una puesta a mano sin contador, o la del
+  rescate): con `auto`, systemd-boot no reinicia, y el firmware se para, como en K. Así no hay
+  bucle, pero tampoco arranque.
+- **Volver a la versión anterior a mano**, que echaba en falta el J. Desde el menú de
+  systemd-boot se puede arrancar la otra ranura una vez, pero el rescate no la deja fijada.
+- **El rescate no se actualiza**: es el de la versión con la que se construyó o se instaló el
+  disco.
+- **La partición EFI se escribe en cada arranque**: systemd-boot y `helix-boot-good` renombran
+  la entrada. Un corte de luz justo entonces podría estropear la partición EFI, y eso no se
+  prueba.
+- **Fuera de QEMU, el rescate no se ha probado**: solo con su teclado PS/2 y su pantalla.
+- **La pantalla del rescate está en español**, como el escritorio. El puerto serie, en inglés.
