@@ -811,3 +811,68 @@ volvió a juzgar sobre los mismos arranques, y K2 se repitió bien hecho. Los br
   cifrar. En un PC de verdad habría que ponerlas en el firmware (modo Setup), y eso no se ha
   probado.
 - **La prueba del navegador no se repitió**: el hito K no toca `ui/`.
+
+## Hito L · la raíz verificada: el sistema, de solo lectura y firmado bloque a bloque (fijado el 2026-11-05, antes de construirlo)
+
+El hito K encadena la firma del firmware al núcleo, al `initrd` y a la línea de arranque, pero
+no a la ranura: con el disco en la mano se puede cambiar un fichero del sistema (lo dice K). El
+hito L la encadena también. Cada bloque de la ranura que se lee se comprueba contra un árbol de
+hashes cuya raíz va en la UKI firmada, y el sistema no puede escribir en su propia ranura.
+
+dm-verity, overlayfs, `dmsetup` y `veritysetup` son de la base Linux de Hélix Live. Lo de Hélix
+es qué se verifica, dónde vive lo que cambia, y comprobarlo.
+
+**Diseño**:
+- **Cada ranura lleva su sistema de ficheros y, detrás, su árbol de hashes** (dm-verity: SHA-256
+  de cada bloque de 4 KiB, con sal).
+  - La raíz del árbol va en la línea de arranque de la UKI de esa versión (`helix.verity=`),
+    firmada con ella: la misma UKI sigue sirviendo en cualquier disco (K3), porque la raíz es del
+    contenido, no del disco.
+  - El sistema de ficheros sigue siendo ext4, ahora de solo lectura, y algo más pequeño que la
+    ranura, para que quepa el árbol.
+- **El `initrd` monta la ranura a través de dm-verity** (`helix-root`, el guion del hito K).
+  - Un bloque que no cuadra no se entrega nunca: el núcleo reinicia (`restart_on_corruption`), y
+    en una versión con intentos, ese intento cuenta (hito J).
+  - Sin `helix.verity` en la línea de arranque, no hay raíz.
+- **La raíz se monta de solo lectura, y lo que el sistema escribe va a la memoria o a Datos.**
+  - `/etc` y `/var` se escriben en memoria por encima de la ranura (overlayfs sobre tmpfs, desde el
+    `initrd`), y vuelven a ser los de la imagen en cada arranque. `/tmp` va en memoria.
+  - Lo que tiene que durar ya vive en Datos (hito J): `/var/lib/helix`, `/var/lib/private`,
+    `/home` y lo que eligió el asistente. Se añade `/srv`, los datos del servicio protegido.
+  - La identidad de la máquina (`machine-id`) sale del PARTUUID de Datos: la misma en cada
+    arranque y en las dos ranuras, y otra en un disco instalado.
+- **`helix-update` escribe la imagen tal cual.** Ya no repara ni renombra el sistema de ficheros
+  después de escribirlo (`e2fsck`, `e2label`): cambiaría lo firmado.
+- **`helix-install` copia la ranura en uso byte a byte**, no fichero a fichero: la del disco
+  instalado es la misma que la UKI nombra.
+
+**Cómo se comprueba**:
+- `helix-updatecheck` dice, en cada arranque:
+  - qué hay debajo de `/`;
+  - la tabla de dm-verity;
+  - si root puede escribir en `/usr`;
+  - la identidad de la máquina;
+  - si sigue ahí lo que el arranque anterior escribió en `/etc` y `/var`.
+- `os/verity-test.sh` cambia bytes de una ranura desde fuera y arranca.
+- `update-judge.py verity` lo juzga todo, también la verificación de cada ranura desde fuera
+  (`veritysetup verify`).
+
+En una máquina virtual, con Secure Boot y sin red:
+
+| # | Criterio |
+|---|---|
+| L1 | **La raíz es la firmada.** En cada arranque del disco live y del instalado, `/` es un dispositivo dm-verity sobre la ranura de la entrada que arrancó, con la raíz de hashes de su UKI, y está montada de solo lectura: root no puede escribir en `/usr`. Desde fuera, cada ranura escrita verifica entera contra la raíz de hashes de su UKI: la de la construcción, las que escribió `helix-update` y la que copió `helix-install` |
+| L2 | **Un byte cambiado no se usa.** Con un byte cambiado en la ranura, dentro del programa helix, y, en otra prueba, uno en el árbol de hashes, el núcleo dice que el bloque no cuadra y reinicia. helix no llega a correr en ese arranque |
+| L3 | **Y deja paso a la otra ranura.** La versión 2, escrita en B por `helix-update`, con un byte cambiado en B antes de arrancarla: tres intentos, que para dm-verity. Después, el equipo vuelve solo a la versión 1 en A, que dice que la actualización no arrancó bien, y no se pierde nada de la persona |
+| L4 | **Lo del sistema vuelve a la imagen; lo de la persona se queda.** Lo que root escribe en `/etc` y en `/var` en un arranque ya no está en el siguiente. La identidad de la máquina es la misma en todos los arranques del disco live, en sus dos ranuras, y otra en el instalado. Lo de Datos se queda (J3) |
+| L5 | **Lo demás, igual.** A, C, D, G, H, I, J y K se siguen cumpliendo con la raíz verificada en `INSTALL=1 bash os/os.sh`, y la instalación del hito B arranca y pasa las mismas comprobaciones |
+
+**Lo que el hito L no cubre, y se dice**:
+- **Se verifica lo que se lee, cuando se lee.** No se lee la ranura entera en cada arranque: un
+  bloque cambiado que nadie lee no se descubre.
+- **Una ranura sin intentos (la que ya arrancó bien) con un byte cambiado reinicia una y otra
+  vez.** No hay a qué volver: la vuelta atrás del hito J solo mira las versiones con intentos.
+  Hace falta una entrada de rescate (otro hito).
+- **Datos no está verificado ni cifrado.** Es lo que cambia, y de la persona. Lo aprendido
+  (hito C) vive ahí: con el disco en la mano se puede cambiar.
+- **Una UKI sin firmar en la ranura nueva sigue sin volver sola** (hallazgo del hito K).
