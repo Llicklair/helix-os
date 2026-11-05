@@ -1,0 +1,53 @@
+INFO: create variable CustomMode
+INFO: set variable CustomMode: False
+INFO: writing raw edk2 varstore to vars.fd
+cmdline: root=PARTUUID=16064cb3-9255-4180-8eaf-18908a4bef11 rw console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 panic=10
++ sbsign --key db.key --cert db.crt /tmp/ukiwn6g0rqi --output helix-a.efi
+Wrote signed helix-a.efi
+Signing Unsigned original image
+Signature verification OK
+Signature verification OK
+-rw-r--r-- 1 root root    96784 Nov  5 09:29 BOOTX64.EFI
+-rwxr-xr-x 1 root root 34777616 Nov  5 09:29 helix-a.efi
+::/EFI/
+::/loader/
+::/A/
+::/B/
+::/EFI/BOOT/
+::/EFI/Linux/
+::/EFI/BOOT/BOOTX64.EFI
+::/EFI/Linux/helix-a.efi
+::/loader/entries/
+::/loader/loader.conf
+::/A/vmlinuz
+::/A/initrd.img
+[probe] 09:29:07 booting with Secure Boot on
+[probe] 09:30:14 done
+EFI stub: UEFI Secure Boot is enabled.
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 
+[    0.000000] Command line: root=PARTUUID=16064cb3-9255-4180-8eaf-18908a4bef11 rw console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 panic=10
+[    0.000000] secureboot: Secure boot enabled
+[    0.000000] Kernel is locked down from EFI Secure Boot mode; see man kernel_lockdown.7
+[    0.061663] secureboot: Secure boot enabled
+[    0.130154] Kernel command line: root=PARTUUID=16064cb3-9255-4180-8eaf-18908a4bef11 rw console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 panic=10
+[    0.579197] LSM: initializing lsm=lockdown,capability,landlock,yama,apparmor,bpf,integrity
+[    0.587177] LSM support for eBPF active
+[    3.274060] Loaded X.509 cert 'Canonical Ltd. Secure Boot Signing: 61482aa2830d0ab2ad5af10b7250da9033ddcef0'
+[    3.275063] Loaded X.509 cert 'Canonical Ltd. Secure Boot Signing (2017): 242ade75ac4a15e50d50c84b0d45ff3eae707a03'
+[    3.276706] Loaded X.509 cert 'Canonical Ltd. Secure Boot Signing (ESM 2018): 365188c1d374d6b07c3c8f240f8ef722433d6a8b'
+[    3.278020] Loaded X.509 cert 'Canonical Ltd. Secure Boot Signing (2019): c0746fd6c5da3ae827864651ad66ae47fe24b3e8'
+[    3.278902] Loaded X.509 cert 'Canonical Ltd. Secure Boot Signing (2021 v1): a8d54bbb3825cfb94fa13c9f8a594a195c107b8d'
+[    3.279413] Loaded X.509 cert 'Canonical Ltd. Secure Boot Signing (2021 v2): 4cf046892d6fd3c9a5b03f98d845f90851dc6a8c'
+[    3.280327] Loaded X.509 cert 'Canonical Ltd. Secure Boot Signing (2021 v3): 100437bb6de6e469b581e61cd66bce3ef4ed53af'
+[    3.282098] Loaded X.509 cert 'Canonical Ltd. Secure Boot Signing (Ubuntu Core 2019): c1d57b8f6b743f23ee41f4f7ee292f06eecadfb9'
+[    4.095969] Lockdown: swapper/0: hibernation is restricted; see man kernel_lockdown.7
+[   11.215033] systemd[1]: systemd 255.4-1ubuntu8.18 running in system mode (+PAM +AUDIT +SELINUX +APPARMOR +IMA +SMACK +SECCOMP +GCRYPT -GNUTLS +OPENSSL +ACL +BLKID +CURL +ELFUTILS +FIDO2 +IDN2 -IDN +IPTC +KMOD +LIBCRYP
+         Starting [0;1;39mhelix-selftest.service[0m - …, inside the watched cgroup only...
+HELIX-UPDATE: version 1 runs from slot A; no update asked for
+HELIX-SELFTEST: kernel 6.8.0-147-generic; watching (sensor /usr/lib/helix/helix-sensor); 6 policy rules (5 blocked in the kernel, the rest reactive); thresholds [0.5, 1.0, 2.0, 4.0] bits/syscall with evidence [1, 1, 10, 
+[   52.784685] selftest.sh[307]: HELIX-SELFTEST: kernel 6.8.0-147-generic; watching (sensor /usr/lib/helix/helix-sensor); 6 policy rules (5 blocked in the kernel, the rest reactive); thresholds [0.5, 1.0, 2.0, 4.0] bits/
+HELIX-SELFTEST: inside watched, read /etc/shadow: blocked (want blocked); outside: read (want read); in the audit: yes (want yes); syscalls seen: 4368
+HELIX-SELFTEST: PASS
+[   56.398716] selftest.sh[307]: HELIX-SELFTEST: inside watched, read /etc/shadow: blocked (want blocked); outside: read (want read); in the audit: yes (want yes); syscalls seen: 4368
+[   56.402739] selftest.sh[307]: HELIX-SELFTEST: PASS
+exit 0

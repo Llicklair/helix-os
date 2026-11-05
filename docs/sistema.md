@@ -15,7 +15,7 @@ Va por delante del orden de fases: la puerta 1 no está cruzada, y Marcos decidi
 
 | Pieza | Qué pide el whitepaper | Hoy | Siguiente paso |
 |---|---|---|---|
-| **Firmware y arranque** | Arranque verificado: cadena de confianza del firmware a cada componente, con firmas que el propio usuario puede comprobar | Arranque UEFI con systemd-boot (hito A), sin firmas todavía | Secure Boot con claves del propio usuario (`sbctl`) y arranque medido con el TPM |
+| **Firmware y arranque** | Arranque verificado: cadena de confianza del firmware a cada componente, con firmas que el propio usuario puede comprobar | Arranque UEFI con systemd-boot (hito A), sin firmas todavía. En construcción (hito K) | Secure Boot con claves del propio usuario (`sbctl`) y arranque medido con el TPM |
 | **Núcleo** | Microkernel en Rust, seguridad por capacidades (fases 2 y 3) | El sistema inmune corre sobre Linux y su motor ya es `no_std` | El hito A usa el núcleo de Ubuntu (con BTF y el LSM BPF activado por la línea de arranque). El núcleo propio llega en la fase 2, con la puerta 1 cruzada |
 | **Arranque del espacio de usuario (init)** | «Nada oculto: ningún servicio arranca sin que algo lo pida», «mínimo por defecto» | — | systemd por ahora. helix es su propia unidad, con un subárbol de cgroups **delegado** (`Delegate=yes`), así que no choca con systemd (`docs/despliegue.md`) |
 | **Sistema inmune desde el arranque** | La capa inmune es parte del sistema, no un añadido | **Hito A cumplido**: helix arranca con el sistema y bloquea en el kernel desde el primer momento | Aprender en la propia máquina en el primer arranque: un perfil traído de fuera congela el servicio al arrancar |
@@ -681,3 +681,68 @@ escribir y comprobar la versión nueva (`helix-update`) y contar qué pasó.
 - **La prueba del navegador falló una vez en H4** mientras se hacía este hito: el aviso del
   temporizador de 6 s no llegó. Pasó las dos siguientes. Es el mismo fallo de H e I, y sigo sin
   saber por qué.
+
+## Hito K · arranque verificado con las claves de la persona (fijado el 2026-11-05, antes de construirlo)
+
+Hoy el firmware arranca lo que haya en la partición EFI. Con el disco en la mano se puede cambiar
+el núcleo o la línea de arranque. `helix-update` comprueba que cada pieza es la que dice
+`SHA256SUMS`, pero no quién escribió `SHA256SUMS` (lo dice el hito J). El hito K encadena el
+arranque con claves de la persona: el firmware solo arranca lo que firmó su clave, y una
+actualización solo se escribe si la firmó quien tiene la clave de actualizaciones.
+
+Secure Boot es del firmware UEFI; systemd-boot, la UKI (`systemd-stub`, `ukify`) y el lockdown,
+de la base Linux de Hélix Live. Lo de Hélix es qué se firma, con qué claves, y comprobarlo.
+
+Una sonda, antes de fijar esto ([`evidence/hito-k/sonda/`](evidence/hito-k/sonda/)): con solo
+las claves de la persona en OVMF, un systemd-boot y una UKI firmados con ellas, el núcleo de
+Ubuntu dice «Secure boot enabled», se pone en lockdown, y helix vigila y bloquea en el kernel.
+
+**Diseño**:
+- **Las claves son de la persona**: PK, KEK y db de Secure Boot, y una de actualizaciones.
+  - Las hace `os/keys.sh` (openssl) una vez, en la máquina que construye Hélix Live.
+  - Las privadas viven fuera del repositorio y de la imagen; en la prueba, en el volumen de
+    construcción.
+  - En la imagen va solo lo público: el certificado de db y la clave pública de actualizaciones.
+- **Lo que arranca es una imagen firmada por ranura (UKI)**: el núcleo, el `initrd` y la línea de
+  arranque en un solo fichero, firmado con db.
+  - systemd-boot, firmado igual, las encuentra en `/EFI/Linux` (`helix-a.efi`, `helix-b+3.efi`:
+    el recuento de intentos del hito J sigue en el nombre).
+  - Se acaban las entradas de texto de `loader/entries`, que cualquiera podía cambiar.
+- **La misma UKI sirve en cualquier disco**: no lleva `root=`.
+  - Un guion del `initrd` (dentro de la UKI, firmado con ella) busca la raíz: la ranura de la
+    entrada que arrancó (`helix-a` o `helix-b`, de `LoaderEntrySelected`), en el disco de la
+    partición EFI de la que arrancó el firmware (`LoaderDevicePartUUID`).
+  - Así, ni una actualización ni una instalación firman nada en la máquina.
+- **Actualizaciones firmadas**: la actualización trae la UKI de su versión, en vez del núcleo y
+  el `initrd` sueltos, y `SHA256SUMS.sig`, la firma de `SHA256SUMS` con la clave de
+  actualizaciones.
+  - `helix-update` comprueba antes que nada esa firma, con la clave pública de la ranura en uso,
+    y que la UKI la firmó db (`sbverify`).
+  - Después, como en J, cada pieza con su SHA-256.
+- **El firmware de la prueba** (OVMF con Secure Boot) tiene solo las claves de la persona, sin
+  las de Microsoft (`virt-fw-vars`).
+
+En una máquina virtual, sin red:
+
+| # | Criterio |
+|---|---|
+| K1 | **Solo sus claves.** El firmware de la prueba tiene en PK, KEK y db solo las claves de la persona, con Secure Boot activado. Hélix Live arranca así: el núcleo dice que Secure Boot está activo y se pone en lockdown, y helix vigila y bloquea en el kernel (A) |
+| K2 | **Lo que no firmó, no arranca.** Con Secure Boot no llega a correr el núcleo de ninguna de estas tres: una UKI con un byte cambiado, una firmada con otra clave, y el núcleo de Ubuntu suelto con una entrada de texto (firmado por Canonical, no por la persona) |
+| K3 | **La misma imagen en cualquier disco.** Ninguna UKI lleva `root=`. El disco instalado (hito B) arranca su propia ranura aunque el disco live siga conectado, y el live, la suya |
+| K4 | **Actualizaciones firmadas.** `helix-update` rechaza, sin escribir nada, cuatro actualizaciones: una sin firma, una firmada con otra clave, una con `SHA256SUMS` cambiado después de firmarlo, y una bien firmada cuya UKI no firmó db |
+| K5 | **El hito J, con Secure Boot.** J1 a J6 se cumplen con Secure Boot activado: la versión 2, firmada, se escribe en B y arranca; la 3, firmada pero con helix roto, vuelve sola a la 2 |
+| K6 | **Las privadas no salen.** Ninguna clave privada está en la imagen, en las actualizaciones ni en el repositorio. Se buscan byte a byte en el disco entero, en cada actualización y en el repositorio, y no aparecen |
+| K7 | **Lo demás, igual.** A, C, D, G, H, I y J se siguen cumpliendo con Secure Boot en `bash os/os.sh`. La instalación del hito B arranca con Secure Boot sin firmar nada en la máquina, y pasa las mismas comprobaciones |
+
+**Lo que el hito K no cubre, y se dice**:
+- **Poner las claves en un PC de verdad**, en el modo Setup de su firmware. No se prueba. Además,
+  sin las claves de Microsoft, en un PC de verdad puede no cargar la ROM de algunas tarjetas
+  gráficas.
+- **La raíz no está verificada.** La cadena llega al núcleo y al `initrd`; con el disco en la mano
+  se puede cambiar un fichero de una ranura. Verificarla es la raíz de solo lectura (dm-verity),
+  otro hito.
+- **El núcleo de Ubuntu sigue confiando en los certificados de Canonical** para sus módulos (lo
+  dice la sonda).
+- **El arranque medido con el TPM**, y **revocar o cambiar las claves**.
+- **Dónde guarda la persona sus privadas**: en la prueba, en el volumen de construcción, sin
+  cifrar.
