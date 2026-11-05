@@ -24,9 +24,9 @@ ESP_MB=256
 say() { echo "helix-install: $*"; }
 
 [ -b "$DISK" ] || { say "$DISK is not a disk"; exit 2; }
-SLOT=$(slot_partition)
+SLOT=$(slot_partition || true)
 [ -b "$SLOT" ] || { say "the running system is not in a slot (root $(findmnt -no SOURCE /))"; exit 2; }
-LIVE=$(lsblk -dno PKNAME "$SLOT")
+LIVE=$(disk_of "$SLOT")
 [ "/dev/$LIVE" != "$DISK" ] || { say "$DISK holds the running system: refusing"; exit 2; }
 SLOT_MB=$(( $(blockdev --getsize64 "$SLOT") / 1048576 ))
 NEED_MB=$(( 2 + ESP_MB + 2 * SLOT_MB + 256 ))

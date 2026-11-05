@@ -48,12 +48,12 @@ DISK=${1:?usage: helix-update [--reboot|--poweroff] /dev/<disk> | helix-update s
 [ -b "$DISK" ] || { say "$DISK is not a disk"; exit 2; }
 
 CURRENT=$(cat /etc/helix/version)
-ROOT_DEV=$(root_dev)
+ROOT_DEV=$(root_dev || true)
 RUNNING=$(slot_of "$ROOT_DEV")
-case "$RUNNING" in A) TARGET=B ;; B) TARGET=A ;; *) say "this system is not in a slot (root $ROOT_DEV)"; exit 2 ;; esac
+case "$RUNNING" in A) TARGET=B ;; B) TARGET=A ;; *) say "this system is not in a slot (root ${ROOT_DEV:-not found})"; exit 2 ;; esac
 TARGET_LABEL=helix-$(echo "$TARGET" | tr AB ab)
 # The other slot of this very disk: another disk may have slots with the same names.
-SYSTEM_DISK=/dev/$(lsblk -dno PKNAME "$ROOT_DEV")
+SYSTEM_DISK=/dev/$(disk_of "$ROOT_DEV")
 TARGET_DEV=$(lsblk -lnpo PATH,PARTLABEL "$SYSTEM_DISK" | awk -v l="$TARGET_LABEL" '$2 == l { print $1 }')
 [ -b "$TARGET_DEV" ] || { say "no slot $TARGET on $SYSTEM_DISK"; exit 2; }
 [ "$DISK" != "$SYSTEM_DISK" ] || { say "$DISK is the system's own disk, not an update"; exit 2; }

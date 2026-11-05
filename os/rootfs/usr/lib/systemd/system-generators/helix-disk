@@ -4,16 +4,21 @@
 # cannot say which: with another Hélix disk in the machine, a name could be the other's. This
 # generator finds them on the root's own disk and mounts them by PARTUUID: /var/lib/helix-data
 # (checked first) and /efi (when it is used). The bind mounts into Datos stay in /etc/fstab.
-# Hito L: the root is the slot's dm-verity device; the disk is the one under the slot (lsblk -d:
-# the slot's own line, not the device on top of it).
+# Hito L: the root is the slot's dm-verity device; the disk is the one under the slot
+# (slot.sh). /var is in memory now: if Datos is not found, its mount unit still exists and
+# fails, so that the bind mounts into it fail with it, and nothing of the person's is written to
+# memory as if it were Datos.
 #   helix-disk <normal dir> <early dir> <late dir>
 set -u
 OUT=${1:?}
+say() { echo "helix-disk: $*" >&2; }
 . /usr/lib/helix/slot.sh
-ROOT_DEV=$(slot_partition) || exit 0
-DISK=$(lsblk -dno PKNAME "$ROOT_DEV" 2> /dev/null) || exit 0
-[ -n "$DISK" ] || exit 0
+DISK=""
+if ROOT_DEV=$(slot_partition) && [ -n "$ROOT_DEV" ]; then
+  DISK=$(disk_of "$ROOT_DEV")
+fi
 uuid_of() { # partition label -> PARTUUID, on this disk
+  [ -n "$DISK" ] || return 0
   for part in /sys/block/"$DISK"/"$DISK"*; do
     dev=/dev/${part##*/}
     if [ "$(blkid -s PARTLABEL -o value "$dev" 2> /dev/null)" = "$1" ]; then
@@ -25,6 +30,7 @@ uuid_of() { # partition label -> PARTUUID, on this disk
 DATA=$(uuid_of helix-data)
 ESP=$(uuid_of helix-esp)
 
+mkdir -p "$OUT/local-fs.target.requires"
 if [ -n "$DATA" ]; then
   dev=/dev/disk/by-partuuid/$DATA
   fsck=systemd-fsck@$(systemd-escape --path "$dev").service
@@ -40,9 +46,22 @@ What=$dev
 Where=/var/lib/helix-data
 Type=ext4
 EOF
-  mkdir -p "$OUT/local-fs.target.requires"
-  ln -sf "../var-lib-helix\\x2ddata.mount" "$OUT/local-fs.target.requires/"
+else
+  say "no Datos on the root's disk (root ${ROOT_DEV:-not found}, disk ${DISK:-not found}): its mount fails"
+  cat > "$OUT/var-lib-helix\\x2ddata.mount" << EOF
+# helix-disk: Datos was not found on the disk this slot booted from (hito L): this fails, and the
+# bind mounts into Datos with it.
+[Unit]
+Before=local-fs.target
+AssertPathExists=/run/helix-disk-found-no-datos
+
+[Mount]
+What=/dev/disk/by-partlabel/helix-data
+Where=/var/lib/helix-data
+Type=ext4
+EOF
 fi
+ln -sf "../var-lib-helix\\x2ddata.mount" "$OUT/local-fs.target.requires/"
 
 if [ -n "$ESP" ]; then
   cat > "$OUT/efi.mount" << EOF
@@ -67,4 +86,6 @@ TimeoutIdleSec=120
 EOF
   mkdir -p "$OUT/local-fs.target.wants"
   ln -sf ../efi.automount "$OUT/local-fs.target.wants/"
+else
+  say "no EFI system partition on the root's disk: /efi is not mounted"
 fi

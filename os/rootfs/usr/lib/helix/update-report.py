@@ -8,6 +8,7 @@ partition (/EFI/Linux, hito K) tell the rest, as systemd-boot counts them: one w
 (helix-a+2-1.efi) is still being tried, one with none (helix-a+0-3.efi) did not come up well, and
 one without a counter came up well (systemd-bless-boot took its counter away)."""
 
+import glob
 import json
 import os
 import re
@@ -39,13 +40,17 @@ def read(path, default=""):
 
 
 def slot_partition():
-    """The running slot's partition: the root is its dm-verity device, the partition is under it
-    (hito L; /usr/lib/helix/slot.sh is the same for the shell programs)."""
+    """The running slot's partition: the root is its dm-verity device, the partition is under it,
+    from sysfs (hito L; /usr/lib/helix/slot.sh is the same for the shell programs)."""
     root = subprocess.run(["findmnt", "-no", "SOURCE", "/"], capture_output=True, text=True).stdout.strip()
-    if root.startswith(("/dev/mapper/", "/dev/dm-")):
-        under = subprocess.run(["lsblk", "-dnpo", "PKNAME", root], capture_output=True, text=True).stdout.split()
-        root = under[0] if under else ""
-    return root
+    if not root.startswith(("/dev/mapper/", "/dev/dm-")):
+        return root
+    for d in sorted(glob.glob("/sys/block/dm-*")):
+        if read(os.path.join(d, "dm", "name")) == os.path.basename(root) or "/dev/" + os.path.basename(d) == root:
+            under = sorted(os.listdir(os.path.join(d, "slaves")))
+            if under:
+                return "/dev/" + under[0]
+    return ""
 
 
 def running_slot():

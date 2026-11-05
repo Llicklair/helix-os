@@ -98,12 +98,17 @@ def run(*cmd):
 
 
 def slot_partition():
-    """The running slot's partition: the root is its dm-verity device, the partition is under it
-    (hito L; the same as /usr/lib/helix/slot.sh)."""
+    """The running slot's partition: the root is its dm-verity device, the partition is under it,
+    from sysfs (hito L; the same as /usr/lib/helix/slot.sh)."""
     root = run("findmnt", "-no", "SOURCE", "/")
-    if root.startswith(("/dev/mapper/", "/dev/dm-")):
-        root = (run("lsblk", "-dnpo", "PKNAME", root).split() or [""])[0]
-    return root
+    if not root.startswith(("/dev/mapper/", "/dev/dm-")):
+        return root
+    for d in sorted(glob.glob("/sys/block/dm-*")):
+        if read(os.path.join(d, "dm", "name")) == os.path.basename(root) or "/dev/" + os.path.basename(d) == root:
+            under = sorted(os.listdir(os.path.join(d, "slaves")))
+            if under:
+                return "/dev/" + under[0]
+    return ""
 
 
 def verity():
