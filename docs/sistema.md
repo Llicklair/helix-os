@@ -15,12 +15,12 @@ Va por delante del orden de fases: la puerta 1 no está cruzada, y Marcos decidi
 
 | Pieza | Qué pide el whitepaper | Hoy | Siguiente paso |
 |---|---|---|---|
-| **Firmware y arranque** | Arranque verificado: cadena de confianza del firmware a cada componente, con firmas que el propio usuario puede comprobar | **Hito K cumplido**: Secure Boot con solo las claves de la persona; systemd-boot y una UKI por ranura, firmados; lo que no firmó, no arranca | Verificar también la raíz (dm-verity) y el arranque medido con el TPM |
+| **Firmware y arranque** | Arranque verificado: cadena de confianza del firmware a cada componente, con firmas que el propio usuario puede comprobar | **Hitos K y L cumplidos**: Secure Boot con solo las claves de la persona; systemd-boot y una UKI por ranura, firmados; lo que no firmó, no arranca. Desde el L, también la ranura: cada bloque que se lee se comprueba contra la raíz de hashes que lleva la UKI (dm-verity) | El arranque medido con el TPM |
 | **Núcleo** | Microkernel en Rust, seguridad por capacidades (fases 2 y 3) | El sistema inmune corre sobre Linux y su motor ya es `no_std` | El hito A usa el núcleo de Ubuntu (con BTF y el LSM BPF activado por la línea de arranque). El núcleo propio llega en la fase 2, con la puerta 1 cruzada |
 | **Arranque del espacio de usuario (init)** | «Nada oculto: ningún servicio arranca sin que algo lo pida», «mínimo por defecto» | — | systemd por ahora. helix es su propia unidad, con un subárbol de cgroups **delegado** (`Delegate=yes`), así que no choca con systemd (`docs/despliegue.md`) |
 | **Sistema inmune desde el arranque** | La capa inmune es parte del sistema, no un añadido | **Hito A cumplido**: helix arranca con el sistema y bloquea en el kernel desde el primer momento | Aprender en la propia máquina en el primer arranque: un perfil traído de fuera congela el servicio al arrancar |
 | **Instalador** | — | **Hito B cumplido**: `helix-install` desde Hélix Live, probado en una máquina virtual | Un asistente gráfico para elegir el disco; cifrado |
-| **Discos y sistema de ficheros** | Sistema base **inmutable** de solo lectura | ext4. Desde el hito J, dos ranuras del sistema (A y B) y Datos aparte, con lo de la persona | La raíz en una imagen de solo lectura (EROFS o squashfs) y cifrado LUKS2 atado al TPM |
+| **Discos y sistema de ficheros** | Sistema base **inmutable** de solo lectura | ext4. Desde el hito J, dos ranuras del sistema (A y B) y Datos aparte, con lo de la persona. **Desde el hito L, cada ranura es de solo lectura y verificada** (dm-verity); `/etc` y `/var` van en memoria y vuelven a la imagen en cada arranque | Una imagen más pequeña (EROFS) y Datos cifrado (LUKS2 atado al TPM) |
 | **Actualizaciones** | Atómicas, con reversión automática si fallan | **Hito J cumplido**: `helix-update` escribe la versión nueva en la ranura que no está en uso, con 3 intentos, y si no arranca bien el equipo vuelve solo a la anterior, sin perder nada de la persona. Desde el hito K, firmadas por la persona (`SHA256SUMS` y la UKI) | Que una UKI rechazada también deje paso sola a la otra ranura |
 | **Configuración** | El estado del sistema se describe de forma declarativa; todo cambio se puede deshacer | La composición declarativa del escritorio, con historial (`ui/`) | Una composición del sistema entero (servicios, políticas, capacidades) con el mismo historial |
 | **Usuarios y permisos** | Sin root todopoderoso: cada proceso nace sin permisos y recibe las capacidades que su manifiesto declara y el usuario aprueba | Capacidades de las apps de la shell (prototipo) y la ley de helix (LSM BPF) | Manifiestos de capacidades para los servicios, aplicados por la ley en el kernel |
@@ -29,7 +29,7 @@ Va por delante del orden de fases: la puerta 1 no está cruzada, y Marcos decidi
 | **Gráficos y escritorio** | Entorno gráfico propio y ligero (perfil local) | La shell, en el navegador | Una sesión gráfica mínima que arranque directamente en la shell (un compositor Wayland en modo quiosco) |
 | **Controladores** | Drivers como procesos aislados, reiniciables (núcleo propio) | Los de Linux | Hasta el núcleo propio, los de Linux, igual que el whitepaper propone para la compatibilidad |
 | **Compatibilidad** | POSIX, binarios de Linux, OCI, WebAssembly | — | Llega con el núcleo propio; hoy todo es Linux |
-| **Recuperación** | Todo es reversible | La ranura anterior (hito J): una versión que no arranca bien deja paso sola a la que funcionaba | Una entrada de arranque de rescate |
+| **Recuperación** | Todo es reversible | La ranura anterior (hito J): una versión que no arranca bien, o con un byte cambiado (hito L), deja paso sola a la que funcionaba | Una entrada de arranque de rescate, también para una ranura sin intentos con un byte cambiado |
 | **Auditoría** | Registro encadenado que no se puede borrar sin dejar rastro | `helix-audit` | Que el registro sobreviva a reinicios y que su cabeza quede anclada fuera del disco (TPM o papel) |
 
 ## Hito A · Hélix Live arranca y vigila desde el arranque (fijado el 2026-11-01, antes de construirlo)
@@ -876,3 +876,55 @@ En una máquina virtual, con Secure Boot y sin red:
 - **Datos no está verificado ni cifrado.** Es lo que cambia, y de la persona. Lo aprendido
   (hito C) vive ahí: con el disco en la mano se puede cambiar.
 - **Una UKI sin firmar en la ranura nueva sigue sin volver sola** (hallazgo del hito K).
+
+**Resultado (2026-11-05): cumplido**, los cinco criterios, en la segunda pasada de
+`INSTALL=1 bash os/os.sh` (1 h 15 min). La primera se paró en el segundo arranque por un error
+mío, y se cuenta abajo. Los brutos están en [`evidence/hito-l/`](evidence/hito-l/):
+- `machine.txt`: la segunda pasada, entera;
+- el puerto serie de cada arranque, en `boot1` a `boot3`, `update/`, `install/` y `secure/`;
+- `verity/`:
+  - los arranques con bytes cambiados (`l2-data`, `l2-tree`, `l3-update`, `l3-back`);
+  - qué byte se cambió en cada uno (`l2-data.json`, `l2-tree.json`, `l3-changed.json`);
+  - lo que dijo cada arranque de su raíz (`verified-boots.json`);
+  - la verificación de cada ranura desde fuera (`slots-from-outside.json`);
+- la primera pasada, en `pasada-1/`.
+
+| # | Resultado |
+|---|---|
+| L1 | ✓ Hay 10 arranques con registro: 9 del disco live, en sus dos ranuras, y 1 del instalado. En todos, `/` es `/dev/mapper/helix-root`: dm-verity sobre la partición de la ranura de la entrada, con la raíz de hashes, la sal y los 647 168 bloques de la línea de arranque de su UKI. Está montada `ro`, y su estado es «V» (ningún bloque malo). Cuando root intenta escribir en `/usr`: «Read-only file system». Desde fuera, `veritysetup verify` pasa en las cuatro ranuras con entrada: la de la construcción (versión 1), las dos que escribió `helix-update` (la 2 en B y la 3 en A) y la que copió `helix-install` (la 2) |
+| L2 | ✓ **Un byte del primer bloque de `/usr/bin/helix`** (el bloque 22 347 de A): «device-mapper: verity: 253:2: data block 22347 is corrupted» y «Restarting system with command 'dm-verity device corrupted'», a los 56 s, antes de que arrancara helix. **Un byte del árbol** (su primer bloque, el 647 168): «metadata block 647168 is corrupted», a los 18 s, en el `initrd`, la primera vez que se lee la ranura. En ninguno de los dos casos corre helix ni ningún chequeo |
+| L3 | ✓ `helix-update` escribió la versión 2 en B (`helix-b+3.efi`), y la máquina se apagó. Con un byte cambiado en el mismo bloque de helix, pero en B, arrancaron cuatro núcleos en una máquina. dm-verity paró los tres intentos de B en el bloque 22 347. El cuarto fue la versión 1 en A, que dijo «version 2 did not come up well in 3 tries: back on version 1 (slot A) by itself», y la entrada quedó `helix-b+0-3.efi`. Lo de la persona sigue igual: lo aprendido, el fichero de G4, el teclado `es`, la zona `Europe/Madrid` y la contraseña, que abre el escritorio |
+| L4 | ✓ En cada arranque, root escribió una marca en `/etc` y otra en `/var`, y ninguna seguía en el arranque siguiente. `/etc` y `/var` son `overlay` en todos. La identidad de la máquina es la misma en los 9 arranques del disco live, en sus dos ranuras (`c76e0792…`), y otra en el instalado (`228bbd28…`): cada una es el PARTUUID de su Datos. J3, que mira lo de Datos, pasa |
+| L5 | ✓ Los arranques 1 a 3 (A, C, D, G, H, I) pasan: el 1 aprende y el 2 no vuelve a aprender. J pasa 6 de 6 y K, 6 de 6; el `initrd`, que ahora tiene 541 ficheros, se abrió entero en K6. La instalación pasa J7 y arranca con las mismas comprobaciones, y cada disco arranca su propia ranura con el otro conectado (K3) |
+
+**Lo que cambió del diseño fijado**:
+- **La partición que hay debajo de dm-verity sale de sysfs** (`/sys/block/dm-*/slaves`), no de
+  `lsblk`. Lo cuenta la lectura honesta.
+- **Si Datos no está en el disco de la raíz, su montaje falla**, y con él los montajes de dentro.
+  No estaba en el diseño: lo pidió la primera pasada.
+- **systemd-fsck-root está enmascarado.** Además, `/etc/.updated` y `/var/.updated` van en la
+  imagen, para que systemd no rehaga sus cachés (hwdb, ldconfig) en cada arranque.
+- **El sistema de ficheros de las dos ranuras se llama igual, `helix-system`.** Qué ranura es lo
+  dice la partición (GPT).
+
+**Lectura honesta**:
+- **La primera pasada se paró en el segundo arranque, por un error mío.**
+  - `lsblk -d` no da la partición que hay debajo de un dispositivo de device-mapper: con `-d` no
+    lee sus esclavos. El generador `helix-disk` no encontró el disco, y no montó ni Datos ni la
+    partición EFI.
+  - Lo grave: los montajes de dentro de Datos salieron igual. systemd crea el origen de un montaje
+    `bind` que no existe, y con `/var` en memoria, lo creó en memoria. El primer arranque lo pasó
+    todo con lo de la persona en memoria. El segundo volvió a aprender, y la prueba lo pilló.
+  - Ahora la partición sale de sysfs, y si falta Datos, el arranque falla a la vista.
+- **Arranca algo más lento.** helix empieza a vigilar (SELFTEST) a los 206 s en el primer
+  arranque, frente a 198 s en el hito K, y a los 76 s en el segundo, frente a 67 s. Es un solo
+  arranque de cada, en una máquina emulada sin KVM, con el SHA-256 de dm-verity en software
+  («sha256-generic»): no es una medida.
+- **Al apagar, systemd no puede desmontar el `/var` en memoria** («Failed unmounting var.mount»)
+  ni cerrar dm-verity. Pasa en todos los apagados, y no se pierde nada: Datos se desmonta antes,
+  bien.
+- **Una ranura sin intentos con un byte cambiado reinicia una y otra vez**, como se dijo al
+  fijarlo. L2 la para en el primer reinicio.
+- **Se verifica lo que se lee.** L2 cambia un bloque que se lee en cada arranque. Uno que nadie lee
+  no se descubre hasta que alguien lo lea.
+- **La prueba del navegador no se repitió**: el hito L no toca `ui/`.

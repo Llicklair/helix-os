@@ -1,0 +1,67 @@
+{
+ "partitions": {
+  "helix-esp": {
+   "number": 1,
+   "offset": 1048576,
+   "bytes": 268435456,
+   "type": "EFI system partition",
+   "partuuid": "77d29489-103a-49c5-863a-4bc3c6e49fd5"
+  },
+  "helix-a": {
+   "number": 2,
+   "offset": 269484032,
+   "bytes": 2684354560,
+   "type": "Linux x86-64 root (/",
+   "partuuid": "3d7eaf81-7df0-48f7-a49c-9327e5227c05"
+  },
+  "helix-b": {
+   "number": 3,
+   "offset": 2953838592,
+   "bytes": 2684354560,
+   "type": "Linux x86-64 root (/",
+   "partuuid": "7c302343-3fa0-4d4a-9653-a040ca2db41a"
+  },
+  "helix-data": {
+   "number": 4,
+   "offset": 5638193152,
+   "bytes": 1073741824,
+   "type": "Linux filesystem",
+   "partuuid": "c76e0792-c561-44f8-944f-1f5b39240042"
+  }
+ },
+ "esp": {
+  "EFI/BOOT/BOOTX64.EFI": {
+   "sha256": "16e3f8544260195587d16da8d6d3a4dcc5702ba4a761345d9dd2e27db1532503"
+  },
+  "EFI/Linux/helix-a.efi": {
+   "sha256": "2ce98282802d88056c8da13209e275d38e440d719153d99e563076b146a250cd",
+   "uki": {
+    "osrel": "ID=helix\nIMAGE_ID=helix\nIMAGE_VERSION=1\nVERSION_ID=1\nPRETTY_NAME=\"H\u00e9lix 1\"",
+    "cmdline": "ro console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 systemd.gpt_auto=0 panic=10 helix.verity=647168,7e3308c5fcd7448f48fa6b6a49cc11b66bacb2a4d225adeae3e3d3a28f40868d,a5770df5fe35a493fd7f40fbff45a8c2a21b318c660cecc3c1e6130f84978782"
+   }
+  },
+  "EFI/Linux/helix-b+3.efi": {
+   "sha256": "6b97336f32bff2a1c0b8dfa749391054f2eb45dfffbdfea104d0e77347a3119f",
+   "uki": {
+    "osrel": "ID=helix\nIMAGE_ID=helix\nIMAGE_VERSION=2\nVERSION_ID=2\nPRETTY_NAME=\"H\u00e9lix 2\"",
+    "cmdline": "ro console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 systemd.gpt_auto=0 panic=10 helix.verity=647168,593e4ca96137dbd70053453bd8d8feef06cd156c2dce8eda291e831a216d8bf4,e17a7770c779060b3f199a2b2812bbf18f3df489807778c43a152d9759daba2a"
+   }
+  },
+  "loader/loader.conf": {
+   "sha256": "c57eb71f54087db6cda80d680d667b4324ea9989157ca680b9fa33ba541f3008",
+   "text": "default helix-*\ntimeout 0\n"
+  }
+ },
+ "slots": {
+  "A": {
+   "sha256": "18472da83a563a94a9859da8e695a999c085c843e4ace590b6bb29f5bab7c307",
+   "version": "1",
+   "fsck": 0
+  },
+  "B": {
+   "sha256": "9f2f0896b931c9c60eafb383284a91ba7369031cf130963d315087c94066ed43",
+   "version": "2",
+   "fsck": 0
+  }
+ }
+}

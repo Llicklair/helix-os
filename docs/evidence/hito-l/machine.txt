@@ -1,0 +1,408 @@
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.11s
+[keys] /work/keys: nothing new; db 9A:AA:57:3B:FE:C9:82:A6…
+[os 13:48:19] packages: kernel, systemd, libbpf, python3, the desktop (cage, WebKitGTK)
+Hit:1 http://archive.ubuntu.com/ubuntu noble InRelease
+Hit:2 http://archive.ubuntu.com/ubuntu noble-updates InRelease
+Reading package lists...
+Reading package lists...
+Building dependency tree...
+Reading state information...
+linux-image-virtual is already the newest version (6.8.0-147.147).
+initramfs-tools is already the newest version (0.142ubuntu25.8).
+systemd-sysv is already the newest version (255.4-1ubuntu8.18).
+udev is already the newest version (255.4-1ubuntu8.18).
+kmod is already the newest version (31+20240202-2ubuntu7.2).
+libbpf1 is already the newest version (1:1.3.0-2build2).
+libelf1t64 is already the newest version (0.190-1.1ubuntu0.1).
+zlib1g is already the newest version (1:1.3.dfsg-3.1ubuntu2.3).
+python3 is already the newest version (3.12.3-0ubuntu2.1).
+procps is already the newest version (2:4.0.4-4ubuntu3.3).
+less is already the newest version (590-2ubuntu2.1).
+gdisk is already the newest version (1.0.10-1build1).
+dosfstools is already the newest version (4.2-1.1build1).
+e2fsprogs is already the newest version (1.47.0-2.4~exp1ubuntu4.1).
+systemd-boot-efi is already the newest version (255.4-1ubuntu8.18).
+systemd-boot is already the newest version (255.4-1ubuntu8.18).
+util-linux is already the newest version (2.39.3-9ubuntu6.6).
+iproute2 is already the newest version (6.1.0-1ubuntu6.4).
+openssl is already the newest version (3.0.13-0ubuntu3.16).
+sbsigntool is already the newest version (0.9.4-3.1ubuntu7).
+dmsetup is already the newest version (2:1.02.185-3ubuntu3.2).
+cage is already the newest version (0.1.5+20240127-2build1).
+seatd is already the newest version (0.8.0-1).
+python3-gi is already the newest version (3.48.2-1).
+gir1.2-webkit2-4.1 is already the newest version (2.52.6-0ubuntu0.24.04.1).
+fonts-dejavu-core is already the newest version (2.37-8).
+tzdata is already the newest version (2026e-0ubuntu0.24.04.1).
+0 upgraded, 0 newly installed, 0 to remove and 45 not upgraded.
+[os 13:48:20] installing Hélix
+W: No zstd in /usr/bin:/sbin:/bin, using gzip
+Couldn't find EFI system partition. It is recommended to mount it to /boot or /efi.
+Alternatively, use --esp-path= to specify path to mount point.
+Synchronizing state of seatd.service with SysV service script with /usr/lib/systemd/systemd-sysv-install.
+Executing: /usr/lib/systemd/systemd-sysv-install enable seatd
+[os 13:48:23] kernel vmlinuz-6.8.0-147-generic; slot A PARTUUID 3d7eaf81-7df0-48f7-a49c-9327e5227c05, B 7c302343-3fa0-4d4a-9653-a040ca2db41a
+[os 13:48:23] slot images (ext4, 2528 MiB, then its hash tree): version 1, 2, and 3 with helix broken
+Creating regular file /work/root.img
+Creating regular file /work/data.img
+[os 13:48:54] version 1: helix.verity=647168,7e3308c5fcd7448f48fa6b6a49cc11b66bacb2a4d225adeae3e3d3a28f40868d,a5770df5fe35a493fd7f40fbff45a8c2a21b318c660cecc3c1e6130f84978782
+Signing Unsigned original image
+Signing Unsigned original image
+Signing Unsigned original image
+Signing Unsigned original image
+[os 13:48:56] EFI system partition (systemd-boot and slot A's UKI, signed with db)
+[os 13:48:56] GPT disk image
+Number  Start (sector)    End (sector)  Size       Code  Name
+   1            2048          526335   256.0 MiB   EF00  helix-esp
+   2          526336         5769215   2.5 GiB     8304  helix-a
+   3         5769216        11012095   2.5 GiB     8304  helix-b
+   4        11012096        13109247   1024.0 MiB  8300  helix-data
+[os 13:49:10] done: /work/helix-live.img (6.3G)
+[os 13:49:10] test updates: 2, 3 (helix broken), bad, old, unsigned, other-key, sums-changed, uki-not-db
+Creating regular file /work/update-2.img
+Creating regular file /work/update-3.img
+
+Filesystem too small for a journal
+Creating regular file /work/update-bad.img
+Creating regular file /work/update-old.img
+Creating regular file /work/update-unsigned.img
+Creating regular file /work/update-other-key.img
+Creating regular file /work/update-sums-changed.img
+Creating regular file /work/update-uki-not-db.img
+  2948M /work/update-2.img
+  2948M /work/update-3.img
+  404M /work/update-bad.img
+  404M /work/update-old.img
+  404M /work/update-other-key.img
+  404M /work/update-sums-changed.img
+  404M /work/update-uki-not-db.img
+  404M /work/update-unsigned.img
+[firstboot] boot 1: a fresh machine
+[boot] 13:49:38 QEMU, UEFI (OVMF, Secure Boot), KVM: no, software
+[boot] 13:55:22 sent the key semicolon (I2)
+[boot] 13:58:23 checks (SELFTEST QUIET DESKTOP USER SETUP-CHECK): pass
+HELIX-ROOT: entry helix-a.efi: helix-a on vda (/dev/vda2, PARTUUID 3d7eaf81-7df0-48f7-a49c-9327e5227c05), the disk of the EFI system partition 77d29489-103a-49c5-863a-4bc3c6e49fd5; verified: dm-verity over it, root hash 7e3308c5fcd7448f48fa6b6a49cc11b66bacb2a4d225adeae3e3[   18.049648] hrtimer: interrupt took 66757240 ns
+HELIX-STATE: / read-only (dm-verity under it); in memory over it: /etc /var; machine-id c76e0792c56144f8944f1f5b39240042 (Datos's PARTUUID)
+helix: first boot: learning what is normal on this machine for 120s
+HELIX-UPDATE: version 1 runs from slot A; no update asked for
+helix login: HELIX-UPDATECHECK: boot 3fb9b2b7: version 1 from slot A (entry helix-a.efi, counting none); entries helix-a.efi; learned again: True; G4 file: no mark; keyboard -, zone Etc/UTC; update: none
+HELIX-UPDATECHECK: boot 3fb9b2b7: done on version 1
+helix: learned: learned 691 traces (366 set aside for calibration), 3 lineages, 3 programs with their own model
+HELIX-SELFTEST: kernel 6.8.0-147-generic; watching (sensor /usr/lib/helix/helix-sensor); 6 policy rules (5 blocked in the kernel, the rest reactive); thresholds [0.5, 1.0, 2.0, 4.0] bits/syscall with evidence [1, 1, 10, 30]; 0 remembered threats
+HELIX-SELFTEST: inside watched, read /etc/shadow: blocked (want blocked); outside: read (want read); in the audit: yes (want yes); syscalls seen: 4041
+HELIX-SELFTEST: PASS
+HELIX-QUIET: watching 300s of normal traffic
+HELIX-USER: G2 about this machine: kernel 6.8.0-147-generic, 2 processors, 1929 MiB, disk 2416 MiB, up 208 s: as /proc says
+HELIX-USER: G3 monitor: 122 processes listed, 122 in /proc (0 not listed: started since); the service ([1610]) marked watched: True; 14 using CPU
+HELIX-USER: G4 files: saved Documentos/prueba-G4.txt through the desktop's interface; the next boot checks it
+HELIX-USER: H1 lock: password set (200), the machine keeps a derivation and not the password (True); locked (200), the server refused {'GET /vfs': 423, 'GET /processes': 423, 'GET /system': 423, 'POST /power': 423}; a wrong password 403, the right one 200; the files again 200; password taken away (200)
+HELIX-USER: PASS
+HELIX-DESKTOP: loaded the shell: 1 time(s) (want 1 or more); it shows: Todo en calma | He revisado 17 mil llamadas y he bloqueado 1 intento de saltarse las reglas.
+HELIX-DESKTOP: what it shows changed after the self-test: yes (want yes)
+HELIX-DESKTOP: the page's request outside refused by its CSP: yes; the navigation outside refused: yes; sockets of the session: none (outside: 0)
+HELIX-DESKTOP: PASS
+HELIX-SETUP-CHECK: I1 the assistant was on the screen: True (10 reports)
+HELIX-SETUP-CHECK: I5 while learning it said: 'Estoy aprendiendo cómo es este equipo Me quedan 0:31. Miro qué hace normalmente para reconocer después lo que se salga de ahí. Mientras, las reglas ya bloquean en el núcleo.'; once learned: 'Ya he aprendido lo normal de este equipo He aprendido 691 trazas de 3 programas (python3, sh, wc). Ahora vigilo con eso: si algo se aparta, te lo explico.'; learn.txt: 'learned 691 traces (366 set aside for calibration), 3 lineages, 3 programs with their own model': the same numbers
+HELIX-SETUP: applied: keyboard es; the desktop's session starts again
+HELIX-SETUP: applied: keyboard es, time zone Europe/Madrid; the desktop's session starts again
+HELIX-SETUP-CHECK: I3 time zone: applied True; /etc/localtime Europe/Madrid; the page's clock in Europe/Madrid, showing 14:54 (the machine in Europe/Madrid: 14:55)
+HELIX-SETUP-CHECK: ready for the key
+HELIX-SETUP-CHECK: I2 keyboard: applied True; keyboard.conf 'XKB_DEFAULT_LAYOUT=es'; the session's layout es; the quick note got 'ñ' (want 'ñ')
+HELIX-SETUP-CHECK: I4 the name 'Ana' in the start menu, on the lock screen True; locked 200, the rest 423, a wrong password 403, the right one 200; kept: a derivation, not the password: True
+HELIX-SETUP: refused a keyboard layout not on the list ('xx'): nothing applied
+HELIX-SETUP: refused a time zone not on the list ('../../etc/passwd'): nothing applied
+HELIX-SETUP: refused a line that is not one keyboard= or timezone= ('shell=/bin/sh'): nothing applied
+HELIX-SETUP: refused a request that is a link: nothing applied
+HELIX-SETUP-CHECK: I6 refused: a layout off the list, a zone off the list, a line that is not theirs, a link: [True, True, True, True]; nothing applied: True
+HELIX-SETUP-CHECK: PASS (I1 True, I5 True, I3 True, I2 True, I4 True, I6 True)
+HELIX-QUIET: 0 legitimate processes reached limit or isolate since boot (want 0); syscalls seen in the 300s: 161457 (want 1000 or more)
+HELIX-QUIET: PASS
+[boot] picture: /out/boot1/tty1.png (1280x800)
+[boot] picture: /out/boot1/tty2.png (1280x800)
+[firstboot] boot 2: the same disk again
+[boot] 13:58:46 QEMU, UEFI (OVMF, Secure Boot), KVM: no, software
+[boot] 14:05:23 checks (SELFTEST QUIET DESKTOP USER SETUP-CHECK): pass
+HELIX-ROOT: entry helix-a.efi: helix-a on vda (/dev/vda2, PARTUUID 3d7eaf81-7df0-48f7-a49c-9327e5227c05), the disk of the EFI system partition 77d29489-103a-49c5-863a-4bc3c6e49fd5; verified: dm-verity over it, root hash 7e3308c5fcd7448f48fa6b6a49cc11b66bacb2a4d225adeae3e3d3a28f40868d, 647168 blocks
+HELIX-STATE: / read-only (dm-verity under it); in memory over it: /etc /var; machine-id c76e0792c56144f8944f1f5b39240042 (Datos's PARTUUID)
+HELIX-UPDATE: version 1 runs from slot A; no update asked for
+helix login: HELIX-SELFTEST: kernel 6.8.0-147-generic; watching (sensor /usr/lib/helix/helix-sensor); 6 policy rules (5 blocked in the kernel, the rest reactive); thresholds [0.5, 1.0, 2.0, 4.0] bits/syscall with evidence [1, 1, 10, 30]; 0 remembered threats
+HELIX-UPDATECHECK: boot 3afe22d2: version 1 from slot A (entry helix-a.efi, counting none); entries helix-a.efi; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: none
+HELIX-UPDATECHECK: boot 3afe22d2: done on version 1
+HELIX-SELFTEST: inside watched, read /etc/shadow: blocked (want blocked); outside: read (want read); in the audit: yes (want yes); syscalls seen: 3820
+HELIX-SELFTEST: PASS
+HELIX-QUIET: watching 300s of normal traffic
+HELIX-USER: G2 about this machine: kernel 6.8.0-147-generic, 2 processors, 1929 MiB, disk 2416 MiB, up 79 s: as /proc says
+HELIX-USER: G3 monitor: 126 processes listed, 126 in /proc (0 not listed: started since); the service ([468]) marked watched: True; 14 using CPU
+HELIX-USER: G4 files: after the restart, Documentos/prueba-G4.txt is there, unchanged
+HELIX-USER: H1 lock: password set (200), the machine keeps a derivation and not the password (True); locked (200), the server refused {'GET /vfs': 423, 'GET /processes': 423, 'GET /system': 423, 'POST /power': 423}; a wrong password 403, the right one 200; the files again 200; password taken away (200)
+HELIX-USER: PASS
+HELIX-DESKTOP: loaded the shell: 1 time(s) (want 1 or more); it shows: He tenido que actuar | He revisado 47 mil llamadas y he bloqueado 1 intento de saltarse las reglas. Tengo 1 programa frenado o congelado: míralo en Seguridad.
+HELIX-DESKTOP: what it shows changed after the self-test: yes (want yes)
+HELIX-DESKTOP: the page's request outside refused by its CSP: yes; the navigation outside refused: yes; sockets of the session: none (outside: 0)
+HELIX-DESKTOP: PASS
+HELIX-SETUP-CHECK: I1 again: the assistant not shown; the zone Europe/Madrid (page: Europe/Madrid); the session's layout es
+HELIX-SETUP-CHECK: PASS (I1 again True)
+HELIX-QUIET: 0 legitimate processes reached limit or isolate since boot (want 0); syscalls seen in the 300s: 160781 (want 1000 or more)
+HELIX-QUIET: PASS
+[boot] picture: /out/boot2/tty1.png (1280x800)
+[boot] picture: /out/boot2/tty2.png (1280x800)
+[firstboot] boot 3: the desktop powers the machine off
+[boot] 14:05:46 QEMU, UEFI (OVMF, Secure Boot), KVM: no, software
+[boot] 14:07:26 the desktop powered the machine off: pass
+helix login: HELIX-POWER: asked the shell to power off: {"ok": true, "action": "poweroff"}
+HELIX-POWER: the desktop asked to poweroff
+[   86.984576] reboot: Power down
+[firstboot] pass: learned once, watched both times, and the desktop powered it off
+[update] the disk now: entries ['helix-a.efi']; slot A version 1, B version None
+[update] 1: version 1 is updated to 2 from a disk, and boots it
+[update] 14:07:40 1-to-2: QEMU, Secure Boot, KVM: no, software
+grep: /out/update/1-to-2/serial.log: No data available
+[update] 14:14:07 1-to-2: done
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026 (Ubuntu 6.8.0-147.147-generic 6.8.12)
+HELIX-UPDATE: version 1 runs from slot A; no update asked for
+HELIX-UPDATECHECK: boot d3b7faf6: version 1 from slot A (entry helix-a.efi, counting none); entries helix-a.efi; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: none
+HELIX-UPDATECHECK: boot d3b7faf6: /dev/vdb: helix-update (its version 2, this one 1)
+HELIX-UPDATE: version 2 checked (signed, its UKI too); writing it into slot B (this one, 1, runs from slot A)
+HELIX-UPDATE: version 2 written into slot B, its entry with 3 tries (helix-b+3.efi); slot A and its entry untouched
+HELIX-UPDATECHECK: boot d3b7faf6: /dev/vdb: version 2 written: restarting into it
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026 (Ubuntu 6.8.0-147.147-generic 6.8.12)
+HELIX-HEALTH: PASS: version 2 came up well: Hélix watches, the shell answers, the desktop loaded
+HELIX-UPDATE: version 2 runs from slot B: updated from 1; it came up well (entry helix-b.efi)
+HELIX-UPDATECHECK: boot daf5564f: version 2 from slot B (entry helix-b+3.efi, counting \EFI\Linux\helix-b+2-1.efi); entries helix-a.efi helix-b.efi; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: good; the password opened the desktop (200) and was taken away (200)
+HELIX-UPDATECHECK: boot daf5564f: /dev/vdb: version 2 was asked for already: nothing to do
+HELIX-UPDATECHECK: boot daf5564f: done on version 2
+[update] the disk now: entries ['helix-a.efi', 'helix-b.efi']; slot A version 1, B version 2
+[update] 2: version 2 boots again, with every check of the other hitos
+[boot] 14:14:18 QEMU, UEFI (OVMF, Secure Boot), KVM: no, software
+grep: /out/update/2-again/serial.log: No data available
+[boot] 14:20:56 checks (SELFTEST QUIET DESKTOP USER SETUP-CHECK): pass
+HELIX-ROOT: entry helix-b.efi: helix-b on vda (/dev/vda3, PARTUUID 7c302343-3fa0-4d4a-9653-a040ca2db41a), the disk of the EFI system partition 77d29489-103a-49c5-863a-4bc3c6e49fd5; verified: dm-verity over it, root hash 593e4ca96137dbd70053453bd8d8feef06cd156c2dce8eda291e831a216d8bf4, 647168 blocks
+HELIX-STATE: / read-only (dm-verity under it); in memory over it: /etc /var; machine-id c76e0792c56144f8944f1f5b39240042 (Datos's PARTUUID)
+HELIX-UPDATE: version 2 runs from slot B: updated from 1; it came up well (entry helix-b.efi)
+helix login: HELIX-SELFTEST: kernel 6.8.0-147-generic; watching (sensor /usr/lib/helix/helix-sensor); 6 policy rules (5 blocked in the kernel, the rest reactive); thresholds [0.5, 1.0, 2.0, 4.0] bits/syscall with evidence [1, 1, 10, 30]; 0 remembered threats
+HELIX-UPDATECHECK: boot 8c92d2a3: version 2 from slot B (entry helix-b.efi, counting none); entries helix-a.efi helix-b.efi; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: good
+HELIX-UPDATECHECK: boot 8c92d2a3: done on version 2
+HELIX-SELFTEST: inside watched, read /etc/shadow: blocked (want blocked); outside: read (want read); in the audit: yes (want yes); syscalls seen: 3171
+HELIX-SELFTEST: PASS
+HELIX-QUIET: watching 300s of normal traffic
+HELIX-USER: G2 about this machine: kernel 6.8.0-147-generic, 2 processors, 1929 MiB, disk 2416 MiB, up 80 s: as /proc says
+HELIX-USER: G3 monitor: 128 processes listed, 128 in /proc (0 not listed: started since); the service ([472]) marked watched: True; 17 using CPU
+HELIX-USER: G4 files: after the restart, Documentos/prueba-G4.txt is there, unchanged
+HELIX-USER: H1 lock: password set (200), the machine keeps a derivation and not the password (True); locked (200), the server refused {'GET /vfs': 423, 'GET /processes': 423, 'GET /system': 423, 'POST /power': 423}; a wrong password 403, the right one 200; the files again 200; password taken away (200)
+HELIX-USER: PASS
+HELIX-DESKTOP: loaded the shell: 1 time(s) (want 1 or more); it shows: Todo en calma | He revisado 50 mil llamadas y he bloqueado 1 intento de saltarse las reglas.
+HELIX-DESKTOP: what it shows changed after the self-test: yes (want yes)
+HELIX-DESKTOP: the page's request outside refused by its CSP: yes; the navigation outside refused: yes; sockets of the session: none (outside: 0)
+HELIX-DESKTOP: PASS
+HELIX-SETUP-CHECK: I1 again: the assistant not shown; the zone Europe/Madrid (page: Europe/Madrid); the session's layout es
+HELIX-SETUP-CHECK: PASS (I1 again True)
+HELIX-QUIET: 0 legitimate processes reached limit or isolate since boot (want 0); syscalls seen in the 300s: 160114 (want 1000 or more)
+HELIX-QUIET: PASS
+[boot] picture: /out/update/2-again/tty1.png (1280x800)
+[boot] picture: /out/update/2-again/tty2.png (1280x800)
+[update] the disk now: entries ['helix-a.efi', 'helix-b.efi']; slot A version 1, B version 2
+[update] 3: updates that have to be refused: a piece changed, one not newer (J6), and four not signed right (K4)
+[update] 14:21:30 3-refused: QEMU, Secure Boot, KVM: no, software
+grep: /out/update/3-refused/serial.log: No data available
+[update] 14:23:31 3-refused: done
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026 (Ubuntu 6.8.0-147.147-generic 6.8.12)
+HELIX-UPDATE: version 2 runs from slot B: updated from 1; it came up well (entry helix-b.efi)
+HELIX-UPDATECHECK: boot ab77808c: version 2 from slot B (entry helix-b.efi, counting none); entries helix-a.efi helix-b.efi; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: good
+HELIX-UPDATECHECK: boot ab77808c: /dev/vdb: helix-update (its version 3, this one 2)
+HELIX-UPDATE: refused: root.img does not match its SHA-256: nothing written
+HELIX-UPDATECHECK: boot ab77808c: /dev/vdc: helix-update (its version 1, this one 2)
+HELIX-UPDATE: refused: version 1 is not newer than 2, which runs: nothing written
+HELIX-UPDATECHECK: boot ab77808c: /dev/vdd: helix-update (its version 3, this one 2)
+HELIX-UPDATE: refused: SHA256SUMS has no signature: nothing written
+HELIX-UPDATECHECK: boot ab77808c: /dev/vde: helix-update (its version 3, this one 2)
+HELIX-UPDATE: refused: SHA256SUMS is not signed with this machine's update key: nothing written
+HELIX-UPDATECHECK: boot ab77808c: /dev/vdf: helix-update (its version 3, this one 2)
+HELIX-UPDATE: refused: SHA256SUMS is not signed with this machine's update key: nothing written
+HELIX-UPDATECHECK: boot ab77808c: /dev/vdg: helix-update (its version 3, this one 2)
+HELIX-UPDATE: refused: helix.efi is not signed with this machine's Secure Boot key (db): nothing written
+HELIX-UPDATECHECK: boot ab77808c: done on version 2
+[update] the disk now: entries ['helix-a.efi', 'helix-b.efi']; slot A version 1, B version 2
+[update] 4: version 3, with helix broken: it has to go back to 2 by itself
+[update] 14:23:43 4-to-3-back: QEMU, Secure Boot, KVM: no, software
+grep: /out/update/4-to-3-back/serial.log: No data available
+grep: /out/update/4-to-3-back/serial.log: No data available
+[update] 14:35:40 4-to-3-back: done
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026 (Ubuntu 6.8.0-147.147-generic 6.8.12)
+HELIX-UPDATE: version 2 runs from slot B: updated from 1; it came up well (entry helix-b.efi)
+HELIX-UPDATECHECK: boot 5e366b39: version 2 from slot B (entry helix-b.efi, counting none); entries helix-a.efi helix-b.efi; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: good; the password opened the desktop (403) and was taken away (200)
+HELIX-UPDATECHECK: boot 5e366b39: /dev/vdb: helix-update (its version 3, this one 2)
+HELIX-UPDATE: version 3 checked (signed, its UKI too); writing it into slot A (this one, 2, runs from slot B)
+HELIX-UPDATE: version 3 written into slot A, its entry with 3 tries (helix-a+3.efi); slot B and its entry untouched
+HELIX-UPDATECHECK: boot 5e366b39: /dev/vdb: version 3 written: restarting into it
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026 (Ubuntu 6.8.0-147.147-generic 6.8.12)
+helix login: HELIX-HEALTH: FAIL: version 3: helix does not run (it failed, 3 restarts): this boot did not come up well
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026 (Ubuntu 6.8.0-147.147-generic 6.8.12)
+helix login: HELIX-HEALTH: FAIL: version 3: helix does not run (it failed, 3 restarts): this boot did not come up well
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026 (Ubuntu 6.8.0-147.147-generic 6.8.12)
+helix login: HELIX-HEALTH: FAIL: version 3: helix does not run (it failed, 3 restarts): this boot did not come up well
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026 (Ubuntu 6.8.0-147.147-generic 6.8.12)
+HELIX-UPDATE: version 3 did not come up well in 3 tries: back on version 2 (slot B) by itself
+HELIX-UPDATECHECK: boot fc745d5f: version 2 from slot B (entry helix-b.efi, counting none); entries helix-a+0-3.efi helix-b.efi; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: failed; the password opened the desktop (200) and was taken away (200)
+HELIX-UPDATECHECK: boot fc745d5f: /dev/vdb: version 3 was asked for already: nothing to do
+HELIX-UPDATECHECK: boot fc745d5f: done on version 2
+[update] the disk now: entries ['helix-a+0-3.efi', 'helix-b.efi']; slot A version 3, B version 2
+[update] Datos read from a copy, its journal replayed (e2fsck 1): 29 records
+J1 the disk: PASS (partitions ['helix-esp', 'helix-a', 'helix-b', 'helix-data'], A and B 2560 MiB each; booted version 1 from slot A (entry helix-a.efi); mounts {'/var/lib/helix-data': '/dev/vda4', '/var/lib/helix': '/dev/vda4[/helix]', '/var/lib/private': '/dev/vda4[/private]', '/home': '/dev/vda4[/home]', '/': '/dev/mapper/helix-root'}; Datos keeps the keyboard ['XKB_DEFAULT_LAYOUT=es'] and the zone 'Europe/Madrid', what was learned (True), the G4 file (there, unchanged), and the desktop's password, in /var/lib/private (set 200))
+J2 updating: PASS (helix-update said ['helix-update: version 2 checked (signed, its UKI too); writing it into slot B (this one, 1, runs from slot A)', 'helix-update: version 2 written into slot B, its entry with 3 tries (helix-b+3.efi); slot A and its entry untouched']; the next boot: version 2 from slot B (counting in \EFI\Linux\helix-b+2-1.efi); A's UKI the same (True), A still version 1 and clean (e2fsck 0))
+J3 nothing is lost: PASS (on version 2: {'learned the same': True, 'learned again': False, 'G4 file': 'there, unchanged', 'keyboard': 'es', 'zone': 'Europe/Madrid', 'password kept': True, 'it opens the desktop': 200}; the console said it was learning: False)
+J4 the good one stays: PASS (['HELIX-HEALTH: PASS: version 2 came up well: Hélix watches, the shell answers, the desktop loaded']; the entries then ['helix-a.efi', 'helix-b.efi']; the next boot: version 2 from slot B (entry helix-b.efi, counting None), with the checks of the other hitos: pass)
+J6 only what is checked: PASS (a piece changed (version 3): 'helix-update: refused: root.img does not match its SHA-256: nothing written'; an older version: 'helix-update: refused: version 1 is not newer than 2, which runs: nothing written'; the EFI system partition the same (True), slot A the same (True), the last update asked still version 2)
+J5 back by itself: PASS (helix-update said ['helix-update: version 3 checked (signed, its UKI too); writing it into slot A (this one, 2, runs from slot B)', 'helix-update: version 3 written into slot A, its entry with 3 tries (helix-a+3.efi); slot B and its entry untouched']; health said ['FAIL: version 3: helix does not run (it failed, 3 restarts): this boot did not come up well', 'FAIL: version 3: helix does not run (it failed, 3 restarts): this boot did not come up well', 'FAIL: version 3: helix does not run (it failed, 3 restarts): this boot did not come up well']; 5 boots in one machine; then version 2 from slot B, which said ['HELIX-UPDATE: version 3 did not come up well in 3 tries: back on version 2 (slot B) by itself']; the entries ['helix-a+0-3.efi', 'helix-b.efi']; «Acerca de este equipo» reads {'state': 'failed', 'text': 'La versión 3 no arrancó bien en 3 intentos: el equipo volvió solo a la 2. No se ha perdido nada tuyo.', 'from': 2, 'to': 3, 'to_slot': 'A', 'entry': 'helix-a+0-3.efi'}; the person's: {'learned the same': True, 'learned again': False, 'G4 file': 'there, unchanged', 'keyboard': 'es', 'zone': 'Europe/Madrid', 'password kept': True, 'it opens the desktop': 200})
+[update] pass: 6 of 6
+[install] 14:35:53 live disk + empty disk, installing onto /dev/vdb
+helix-install: partitioning /dev/vdb (GPT: EFI system 256 MiB, Hélix A and B 2560 MiB each, Datos the rest)
+helix-install: formatting the EFI system partition and Datos
+helix-install: copying the system into slot A, byte for byte (version 2, verified by its UKI's root hash)
+helix login: helix-install: Datos: what the person and the machine have
+helix-install: boot loader on the EFI system partition: this one's systemd-boot and the running slot's UKI, signed
+helix-install: installed on /dev/vdb (slot A PARTUUID cb60b0d0-113b-464d-b914-386b8b2c2c4a, version 2, with helix-b.efi as helix-a.efi; slot B empty): boot from it
+HELIX-INSTALL: DONE
+[update] the disk now: entries ['helix-a.efi']; slot A version 2, B version None
+J7 the installed disk: PASS (partitions ['helix-esp', 'helix-a', 'helix-b', 'helix-data']; entries ['helix-a.efi'], A's UKI for version 2, its command line 'ro console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 systemd.gpt_auto=0 panic=10 helix.verity=647168,593e4ca96137dbd70053453bd8d8feef06cd156c2dce8eda291e831a216d8bf4,e17a7770c779060b3f199a2b2812bbf18f3df489807778c43a152d9759daba2a'; slot A version 2 (e2fsck 0), B None; left in Datos from the live session: nothing)
+[install] 14:38:25 booting the installed disk, with the live disk in the machine too (K3)
+[boot] 14:38:25 QEMU, UEFI (OVMF, Secure Boot), KVM: no, software
+grep: /out/installed/serial.log: No data available
+grep: /out/installed/serial.log: No data available
+grep: /out/installed/serial.log: No data available
+[boot] 14:45:03 checks (SELFTEST QUIET DESKTOP USER SETUP-CHECK): pass
+HELIX-ROOT: entry helix-a.efi: helix-a on vda (/dev/vda2, PARTUUID cb60b0d0-113b-464d-b914-386b8b2c2c4a), the disk of the EFI system partition 2cb0cc0d-ac3b-47d4-83ba-93b9ac18a76d; verified: dm-verity over it, root hash 593e4ca96137dbd70053453bd8d8feef06cd156c2dce8eda291e831a216d8bf4, 647168 blocks
+HELIX-STATE: / read-only (dm-verity under it); in memory over it: /etc /var; machine-id 228bbd28030f4f51b0644b2a69bdf316 (Datos's PARTUUID)
+HELIX-UPDATE: version 2 runs from slot A; no update asked for
+helix login: HELIX-SELFTEST: kernel 6.8.0-147-generic; watching (sensor /usr/lib/helix/helix-sensor); 6 policy rules (5 blocked in the kernel, the rest reactive); thresholds [0.5, 1.0, 2.0, 4.0] bits/syscall with evidence [1, 1, 10, 30]; 0 remembered threats
+HELIX-UPDATECHECK: boot 0324c406: version 2 from slot A (entry helix-a.efi, counting none); entries helix-a.efi; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: none
+HELIX-UPDATECHECK: boot 0324c406: done on version 2
+HELIX-SELFTEST: inside watched, read /etc/shadow: blocked (want blocked); outside: read (want read); in the audit: yes (want yes); syscalls seen: 3927
+HELIX-SELFTEST: PASS
+HELIX-QUIET: watching 300s of normal traffic
+HELIX-USER: G2 about this machine: kernel 6.8.0-147-generic, 2 processors, 1929 MiB, disk 2416 MiB, up 82 s: as /proc says
+HELIX-USER: G3 monitor: 125 processes listed, 125 in /proc (0 not listed: started since); the service ([473]) marked watched: True; 18 using CPU
+HELIX-USER: G4 files: after the restart, Documentos/prueba-G4.txt is there, unchanged
+HELIX-USER: H1 lock: password set (200), the machine keeps a derivation and not the password (True); locked (200), the server refused {'GET /vfs': 423, 'GET /processes': 423, 'GET /system': 423, 'POST /power': 423}; a wrong password 403, the right one 200; the files again 200; password taken away (200)
+HELIX-USER: PASS
+HELIX-DESKTOP: loaded the shell: 1 time(s) (want 1 or more); it shows: Todo en calma | He revisado 51 mil llamadas y he bloqueado 1 intento de saltarse las reglas.
+HELIX-DESKTOP: what it shows changed after the self-test: yes (want yes)
+HELIX-DESKTOP: the page's request outside refused by its CSP: yes; the navigation outside refused: yes; sockets of the session: none (outside: 0)
+HELIX-DESKTOP: PASS
+HELIX-SETUP-CHECK: I1 again: the assistant not shown; the zone Europe/Madrid (page: Europe/Madrid); the session's layout es
+HELIX-SETUP-CHECK: PASS (I1 again True)
+HELIX-QUIET: 0 legitimate processes reached limit or isolate since boot (want 0); syscalls seen in the 300s: 160593 (want 1000 or more)
+HELIX-QUIET: PASS
+[boot] picture: /out/installed/tty1.png (1280x800)
+[boot] picture: /out/installed/tty2.png (1280x800)
+[install] 14:45:25 booting the live disk, with the installed disk in the machine too (K3)
+[boot] 14:45:25 QEMU, UEFI (OVMF, Secure Boot), KVM: no, software
+[boot] 14:47:00 checks (SELFTEST): pass
+HELIX-ROOT: entry helix-b.efi: helix-b on vda (/dev/vda3, PARTUUID 7c302343-3fa0-4d4a-9653-a040ca2db41a), the disk of the EFI system partition 77d29489-103a-49c5-863a-4bc3c6e49fd5; verified: dm-verity over it, root hash 593e4ca96137dbd70053453bd8d8feef06cd156c2dce8eda291e831a216d8bf4, 647168 blocks[   18.167123] hrtimer: interrupt took 60946040 ns
+HELIX-STATE: / read-only (dm-verity under it); in memory over it: /etc /var; machine-id c76e0792c56144f8944f1f5b39240042 (Datos's PARTUUID)
+HELIX-UPDATE: version 3 did not come up well in 3 tries: back on version 2 (slot B) by itself
+helix login: HELIX-SELFTEST: kernel 6.8.0-147-generic; watching (sensor /usr/lib/helix/helix-sensor); 6 policy rules (5 blocked in the kernel, the rest reactive); thresholds [0.5, 1.0, 2.0, 4.0] bits/syscall with evidence [1, 1, 10, 30]; 0 remembered threats
+HELIX-UPDATECHECK: boot 66ca2447: version 2 from slot B (entry helix-b.efi, counting none); entries helix-a+0-3.efi helix-b.efi; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: failed
+HELIX-UPDATECHECK: boot 66ca2447: done on version 2
+HELIX-SELFTEST: inside watched, read /etc/shadow: blocked (want blocked); outside: read (want read); in the audit: yes (want yes); syscalls seen: 3945
+HELIX-SELFTEST: PASS
+HELIX-QUIET: watching 300s of normal traffic
+[boot] picture: /out/live-with-installed/tty1.png (1280x800)
+[boot] picture: /out/live-with-installed/tty2.png (1280x800)
+[update] Datos read from a copy, its journal replayed (e2fsck 1): 1 records
+K3 the installed disk boots its own slot: PASS (the initrd said ['HELIX-ROOT: entry helix-a.efi: helix-a on vda (/dev/vda2, PARTUUID cb60b0d0-113b-464d-b914-386b8b2c2c4a), the disk of the EFI system partition 2cb0cc0d-ac3b-47d4-83ba-93b9ac18a76d; verified: dm-verity over it, root hash 593e4ca96137dbd70053453bd8d8feef06cd156c2dce8eda291e831a216d8bf4, 647168 blocks']; the disk's slots {'cb60b0d0-113b-464d-b914-386b8b2c2c4a': 'helix-a', '43b889ba-c040-4a5f-8312-bec1187ada14': 'helix-b'}; that boot's record: root cb60b0d0-113b-464d-b914-386b8b2c2c4a, Datos 228bbd28-030f-4f51-b064-4b2a69bdf316 (the disk's 228bbd28-030f-4f51-b064-4b2a69bdf316), command line 'ro console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 systemd.gpt_auto=0 panic=10 helix.verity=647168,593e4ca96137dbd70053453bd8d8feef06cd156c2dce8eda291e831a216d8bf4,e17a7770c779060b3f199a2b2812bbf18f3df489807778c43a152d9759daba2a')
+[update] Datos read from a copy, its journal replayed (e2fsck 1): 30 records
+K3 the live disk boots its own slot: PASS (the initrd said ['HELIX-ROOT: entry helix-b.efi: helix-b on vda (/dev/vda3, PARTUUID 7c302343-3fa0-4d4a-9653-a040ca2db41a), the disk of the EFI system partition 77d29489-103a-49c5-863a-4bc3c6e49fd5; verified: dm-verity over it, root hash 593e4ca96137dbd70053453bd8d8feef06cd156c2dce8eda291e831a216d8bf4, 647168 blocks[   18.167123] hrtimer: interrupt took 60946040 ns']; the disk's slots {'3d7eaf81-7df0-48f7-a49c-9327e5227c05': 'helix-a', '7c302343-3fa0-4d4a-9653-a040ca2db41a': 'helix-b'}; that boot's record: root 7c302343-3fa0-4d4a-9653-a040ca2db41a, Datos c76e0792-c561-44f8-944f-1f5b39240042 (the disk's c76e0792-c561-44f8-944f-1f5b39240042), command line 'ro console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 systemd.gpt_auto=0 panic=10 helix.verity=647168,593e4ca96137dbd70053453bd8d8feef06cd156c2dce8eda291e831a216d8bf4,e17a7770c779060b3f199a2b2812bbf18f3df489807778c43a152d9759daba2a')
+[secure] 14:47:25 K2 byte-changed: QEMU, Secure Boot, KVM: no, software
+[secure]   kernel lines: 0; [1m[31m[40mError loading \EFI\Linux\helix-a.efi: Access denied
+[secure] 14:47:42 K2 other-key: QEMU, Secure Boot, KVM: no, software
+[secure]   kernel lines: 0; [1m[31m[40mError loading \EFI\Linux\helix-a.efi: Access denied
+[secure] 14:47:58 K2 ubuntu-kernel: QEMU, Secure Boot, KVM: no, software
+[secure]   kernel lines: 0; [1m[31m[40mError loading \ubuntu\vmlinuz: Access denied
+K1 only their keys: PASS (the firmware's PK, KEK and db: {'KEK': ["Helix: the person's key exchange key"], 'PK': ["Helix: the person's platform key"], 'db': ["Helix: the person's signature database key"]}; Secure Boot on, the kernel locked down (['integrity']) and saying so in 8 of 8 boots; helix watching and blocking (A3) in ['boot1', 'boot2', 'update/2-again'])
+K2 what they did not sign does not boot: PASS ({'byte-changed': {'kernel lines': 0, 'refused': [('\\EFI\\Linux\\helix-a.efi', 'Access denied')], 'ran': True}, 'other-key': {'kernel lines': 0, 'refused': [('\\EFI\\Linux\\helix-a.efi', 'Access denied')], 'ran': True}, 'ubuntu-kernel': {'kernel lines': 0, 'refused': [('\\ubuntu\\vmlinuz', 'Access denied')], 'ran': True}})
+K3 the same image on any disk: PASS (11 UKIs, with root= or unreadable: none; their command line ['ro console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 systemd.gpt_auto=0 panic=10 helix.verity=647168,593e4ca96137dbd70053453bd8d8feef06cd156c2dce8eda291e831a216d8bf4,e17a7770c779060b3f199a2b2812bbf18f3df489807778c43a152d9759daba2a', 'ro console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 systemd.gpt_auto=0 panic=10 helix.verity=647168,7e3308c5fcd7448f48fa6b6a49cc11b66bacb2a4d225adeae3e3d3a28f40868d,a5770df5fe35a493fd7f40fbff45a8c2a21b318c660cecc3c1e6130f84978782', 'ro console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 systemd.gpt_auto=0 panic=10 helix.verity=647168,fab81019f7911ff1239561cca4efc08b79653cdb7389b58dd59ac1c9df0191e5,2439b598dd8eb659f874221e4ceacec8af980f03917cde68ea4f18fc5c656744']; K3 the installed disk boots its own slot: PASS | K3 the live disk boots its own slot: PASS)
+K4 signed updates: PASS (unsigned: 'helix-update: refused: SHA256SUMS has no signature: nothing written'; another key: "helix-update: refused: SHA256SUMS is not signed with this machine's update key: nothing written"; SHA256SUMS changed: "helix-update: refused: SHA256SUMS is not signed with this machine's update key: nothing written"; a UKI not signed with db: "helix-update: refused: helix.efi is not signed with this machine's Secure Boot key (db): nothing written"; the EFI system partition and slot A the same: True)
+K5 hito J with Secure Boot: PASS (J1-J6: pass)
+K6 the private keys do not leave: PASS (6 private keys, 4 pieces of each, searched byte for byte in 10 disks, 1 initrds opened (541 files, 79 MiB), the repository's files and its history (2319 objects, 0 lines with a piece (git 0)): found in nothing)
+[secure] pass: 6 of 6
+[verity] L2 data: one byte of slot A changed inside helix
+[verity] changed one byte of helix-a (in /usr/bin/helix, block 22347, byte 91533412 of the slot): 0x00 -> 0xff
+[verity] 14:48:58 l2-data: QEMU, Secure Boot, KVM: no, software
+[verity] 14:50:13 l2-data: qemu-exited
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 
+[    0.000000] secureboot: Secure boot enabled
+[    0.000000] secureboot: Secure boot enabled
+Begin: Mounting root file system ... Begin: Running /scripts/local-top ... [   12.632655] device-mapper: verity: sha256 using implementation "sha256-generic"
+HELIX-ROOT: entry helix-a.efi: helix-a on vda (/dev/vda2, PARTUUID 3d7eaf81-7df0-48f7-a49c-9327e5227c05), the disk of the EFI system partition 77d29489-103a-49c5-863a-4bc3c6e49fd5; verified: dm-verity over it, root hash 
+[   55.753493] device-mapper: verity: 253:2: data block 22347 is corrupted
+[   55.797746] reboot: Restarting system with command 'dm-verity device corrupted'
+[verity] L2 tree: one byte of slot A's hash tree changed
+[verity] changed one byte of helix-a (in the hash tree, block 647168, byte 2650800228 of the slot): 0x1d -> 0xe2
+[verity] 14:50:14 l2-tree: QEMU, Secure Boot, KVM: no, software
+[verity] 14:50:44 l2-tree: qemu-exited
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 
+[    0.000000] secureboot: Secure boot enabled
+[    0.064616] secureboot: Secure boot enabled
+Begin: Mounting root file system ... Begin: Running /scripts/local-top ... [   17.775474] device-mapper: verity: sha256 using implementation "sha256-generic"
+[   17.909538] device-mapper: verity: 253:2: metadata block 647168 is corrupted
+[   17.987522] reboot: Restarting system with command 'dm-verity device corrupted'
+[   18.017585] reboot: machine restart
+[verity] L3: version 2 written into B, then one byte of B changed before its first boot
+[verity] 14:50:44 l3-update: QEMU, Secure Boot, KVM: no, software
+[verity] 14:55:00 l3-update: qemu-exited
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 
+[    0.000000] secureboot: Secure boot enabled
+[    0.000000] secureboot: Secure boot enabled
+Begin: Mounting root file system ... Begin: Running /scripts/local-top ... [   13.266385] device-mapper: verity: sha256 using implementation "sha256-generic"
+HELIX-ROOT: entry helix-a.efi: helix-a on vda (/dev/vda2, PARTUUID 3d7eaf81-7df0-48f7-a49c-9327e5227c05), the disk of the EFI system partition 77d29489-103a-49c5-863a-4bc3c6e49fd5; verified: d[   13.653563] hrtimer: inte
+HELIX-UPDATE: version 1 runs from slot A; no update asked for
+helix login: HELIX-UPDATECHECK: boot 82b41be3: version 1 from slot A (entry helix-a.efi, counting none); entries helix-a.efi; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: none
+HELIX-UPDATECHECK: boot 82b41be3: /dev/vdb: helix-update (its version 2, this one 1)
+HELIX-UPDATE: version 2 checked (signed, its UKI too); writing it into slot B (this one, 1, runs from slot A)
+HELIX-UPDATE: version 2 written into slot B, its entry with 3 tries (helix-b+3.efi); slot A and its entry untouched
+HELIX-UPDATECHECK: boot 82b41be3: /dev/vdb: version 2 written: powering off before its first boot
+[  235.924263] reboot: Power down
+[update] the disk now: entries ['helix-a.efi', 'helix-b+3.efi']; slot A version 1, B version 2
+[verity] changed one byte of helix-b (in /usr/bin/helix, block 22347, byte 91533412 of the slot): 0x00 -> 0xff
+[verity] 14:55:12 l3-back: QEMU, Secure Boot, KVM: no, software
+[verity] 15:01:54 l3-back: done
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 
+[    0.000000] secureboot: Secure boot enabled
+[    0.000000] secureboot: Secure boot enabled
+Begin: Mounting root file system ... Begin: Running /scripts/local-top ... [   12.944212] device-mapper: verity: sha256 using implementation "sha256-generic"
+HELIX-ROOT: entry helix-b+3.efi: helix-b on vda (/dev/vda3, PARTUUID 7c302343-3fa0-4d4a-9653-a040ca2db41a), the disk of the EFI system partition 77d29489-103a-49c5-863a-4bc3c6e49fd5; verified: dm-verity over it, root has
+[   58.089999] device-mapper: verity: 253:3: data block 22347 is corrupted
+[   58.172825] reboot: Restarting system with command 'dm-verity device corrupted'
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 
+[    0.000000] secureboot: Secure boot enabled
+[    0.065851] secureboot: Secure boot enabled
+Begin: Mounting root file system ... Begin: Running /scripts/local-top ... [   48.496108] device-mapper: verity: sha256 using implementation "sha256-generic"
+HELIX-ROOT: entry helix-b+2-1.efi: helix-b on vda (/dev/vda3, PARTUUID 7c302343-3fa0-4d4a-9653-a040ca2db41a), the disk of the EFI system partition 77d29489-103a-49c5-863a-4bc3c6e49fd5; verified: dm-verity over it, root h
+[   83.478266] device-mapper: verity: 253:3: data block 22347 is corrupted
+[   83.535054] reboot: Restarting system with command 'dm-verity device corrupted'
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 
+[    0.000000] secureboot: Secure boot enabled
+[    0.062082] secureboot: Secure boot enabled
+Begin: Mounting root file system ... Begin: Running /scripts/local-top ... [   34.752620] device-mapper: verity: sha256 using implementation "sha256-generic"
+HELIX-ROOT: entry helix-b+1-2.efi: helix-b on vda (/dev/vda3, PARTUUID 7c302343-3fa0-4d4a-9653-a[   35.116911] workqueue: pm_runtime_work hogged CPU for >10000us 4 times, consider switching to WQ_UNBOUND
+[   76.925776] device-mapper: verity: 253:3: data block 22347 is corrupted
+[   76.980907] reboot: Restarting system with command 'dm-verity device corrupted'
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 
+[    0.000000] secureboot: Secure boot enabled
+[    0.069080] secureboot: Secure boot enabled
+Begin: Mounting root file system ... Begin: Running /scripts/local-top ... [   19.667692] device-mapper: verity: sha256 using implementation "sha256-generic"
+HELIX-ROOT: entry helix-a.efi: helix-a on vda (/dev/vda2, PARTUUID 3d7eaf81-7df0-48f7-a49c-9327e5227c05), the disk of the EFI system partition 77d29489-103a-49c5-863a-4bc3c6e49fd5; verified: dm-verity over it, root hash 
+HELIX-UPDATE: version 2 did not come up well in 3 tries: back on version 1 (slot A) by itself
+HELIX-UPDATECHECK: boot d07d9dcd: version 1 from slot A (entry helix-a.efi, counting none); entries helix-a.efi helix-b+0-3.efi; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: f
+HELIX-UPDATECHECK: boot d07d9dcd: done on version 1
+[update] the disk now: entries ['helix-a.efi', 'helix-b+0-3.efi']; slot A version 1, B version 2
+[update] Datos read from a copy, its journal replayed (e2fsck 1): 6 records
+[update] Datos read from a copy, its journal replayed (e2fsck 1): 30 records
+[update] Datos read from a copy, its journal replayed (e2fsck 1): 1 records
+L1 the root is the signed one: PASS (9 boots of the live disk and 1 of the installed one; not on a verified, read-only root: none; root writing in /usr: ['refused: Read-only file system']; from outside, {'built: helix-a.efi': ('1', True), 'live, after the updates: helix-b.efi': ('2', True), 'live, after the updates: helix-a+0-3.efi': ('3', True), 'installed: helix-a.efi': ('2', True)})
+L2 a changed byte is not used: PASS ({'l2-data': {'changed block': 22347, 'the kernel said': [('data', '22347')], 'restarted': True, 'QEMU ended by itself': True, 'helix ran': False, 'kernel lines': 1}, 'l2-tree': {'changed block': 647168, 'the kernel said': [('metadata', '647168')], 'restarted': True, 'QEMU ended by itself': True, 'helix ran': False, 'kernel lines': 1}})
+L3 and it goes back to the other slot: PASS (helix-update said ['helix-update: version 2 checked (signed, its UKI too); writing it into slot B (this one, 1, runs from slot A)', 'helix-update: version 2 written into slot B, its entry with 3 tries (helix-b+3.efi); slot A and its entry untouched']; byte changed in block 22347 of B; dm-verity stopped 3 boots (blocks ['22347']); 4 kernels in one machine; then version 1 from slot A, which said ['version 2 did not come up well in 3 tries: back on version 1 (slot A) by itself']; the entries ['helix-a.efi', 'helix-b+0-3.efi']; the person's: {'learned the same': True, 'learned again': False, 'G4 file': 'there, unchanged', 'keyboard': 'es', 'zone': 'Europe/Madrid', 'password kept': True, 'it opens the desktop': 200})
+L4 the system goes back to the image; the person's stays: PASS (what an earlier boot wrote in /etc and /var, still there in: no boot (written in every boot: True); /etc and /var: [('overlay', 'overlay')]; the machine's identity in the live disk's 9 boots (slots ['A', 'B']): ['c76e0792c56144f8944f1f5b39240042'], in the installed one's: ['228bbd28030f4f51b0644b2a69bdf316'], each Datos's PARTUUID: True; J3 (Datos keeps the person's): pass)
+L5 the rest, the same: PASS ({'A, C, D, G, H, I (first boots)': 'pass', 'J': 'pass', 'K': 'pass', 'B (installed)': 'pass'})
+[verity] pass: 5 of 5
+exit 0

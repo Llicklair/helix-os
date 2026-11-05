@@ -44,7 +44,10 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >   ranuras y, si no arranca bien, el equipo vuelve solo a la anterior, sin perder nada tuyo.
 >   **Arranca verificado con tus claves**: Secure Boot solo con las tuyas, ninguna de Microsoft;
 >   el firmware no arranca lo que no firmaste, y una actualización sin tu firma no se escribe.
->   Probado en una máquina virtual (hitos A-D y G-K).
+>   **El sistema es de solo lectura y está firmado bloque a bloque**: un byte cambiado en el disco
+>   no se usa, y una versión nueva tocada deja paso sola a la anterior. Lo que cambia el sistema
+>   vuelve a la imagen en cada arranque; lo tuyo se queda.
+>   Probado en una máquina virtual (hitos A-D y G-L).
 > - **El núcleo de Hélix** (`kernel/`, `docs/nucleo.md`): un microkernel propio en Rust,
 >   con su propio cargador UEFI y **ningún paquete de fuera**. Hitos N1 a N11 cumplidos:
 >   - memoria, interrupciones y planificación con desalojo;
