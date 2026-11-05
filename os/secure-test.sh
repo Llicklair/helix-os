@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Hito K (docs/sistema.md): with Secure Boot and only the person's keys, what their db did not
 # sign does not boot (K2). On a copy of the disk firstboot-test.sh left, slot A's UKI is swapped,
-# in turn, for: itself with one byte changed, itself signed with someone else's key, and Ubuntu's
+# in turn, for: itself with one byte changed, a UKI signed only with someone else's key, and Ubuntu's
 # own kernel and initrd with a text entry (signed by Canonical, not by the person). Each machine
 # runs until a kernel line, systemd-boot's refusal, or 3 minutes. Then update-judge.py judges
 # K1-K6 from everything the other tests left.
@@ -20,8 +20,13 @@ mcopy -n -i "$ESP" ::/EFI/Linux/helix-a.efi "$W/good.efi"
 
 cp "$W/good.efi" "$W/byte-changed.efi"
 printf '\x5a' | dd of="$W/byte-changed.efi" bs=1 seek=20000000 conv=notrunc status=none
-sbattach --remove "$W/good.efi" --output "$W/unsigned.efi" 2> /dev/null || cp "$W/good.efi" "$W/unsigned.efi"
-sbsign --key "$KEYS/other-db.key" --cert "$KEYS/other-db.crt" --output "$W/other-key.efi" "$W/unsigned.efi" > /dev/null 2>&1
+# Signed with someone else's key only: build.sh's (signing a signed image again adds a signature,
+# and one of the person's is enough for the firmware).
+cp /work/helix-3-other-db.efi "$W/other-key.efi"
+if sbverify --cert "$KEYS/db.crt" "$W/other-key.efi" > /dev/null 2>&1; then
+  echo "[secure] the other key's UKI verifies against the person's db: not a test of K2"
+  exit 1
+fi
 KERNEL=$(ls /work/root/boot/vmlinuz-* | sort -V | tail -1)
 INITRD=$(ls /work/root/boot/initrd.img-* | sort -V | tail -1)
 A_UUID=$(sgdisk -i 2 "$DISK" | sed -n 's/^Partition unique GUID: \(\S*\).*/\1/p' | tr A-Z a-z)

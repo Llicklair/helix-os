@@ -22,6 +22,7 @@ import os
 import re
 import subprocess
 import sys
+import zlib
 
 KEYS = "/work/keys"
 
@@ -364,7 +365,8 @@ def own_slot(serial, disk, name):
     The facts are that boot's own record in the disk's Datos (by its id on the console)."""
     with open(serial, "rb") as f:
         text = f.read().decode(errors="replace").replace("\r", "")
-    said = [l for l in text.splitlines() if l.startswith("HELIX-ROOT:")]
+    # The initrd's console line has it after its own messages ("Begin: Running /scripts/local-top ...").
+    said = ["HELIX-ROOT: " + s for s in re.findall(r"HELIX-ROOT: ([^\n]*)", text)]
     ids = set(re.findall(r"HELIX-UPDATECHECK: boot ([0-9a-f]{8}):", text))
     parts = partitions(disk)
     slots = {parts[n]["partuuid"]: n for n in ("helix-a", "helix-b") if n in parts}
@@ -432,24 +434,53 @@ def found_in(patterns, *paths, recursive=False):
     return r.stdout.decode(errors="replace").split()
 
 
+def initrd_files(data):
+    """The files inside an initrd, as the kernel reads it: newc cpio archives one after another,
+    each as it is or compressed (gzip, zstd). Ubuntu's has its modules first, each compressed with
+    zstd (.ko.zst), then the rest in one compressed archive."""
+    pos = 0
+    while pos < len(data):
+        if data[pos:pos + 6] == b"070701":
+            namesize = int(data[pos + 94:pos + 102], 16)
+            filesize = int(data[pos + 54:pos + 62], 16)
+            name = data[pos + 110:pos + 110 + namesize - 1].decode(errors="replace")
+            start = (pos + 110 + namesize + 3) & ~3
+            body = data[start:start + filesize]
+            pos = (start + filesize + 3) & ~3
+            if name == "TRAILER!!!":
+                while pos < len(data) and data[pos] == 0:
+                    pos += 1
+                continue
+            if name.endswith(".zst"):
+                body = subprocess.run(["zstd", "-dcq"], input=body, capture_output=True).stdout
+            yield name, body
+        elif data[pos:pos + 3] == b"\x1f\x8b\x08":
+            yield from initrd_files(zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(data[pos:]))
+            return
+        elif data[pos:pos + 4] == b"\x28\xb5\x2f\xfd":
+            yield from initrd_files(subprocess.run(["zstd", "-dcq"], input=data[pos:], capture_output=True).stdout)
+            return
+        else:
+            yield "(not cpio)", data[pos:]  # searched as it is
+            return
+
+
 def initrd_found(patterns, initrd):
-    """The initrd inside a UKI, as it is and decompressed (Ubuntu's: an early cpio, then zstd)."""
+    """The initrd inside a UKI, as it is and opened file by file: where a piece is, how many files
+    and MiB were searched."""
     raw = f"/tmp/initrd-{os.getpid()}"
     with open(raw, "wb") as f:
         f.write(initrd)
     hits = found_in(patterns, raw)
-    at = initrd.find(b"\x28\xb5\x2f\xfd")
-    size = 0
-    if at >= 0:
-        with open(raw, "wb") as f:
-            f.write(initrd[at:])
-        cpio = raw + ".cpio"
-        subprocess.run(f"zstd -dcq < {raw} > {cpio}", shell=True)
-        size = os.path.getsize(cpio)
-        hits += found_in(patterns, cpio)
-        os.remove(cpio)
+    files, size = 0, 0
+    with open(raw, "wb") as f:
+        for name, body in initrd_files(initrd):
+            f.write(name.encode() + b"\n" + body + b"\n")
+            files += 1
+            size += len(body)
+    hits += [f"{h} (opened)" for h in found_in(patterns, raw)]
     os.remove(raw)
-    return hits, size
+    return hits, files, size
 
 
 def secure(outdir):
@@ -556,11 +587,13 @@ def secure(outdir):
     try:
         images = [p for p in [disk, "/work/installed.img"] + sorted(glob.glob("/work/update-*.img")) if os.path.exists(p)]
         hits = found_in(patterns, *images)
-        sizes = []
+        opened = []
         for initrd in initrds.values():
-            h, size = initrd_found(patterns, initrd)
+            h, files, size = initrd_found(patterns, initrd)
             hits += h
-            sizes.append(size >> 20)
+            opened.append(f"{files} files, {size >> 20} MiB")
+            if not files or not size:
+                hits.append("an initrd that could not be opened")
         hits += found_in(patterns, "/src", recursive=True)
         history = "no history here"
         if os.path.isdir("/git"):
@@ -578,7 +611,7 @@ def secure(outdir):
                 hits.append("git history")
         check("K6 the private keys do not leave", not hits,
               f"{nkeys} private keys, 4 pieces of each, searched byte for byte in {len(images)} disks, "
-              f"{len(initrds)} initrds decompressed ({sizes} MiB), the repository's files and its history ({history}): "
+              f"{len(initrds)} initrds opened ({'; '.join(opened)}), the repository's files and its history ({history}): "
               f"found in {hits or 'nothing'}")
     finally:
         os.remove(patterns)

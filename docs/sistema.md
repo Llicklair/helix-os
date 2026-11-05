@@ -15,13 +15,13 @@ Va por delante del orden de fases: la puerta 1 no está cruzada, y Marcos decidi
 
 | Pieza | Qué pide el whitepaper | Hoy | Siguiente paso |
 |---|---|---|---|
-| **Firmware y arranque** | Arranque verificado: cadena de confianza del firmware a cada componente, con firmas que el propio usuario puede comprobar | Arranque UEFI con systemd-boot (hito A), sin firmas todavía. En construcción (hito K) | Secure Boot con claves del propio usuario (`sbctl`) y arranque medido con el TPM |
+| **Firmware y arranque** | Arranque verificado: cadena de confianza del firmware a cada componente, con firmas que el propio usuario puede comprobar | **Hito K cumplido**: Secure Boot con solo las claves de la persona; systemd-boot y una UKI por ranura, firmados; lo que no firmó, no arranca | Verificar también la raíz (dm-verity) y el arranque medido con el TPM |
 | **Núcleo** | Microkernel en Rust, seguridad por capacidades (fases 2 y 3) | El sistema inmune corre sobre Linux y su motor ya es `no_std` | El hito A usa el núcleo de Ubuntu (con BTF y el LSM BPF activado por la línea de arranque). El núcleo propio llega en la fase 2, con la puerta 1 cruzada |
 | **Arranque del espacio de usuario (init)** | «Nada oculto: ningún servicio arranca sin que algo lo pida», «mínimo por defecto» | — | systemd por ahora. helix es su propia unidad, con un subárbol de cgroups **delegado** (`Delegate=yes`), así que no choca con systemd (`docs/despliegue.md`) |
 | **Sistema inmune desde el arranque** | La capa inmune es parte del sistema, no un añadido | **Hito A cumplido**: helix arranca con el sistema y bloquea en el kernel desde el primer momento | Aprender en la propia máquina en el primer arranque: un perfil traído de fuera congela el servicio al arrancar |
 | **Instalador** | — | **Hito B cumplido**: `helix-install` desde Hélix Live, probado en una máquina virtual | Un asistente gráfico para elegir el disco; cifrado |
 | **Discos y sistema de ficheros** | Sistema base **inmutable** de solo lectura | ext4. Desde el hito J, dos ranuras del sistema (A y B) y Datos aparte, con lo de la persona | La raíz en una imagen de solo lectura (EROFS o squashfs) y cifrado LUKS2 atado al TPM |
-| **Actualizaciones** | Atómicas, con reversión automática si fallan | **Hito J cumplido**: `helix-update` escribe la versión nueva en la ranura que no está en uso, con 3 intentos, y si no arranca bien el equipo vuelve solo a la anterior, sin perder nada de la persona | Firmarlas, con el arranque verificado (Secure Boot con claves del propio usuario) |
+| **Actualizaciones** | Atómicas, con reversión automática si fallan | **Hito J cumplido**: `helix-update` escribe la versión nueva en la ranura que no está en uso, con 3 intentos, y si no arranca bien el equipo vuelve solo a la anterior, sin perder nada de la persona. Desde el hito K, firmadas por la persona (`SHA256SUMS` y la UKI) | Que una UKI rechazada también deje paso sola a la otra ranura |
 | **Configuración** | El estado del sistema se describe de forma declarativa; todo cambio se puede deshacer | La composición declarativa del escritorio, con historial (`ui/`) | Una composición del sistema entero (servicios, políticas, capacidades) con el mismo historial |
 | **Usuarios y permisos** | Sin root todopoderoso: cada proceso nace sin permisos y recibe las capacidades que su manifiesto declara y el usuario aprueba | Capacidades de las apps de la shell (prototipo) y la ley de helix (LSM BPF) | Manifiestos de capacidades para los servicios, aplicados por la ley en el kernel |
 | **Primer arranque** | — | **Hito I cumplido**: un asistente pregunta el teclado, la zona horaria, el nombre y la contraseña, lo aplica en el equipo y explica lo que aprende el sistema inmune (hito C) | El idioma (el escritorio solo está en español) y el cifrado del disco |
@@ -746,3 +746,68 @@ En una máquina virtual, sin red:
 - **El arranque medido con el TPM**, y **revocar o cambiar las claves**.
 - **Dónde guarda la persona sus privadas**: en la prueba, en el volumen de construcción, sin
   cifrar.
+
+**Resultado (2026-11-05): cumplido**, los siete criterios. Lo comprueba `INSTALL=1 bash os/os.sh`.
+En su primera pasada, K2 y K3 fallaron por dos errores de la prueba, y se cuenta abajo. K3 se
+volvió a juzgar sobre los mismos arranques, y K2 se repitió bien hecho. Los brutos están en
+[`evidence/hito-k/`](evidence/hito-k/):
+- `machine.txt`: la primera pasada;
+- `machine-2.txt`: el segundo juicio;
+- el puerto serie de cada arranque, en `boot1` a `boot3`, `update/`, `install/` y `secure/`;
+- lo que falló, en `pasada-1/`;
+- las dos sondas, en `sonda/`.
+
+| # | Resultado |
+|---|---|
+| K1 | ✓ El firmware tiene en PK, KEK y db un certificado cada uno, los tres de la persona («Helix: the person's platform key»…), y ninguno de Microsoft. En los 9 arranques del disco live, el firmware dice Secure Boot activo, y el núcleo dice «Secure boot enabled» y queda en lockdown `integrity`. Con eso, helix vigila y bloquea `/etc/shadow` en el kernel (A3) en los arranques 1 y 2 y en el de la versión 2 |
+| K2 | ✓ Tres imágenes, sin ni una línea de su núcleo. Una UKI con un byte cambiado: «Error loading \EFI\Linux\helix-a.efi: Access denied». Una firmada solo con la clave de otro: lo mismo. El núcleo de Ubuntu con una entrada de texto: «Error loading \ubuntu\vmlinuz: Access denied» |
+| K3 | ✓ Ninguna de las 11 UKIs lleva `root=` (las del disco live, la del instalado y las de cada actualización), y todas tienen la misma línea de arranque. El disco instalado, con el live conectado, arrancó su propia A («helix-a on vda (/dev/vda2…)») y montó su propio Datos. El live, con el instalado conectado, arrancó su propia B y su Datos. Lo comprueban el PARTUUID de cada partición y el registro de ese arranque |
+| K4 | ✓ La que no tiene firma: «SHA256SUMS has no signature». La firmada con otra clave y la que tiene `SHA256SUMS` cambiado: «SHA256SUMS is not signed with this machine's update key». La bien firmada con la UKI de otro: «helix.efi is not signed with this machine's Secure Boot key (db)». Todas acaban en «nothing written», y la partición EFI y la ranura A tienen el mismo SHA-256 antes y después |
+| K5 | ✓ J1 a J6, 6 de 6, con Secure Boot. «version 2 checked (signed, its UKI too)», escrita como `helix-b+3.efi`, y la misma UKI encontró B sola («helix-b on vda (/dev/vda3…)»). La 3, firmada y con helix roto, falló tres veces, y el equipo volvió solo a la 2, que lo dijo. La entrada quedó `helix-a+0-3.efi` |
+| K6 | ✓ Se buscaron byte a byte las 6 claves privadas (cuatro trozos de cada una: dos líneas del PEM y dos del DER), y no aparecen en ninguno de estos sitios: los 10 discos (el live, el instalado y las 8 actualizaciones); el `initrd` de las UKIs abierto fichero a fichero (527 ficheros, 77 MiB); los ficheros del repositorio; y sus 2204 objetos de git (todas las versiones de todo, en todas las ramas) |
+| K7 | ✓ Con Secure Boot, los arranques 1 y 2 del primer arranque (hito I) pasan SELFTEST, QUIET, DESKTOP, USER y SETUP-CHECK, y el 3 lo apaga el escritorio (G1). La versión 2 pasa lo mismo, y J, 6 de 6 (K5). La instalación copió el systemd-boot y la UKI firmados sin firmar nada en la máquina (J7: la misma forma de disco). Arrancó con Secure Boot y pasó las mismas comprobaciones |
+
+**Lo que cambió del diseño fijado**:
+- **Datos y la partición EFI se montan desde el disco del que arrancó la ranura.** `/etc/fstab` los
+  montaba por su nombre (`PARTLABEL=helix-data`), y todos los discos de Hélix los llaman igual.
+  Con dos discos, el sistema podía montar el Datos del otro. Ahora lo hace un generador de systemd
+  (`helix-disk`), por PARTUUID, en el disco de la raíz. `gpt-auto` queda apagado
+  (`systemd.gpt_auto=0`).
+- **El `initrd` lleva `tail` y `tr`** (un `hook` de initramfs-tools) para el guion que busca la
+  raíz. El de Ubuntu no tiene busybox, solo las herramientas de klibc.
+- **systemd-boot-update está enmascarado.** Pondría en la partición EFI un systemd-boot sin
+  firmar.
+- **La actualización «bad» cambia `root.img`, no el núcleo.** El núcleo ya va dentro de la UKI
+  firmada, y la firma de db se comprueba antes que los SHA-256 (es el orden fijado).
+
+**Lectura honesta**:
+- **Dos errores de la prueba en la primera pasada.**
+  - **K2**: la imagen «firmada con la clave de otro» llevaba dos firmas, la de la persona y la de
+    otro. Quité la primera con `sbattach --remove … --output`, pero `sbattach` no acepta
+    `--output` con `--remove`. La copia de respaldo guardó la firma buena, `sbsign` añadió la otra
+    encima, y el firmware la arrancó, como debe: le basta una firma que esté en db. Ahora la prueba
+    usa la UKI que la construcción firma solo con la clave de otro, y se para si esa verifica con
+    db.
+  - **K3**: el juez buscaba las líneas que empiezan por «HELIX-ROOT:». El `initrd` la escribe
+    detrás de sus propios mensajes («Begin: Running /scripts/local-top ... HELIX-ROOT: …»), y el
+    juez dijo que el `initrd` no había dicho nada. Lo que se había comprobado de cada arranque ya
+    cuadraba. Se volvió a juzgar sobre los mismos arranques, sin repetirlos.
+  - `install-result.txt` dice `fail` por ese K3. Los dos arranques de la instalación pasaron.
+- **K6 casi pasa sin mirar el `initrd`.** En la primera pasada dijo «1 initrds decompressed ([0]
+  MiB)»: no lo había abierto. El de Ubuntu no es un bloque comprimido, sino un cpio con los
+  módulos comprimidos uno a uno en zstd y, detrás, el resto en gzip. Ahora el juez lo abre como el
+  núcleo, y si no puede, K6 falla.
+- **Cambié `secure-test.sh` mientras se ejecutaba**, y bash, que lee el guion según avanza, repitió
+  un trozo. Esos veredictos de más no cuentan. K2 se repitió entero después.
+- **Una UKI sin firmar en la ranura nueva no vuelve sola a la anterior.** La segunda sonda probó
+  una A buena con una B de tres intentos y un byte cambiado. systemd-boot intenta B dos veces, la
+  rechaza («Access denied»), y el firmware se para en «No bootable option». No se ejecuta nada sin
+  firmar, como pide K2, pero la vuelta atrás del hito J solo cubre lo que falla con el núcleo ya en
+  marcha. Una actualización no llega ahí, porque `helix-update` comprueba la firma de la UKI antes
+  de escribirla. Un disco tocado a mano, sí.
+- **La raíz no está verificada**, como se dijo al fijarlo. La firma llega al núcleo, al `initrd` y
+  a la línea de arranque. Una ranura con un fichero cambiado arranca igual.
+- **Las claves de la prueba son de la máquina que construye**, en el volumen de Docker, sin
+  cifrar. En un PC de verdad habría que ponerlas en el firmware (modo Setup), y eso no se ha
+  probado.
+- **La prueba del navegador no se repitió**: el hito K no toca `ui/`.

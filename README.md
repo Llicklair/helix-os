@@ -42,7 +42,9 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >   la zona horaria, tu nombre y la contraseña, lo aplica en el equipo y explica lo que el sistema
 >   inmune está aprendiendo. **Se actualiza sin miedo**: la versión nueva va a la otra de sus dos
 >   ranuras y, si no arranca bien, el equipo vuelve solo a la anterior, sin perder nada tuyo.
->   Probado en una máquina virtual (hitos A-D y G-J).
+>   **Arranca verificado con tus claves**: Secure Boot solo con las tuyas, ninguna de Microsoft;
+>   el firmware no arranca lo que no firmaste, y una actualización sin tu firma no se escribe.
+>   Probado en una máquina virtual (hitos A-D y G-K).
 > - **El núcleo de Hélix** (`kernel/`, `docs/nucleo.md`): un microkernel propio en Rust,
 >   con su propio cargador UEFI y **ningún paquete de fuera**. Hitos N1 a N11 cumplidos:
 >   - memoria, interrupciones y planificación con desalojo;

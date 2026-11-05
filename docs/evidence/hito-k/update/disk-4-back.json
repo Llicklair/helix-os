@@ -1,0 +1,67 @@
+{
+ "partitions": {
+  "helix-esp": {
+   "number": 1,
+   "offset": 1048576,
+   "bytes": 268435456,
+   "type": "EFI system partition",
+   "partuuid": "cd2c3969-1924-43cc-863a-44afa6d5629b"
+  },
+  "helix-a": {
+   "number": 2,
+   "offset": 269484032,
+   "bytes": 2684354560,
+   "type": "Linux x86-64 root (/",
+   "partuuid": "a50e4652-e626-4bb5-a3d9-2ada927e236f"
+  },
+  "helix-b": {
+   "number": 3,
+   "offset": 2953838592,
+   "bytes": 2684354560,
+   "type": "Linux x86-64 root (/",
+   "partuuid": "962434db-1c86-4c8b-a18a-aa4a8cd27813"
+  },
+  "helix-data": {
+   "number": 4,
+   "offset": 5638193152,
+   "bytes": 1073741824,
+   "type": "Linux filesystem",
+   "partuuid": "6ce67edd-4b22-49d4-9639-a38d6044ee8d"
+  }
+ },
+ "esp": {
+  "EFI/BOOT/BOOTX64.EFI": {
+   "sha256": "c5bf53241a64245da0c74c2ebf3d785377da21ca278b15b80e24ac2e4d61be7d"
+  },
+  "EFI/Linux/helix-b.efi": {
+   "sha256": "88f0e222e7327deb118f467e804e9f031294be4a3fbe64168922eaf48916394c",
+   "uki": {
+    "osrel": "ID=helix\nIMAGE_ID=helix\nIMAGE_VERSION=2\nVERSION_ID=2\nPRETTY_NAME=\"H\u00e9lix 2\"",
+    "cmdline": "rw console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 systemd.gpt_auto=0 panic=10"
+   }
+  },
+  "EFI/Linux/helix-a+0-3.efi": {
+   "sha256": "6962605be7cf9c2530d56e26868171abd633f765b62180e46538c25c48a5e6f8",
+   "uki": {
+    "osrel": "ID=helix\nIMAGE_ID=helix\nIMAGE_VERSION=3\nVERSION_ID=3\nPRETTY_NAME=\"H\u00e9lix 3\"",
+    "cmdline": "rw console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 systemd.gpt_auto=0 panic=10"
+   }
+  },
+  "loader/loader.conf": {
+   "sha256": "c57eb71f54087db6cda80d680d667b4324ea9989157ca680b9fa33ba541f3008",
+   "text": "default helix-*\ntimeout 0\n"
+  }
+ },
+ "slots": {
+  "A": {
+   "sha256": "ec63679de291529fabca3466f2b7755ba4ff9a462ad929f96fbee03c58081b75",
+   "version": "3",
+   "fsck": 0
+  },
+  "B": {
+   "sha256": "0c8ddc5293a3b08a8c1e65cf373bc2426d09c5c6980ab9a320d1530e3639f693",
+   "version": "2",
+   "fsck": 0
+  }
+ }
+}
