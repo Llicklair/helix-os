@@ -1,0 +1,33 @@
+#!/bin/sh
+# Hito L (docs/sistema.md): the slot is mounted read-only, with dm-verity under it
+# (local-top/helix-root). What the system writes in /etc and /var goes to memory, over the slot
+# (overlayfs on a tmpfs of its own, which moves with /run into the system), and both are the
+# image's again on every boot; what has to last lives in Datos (hito J). The machine's identity
+# (machine-id) is Datos's PARTUUID: the same on every boot and in both slots, another on another
+# disk. Without this, systemd would take every boot for a first one.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in prereqs) prereqs; exit 0 ;; esac
+
+[ "${HELIX_VERITY:-}" = yes ] || exit 0
+say() { echo "HELIX-STATE: $*" > /dev/console; }
+V=/run/helix-state
+mkdir -p "$V"
+if ! mount -t tmpfs -o mode=0755,size=40% helix-state "$V"; then
+  say "no memory for /etc and /var: the system boots with them read-only"
+  exit 0
+fi
+done=""
+for d in etc var; do
+  mkdir -p "$V/$d/upper" "$V/$d/work"
+  chmod 755 "$V/$d/upper"
+  if mount -t overlay -o "lowerdir=${rootmnt}/$d,upperdir=$V/$d/upper,workdir=$V/$d/work" "helix-$d" "${rootmnt}/$d"; then
+    done="$done /$d"
+  else
+    say "/$d could not be put in memory: it stays read-only"
+  fi
+done
+if [ -n "${HELIX_MACHINE_ID:-}" ] && [ "$done" != "${done#* /etc}" ]; then
+  echo "$HELIX_MACHINE_ID" > "${rootmnt}/etc/machine-id"
+fi
+say "/ read-only (dm-verity under it); in memory over it:${done:- nothing}; machine-id ${HELIX_MACHINE_ID:-none} (Datos's PARTUUID)"

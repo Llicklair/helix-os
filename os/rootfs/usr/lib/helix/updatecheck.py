@@ -15,7 +15,11 @@ With the helix.update credential (QEMU: -smbios type=11,value=io.systemd.credent
 already, with `helix-update`, and restarts once what it said is written (with `--reboot`, the
 restart stopped this service before it could write it). Before an update it sets a password on the desktop
 (J3: it has to be kept); the boot that comes after the update checks it opens the desktop, and
-takes it away again, so that the boot tests of the other hitos start unlocked."""
+takes it away again, so that the boot tests of the other hitos start unlocked.
+
+Hito L: each boot also says what is under / (dm-verity), whether root can write in /usr, the
+machine's identity, and whether what the boot before wrote in /etc and /var is still there; with
+the helix.update-then=poweroff credential it powers off after an update instead of restarting."""
 
 import glob
 import hashlib
@@ -38,6 +42,8 @@ G4_MARK = "/var/lib/helix/usercheck-g4"
 EFIVARS = "/sys/firmware/efi/efivars"
 LOADER = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
 GLOBAL = "8be4df61-93ca-11d2-aa0d-00e098032b8c"  # UEFI's own variables (SecureBoot)
+# L4: what root writes into /etc and into /var (not Datos): gone on the next boot (hito L).
+L4_MARKS = ("/etc/helix/l4-mark", "/var/cache/helix-l4-mark")
 
 
 BOOT = "?"  # this boot's id, short: the test tells the boots apart by it
@@ -91,6 +97,45 @@ def run(*cmd):
     return subprocess.run(cmd, capture_output=True, text=True).stdout.strip()
 
 
+def slot_partition():
+    """The running slot's partition: the root is its dm-verity device, the partition is under it
+    (hito L; the same as /usr/lib/helix/slot.sh)."""
+    root = run("findmnt", "-no", "SOURCE", "/")
+    if root.startswith(("/dev/mapper/", "/dev/dm-")):
+        root = (run("lsblk", "-dnpo", "PKNAME", root).split() or [""])[0]
+    return root
+
+
+def verity():
+    """L1 and L4 (hito L): what is under / (the slot's dm-verity device, mounted read-only), whether
+    root can write in /usr, the machine's identity, and whether what an earlier boot wrote in /etc
+    and /var is still there (then this boot writes it again, for the next one to look)."""
+    probe = "/usr/lib/helix/l1-probe"
+    try:
+        with open(probe, "w") as f:
+            f.write("hito L\n")
+        os.remove(probe)
+        usr = "written"
+    except OSError as e:
+        usr = f"refused: {e.strerror}"
+    left = [p for p in L4_MARKS if os.path.exists(p)]
+    marked = []
+    for p in L4_MARKS:
+        try:
+            with open(p, "w") as f:
+                f.write(f"written by boot {BOOT}\n")
+            marked.append(p)
+        except OSError:
+            pass
+    slot = slot_partition()
+    return {"root_source": run("findmnt", "-no", "SOURCE", "/"), "root_options": run("findmnt", "-no", "OPTIONS", "/"),
+            "verity_table": run("dmsetup", "table", "helix-root"), "verity_status": run("dmsetup", "status", "helix-root"),
+            "slot_partition": slot, "slot_label": run("blkid", "-o", "value", "-s", "PARTLABEL", slot),
+            "slot_majmin": run("lsblk", "-dno", "MAJ:MIN", slot), "usr_write": usr,
+            "etc_fs": run("findmnt", "-no", "FSTYPE", "/etc"), "var_fs": run("findmnt", "-no", "FSTYPE", "/var"),
+            "machine_id": read("/etc/machine-id"), "left_from_before": left, "marked": marked}
+
+
 def call(method, path, body=None):
     req = urllib.request.Request(SHELL + path, method=method, headers={"Content-Type": "application/json"},
                                  data=None if body is None else json.dumps(body).encode())
@@ -142,8 +187,8 @@ def facts(boot):
                 settings={n: read(f"/var/lib/helix-data/settings/{n}") for n in ("keyboard.conf", "timezone")},
                 password_kept=sha(LOCK_FILE), update=(status or {}).get("update"), health=health,
                 cmdline=read("/proc/cmdline"), esp_source=run("findmnt", "-no", "SOURCE", "/efi"),
-                root_partuuid=run("blkid", "-o", "value", "-s", "PARTUUID", re.sub(r"\[.*$", "", mounts["/"])),
-                data_partuuid=run("blkid", "-o", "value", "-s", "PARTUUID", data_dev), **secure_boot())
+                root_partuuid=run("blkid", "-o", "value", "-s", "PARTUUID", slot_partition()),
+                data_partuuid=run("blkid", "-o", "value", "-s", "PARTUUID", data_dev), **secure_boot(), **verity())
 
 
 def gpt_auto():
@@ -227,6 +272,12 @@ def main():
             record({"kind": "password back", "boot_id": boot["boot_id"], "opened": opened, "removed": removed})
             os.remove(PASSWORD_MARK)
         if r.returncode == 0:
+            # L3: with helix.update-then=poweroff, the machine stops instead, for the test to
+            # change the slot it wrote before its first boot.
+            if read(os.path.join(creds, "helix.update-then")) == "poweroff":
+                say(f"{disk}: version {version} written: powering off before its first boot")
+                subprocess.run(["systemctl", "poweroff"])
+                return
             say(f"{disk}: version {version} written: restarting into it")
             subprocess.run(["systemctl", "reboot"])
             return

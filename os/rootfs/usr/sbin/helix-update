@@ -1,5 +1,5 @@
 #!/bin/sh
-# Updates Hélix into the system slot that is not in use (docs/sistema.md, hitos J and K):
+# Updates Hélix into the system slot that is not in use (docs/sistema.md, hitos J, K and L):
 #
 #   helix-update /dev/vdb                 the update on that disk; the next boot is its version
 #   helix-update --reboot /dev/vdb        and restart now (--poweroff: power off now)
@@ -15,7 +15,11 @@
 # boot counting): helix-health says whether a boot came up well, and a version that does not, 3
 # times, is left for the one before. The slot in use and its UKI are not touched. What was asked
 # stays in Datos (update.json), for the next boot to say how it went.
+# Hito L: root.img is the file system and its dm-verity hash tree, and the UKI's command line has
+# the tree's root hash: the image goes into the slot as it is, with nothing repaired or renamed
+# after (that would change what was signed, and the slot would not verify).
 set -eu
+. /usr/lib/helix/slot.sh
 
 say() { echo "helix-update: $*"; echo "HELIX-UPDATE: $*" > /dev/console 2> /dev/null || true; }
 refuse() { say "refused: $*: nothing written"; exit 1; }
@@ -25,7 +29,7 @@ STATE=/var/lib/helix-data/update.json
 UPDATE_KEY=/etc/helix/update-key.pem
 DB=/etc/helix/secureboot-db.crt
 
-root_dev() { findmnt -no SOURCE /; }
+root_dev() { slot_partition; }
 slot_of() { # partition -> A or B
   case "$(blkid -o value -s PARTLABEL "$1" 2> /dev/null || true)" in helix-a) echo A ;; helix-b) echo B ;; *) echo "?" ;; esac
 }
@@ -49,7 +53,7 @@ RUNNING=$(slot_of "$ROOT_DEV")
 case "$RUNNING" in A) TARGET=B ;; B) TARGET=A ;; *) say "this system is not in a slot (root $ROOT_DEV)"; exit 2 ;; esac
 TARGET_LABEL=helix-$(echo "$TARGET" | tr AB ab)
 # The other slot of this very disk: another disk may have slots with the same names.
-SYSTEM_DISK=/dev/$(lsblk -no PKNAME "$ROOT_DEV")
+SYSTEM_DISK=/dev/$(lsblk -dno PKNAME "$ROOT_DEV")
 TARGET_DEV=$(lsblk -lnpo PATH,PARTLABEL "$SYSTEM_DISK" | awk -v l="$TARGET_LABEL" '$2 == l { print $1 }')
 [ -b "$TARGET_DEV" ] || { say "no slot $TARGET on $SYSTEM_DISK"; exit 2; }
 [ "$DISK" != "$SYSTEM_DISK" ] || { say "$DISK is the system's own disk, not an update"; exit 2; }
@@ -91,8 +95,6 @@ say "version $NEW checked (signed, its UKI too); writing it into slot $TARGET (t
 WRITING=yes
 rm -f "$UKIS/$TARGET_LABEL"*.efi
 dd if="$WORK/root.img" of="$TARGET_DEV" bs=4M conv=fsync status=none
-e2fsck -fy "$TARGET_DEV" > /dev/null 2>&1 || true
-e2label "$TARGET_DEV" "$TARGET_LABEL"
 ENTRY=$UKIS/$TARGET_LABEL+3.efi
 cp "$WORK/helix.efi" "$ENTRY"
 sync

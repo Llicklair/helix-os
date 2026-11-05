@@ -7,8 +7,9 @@
 #   bash os/os.sh             build, then boot it: learn, then watch (hitos A, C, D, G, H, I),
 #                             then update it, and go back by itself from a bad update (hito J);
 #                             all with Secure Boot and the person's keys, and what they did not
-#                             sign refused (hito K)
-#   INSTALL=1 bash os/os.sh   also install it onto a second disk and boot that (hitos B and K)
+#                             sign refused (hito K); the root verified, and bytes of a slot
+#                             changed from outside not used (hito L)
+#   INSTALL=1 bash os/os.sh   also install it onto a second disk and boot that (hitos B, K and L)
 #   BOOT_ONLY=1 bash os/os.sh boot-test the last image again
 #   UPDATE_AGAIN=1 bash os/os.sh  the update test again, on the disk as the first boots left it
 set -euo pipefail
@@ -23,15 +24,16 @@ if [ -z "${BOOT_ONLY:-}" ]; then
 fi
 docker build -q -t helix-os-builder -f os/Dockerfile.builder os > /dev/null
 mkdir -p os/out
-# After the first boots, every test runs even if one before it failed; the last one judges K
-# from what they all left.
+# After the first boots, every test runs even if one before it failed; the last two judge K and
+# L from what they all left.
 STEPS='bash /src/os/build.sh && bash /src/os/firstboot-test.sh /work/helix-live.img /out &&
   cp --sparse=always /work/helix-live.img /work/after-firstboot.img && { ok=0;
   bash /src/os/update-test.sh /work/helix-live.img /out || ok=1;'
 [ -n "${INSTALL:-}" ] && STEPS="$STEPS
   bash /src/os/install-test.sh /work/helix-live.img /out || ok=1;"
 STEPS="$STEPS
-  bash /src/os/secure-test.sh /out || ok=1; exit \$ok; }"
+  bash /src/os/secure-test.sh /out || ok=1;
+  bash /src/os/verity-test.sh /out || ok=1; exit \$ok; }"
 [ -n "${BOOT_ONLY:-}" ] && STEPS='bash /src/os/boot-test.sh /work/helix-live.img /out/again'
 [ -n "${UPDATE_AGAIN:-}" ] && STEPS='cp --sparse=always /work/after-firstboot.img /work/helix-live.img &&
   bash /src/os/update-test.sh /work/helix-live.img /out'

@@ -38,9 +38,19 @@ def read(path, default=""):
         return default
 
 
+def slot_partition():
+    """The running slot's partition: the root is its dm-verity device, the partition is under it
+    (hito L; /usr/lib/helix/slot.sh is the same for the shell programs)."""
+    root = subprocess.run(["findmnt", "-no", "SOURCE", "/"], capture_output=True, text=True).stdout.strip()
+    if root.startswith(("/dev/mapper/", "/dev/dm-")):
+        under = subprocess.run(["lsblk", "-dnpo", "PKNAME", root], capture_output=True, text=True).stdout.split()
+        root = under[0] if under else ""
+    return root
+
+
 def running_slot():
     """The root's partition label: the UKI names no root (the initrd finds it, hito K)."""
-    root = subprocess.run(["findmnt", "-no", "SOURCE", "/"], capture_output=True, text=True).stdout.strip()
+    root = slot_partition()
     label = subprocess.run(["blkid", "-o", "value", "-s", "PARTLABEL", root],
                            capture_output=True, text=True).stdout.strip() if root else ""
     return {"helix-a": "A", "helix-b": "B"}.get(label, "?")

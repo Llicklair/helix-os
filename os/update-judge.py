@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hitos J and K (docs/sistema.md): what the tests read from the disk from outside the machine,
+"""Hitos J, K and L (docs/sistema.md): what the tests read from the disk from outside the machine,
 and their verdicts.
 
   update-judge.py measure <disk image> <out.json>   the partitions, every file of the EFI system
@@ -10,6 +10,8 @@ and their verdicts.
   update-judge.py installed <disk image> <out.json> J7: the disk helix-install left
   update-judge.py own-slot <serial> <disk image> <name>  K3: that boot's root and Datos are the disk's
   update-judge.py secure <out dir>                  K1-K6, one line each; secure/secure-result.txt
+  update-judge.py change-byte <disk> <slot> helix|tree <out.json>  L2, L3: one byte of a slot changed
+  update-judge.py verity <out dir>                  L1-L5, one line each; verity/verity-result.txt
 
 No loop devices: sgdisk gives each partition's place, mtools reads the EFI system partition at
 its offset (image@@offset), debugfs and e2fsck an ext4 one (image?offset=N); pefile reads a
@@ -624,6 +626,252 @@ def secure(outdir):
     return 0 if ok else 1
 
 
+# --- hito L ----------------------------------------------------------------------------------
+def verity_param(cmdline):
+    """helix.verity=<data blocks>,<root hash>,<salt> of a command line, as a dict (or None)."""
+    m = re.search(r"(?:^|\s)helix\.verity=(\d+),([0-9a-f]+),([0-9a-f]+)(?:\s|$)", cmdline or "")
+    return {"blocks": int(m.group(1)), "hash": m.group(2), "salt": m.group(3)} if m else None
+
+
+def sparse_copy(disk, offset, size, dst):
+    zero = bytes(8 << 20)
+    with open(disk, "rb") as src, open(dst, "wb") as out:
+        src.seek(offset)
+        left = size
+        while left:
+            chunk = src.read(min(left, len(zero)))
+            if not chunk:
+                break
+            if chunk == zero[:len(chunk)]:
+                out.seek(len(chunk), 1)
+            else:
+                out.write(chunk)
+            left -= len(chunk)
+        out.truncate(size)
+
+
+def verify_slots(disk):
+    """L1, from outside: every slot that has an entry on the disk's EFI system partition, against
+    the root hash of that entry's UKI (veritysetup verify reads the whole slot)."""
+    parts = partitions(disk)
+    out = {}
+    for name, f in esp_files(disk, parts["helix-esp"]["offset"]).items():
+        m = re.match(r"EFI/Linux/(helix-[ab])[^/]*\.efi$", name)
+        if not m:
+            continue
+        p = parts[m.group(1)]
+        v = verity_param((f.get("uki") or {}).get("cmdline"))
+        if not v:
+            out[name] = {"slot": m.group(1), "verified": False, "said": "no helix.verity in its UKI"}
+            continue
+        copy = f"/tmp/slot-{os.getpid()}.img"
+        try:
+            sparse_copy(disk, p["offset"], p["bytes"], copy)
+            r = run("veritysetup", "verify", "--no-superblock", f"--data-blocks={v['blocks']}",
+                    f"--hash-offset={v['blocks'] * 4096}", f"--salt={v['salt']}", copy, copy, v["hash"])
+        finally:
+            if os.path.exists(copy):
+                os.remove(copy)
+        out[name] = {"slot": m.group(1), "version": uki_version(f.get("uki")), "verified": r.returncode == 0,
+                     "said": (r.stdout + r.stderr).strip()[-200:]}
+    return out
+
+
+def change_byte(disk, label, where, out):
+    """L2 and L3: one byte of a slot changed from outside the machine, inside the program helix
+    (the first block of /usr/bin/helix) or in the hash tree (its first block, the top of the
+    tree). It says where, and what the byte was."""
+    p = partitions(disk)[label]
+    if where == "helix":
+        r = run("debugfs", "-c", "-R", "bmap /usr/bin/helix 0", f"{disk}?offset={p['offset']}")
+        block = int(r.stdout.split()[-1])
+        at = p["offset"] + block * 4096 + 100
+    else:
+        stats = run("debugfs", "-c", "-R", "stats", f"{disk}?offset={p['offset']}").stdout
+        block = int(re.search(r"Block count:\s+(\d+)", stats).group(1))  # the tree starts right after the data
+        at = p["offset"] + block * 4096 + 100
+    with open(disk, "r+b") as f:
+        f.seek(at)
+        was = f.read(1)[0]
+        f.seek(at)
+        f.write(bytes([was ^ 0xFF]))
+    told = {"disk": disk, "slot": label, "where": where, "block": block, "offset_in_slot": at - p["offset"],
+            "was": was, "now": was ^ 0xFF}
+    with open(out, "w") as f:
+        json.dump(told, f, indent=1)
+    print(f"[verity] changed one byte of {label} ({'in /usr/bin/helix' if where == 'helix' else 'in the hash tree'}, "
+          f"block {block}, byte {at - p['offset']} of the slot): {was:#04x} -> {was ^ 0xFF:#04x}", flush=True)
+
+
+def verity(outdir):
+    verdict = {}
+
+    def check(name, ok, detail):
+        verdict[name] = bool(ok)
+        print(f"{name}: {'PASS' if ok else 'FAIL'} ({detail})", flush=True)
+
+    def text(path):
+        try:
+            with open(path, "rb") as f:
+                return f.read().decode(errors="replace").replace("\r", "")
+        except OSError:
+            return ""
+
+    def load(path, default=None):
+        try:
+            with open(path) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return default
+
+    def records_of(disk):
+        tmp = f"/tmp/l-facts-{os.getpid()}.jsonl"
+        try:
+            facts(disk, tmp)
+            with open(tmp) as f:
+                return [json.loads(l) for l in f if l.strip()]
+        except (OSError, KeyError):
+            return []
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+    V = os.path.join(outdir, "verity")
+    os.makedirs(V, exist_ok=True)
+    live = [r for r in records_of("/work/helix-live.img") if r["kind"] == "boot"]
+    installed = [r for r in records_of("/work/installed.img") if r["kind"] == "boot"] if os.path.exists("/work/installed.img") else []
+
+    # L1: in every boot, / is dm-verity over the entry's slot, with its UKI's root hash, read-only;
+    # root cannot write in /usr. From outside, every slot with an entry verifies whole.
+    def root_ok(b):
+        v = verity_param(b.get("cmdline"))
+        table = (b.get("verity_table") or "").split()
+        majmin = b.get("slot_majmin") or "?"
+        entry_slot = (b.get("selected") or "")[:7]
+        return bool(v and b.get("root_source") == "/dev/mapper/helix-root"
+                    and "ro" in (b.get("root_options") or "").split(",")
+                    and len(table) >= 14 and table[2] == "verity" and table[4] == majmin and table[5] == majmin
+                    and table[8] == str(v["blocks"]) and table[9] == str(v["blocks"]) and table[10] == "sha256"
+                    and table[11] == v["hash"] and table[12] == v["salt"] and "restart_on_corruption" in table
+                    and (b.get("verity_status") or "").split()[-1:] == ["V"]
+                    and b.get("slot_label") == entry_slot and "Read-only" in (b.get("usr_write") or ""))
+
+    boots = live + installed
+    bad = [(b["boot_id"][:8], {k: b.get(k) for k in ("root_source", "root_options", "verity_status", "slot_label",
+                                                       "selected", "usr_write")}) for b in boots if not root_ok(b)]
+    with open(os.path.join(V, "verified-boots.json"), "w") as f:
+        json.dump([{k: b.get(k) for k in ("boot_id", "version", "slot", "selected", "root_source", "root_options",
+                                          "verity_table", "verity_status", "slot_partition", "slot_label", "usr_write")}
+                   for b in boots], f, indent=1)
+    outside = {}
+    for where, img in (("built", "/work/after-firstboot.img"), ("live, after the updates", "/work/helix-live.img"),
+                       ("installed", "/work/installed.img")):
+        if os.path.exists(img):
+            for name, r in verify_slots(img).items():
+                outside[f"{where}: {name.rsplit('/', 1)[1]}"] = r
+    with open(os.path.join(V, "slots-from-outside.json"), "w") as f:
+        json.dump(outside, f, indent=1)
+    written = [k for k in outside if k.startswith("live")]
+    check("L1 the root is the signed one",
+          boots and not bad and outside and all(r["verified"] for r in outside.values()) and len(written) >= 2
+          and any(k.startswith("built") for k in outside) and any(k.startswith("installed") for k in outside),
+          f"{len(live)} boots of the live disk and {len(installed)} of the installed one; not on a verified, read-only "
+          f"root: {bad or 'none'}; root writing in /usr: {sorted({b.get('usr_write') for b in boots})}; from outside, "
+          f"{ {k: (r.get('version'), r['verified']) for k, r in outside.items()} }")
+
+    # L2: a byte changed in the slot (in helix) and one in the tree: the kernel says the block does
+    # not match and restarts; helix does not run.
+    seen = {}
+    for case in ("l2-data", "l2-tree"):
+        log = text(os.path.join(V, case, "serial.log"))
+        changed = load(os.path.join(V, f"{case}.json"), {})
+        corrupted = re.findall(r"device-mapper: verity: [\d:]+: (data|metadata) block (\d+) is corrupted", log)
+        seen[case] = {"changed block": changed.get("block"), "the kernel said": sorted(set(corrupted))[:3],
+                      "restarted": "dm-verity device corrupted" in log,
+                      "QEMU ended by itself": text(os.path.join(V, case, "result.txt")).strip() == "qemu-exited",
+                      "helix ran": bool(re.search(r"^helix: |HELIX-SELFTEST|HELIX-HEALTH: PASS", log, re.M)),
+                      "kernel lines": log.count("Linux version")}
+    l2 = (seen["l2-data"]["the kernel said"] and seen["l2-tree"]["the kernel said"]
+          and ("data", str(seen["l2-data"]["changed block"])) in seen["l2-data"]["the kernel said"]
+          and any(k == "metadata" for k, _ in seen["l2-tree"]["the kernel said"])
+          and all(s["restarted"] and s["QEMU ended by itself"] and not s["helix ran"] and s["kernel lines"] == 1
+                  for s in seen.values()))
+    check("L2 a changed byte is not used", l2, f"{seen}")
+
+    # L3: version 2 in B with a byte changed: 3 tries stopped by dm-verity, then version 1 in A by
+    # itself, which says so; nothing of the person's lost.
+    try:
+        recs = [json.loads(l) for l in open(os.path.join(V, "l3-facts.jsonl")) if l.strip()]
+        ids = lambda case: list(dict.fromkeys(re.findall(r"HELIX-UPDATECHECK: boot ([0-9a-f]{8}):",
+                                                          text(os.path.join(V, case, "serial.log")))))
+        first_ids, back_ids = ids("l3-update"), ids("l3-back")
+        up = [r for r in recs if r["kind"] == "update" and r["boot_id"][:8] in first_ids]
+        before = [r for r in recs if r["kind"] == "before" and r["boot_id"][:8] in first_ids]
+        back = [r for r in recs if r["kind"] == "boot" and r["boot_id"][:8] in back_ids]
+        log = text(os.path.join(V, "l3-back", "serial.log"))
+        corrupted = re.findall(r"device-mapper: verity: [\d:]+: data block (\d+) is corrupted", log)
+        changed = load(os.path.join(V, "l3-changed.json"), {})
+        told = re.findall(r"HELIX-UPDATE: (version 2 did not come up well in 3 tries: back on version 1[^\n]*)", log)
+        m_back = load(os.path.join(V, "l3-disk-back.json"), {})
+        entries = sorted(k.rsplit("/", 1)[1] for k in m_back.get("esp", {}) if k.startswith("EFI/Linux/"))
+        last = back[-1] if back else {}
+        person = {}
+        if last and before:
+            b0 = before[0]
+            person = {"learned the same": last.get("learned") is not None and last["learned"] == b0.get("learned"),
+                      "learned again": last.get("learned_this_boot"), "G4 file": last.get("g4"),
+                      "keyboard": last.get("keyboard"), "zone": last.get("zone"),
+                      "password kept": b0.get("password_kept") is not None and last.get("password_kept") == b0["password_kept"],
+                      "it opens the desktop": last.get("password_opens")}
+        person_ok = (person.get("learned the same") and not person.get("learned again") and person.get("G4 file") == "there, unchanged"
+                     and person.get("keyboard") == "es" and person.get("zone") == "Europe/Madrid" and person.get("password kept")
+                     and person.get("it opens the desktop") == 200)
+        written = bool(up and up[0]["code"] == 0 and any("written into slot B" in l and "helix-b+3.efi" in l for l in up[0]["said"]))
+        l3 = (written and len(corrupted) >= 3 and set(corrupted) == {str(changed.get("block"))}
+              and log.count("Linux version") == 4 and log.count("dm-verity device corrupted") == 3
+              and last.get("version") == 1 and last.get("slot") == "A" and (last.get("update") or {}).get("state") == "failed"
+              and told and "helix-b+0-3.efi" in entries and person_ok)
+        check("L3 and it goes back to the other slot", l3,
+              f"helix-update said {up[0]['said'] if up else None}; byte changed in block {changed.get('block')} of B; "
+              f"dm-verity stopped {len(corrupted)} boots (blocks {sorted(set(corrupted))}); {log.count('Linux version')} kernels in "
+              f"one machine; then version {last.get('version')} from slot {last.get('slot')}, which said {told[:1]}; the entries "
+              f"{entries}; the person's: {person}")
+    except (OSError, KeyError, TypeError, IndexError, ValueError) as e:
+        check("L3 and it goes back to the other slot", False, f"a fact is missing: {e!r}")
+
+    # L4: /etc and /var are the image's again on every boot; the machine's identity stays, and is
+    # another on the installed disk.
+    def ids_of(bs):
+        return sorted({b.get("machine_id") for b in bs})
+    left = [(b["boot_id"][:8], b.get("left_from_before")) for b in boots if b.get("left_from_before")]
+    unmarked = [b["boot_id"][:8] for b in boots if len(b.get("marked") or []) != 2]
+    fs = sorted({(b.get("etc_fs"), b.get("var_fs")) for b in boots})
+    live_ids, inst_ids = ids_of(live), ids_of(installed)
+    from_datos = all(b.get("machine_id") == (b.get("data_partuuid") or "").replace("-", "") for b in boots)
+    slots_seen = sorted({b.get("slot") for b in live})
+    check("L4 the system goes back to the image; the person's stays",
+          boots and not left and not unmarked and fs == [("overlay", "overlay")]
+          and len(live_ids) == 1 and live_ids[0] and re.fullmatch(r"[0-9a-f]{32}", live_ids[0]) and slots_seen == ["A", "B"]
+          and len(inst_ids) == 1 and inst_ids[0] and inst_ids != live_ids and from_datos
+          and text(os.path.join(outdir, "update", "update-result.txt")).strip() == "pass",
+          f"what an earlier boot wrote in /etc and /var, still there in: {left or 'no boot'} (written in every boot: "
+          f"{not unmarked}); /etc and /var: {fs}; the machine's identity in the live disk's {len(live)} boots (slots "
+          f"{slots_seen}): {live_ids}, in the installed one's: {inst_ids}, each Datos's PARTUUID: {from_datos}; J3 (Datos keeps "
+          f"the person's): {text(os.path.join(outdir, 'update', 'update-result.txt')).strip() or 'no result'}")
+
+    # L5: the earlier hitos, with the root verified.
+    results = {name: text(os.path.join(outdir, path)).strip() or "no result" for name, path in
+               (("A, C, D, G, H, I (first boots)", "firstboot-result.txt"), ("J", "update/update-result.txt"),
+                ("K", "secure/secure-result.txt"), ("B (installed)", "install-result.txt"))}
+    check("L5 the rest, the same", all(v == "pass" for v in results.values()), f"{results}")
+
+    ok = all(verdict.values()) and len(verdict) == 5
+    with open(os.path.join(V, "verity-result.txt"), "w") as f:
+        f.write("pass\n" if ok else "fail\n")
+    print(f"[verity] {'pass' if ok else 'fail'}: {sum(verdict.values())} of 5")
+    return 0 if ok else 1
+
+
 if __name__ == "__main__":
     what = sys.argv[1]
     if what == "measure":
@@ -636,5 +884,9 @@ if __name__ == "__main__":
         sys.exit(own_slot(sys.argv[2], sys.argv[3], sys.argv[4]))
     elif what == "secure":
         sys.exit(secure(sys.argv[2]))
+    elif what == "change-byte":
+        change_byte(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
+    elif what == "verity":
+        sys.exit(verity(sys.argv[2]))
     else:
         sys.exit(judge(sys.argv[2]))
