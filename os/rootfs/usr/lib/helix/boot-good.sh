@@ -38,3 +38,5 @@ echo "$version $(date +%s)" > "$GOOD/$slot.new"
 mv "$GOOD/$slot.new" "$GOOD/$slot"
 sync
 say "PASS: version $version came up well from slot $slot: its entry has its 3 tries again ($(basename "$entry") -> $(basename "$want"))"
+# What «Acerca de este equipo» says (helix-update-report ran early in the boot): now, that it came up well.
+python3 /usr/lib/helix/update-report.py > /dev/null || say "helix-update-report did not run again: «Acerca de este equipo» may still say this boot is being checked"

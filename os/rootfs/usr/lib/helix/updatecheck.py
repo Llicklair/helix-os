@@ -197,6 +197,11 @@ def facts(boot):
                 # Hito M: which version came up well in each slot, and what the rescue wrote.
                 boot_good={s: read(f"/var/lib/helix-data/boot-good/{s}") or None for s in ("A", "B")},
                 rescue_note=read("/efi/EFI/helix/rescue.json") or None,
+                # Whether helix-boot-good ran, and what systemd said of its job (the probes of hito M:
+                # a stop of the ESP's automounted mount cancelled it once).
+                boot_good_unit=run("systemctl", "show", "helix-boot-good.service", "-p", "ActiveState,SubState,Result"),
+                boot_good_journal=[l for l in run("journalctl", "-b", "-o", "cat", "--no-pager").splitlines()
+                                   if "helix-boot-good" in l][:20],
                 **secure_boot(), **verity())
 
 

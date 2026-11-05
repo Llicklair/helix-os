@@ -549,7 +549,8 @@ def secure(outdir):
     seen = {}
     for case in ("byte-changed", "other-key", "ubuntu-kernel"):
         log = text(os.path.join(outdir, "secure", f"k2-{case}", "serial.log"))
-        refused = re.findall(r"Error loading (\S+): (Access denied|Security Violation)", log)
+        # systemd-boot 255 said "Error loading \EFI\…"; 259 (hito M) says "Error loading EFI binary \EFI\…".
+        refused = re.findall(r"Error loading (?:EFI binary )?(\S+): (Access denied|Security Violation)", log)
         seen[case] = {"kernel lines": log.count("Linux version"), "refused": sorted(set(refused)), "ran": bool(log)}
     check("K2 what they did not sign does not boot",
           all(v["ran"] and v["kernel lines"] == 0 and v["refused"] for v in seen.values()), f"{seen}")

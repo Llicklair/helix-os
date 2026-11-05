@@ -39,9 +39,12 @@ printf 'title Ubuntu kernel\nlinux /ubuntu/vmlinuz\ninitrd /ubuntu/initrd.img\no
 
 # What is refused goes in as helix-a.efi, without a counter, as in hito K: systemd-boot hands the
 # firmware's refusal back to it (reboot-on-error auto restarts only an entry with tries left), and
-# the firmware stops. M2 is the case with tries.
+# the firmware stops. M2 is the case with tries. The rescue entry goes too, as in hito K the ESP had
+# only what is refused: systemd-boot sorts a text entry (no sort key) after the rescue's UKI, so with
+# it there the Ubuntu kernel would not even be tried (the first pass of hito M).
 clear_esp() {
   for f in $(a_entries); do mdel -i "$ESP" "$f" 2> /dev/null || true; done
+  mdel -i "$ESP" ::/EFI/Linux/helix-rescue.efi 2> /dev/null || true
   mdel -i "$ESP" ::/loader/entries/helix-a.conf 2> /dev/null || true
 }
 boot() { # case

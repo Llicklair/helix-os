@@ -33,18 +33,25 @@ show() {
   printf '%s\n' "$*" > "$TTY" 2> /dev/null
   echo "HELIX-RESCUE-SCREEN: $*" > /dev/console 2> /dev/null
 }
-restart() {
+# Restart and power off: klibc's reboot and poweroff (reboot(2)), and if they come back, the
+# kernel's sysrq. In the first pass of hito M the restart after writing a slot came back without
+# restarting, with the kernel's messages off: now they are on again first, and whatever happens is
+# said.
+leave() { # reboot b | poweroff o
   sync
   umount "$ESP_DIR" 2> /dev/null
-  reboot 2> /dev/null || echo b > /proc/sysrq-trigger
-  sleep 30
-}
-power_off() {
+  echo "7 4 1 7" > /proc/sys/kernel/printk 2> /dev/null
+  log "$1 now"
+  said=$($1 2>&1)
+  log "$1 came back (exit $?, '$said'): the kernel's sysrq $2"
   sync
-  umount "$ESP_DIR" 2> /dev/null
-  poweroff 2> /dev/null || echo o > /proc/sysrq-trigger
-  sleep 30
+  echo "$2" > /proc/sysrq-trigger
+  sleep 10
+  log "the machine is still here after $1 and sysrq $2"
+  echo "1 4 1 7" > /proc/sys/kernel/printk 2> /dev/null
 }
+restart() { leave reboot b; }
+power_off() { leave poweroff o; }
 # The kernel's own messages (dm-verity's, while the slots are read) stay off the screen; the
 # rescue says what they mean.
 echo "1 4 1 7" > /proc/sys/kernel/printk 2> /dev/null

@@ -41,7 +41,9 @@ echo "[install] $(date +%T) booting the installed disk, with the live disk in th
 ALSO=$LIVE bash "$HERE/boot-test.sh" "$TARGET" "$OUT/installed"
 status=$?
 echo "[install] $(date +%T) booting the live disk, with the installed disk in the machine too (K3)"
-ALSO=$TARGET CHECKS=SELFTEST bash "$HERE/boot-test.sh" "$LIVE" "$OUT/live-with-installed" 20
+# Hito M: helix-updatecheck writes this boot's record after helix-boot-good, and helix-usercheck
+# runs after it: USER's PASS means the record K3 reads is there.
+ALSO=$TARGET CHECKS="SELFTEST BOOT-GOOD USER" bash "$HERE/boot-test.sh" "$LIVE" "$OUT/live-with-installed" 40
 live=$?
 python3 "$HERE/update-judge.py" own-slot "$OUT/installed/serial.log" "$TARGET" installed
 own1=$?

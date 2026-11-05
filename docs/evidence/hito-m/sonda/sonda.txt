@@ -1,0 +1,91 @@
+[keys] /work/keys: nothing new; db 9A:AA:57:3B:FE:C9:82:A6…
+[os 18:25:16] packages: kernel, systemd, libbpf, python3, the desktop (cage, WebKitGTK)
+0 upgraded, 0 newly installed, 0 to remove and 45 not upgraded.
+[os 18:25:19] installing Hélix
+W: No zstd in /usr/bin:/sbin:/bin, using gzip
+Couldn't find EFI system partition. It is recommended to mount it to /boot or /efi.
+Alternatively, use --esp-path= to specify path to mount point.
+Synchronizing state of seatd.service with SysV service script with /usr/lib/systemd/systemd-sysv-install.
+Executing: /usr/lib/systemd/systemd-sysv-install enable seatd
+Created symlink /etc/systemd/system/multi-user.target.wants/helix-boot-good.service → /etc/systemd/system/helix-boot-good.service.
+Created symlink /etc/systemd/system/systemd-bless-boot.service → /dev/null.
+[os 18:25:23] kernel vmlinuz-6.8.0-147-generic; slot A PARTUUID c7a86b39-5941-4ae0-b054-da370f305d0e, B f8e26303-456b-4ce0-b3aa-9510a8fa3e7c
+[os 18:25:23] slot images (ext4, 2528 MiB, then its hash tree): version 1, 2, and 3 with helix broken
+Creating regular file /work/root.img
+Creating regular file /work/data.img
+[os 18:26:02] version 1: helix.verity=647168,5dac6a1b72128cc1793ce4daa6c42ae7f1f549dfebc218cad4e88e31484818ae,ec55c352e089dc52426b4f0f5d9a12f226c3c8fb327824774f2d1f2c634a18c3
+Signing Unsigned original image
+Signing Unsigned original image
+Signing Unsigned original image
+Signing Unsigned original image
+Signing Unsigned original image
+[os 18:26:05] EFI system partition (systemd-boot 259.9-0ubuntu0.1, slot A's UKI and the rescue's, signed with db)
+[os 18:26:05] GPT disk image
+Number  Start (sector)    End (sector)  Size       Code  Name
+   1            2048          526335   256.0 MiB   EF00  helix-esp
+   2          526336         5769215   2.5 GiB     8304  helix-a
+   3         5769216        11012095   2.5 GiB     8304  helix-b
+   4        11012096        13109247   1024.0 MiB  8300  helix-data
+[os 18:26:19] done: /work/helix-live.img (6.3G)
+[os 18:26:19] test updates: 2, 3 (helix broken), bad, old, unsigned, other-key, sums-changed, uki-not-db
+Creating regular file /work/update-2.img
+Creating regular file /work/update-3.img
+
+Filesystem too small for a journal
+Creating regular file /work/update-bad.img
+Creating regular file /work/update-old.img
+Creating regular file /work/update-unsigned.img
+Creating regular file /work/update-other-key.img
+Creating regular file /work/update-sums-changed.img
+Creating regular file /work/update-uki-not-db.img
+  2948M /work/update-2.img
+  2948M /work/update-3.img
+  404M /work/update-bad.img
+  404M /work/update-old.img
+  404M /work/update-other-key.img
+  404M /work/update-sums-changed.img
+  404M /work/update-uki-not-db.img
+  404M /work/update-unsigned.img
+::/EFI/Linux/helix-a+3.efi
+::/EFI/Linux/helix-rescue.efi
+::/EFI/Linux/helix-rescue.efi
+::/EFI/Linux/helix-a+0-3.efi
+default helix-*
+timeout 0
+reboot-on-error auto
+[probe] 100 s until: 1 waiting lines, 1 kernels
+[    0.000000] Command line: console=tty1 console=ttyS0,115200 panic=0 helix.rescue
+[    0.135860] Kernel command line: console=tty1 console=ttyS0,115200 panic=0 helix.rescue
+[   11.376212] RAS: Correctable Errors collector initialized.
+Begin: Mounting root file system ... Begin: Running /scripts/local-top ... HELIX-RESCUE: the rescue runs from memory (entry helix-rescue.efi); the EFI system partition /dev/vda1 on vda; no slot and not Datos mounted
+HELIX-RESCUE-SCREEN:   Comprobando los bloques de la ranura A (2528 MiB)...
+HELIX-RESCUE: slot B (/dev/vda3): no entry on the EFI system partition
+HELIX-RESCUE: no slot has tries left: the rescue booted by itself
+HELIX-RESCUE: slot A (/dev/vda2): version 1, entry helix-a+0-3.efi, 0 of 3 tries left; its UKI is signed with db; every block matches its root hash
+HELIX-RESCUE: slot B (/dev/vda3): no entry on the EFI system partition (empty, or written half way)
+HELIX-RESCUE: update /dev/vdb: refused: SHA256SUMS has no signature
+HELIX-RESCUE: update /dev/vdc: version 2, signed with the update key, its UKI with db
+HELIX-RESCUE-SCREEN: 
+HELIX-RESCUE-SCREEN:   Hélix · rescate
+HELIX-RESCUE-SCREEN: 
+HELIX-RESCUE-SCREEN:   Ninguna ranura del sistema tiene intentos: no han arrancado bien, y el equipo ha arrancado el rescate.
+HELIX-RESCUE-SCREEN:   El rescate funciona desde la memoria: no ha montado tus cosas (Datos) ni las ranuras.
+HELIX-RESCUE-SCREEN: 
+HELIX-RESCUE-SCREEN:   Ranura A: versión 1; le quedan 0 de 3 intentos; su UKI la firmó tu clave; todos sus bloques cuadran con su firma.
+HELIX-RESCUE-SCREEN:   Ranura B: sin entrada en la partición EFI (vacía, o a medio escribir).
+HELIX-RESCUE-SCREEN: 
+HELIX-RESCUE-SCREEN:   /dev/vdb: no vale: SHA256SUMS no está firmado.
+HELIX-RESCUE-SCREEN:   /dev/vdc: la versión 2, firmada con tus claves.
+HELIX-RESCUE-SCREEN: 
+HELIX-RESCUE-SCREEN:   e + Intro   escribir la versión 2 (/dev/vdc) en la ranura B, y reiniciar
+HELIX-RESCUE-SCREEN:   b + Intro   buscar otra vez discos de actualización
+HELIX-RESCUE-SCREEN:   r + Intro   reiniciar
+HELIX-RESCUE-SCREEN:   a + Intro   apagar
+HELIX-RESCUE-SCREEN: 
+HELIX-RESCUE-SCREEN:   Escribe la letra y pulsa Intro.
+HELIX-RESCUE: mounted: /dev/vda1 on /run/helix-rescue/esp, /dev/vdb on /run/helix-rescue/u1, /dev/vdc on /run/helix-rescue/u2
+HELIX-RESCUE: waiting for the person (e: write version 2 from /dev/vdc into slot B, b: look for update disks again, r: restart, a: power off)
+[probe] QEMU ended after 'a'
+HELIX-RESCUE: the person typed 'a'
+HELIX-RESCUE: powering off, as the person asked
+exit 0
