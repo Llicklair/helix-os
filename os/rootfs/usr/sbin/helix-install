@@ -1,15 +1,17 @@
 #!/bin/sh
-# Installs the running Hélix Live onto a disk (docs/sistema.md, hitos B and J):
+# Installs the running Hélix Live onto a disk (docs/sistema.md, hitos B, J and K):
 #
 #   helix-install /dev/vdb          asks for confirmation
 #   helix-install --yes /dev/vdb    does not ask
 #
 # The same disk as Hélix Live's own (hito J): GPT with the EFI system partition (systemd-boot),
 # Hélix A and Hélix B (the two system slots, as big as the one running) and Datos (the rest).
-# The running slot is copied into A, with its version, and its kernel and initrd into the EFI
-# system partition's /A; B stays empty until the first update. Datos gets what the person and the
-# machine have now, without this live session's audit log and evidence, nor its record of
-# updates. The entry points at A by its PARTUUID. The disk is wiped.
+# The running slot is copied into A, with its version; B stays empty until the first update.
+# Datos gets what the person and the machine have now, without this live session's audit log and
+# evidence, nor its record of updates. The EFI system partition gets this one's systemd-boot and
+# the running slot's UKI, as they are, signed with the person's db (hito K): the UKI names no
+# root (the initrd finds the entry's slot on the disk it booted from), so nothing is signed
+# here. The disk is wiped.
 set -eu
 
 YES=no
@@ -70,15 +72,15 @@ cp -a /var/lib/helix-data/. "$D/"
 rm -rf "$D/helix/audit.jsonl" "$D/helix/evidence" "$D/update.json" \
   "$D/updatecheck.jsonl" "$D/updatecheck-password" 2> /dev/null || true
 
-say "boot loader (systemd-boot) on the EFI system partition"
+say "boot loader on the EFI system partition: this one's systemd-boot and the running slot's UKI, signed"
+RUNNING_LABEL=$(blkid -o value -s PARTLABEL "$SLOT")
+UKI=$(ls /efi/EFI/Linux/"$RUNNING_LABEL"*.efi 2> /dev/null | head -n 1)
+[ -n "$UKI" ] || { say "the running slot ($RUNNING_LABEL) has no UKI in /efi/EFI/Linux: nothing to boot with"; exit 2; }
 mount "$ESP" "$TARGET/efi"
 E=$TARGET/efi
-mkdir -p "$E/EFI/BOOT" "$E/loader/entries" "$E/A" "$E/B"
-cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi "$E/EFI/BOOT/BOOTX64.EFI"
-cp "$(ls /boot/vmlinuz-* | sort -V | tail -1)" "$E/A/vmlinuz"
-cp "$(ls /boot/initrd.img-* | sort -V | tail -1)" "$E/A/initrd.img"
+mkdir -p "$E/EFI/BOOT" "$E/EFI/Linux" "$E/loader"
+cp /efi/EFI/BOOT/BOOTX64.EFI "$E/EFI/BOOT/BOOTX64.EFI"
+cp "$UKI" "$E/EFI/Linux/helix-a.efi"
 printf 'default helix-*\ntimeout 0\n' > "$E/loader/loader.conf"
 VERSION=$(cat /etc/helix/version)
-printf 'title Hélix %s (ranura A)\nsort-key helix\nversion %s\nlinux /A/vmlinuz\ninitrd /A/initrd.img\noptions root=PARTUUID=%s rw console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 panic=10\n' \
-  "$VERSION" "$VERSION" "$A_UUID" > "$E/loader/entries/helix-a.conf"
-say "installed on $DISK (slot A PARTUUID $A_UUID, version $VERSION; slot B empty): boot from it"
+say "installed on $DISK (slot A PARTUUID $A_UUID, version $VERSION, with $(basename "$UKI") as helix-a.efi; slot B empty): boot from it"

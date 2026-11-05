@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Hito J (docs/sistema.md): what update-test.sh reads from the disk from outside the machine,
-and its verdict on J1-J6.
+"""Hitos J and K (docs/sistema.md): what the tests read from the disk from outside the machine,
+and their verdicts.
 
   update-judge.py measure <disk image> <out.json>   the partitions, every file of the EFI system
                                                     partition with its SHA-256, and each slot's
@@ -8,16 +8,22 @@ and its verdict on J1-J6.
   update-judge.py facts <disk image> <out.jsonl>    what helix-updatecheck wrote into Datos
   update-judge.py judge <update out dir>            J1-J6, one line each; update-result.txt
   update-judge.py installed <disk image> <out.json> J7: the disk helix-install left
+  update-judge.py own-slot <serial> <disk image> <name>  K3: that boot's root and Datos are the disk's
+  update-judge.py secure <out dir>                  K1-K6, one line each; secure/secure-result.txt
 
 No loop devices: sgdisk gives each partition's place, mtools reads the EFI system partition at
-its offset (image@@offset), debugfs and e2fsck an ext4 one (image?offset=N)."""
+its offset (image@@offset), debugfs and e2fsck an ext4 one (image?offset=N); pefile reads a
+UKI's sections."""
 
+import glob
 import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+
+KEYS = "/work/keys"
 
 
 def run(*cmd):
@@ -38,7 +44,31 @@ def partitions(disk):
     return out
 
 
-def esp_files(disk, offset):
+def uki_sections(data):
+    """A UKI's .osrel and .cmdline (hito K), and its .initrd as bytes, from its PE sections."""
+    import pefile  # python3-pefile, in the builder
+
+    try:
+        pe = pefile.PE(data=data, fast_load=True)
+    except pefile.PEFormatError:
+        return None
+    out = {}
+    for section in pe.sections:
+        name = section.Name.rstrip(b"\0").decode(errors="replace")
+        body = section.get_data()[:section.Misc_VirtualSize]
+        if name in (".osrel", ".cmdline"):
+            out[name[1:]] = body.rstrip(b"\0").decode(errors="replace").strip()
+        elif name == ".initrd":
+            out["initrd"] = body
+    return out
+
+
+def uki_version(uki):
+    m = re.search(r"^IMAGE_VERSION=(\S+)$", (uki or {}).get("osrel", ""), re.M)
+    return m.group(1) if m else None
+
+
+def esp_files(disk, offset, initrds=None):
     image = f"{disk}@@{offset}"
     names = run("mdir", "-/", "-b", "-i", image, "::/").stdout.split()
     files = {}
@@ -48,6 +78,11 @@ def esp_files(disk, offset):
         data = subprocess.run(["mcopy", "-n", "-i", image, name, "-"], capture_output=True).stdout
         files[name[3:]] = {"sha256": hashlib.sha256(data).hexdigest(),
                            **({"text": data.decode(errors="replace")} if name.endswith(".conf") else {})}
+        if name.startswith("::/EFI/Linux/") and name.endswith(".efi"):
+            uki = uki_sections(data) or {}
+            if initrds is not None and "initrd" in uki:
+                initrds[hashlib.sha256(uki["initrd"]).hexdigest()] = uki["initrd"]
+            files[name[3:]]["uki"] = {k: v for k, v in uki.items() if k != "initrd"}
     return files
 
 
@@ -63,6 +98,11 @@ def region_sha256(disk, offset, size):
             h.update(chunk)
             left -= len(chunk)
     return h.hexdigest()
+
+
+def ext4_bytes(disk, offset, path):
+    r = subprocess.run(["debugfs", "-c", "-R", f"cat {path}", f"{disk}?offset={offset}"], capture_output=True)
+    return r.stdout if r.returncode == 0 and b"not found" not in r.stderr else None
 
 
 def ext4_cat(disk, offset, path):
@@ -84,7 +124,7 @@ def measure(disk, out):
                             "fsck": fsck.returncode if fsck else None}
     with open(out, "w") as f:
         json.dump(m, f, indent=1)
-    entries = sorted(k for k in m["esp"] if k.startswith("loader/entries/"))
+    entries = sorted(k for k in m["esp"] if k.startswith("EFI/Linux/"))
     print(f"[update] the disk now: entries {[e.rsplit('/', 1)[1] for e in entries]}; "
           f"slot A version {m['slots']['A']['version']}, B version {m['slots']['B']['version']}")
 
@@ -151,7 +191,7 @@ def judge(outdir):
         return [r for r in records if r["kind"] == kind and r["boot_id"][:8] in ids]
 
     def entries(m):
-        return sorted(k.rsplit("/", 1)[1] for k in m["esp"] if k.startswith("loader/entries/"))
+        return sorted(k.rsplit("/", 1)[1] for k in m["esp"] if k.startswith("EFI/Linux/"))
 
     def esp_same(a, b):
         return {k: v["sha256"] for k, v in a["esp"].items()} == {k: v["sha256"] for k, v in b["esp"].items()}
@@ -189,7 +229,7 @@ def judge(outdir):
     try:
         layout = (names == ["helix-esp", "helix-a", "helix-b", "helix-data"]
                   and m0["partitions"]["helix-a"]["bytes"] == m0["partitions"]["helix-b"]["bytes"])
-        j1 = (layout and one and one["version"] == 1 and one["slot"] == "A" and one["selected"] == "helix-a.conf"
+        j1 = (layout and one and one["version"] == 1 and one["slot"] == "A" and one["selected"] == "helix-a.efi"
               and in_datos(one) and "XKB_DEFAULT_LAYOUT=es" in one["settings"]["keyboard.conf"]
               and one["settings"]["timezone"] == "Europe/Madrid" and one["learned"] and one["g4"] == "there, unchanged"
               and pw1.get("password_set") == 200 and pw1.get("password_kept"))
@@ -204,13 +244,13 @@ def judge(outdir):
 
     # J2: version 2 checked and written into B with 3 tries, A and its entry untouched; the next boot is 2 from B.
     try:
-        a_entry = lambda m: {k: v["sha256"] for k, v in m["esp"].items() if k in ("loader/entries/helix-a.conf", "A/vmlinuz", "A/initrd.img")}
-        j2 = (up1.get("code") == 0 and any("written into slot B" in l and "helix-b+3.conf" in l for l in up1.get("said", []))
-              and two and two["version"] == 2 and two["slot"] == "B" and (two["count_path"] or "").endswith("helix-b+2-1.conf")
-              and len(a_entry(m0)) == 3 and a_entry(m0) == a_entry(m1) and m1["slots"]["A"]["version"] == "1" and m1["slots"]["A"]["fsck"] == 0)
+        a_entry = lambda m: {k: v["sha256"] for k, v in m["esp"].items() if k == "EFI/Linux/helix-a.efi"}
+        j2 = (up1.get("code") == 0 and any("written into slot B" in l and "helix-b+3.efi" in l for l in up1.get("said", []))
+              and two and two["version"] == 2 and two["slot"] == "B" and (two["count_path"] or "").endswith("helix-b+2-1.efi")
+              and len(a_entry(m0)) == 1 and a_entry(m0) == a_entry(m1) and m1["slots"]["A"]["version"] == "1" and m1["slots"]["A"]["fsck"] == 0)
         check("J2 updating", j2,
               f"helix-update said {up1.get('said')}; the next boot: version {two and two['version']} from slot {two and two['slot']} "
-              f"(counting in {two and two['count_path']}); A's entry, kernel and initrd the same ({a_entry(m0) == a_entry(m1)}), "
+              f"(counting in {two and two['count_path']}); A's UKI the same ({a_entry(m0) == a_entry(m1)}), "
               f"A still version {m1['slots']['A']['version']} and clean (e2fsck {m1['slots']['A']['fsck']})")
     except (KeyError, TypeError) as e:
         check("J2 updating", False, f"a fact is missing: {e!r}")
@@ -229,8 +269,8 @@ def judge(outdir):
         healthy = said("1-to-2", r"HELIX-HEALTH: PASS: version 2")
         again = u2[0] if u2 else None
         boot_test = open(os.path.join(outdir, "2-again", "result.txt")).read().strip()
-        j4 = (healthy and "helix-b.conf" in entries(m1) and not any(e.startswith("helix-b+") for e in entries(m1))
-              and again and again["version"] == 2 and again["slot"] == "B" and again["selected"] == "helix-b.conf"
+        j4 = (healthy and "helix-b.efi" in entries(m1) and not any(e.startswith("helix-b+") for e in entries(m1))
+              and again and again["version"] == 2 and again["slot"] == "B" and again["selected"] == "helix-b.efi"
               and not again["count_path"] and boot_test == "pass")
         check("J4 the good one stays", j4,
               f"{healthy[:1]}; the entries then {entries(m1)}; the next boot: version {again and again['version']} from slot "
@@ -247,7 +287,7 @@ def judge(outdir):
         bad_said = " ".join(bad[0]["said"]) if bad else ""
         old_said = " ".join(old[0]["said"]) if old else ""
         after = u4[0] if u4 else None
-        j6 = (bad and bad[0]["code"] != 0 and "vmlinuz does not match its SHA-256: nothing written" in bad_said
+        j6 = (bad and bad[0]["code"] != 0 and "root.img does not match its SHA-256: nothing written" in bad_said
               and old and old[0]["code"] != 0 and "is not newer than 2" in old_said
               and esp_same(m2, m3) and m2["slots"]["A"]["sha256"] == m3["slots"]["A"]["sha256"]
               and after and (after["update"] or {}).get("to") == 2)
@@ -268,9 +308,9 @@ def judge(outdir):
         last = u4[-1] if u4 else None
         about = ((last or {}).get("about") or {}).get("helix") if isinstance((last or {}).get("about"), dict) else None
         p = person(last, pw3) if last else {}
-        j5 = (up3.get("code") == 0 and any("written into slot A" in l and "helix-a+3.conf" in l for l in up3.get("said", []))
+        j5 = (up3.get("code") == 0 and any("written into slot A" in l and "helix-a+3.efi" in l for l in up3.get("said", []))
               and len(failed) == 3 and len(kernels) == 5 and told and last and last["version"] == 2 and last["slot"] == "B"
-              and (last["update"] or {}).get("state") == "failed" and "helix-a+0-3.conf" in entries(m4)
+              and (last["update"] or {}).get("state") == "failed" and "helix-a+0-3.efi" in entries(m4)
               and about and about["update"]["state"] == "failed" and about["update"]["text"] == last["update"]["text"]
               and person_ok(p))
         check("J5 back by itself", j5,
@@ -297,23 +337,257 @@ def installed(disk, out):
     with open(out) as f:
         m = json.load(f)
     names = list(m["partitions"])
-    entry = (m["esp"].get("loader/entries/helix-a.conf") or {}).get("text", "")
-    entry_version = re.search(r"^version (\d+)$", entry, re.M)
+    uki = (m["esp"].get("EFI/Linux/helix-a.efi") or {}).get("uki")
+    entry_version = uki_version(uki)
     a, b = m["slots"]["A"], m["slots"]["B"]
     data = m["partitions"].get("helix-data")
     leftover = [n for n in ("/updatecheck.jsonl", "/update.json", "/helix/audit.jsonl")
                 if data and ext4_cat(disk, data["offset"], n) is not None]
     ok = (names == ["helix-esp", "helix-a", "helix-b", "helix-data"]
           and m["partitions"]["helix-a"]["bytes"] == m["partitions"]["helix-b"]["bytes"]
-          and sorted(k for k in m["esp"] if k.startswith("loader/entries/")) == ["loader/entries/helix-a.conf"]
-          and {"EFI/BOOT/BOOTX64.EFI", "A/vmlinuz", "A/initrd.img"} <= set(m["esp"])
+          and sorted(k for k in m["esp"] if k.startswith("EFI/Linux/")) == ["EFI/Linux/helix-a.efi"]
+          and "EFI/BOOT/BOOTX64.EFI" in m["esp"] and "root=" not in (uki or {}).get("cmdline", "root=")
           and "default helix-*" in m["esp"].get("loader/loader.conf", {}).get("text", "")
-          and entry_version and a["version"] == entry_version.group(1) and a["fsck"] == 0
+          and entry_version and a["version"] == entry_version and a["fsck"] == 0
           and b["version"] is None and not leftover)
     print(f"J7 the installed disk: {'PASS' if ok else 'FAIL'} (partitions {names}; entries "
-          f"{[k.rsplit('/', 1)[1] for k in m['esp'] if k.startswith('loader/entries/')]}, A's for version "
-          f"{entry_version and entry_version.group(1)}; slot A version {a['version']} (e2fsck {a['fsck']}), B {b['version']}; "
+          f"{[k.rsplit('/', 1)[1] for k in m['esp'] if k.startswith('EFI/Linux/')]}, A's UKI for version "
+          f"{entry_version}, its command line {(uki or {}).get('cmdline')!r}; slot A version {a['version']} (e2fsck {a['fsck']}), B {b['version']}; "
           f"left in Datos from the live session: {leftover or 'nothing'})", flush=True)
+    return 0 if ok else 1
+
+
+# --- hito K ----------------------------------------------------------------------------------
+def own_slot(serial, disk, name):
+    """K3: with another Hélix disk in the machine, the boot on <serial> found its root on <disk>
+    (the one the firmware booted from), in the slot of its entry, and mounted that disk's Datos.
+    The facts are that boot's own record in the disk's Datos (by its id on the console)."""
+    with open(serial, "rb") as f:
+        text = f.read().decode(errors="replace").replace("\r", "")
+    said = [l for l in text.splitlines() if l.startswith("HELIX-ROOT:")]
+    ids = set(re.findall(r"HELIX-UPDATECHECK: boot ([0-9a-f]{8}):", text))
+    parts = partitions(disk)
+    slots = {parts[n]["partuuid"]: n for n in ("helix-a", "helix-b") if n in parts}
+    data = parts.get("helix-data", {}).get("partuuid")
+    m = re.search(r"entry (\S+): (helix-[ab]) on (\S+) \((\S+), PARTUUID (\S+)\)", said[-1]) if said else None
+    tmp = f"/tmp/own-{os.getpid()}.jsonl"
+    facts(disk, tmp)
+    with open(tmp) as f:
+        boots = [r for r in (json.loads(l) for l in f if l.strip()) if r["kind"] == "boot" and r["boot_id"][:8] in ids]
+    os.remove(tmp)
+    b = boots[-1] if boots else {}
+    ok = bool(m and slots.get(m.group(5)) == m.group(2) and m.group(1).startswith(m.group(2))
+              and b.get("root_partuuid") == m.group(5) and b.get("data_partuuid") == data
+              and "root=" not in b.get("cmdline", "root="))
+    line = (f"K3 the {name} disk boots its own slot: {'PASS' if ok else 'FAIL'} (the initrd said {said[-1:]}; the disk's "
+            f"slots {slots}; that boot's record: root {b.get('root_partuuid')}, Datos {b.get('data_partuuid')} (the disk's "
+            f"{data}), command line {b.get('cmdline')!r})")
+    print(line, flush=True)
+    with open(os.path.join(os.path.dirname(serial), "own-slot.txt"), "w") as f:
+        f.write(line + "\n")
+    return 0 if ok else 1
+
+
+def common_name(text):
+    m = re.search(r"CN\s*=\s*([^,/\n]+)", text)
+    return m.group(1).strip() if m else None
+
+
+def firmware_keys(vars_file):
+    """K1: the common names of the certificates in the test firmware's PK, KEK, db and dbx."""
+    out = run("virt-fw-vars", "--input", vars_file, "--print", "--verbose").stdout
+    keys, var = {}, None
+    for line in out.splitlines():
+        m = re.match(r"name=(\S+) ", line)
+        if m:
+            var = m.group(1)
+        elif var in ("PK", "KEK", "db", "dbx") and re.match(r"\s+subject ", line):
+            keys.setdefault(var, []).append(common_name(line))
+    return keys
+
+
+def secrets():
+    """What would give a private key away, for grep -F: two lines of its PEM text and two pieces
+    of its DER (40 bytes without a newline). They stay in /tmp, inside the builder."""
+    pats = []
+    for key in sorted(glob.glob(f"{KEYS}/*.key")):
+        with open(key) as f:
+            body = [l for l in f.read().splitlines() if l and not l.startswith("-----")]
+        pats += [body[1].encode(), body[len(body) // 2].encode()]
+        der = subprocess.run(["openssl", "pkey", "-in", key, "-outform", "DER"], capture_output=True).stdout
+        for at in (len(der) // 3, 2 * len(der) // 3):
+            while b"\n" in der[at:at + 40]:
+                at += 1
+            pats.append(der[at:at + 40])
+    path = f"/tmp/secrets-{os.getpid()}"
+    with open(path, "wb") as f:
+        f.write(b"\n".join(pats) + b"\n")
+    return path, len(glob.glob(f"{KEYS}/*.key"))
+
+
+def found_in(patterns, *paths, recursive=False):
+    """The files among paths where any pattern is, byte for byte."""
+    args = ["grep", "-a", "-F", "-l", "-f", patterns] + (["-r", "--exclude-dir=target"] if recursive else [])
+    r = subprocess.run(args + list(paths), capture_output=True, env=dict(os.environ, LC_ALL="C"))
+    return r.stdout.decode(errors="replace").split()
+
+
+def initrd_found(patterns, initrd):
+    """The initrd inside a UKI, as it is and decompressed (Ubuntu's: an early cpio, then zstd)."""
+    raw = f"/tmp/initrd-{os.getpid()}"
+    with open(raw, "wb") as f:
+        f.write(initrd)
+    hits = found_in(patterns, raw)
+    at = initrd.find(b"\x28\xb5\x2f\xfd")
+    size = 0
+    if at >= 0:
+        with open(raw, "wb") as f:
+            f.write(initrd[at:])
+        cpio = raw + ".cpio"
+        subprocess.run(f"zstd -dcq < {raw} > {cpio}", shell=True)
+        size = os.path.getsize(cpio)
+        hits += found_in(patterns, cpio)
+        os.remove(cpio)
+    os.remove(raw)
+    return hits, size
+
+
+def secure(outdir):
+    verdict = {}
+
+    def check(name, ok, detail):
+        verdict[name] = bool(ok)
+        print(f"{name}: {'PASS' if ok else 'FAIL'} ({detail})", flush=True)
+
+    def load(path, default=None):
+        try:
+            with open(path) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return default
+
+    def text(path):
+        try:
+            with open(path, "rb") as f:
+                return f.read().decode(errors="replace").replace("\r", "")
+        except OSError:
+            return ""
+
+    upd = os.path.join(outdir, "update")
+    try:
+        with open(os.path.join(upd, "facts.jsonl")) as f:
+            records = [json.loads(l) for l in f if l.strip()]
+    except OSError:
+        records = []
+    boots = [r for r in records if r["kind"] == "boot"]
+
+    # K1: only the person's keys in the firmware; Secure Boot on, the kernel locked down, helix watching.
+    try:
+        want = {v: [common_name(run("openssl", "x509", "-in", f"{KEYS}/{v}.crt", "-noout", "-subject",
+                                    "-nameopt", "RFC2253").stdout)] for v in ("PK", "KEK", "db")}
+        keys = firmware_keys(f"{KEYS}/ovmf-vars.fd")
+        on = [b for b in boots if b.get("secure_boot") is True and b.get("lockdown") not in (None, "none")
+              and any("Secure boot enabled" in l for l in b.get("kernel_said", []))]
+        watched = [p for p in ("boot1", "boot2", "update/2-again")
+                   if "HELIX-SELFTEST: PASS" in text(os.path.join(outdir, p, "serial.log"))]
+        check("K1 only their keys", keys == want and boots and len(on) == len(boots) and len(watched) == 3,
+              f"the firmware's PK, KEK and db: {keys}; Secure Boot on, the kernel locked down "
+              f"({sorted({b.get('lockdown') for b in boots})}) and saying so in {len(on)} of {len(boots)} boots; "
+              f"helix watching and blocking (A3) in {watched}")
+    except (KeyError, TypeError, IndexError) as e:
+        check("K1 only their keys", False, f"a fact is missing: {e!r}")
+
+    # K2: what the person's db did not sign does not boot: no kernel line, systemd-boot refused it.
+    seen = {}
+    for case in ("byte-changed", "other-key", "ubuntu-kernel"):
+        log = text(os.path.join(outdir, "secure", f"k2-{case}", "serial.log"))
+        refused = re.findall(r"Error loading (\S+): (Access denied|Security Violation)", log)
+        seen[case] = {"kernel lines": log.count("Linux version"), "refused": sorted(set(refused)), "ran": bool(log)}
+    check("K2 what they did not sign does not boot",
+          all(v["ran"] and v["kernel lines"] == 0 and v["refused"] for v in seen.values()), f"{seen}")
+
+    # K3: no UKI names a root (the final disk's, the installed disk's, every update's), and each
+    # disk booted its own slot with the other one in the machine (install-test.sh).
+    initrds = {}
+    ukis = {}
+    disk = "/work/helix-live.img"
+    for where, img in (("live", disk), ("installed", "/work/installed.img")):
+        if os.path.exists(img):
+            parts = partitions(img)
+            for k, v in esp_files(img, parts["helix-esp"]["offset"], initrds).items():
+                if "uki" in v:
+                    ukis[f"{where}:{k}"] = v["uki"].get("cmdline")
+    for img in sorted(glob.glob("/work/update-*.img")):
+        data = ext4_bytes(img, 0, "/helix.efi")
+        uki = uki_sections(data) if data else None
+        if uki:
+            initrds[hashlib.sha256(uki["initrd"]).hexdigest()] = uki["initrd"]
+        ukis[os.path.basename(img)] = (uki or {}).get("cmdline")
+    own = {n: text(os.path.join(outdir, n, "own-slot.txt")).strip() for n in ("installed", "live-with-installed")}
+    rooted = [k for k, v in ukis.items() if v is None or "root=" in v]
+    check("K3 the same image on any disk",
+          ukis and not rooted and all(": PASS" in v for v in own.values()),
+          f"{len(ukis)} UKIs, with root= or unreadable: {rooted or 'none'}; their command line {sorted(set(ukis.values()))}; "
+          f"{' | '.join(v.split(' (')[0] for v in own.values() if v) or 'no boot with two disks'}")
+
+    # K4: four updates not signed right, refused, nothing written.
+    ids = set(re.findall(r"HELIX-UPDATECHECK: boot ([0-9a-f]{8}):", text(os.path.join(upd, "3-refused", "serial.log"))))
+    tried = {r["disk"]: r for r in records if r["kind"] == "update" and r["boot_id"][:8] in ids}
+    expect = {"/dev/vdd": "SHA256SUMS has no signature: nothing written",
+              "/dev/vde": "SHA256SUMS is not signed with this machine's update key: nothing written",
+              "/dev/vdf": "SHA256SUMS is not signed with this machine's update key: nothing written",
+              "/dev/vdg": "helix.efi is not signed with this machine's Secure Boot key (db): nothing written"}
+    said = {d: " ".join(tried.get(d, {}).get("said", [])) for d in expect}
+    m2, m3 = load(os.path.join(upd, "disk-2-again.json")), load(os.path.join(upd, "disk-3-refused.json"))
+    same = bool(m2 and m3 and {k: v["sha256"] for k, v in m2["esp"].items()} == {k: v["sha256"] for k, v in m3["esp"].items()}
+                and m2["slots"]["A"]["sha256"] == m3["slots"]["A"]["sha256"])
+    check("K4 signed updates",
+          all(tried.get(d, {}).get("code") not in (None, 0) and expect[d] in said[d] for d in expect) and same,
+          f"unsigned: {said['/dev/vdd']!r}; another key: {said['/dev/vde']!r}; SHA256SUMS changed: {said['/dev/vdf']!r}; "
+          f"a UKI not signed with db: {said['/dev/vdg']!r}; the EFI system partition and slot A the same: {same}")
+
+    # K5: hito J with Secure Boot (update-judge.py judge).
+    j = text(os.path.join(upd, "update-result.txt")).strip()
+    check("K5 hito J with Secure Boot", j == "pass", f"J1-J6: {j or 'no result'}")
+
+    # K6: no private key anywhere it could go: the disks, the updates, the initrds inside the
+    # UKIs (decompressed), the repository's files and its history.
+    patterns, nkeys = secrets()
+    try:
+        images = [p for p in [disk, "/work/installed.img"] + sorted(glob.glob("/work/update-*.img")) if os.path.exists(p)]
+        hits = found_in(patterns, *images)
+        sizes = []
+        for initrd in initrds.values():
+            h, size = initrd_found(patterns, initrd)
+            hits += h
+            sizes.append(size >> 20)
+        hits += found_in(patterns, "/src", recursive=True)
+        history = "no history here"
+        if os.path.isdir("/git"):
+            # Every object of the repository (every version of every file, of every branch), decompressed.
+            git = subprocess.Popen(["git", "-c", "safe.directory=*", "--git-dir=/git", "cat-file",
+                                    "--batch-all-objects", "--batch"], stdout=subprocess.PIPE)
+            grep = subprocess.run(["grep", "-a", "-F", "-c", "-f", patterns], stdin=git.stdout,
+                                  capture_output=True, env=dict(os.environ, LC_ALL="C"))
+            git.stdout.close()
+            objects = int(run("git", "-c", "safe.directory=*", "--git-dir=/git", "cat-file", "--batch-all-objects",
+                              "--batch-check").stdout.count("\n"))
+            matched = int(grep.stdout.strip() or 0)
+            history = f"{objects} objects, {matched} lines with a piece (git {git.wait()})"
+            if matched or git.returncode != 0 or objects == 0:
+                hits.append("git history")
+        check("K6 the private keys do not leave", not hits,
+              f"{nkeys} private keys, 4 pieces of each, searched byte for byte in {len(images)} disks, "
+              f"{len(initrds)} initrds decompressed ({sizes} MiB), the repository's files and its history ({history}): "
+              f"found in {hits or 'nothing'}")
+    finally:
+        os.remove(patterns)
+
+    ok = all(verdict.values()) and len(verdict) == 6
+    os.makedirs(os.path.join(outdir, "secure"), exist_ok=True)
+    with open(os.path.join(outdir, "secure", "secure-result.txt"), "w") as f:
+        f.write("pass\n" if ok else "fail\n")
+    print(f"[secure] {'pass' if ok else 'fail'}: {sum(verdict.values())} of 6")
     return 0 if ok else 1
 
 
@@ -325,5 +599,9 @@ if __name__ == "__main__":
         facts(sys.argv[2], sys.argv[3])
     elif what == "installed":
         sys.exit(installed(sys.argv[2], sys.argv[3]))
+    elif what == "own-slot":
+        sys.exit(own_slot(sys.argv[2], sys.argv[3], sys.argv[4]))
+    elif what == "secure":
+        sys.exit(secure(sys.argv[2]))
     else:
         sys.exit(judge(sys.argv[2]))

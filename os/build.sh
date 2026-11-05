@@ -2,20 +2,24 @@
 # Builds Hélix Live (docs/sistema.md, hitos A-D) inside the builder container (os/os.sh):
 # an Ubuntu 24.04 minimal system with helix, helix-sensor and helix-enforcer, as a GPT disk
 # image with an EFI system partition (systemd-boot), two ext4 system slots and Datos (hito J),
-# and the test updates of hito J. No loop devices: the ESP is written with mtools, the
-# file systems with mke2fs -d, and what changes in an image with debugfs.
+# and the test updates of hito J. Hito K: systemd-boot and each slot's UKI signed with the
+# person's db, the updates' SHA256SUMS with their update key (os/keys.sh, kept in /work/keys).
+# No loop devices: the ESP is written with mtools, the file systems with mke2fs -d, and what
+# changes in an image with debugfs.
 #
 #   /src  the repository (read-only)    /work  scratch    /out  results
 set -euo pipefail
 
 ROOT=/work/root
 DISK=/work/helix-live.img
+KEYS=/work/keys
 ESP_MB=256
 ROOT_MB=2560
 DATA_MB=1024
 SUITE=noble
 MIRROR=${MIRROR:-http://archive.ubuntu.com/ubuntu}
 log() { echo "[os $(date +%T)] $*"; }
+bash /src/os/keys.sh "$KEYS"
 
 # --- 1. The base system ------------------------------------------------------------------
 if [ ! -x "$ROOT/usr/bin/apt-get" ]; then
@@ -33,7 +37,7 @@ EOF
 chroot "$ROOT" apt-get update -q
 chroot "$ROOT" env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
   linux-image-virtual initramfs-tools systemd-sysv udev kmod libbpf1 libelf1t64 zlib1g python3 procps less \
-  gdisk dosfstools e2fsprogs systemd-boot-efi systemd-boot util-linux iproute2 \
+  gdisk dosfstools e2fsprogs systemd-boot-efi systemd-boot util-linux iproute2 openssl sbsigntool \
   cage seatd python3-gi gir1.2-webkit2-4.1 fonts-dejavu-core tzdata
 chroot "$ROOT" apt-get clean
 
@@ -64,7 +68,14 @@ chmod 755 "$ROOT/usr/lib/helix/start.sh" "$ROOT/usr/lib/helix/selftest.sh" "$ROO
   "$ROOT/usr/lib/helix/power.sh" "$ROOT/usr/lib/helix/usercheck.py" "$ROOT/usr/lib/helix/powercheck.py" \
   "$ROOT/usr/lib/helix/setup.py" "$ROOT/usr/lib/helix/setupcheck.py" \
   "$ROOT/usr/sbin/helix-update" "$ROOT/usr/lib/helix/health.sh" "$ROOT/usr/lib/helix/settings.sh" \
-  "$ROOT/usr/lib/helix/update-report.py" "$ROOT/usr/lib/helix/updatecheck.py"
+  "$ROOT/usr/lib/helix/update-report.py" "$ROOT/usr/lib/helix/updatecheck.py" \
+  "$ROOT/etc/initramfs-tools/scripts/local-top/helix-root" "$ROOT/etc/initramfs-tools/hooks/helix-root" \
+  "$ROOT/usr/lib/systemd/system-generators/helix-disk"
+# Hito K: what is public of the person's keys, for helix-update to check an update with.
+install -m 644 "$KEYS/db.crt" "$ROOT/etc/helix/secureboot-db.crt"
+install -m 644 "$KEYS/update.pem" "$ROOT/etc/helix/update-key.pem"
+# The initrd again, with scripts/local-top/helix-root: it finds the root, which the UKI does not name.
+chroot "$ROOT" update-initramfs -u -k all > /dev/null
 # The desktop session's user: no password and no shell, it only runs the kiosk. seatd lets
 # the video group have the seat.
 chroot "$ROOT" id helix > /dev/null 2>&1 || chroot "$ROOT" useradd -m -s /usr/sbin/nologin helix
@@ -76,20 +87,34 @@ chroot "$ROOT" systemctl enable helix.service helix-selftest.service helix-autoi
   helix-power.path helix-usercheck.service helix-powercheck.service helix-setup.path helix-setupcheck.service \
   helix-health.service helix-settings.service helix-update-report.service helix-updatecheck.service
 chroot "$ROOT" systemctl disable getty@tty1.service
+# It would put an unsigned systemd-boot on the ESP; the signed one is the build's (hito K).
+chroot "$ROOT" systemctl mask systemd-boot-update.service
 chroot "$ROOT" systemctl set-default graphical.target
 echo helix > "$ROOT/etc/hostname"
 : > "$ROOT/etc/machine-id"
 chroot "$ROOT" passwd -d root > /dev/null   # Hélix Live: the console logs in as root, no password
 
 # --- 3. The disk (hito J: two system slots and Datos) ------------------------------------------
-# GPT: the EFI system partition (systemd-boot; each slot's kernel and initrd in /A and /B),
+# GPT: the EFI system partition (systemd-boot and each slot's UKI in /EFI/Linux, signed: hito K),
 # Hélix A and Hélix B (the system, the same size; B empty until the first update) and Datos
 # (what is the person's and the machine's: /var/lib/helix, /var/lib/private, /home and the
-# choices of hito I, mounted the same by every slot through its /etc/fstab).
+# choices of hito I, mounted the same by every slot).
 ESP_UUID=$(uuidgen); A_UUID=$(uuidgen); B_UUID=$(uuidgen); DATA_UUID=$(uuidgen)
 KERNEL=$(ls "$ROOT"/boot/vmlinuz-* | sort -V | tail -1)
 INITRD=$(ls "$ROOT"/boot/initrd.img-* | sort -V | tail -1)
 log "kernel $(basename "$KERNEL"); slot A PARTUUID $A_UUID, B $B_UUID"
+# A slot's UKI (hito K): the kernel, the initrd and the command line in one PE, signed with db
+# (or another key, for the tests that refuse). No root=: the initrd finds it (helix-root). Its
+# version, for systemd-boot to boot the newest that is not bad, and panic=10, so that a slot that
+# cannot even mount its root goes round again instead of stopping. gpt-auto stays off: helix-disk
+# mounts the disk's own partitions.
+CMDLINE="rw console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 systemd.gpt_auto=0 panic=10"
+uki() { # version out [key name]
+  local key=${3:-db}
+  printf 'ID=helix\nIMAGE_ID=helix\nIMAGE_VERSION=%s\nVERSION_ID=%s\nPRETTY_NAME="Hélix %s"\n' "$1" "$1" "$1" > /work/os-release-uki
+  ukify build --linux="$KERNEL" --initrd="$INITRD" --cmdline="$CMDLINE" --os-release=@/work/os-release-uki \
+    --secureboot-private-key="$KEYS/$key.key" --secureboot-certificate="$KEYS/$key.crt" --output="$2" > /dev/null
+}
 
 # Datos: what the system had there goes there, and the system keeps empty folders to mount on.
 DATA=/work/data
@@ -104,37 +129,29 @@ for d in var/lib/helix var/lib/private home; do
 done
 chmod 700 "$ROOT/var/lib/private"
 mkdir -p "$ROOT/var/lib/helix-data" "$ROOT/efi"   # /efi: the ESP, for bless-boot and helix-update
-# The ESP by its name, mounted when it is used: systemd's gpt-auto did not mount it on this disk
-# (docs/sistema.md, hito J), and the slots' images are the same on every machine.
+# Datos and the ESP themselves are mounted by helix-disk (a generator), from the disk this slot
+# booted from: every Hélix disk names them the same (hito K).
 cat > "$ROOT/etc/fstab" << 'EOF'
 # Hito J (docs/sistema.md): Datos, the same for both slots; what is the person's lives there.
-PARTLABEL=helix-esp /efi vfat umask=0077,x-systemd.automount,x-systemd.idle-timeout=120 0 0
-PARTLABEL=helix-data /var/lib/helix-data ext4 defaults 0 2
+# Datos itself (/var/lib/helix-data) and the ESP (/efi): helix-disk, from this slot's own disk.
 /var/lib/helix-data/helix /var/lib/helix none bind,x-systemd.requires-mounts-for=/var/lib/helix-data 0 0
 /var/lib/helix-data/private /var/lib/private none bind,x-systemd.requires-mounts-for=/var/lib/helix-data 0 0
 /var/lib/helix-data/home /home none bind,x-systemd.requires-mounts-for=/var/lib/helix-data 0 0
 EOF
 echo 1 > "$ROOT/etc/helix/version"
 
-# The entry of a slot: its version first (systemd-boot boots the newest that is not bad), and
-# panic=10, so that a slot that cannot even mount its root goes round again instead of stopping.
-entry() { # slot version partuuid
-  printf 'title Hélix %s (ranura %s)\nsort-key helix\nversion %s\nlinux /%s/vmlinuz\ninitrd /%s/initrd.img\noptions root=PARTUUID=%s rw console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 panic=10\n' \
-    "$2" "$1" "$2" "$1" "$1" "$3"
-}
-
-log "EFI system partition (systemd-boot)"
+log "EFI system partition (systemd-boot and slot A's UKI, signed with db)"
 ESP=/work/esp.img
 rm -f "$ESP"
 mkfs.vfat -n HELIX-ESP -C "$ESP" $((ESP_MB * 1024)) > /dev/null
-mmd -i "$ESP" ::/EFI ::/EFI/BOOT ::/loader ::/loader/entries ::/A ::/B
-mcopy -i "$ESP" /usr/lib/systemd/boot/efi/systemd-bootx64.efi ::/EFI/BOOT/BOOTX64.EFI
-mcopy -i "$ESP" "$KERNEL" ::/A/vmlinuz
-mcopy -i "$ESP" "$INITRD" ::/A/initrd.img
+mmd -i "$ESP" ::/EFI ::/EFI/BOOT ::/EFI/Linux ::/loader
+sbsign --key "$KEYS/db.key" --cert "$KEYS/db.crt" --output /work/BOOTX64.EFI \
+  /usr/lib/systemd/boot/efi/systemd-bootx64.efi > /dev/null 2>&1
+mcopy -i "$ESP" /work/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
+uki 1 /work/helix-1.efi
+mcopy -i "$ESP" /work/helix-1.efi ::/EFI/Linux/helix-a.efi
 printf 'default helix-*\ntimeout 0\n' > /work/loader.conf
-entry A 1 "$A_UUID" > /work/helix-a.conf
 mcopy -i "$ESP" /work/loader.conf ::/loader/loader.conf
-mcopy -i "$ESP" /work/helix-a.conf ::/loader/entries/helix-a.conf
 
 log "slot A (ext4, ${ROOT_MB} MiB) and Datos (ext4, ${DATA_MB} MiB)"
 RIMG=/work/root.img
@@ -160,20 +177,29 @@ dd if="$DIMG" of="$DISK" bs=512 seek="$(start 4)" conv=notrunc,sparse status=non
 sgdisk -p "$DISK" | tail -5
 log "done: $DISK ($(du -h --apparent-size "$DISK" | cut -f1))"
 
-# --- 4. The test updates (hito J), each a disk: its version, the slot's image, its kernel and initrd,
-# and the SHA-256 of each (SHA256SUMS). 2: the same system with its number; 3: helix broken, so that
-# it boots but Hélix does not watch; bad: version 3 with its kernel changed after it was summed;
-# old: version 1.
-log "test updates: 2, 3 (helix broken), bad (a piece changed) and old (version 1)"
-bundle() { # name version root-image
-  local dir=/work/update-$1 img=/work/update-$1.img
+# --- 4. The test updates (hitos J and K), each a disk: its version, the slot's image, its UKI
+# (signed with db), SHA256SUMS and SHA256SUMS.sig (SHA256SUMS signed with the update key).
+#   2  the same system with its number          3  helix broken: it boots but Hélix does not watch
+#   bad  version 3 with root.img changed after it was summed           old  version 1
+#   unsigned, other-key, sums-changed  version 3 without SHA256SUMS.sig, signed with someone
+#        else's update key, and with SHA256SUMS changed after it was signed
+#   uki-not-db  version 3 signed right, its UKI signed with someone else's db
+log "test updates: 2, 3 (helix broken), bad, old, unsigned, other-key, sums-changed, uki-not-db"
+bundle() { # name version root-image uki [how: signed|unsigned|other-key|sums-changed|piece-changed]
+  local dir=/work/update-$1 img=/work/update-$1.img how=${5:-signed}
   rm -rf "$dir" "$img" && mkdir -p "$dir"
   echo "$2" > "$dir/version"
-  cp "$KERNEL" "$dir/vmlinuz"
-  cp "$INITRD" "$dir/initrd.img"
+  cp "$4" "$dir/helix.efi"
   cp --sparse=always "$3" "$dir/root.img"
-  (cd "$dir" && sha256sum version vmlinuz initrd.img root.img > SHA256SUMS)
-  mke2fs -q -t ext4 -L "helix-update-$1" -d "$dir" "$img" "$(( $(du -m --apparent-size "$3" | cut -f1) + 400 ))M"
+  (cd "$dir" && sha256sum version helix.efi root.img > SHA256SUMS)
+  local key=update
+  [ "$how" = other-key ] && key=other-update
+  [ "$how" = unsigned ] || openssl dgst -sha256 -sign "$KEYS/$key.key" -out "$dir/SHA256SUMS.sig" "$dir/SHA256SUMS"
+  case "$how" in
+    sums-changed) echo "# a line added after it was signed" >> "$dir/SHA256SUMS" ;;
+    piece-changed) printf 'X' | dd of="$dir/root.img" bs=1 seek=1000000 conv=notrunc status=none ;;
+  esac
+  mke2fs -q -t ext4 -L helix-update -d "$dir" "$img" "$(( $(du -m --apparent-size "$3" | cut -f1) + 400 ))M"
   rm -rf "$dir"
 }
 # debugfs writes a file only into the folder it is in: a list of requests, one a line.
@@ -187,19 +213,24 @@ version_of() { # image version (the slot's /etc/helix/version)
   printf '%s\n' "$2" > /work/version.txt
   dbg "$1" "cd /etc/helix" "rm version" "write /work/version.txt version"
 }
+uki 2 /work/helix-2.efi
+uki 3 /work/helix-3.efi
+uki 3 /work/helix-3-other-db.efi other-db
 cp --sparse=always "$RIMG" /work/root-2.img && version_of /work/root-2.img 2
-bundle 2 2 /work/root-2.img
+bundle 2 2 /work/root-2.img /work/helix-2.efi
 cp --sparse=always "$RIMG" /work/root-3.img && version_of /work/root-3.img 3
 printf 'not a program: hito J'"'"'s broken version 3\n' > /work/broken-helix
 dbg /work/root-3.img "cd /usr/bin" "rm helix" "write /work/broken-helix helix" "sif helix mode 0100755"
-bundle 3 3 /work/root-3.img
+bundle 3 3 /work/root-3.img /work/helix-3.efi
 rm -f /work/root-2.img /work/root-3.img
-# bad: summed as version 3 (newer than 2, so that it is its sum that refuses it), then one byte of
-# its kernel changed; with a small root image (the kernel's sum fails first). old: version 1.
+# The ones that are refused are version 3 (newer than 2, so that it is not their version that
+# refuses them), with a small root image; old is version 1.
 truncate -s 4M /work/root-small.img && mke2fs -q -t ext4 /work/root-small.img
-bundle bad 3 /work/root-small.img
-head -c 1000000 "$KERNEL" > /work/vmlinuz-changed && printf 'X' >> /work/vmlinuz-changed && tail -c +1000002 "$KERNEL" >> /work/vmlinuz-changed
-dbg /work/update-bad.img "rm vmlinuz" "write /work/vmlinuz-changed vmlinuz"
-bundle old 1 /work/root-small.img
-rm -f /work/root-small.img /work/vmlinuz-changed
+bundle bad 3 /work/root-small.img /work/helix-3.efi piece-changed
+bundle old 1 /work/root-small.img /work/helix-1.efi
+bundle unsigned 3 /work/root-small.img /work/helix-3.efi unsigned
+bundle other-key 3 /work/root-small.img /work/helix-3.efi other-key
+bundle sums-changed 3 /work/root-small.img /work/helix-3.efi sums-changed
+bundle uki-not-db 3 /work/root-small.img /work/helix-3-other-db.efi
+rm -f /work/root-small.img
 ls -la --block-size=M /work/update-*.img | awk '{print "  " $5, $9}'

@@ -1,0 +1,56 @@
+#!/bin/sh
+# Hito K (docs/sistema.md): the root of this boot. The signed UKI is the same on every disk and
+# has no root= in it: the root is the slot of the entry systemd-boot started (LoaderEntrySelected,
+# helix-a… or helix-b…), on the disk of the EFI system partition the firmware booted from
+# (LoaderDevicePartUUID). Another Hélix disk in the machine has slots with the same names, and
+# is not looked at. If anything is missing, the root stays unset, the initrd stops, and panic=10
+# restarts the machine: that try counts. Only the shell, klibc's tools, blkid, and the tail and
+# tr that hooks/helix-root brings.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in prereqs) prereqs; exit 0 ;; esac
+
+[ -z "$ROOT" ] || exit 0 # a root= on the command line (no Secure Boot) is left as it is
+LOADER=4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+VARS=/sys/firmware/efi/efivars
+say() { echo "HELIX-ROOT: $*" > /dev/console; }
+
+mounted=no
+if [ ! -e "$VARS/LoaderEntrySelected-$LOADER" ]; then
+  mount -t efivarfs efivarfs "$VARS" 2> /dev/null && mounted=yes
+fi
+# A UEFI variable: 4 bytes of attributes, then UTF-16; these are ASCII.
+efivar() { [ -r "$VARS/$1-$LOADER" ] && tail -c +5 "$VARS/$1-$LOADER" | tr -d '\000'; }
+ENTRY=$(efivar LoaderEntrySelected)
+ESP_UUID=$(efivar LoaderDevicePartUUID | tr 'A-Z' 'a-z')
+[ "$mounted" = yes ] && umount "$VARS"
+
+case "$ENTRY" in
+  helix-a*) LABEL=helix-a ;;
+  helix-b*) LABEL=helix-b ;;
+  *) say "the entry that booted ('$ENTRY') is not a slot's: no root"; exit 0 ;;
+esac
+# The disk's partitions may still be coming up.
+ESP=""
+tries=0
+while [ -z "$ESP" ] && [ $tries -lt 30 ]; do
+  set -- $(blkid -t PARTUUID="$ESP_UUID" -o device 2> /dev/null)
+  ESP=${1:-}
+  [ -n "$ESP" ] || sleep 1
+  tries=$((tries + 1))
+done
+[ -n "$ESP" ] || { say "no EFI system partition $ESP_UUID: no root"; exit 0; }
+DISK=""
+for d in /sys/block/*; do
+  [ -e "$d/${ESP##*/}" ] && DISK=${d##*/}
+done
+for part in /sys/block/"$DISK"/"$DISK"*; do
+  dev=/dev/${part##*/}
+  if [ "$(blkid -s PARTLABEL -o value "$dev" 2> /dev/null)" = "$LABEL" ]; then
+    uuid=$(blkid -s PARTUUID -o value "$dev")
+    echo "ROOT=PARTUUID=$uuid" >> /conf/param.conf
+    say "entry $ENTRY: $LABEL on $DISK ($dev, PARTUUID $uuid), the disk of the EFI system partition $ESP_UUID"
+    exit 0
+  fi
+done
+say "no $LABEL on ${DISK:-no disk}: no root"

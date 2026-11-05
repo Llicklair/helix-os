@@ -1,0 +1,9 @@
+#!/bin/sh
+# Hito K: what scripts/local-top/helix-root needs in the initrd besides klibc's tools.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in prereqs) prereqs; exit 0 ;; esac
+. /usr/share/initramfs-tools/hook-functions
+copy_exec /usr/bin/tail /bin
+copy_exec /usr/bin/tr /bin
+copy_exec /sbin/blkid /sbin

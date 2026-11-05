@@ -3,10 +3,10 @@
 runs, from which slot, and how the last update went, on the serial console and in
 /run/helix-update/status.json (the shell's /system, «Acerca de este equipo»).
 
-helix-update leaves what it was asked in Datos (update.json); the boot entries on the EFI system
-partition tell the rest, as systemd-boot counts them: an entry with tries left (helix-a+2-1.conf)
-is still being tried, one with none (helix-a+0-3.conf) did not come up well, and one without a
-counter came up well (systemd-bless-boot took its counter away)."""
+helix-update leaves what it was asked in Datos (update.json); the slots' UKIs on the EFI system
+partition (/EFI/Linux, hito K) tell the rest, as systemd-boot counts them: one with tries left
+(helix-a+2-1.efi) is still being tried, one with none (helix-a+0-3.efi) did not come up well, and
+one without a counter came up well (systemd-bless-boot took its counter away)."""
 
 import json
 import os
@@ -17,7 +17,7 @@ import time
 ESP = "/efi"
 STATE = "/var/lib/helix-data/update.json"
 OUT = "/run/helix-update/status.json"
-ENTRY = re.compile(r"^helix-([ab])(?:\+(\d+)(?:-(\d+))?)?\.conf$")
+ENTRY = re.compile(r"^helix-([ab])(?:\+(\d+)(?:-(\d+))?)?\.efi$")
 
 
 def say(text):
@@ -39,11 +39,10 @@ def read(path, default=""):
 
 
 def running_slot():
-    m = re.search(r"root=PARTUUID=(\S+)", read("/proc/cmdline"))
-    if not m:
-        return "?"
-    label = subprocess.run(["blkid", "-t", f"PARTUUID={m.group(1)}", "-o", "value", "-s", "PARTLABEL"],
-                           capture_output=True, text=True).stdout.strip()
+    """The root's partition label: the UKI names no root (the initrd finds it, hito K)."""
+    root = subprocess.run(["findmnt", "-no", "SOURCE", "/"], capture_output=True, text=True).stdout.strip()
+    label = subprocess.run(["blkid", "-o", "value", "-s", "PARTLABEL", root],
+                           capture_output=True, text=True).stdout.strip() if root else ""
     return {"helix-a": "A", "helix-b": "B"}.get(label, "?")
 
 
@@ -51,7 +50,7 @@ def entries():
     """slot -> (file, tries left or None, tries done or None), from the ESP (its automount)."""
     out = {}
     try:
-        names = sorted(os.listdir(os.path.join(ESP, "loader", "entries")))
+        names = sorted(os.listdir(os.path.join(ESP, "EFI", "Linux")))
     except OSError:
         return out
     for name in names:

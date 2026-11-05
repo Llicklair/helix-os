@@ -37,6 +37,7 @@ VFS = "/var/lib/private/helix-ui/vfs.local.json"
 G4_MARK = "/var/lib/helix/usercheck-g4"
 EFIVARS = "/sys/firmware/efi/efivars"
 LOADER = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
+GLOBAL = "8be4df61-93ca-11d2-aa0d-00e098032b8c"  # UEFI's own variables (SecureBoot)
 
 
 BOOT = "?"  # this boot's id, short: the test tells the boots apart by it
@@ -71,6 +72,19 @@ def efivar(name):
             return f.read()[4:].decode("utf-16-le").rstrip("\0")
     except OSError:
         return None
+
+
+def secure_boot():
+    """K1: what the firmware and the kernel say of Secure Boot, and the kernel's lockdown."""
+    try:
+        with open(f"{EFIVARS}/SecureBoot-{GLOBAL}", "rb") as f:
+            on = f.read()[4:5] == b"\x01"
+    except OSError:
+        on = None
+    lockdown = re.search(r"\[(\w+)\]", read("/sys/kernel/security/lockdown"))
+    kernel = [l for l in run("journalctl", "-k", "-b", "-o", "cat", "--no-pager").splitlines()
+              if "Secure boot" in l or "locked down" in l]
+    return {"secure_boot": on, "lockdown": lockdown.group(1) if lockdown else None, "kernel_said": kernel[:3]}
 
 
 def run(*cmd):
@@ -111,8 +125,8 @@ def g4():
 
 def facts(boot):
     status = json.loads(read("/run/helix-update/status.json", "null") or "null")
-    entries = {os.path.basename(p): sha(p) for p in sorted(glob.glob("/efi/loader/entries/*.conf"))}
-    esp = {p[len("/efi/"):]: sha(p) for p in sorted(glob.glob("/efi/[AB]/*"))}
+    entries = {os.path.basename(p): sha(p) for p in sorted(glob.glob("/efi/EFI/Linux/*.efi"))}
+    esp = {p[len("/efi/"):]: sha(p) for p in sorted(glob.glob("/efi/EFI/BOOT/*"))}
     mounts = {m: run("findmnt", "-no", "SOURCE", m) for m in
               ("/var/lib/helix-data", "/var/lib/helix", "/var/lib/private", "/home", "/")}
     data_dev = re.sub(r"\[.*$", "", mounts["/var/lib/helix-data"])
@@ -126,7 +140,10 @@ def facts(boot):
                 keyboard=re.sub(r"(?s).*XKB_DEFAULT_LAYOUT=(\S+).*", r"\1", read("/etc/helix/keyboard.conf")),
                 zone=os.path.realpath("/etc/localtime").replace("/usr/share/zoneinfo/", ""),
                 settings={n: read(f"/var/lib/helix-data/settings/{n}") for n in ("keyboard.conf", "timezone")},
-                password_kept=sha(LOCK_FILE), update=(status or {}).get("update"), health=health)
+                password_kept=sha(LOCK_FILE), update=(status or {}).get("update"), health=health,
+                cmdline=read("/proc/cmdline"), esp_source=run("findmnt", "-no", "SOURCE", "/efi"),
+                root_partuuid=run("blkid", "-o", "value", "-s", "PARTUUID", re.sub(r"\[.*$", "", mounts["/"])),
+                data_partuuid=run("blkid", "-o", "value", "-s", "PARTUUID", data_dev), **secure_boot())
 
 
 def gpt_auto():
