@@ -12,7 +12,9 @@
 # evidence, nor its record of updates; it is a new partition, so the machine's identity (made from
 # Datos's PARTUUID) is a new one. The EFI system partition gets this one's systemd-boot and the
 # running slot's UKI, as they are, signed with the person's db (hito K): the UKI names no root
-# (the initrd finds the entry's slot on the disk it booted from), so nothing is signed here. The
+# (the initrd finds the entry's slot on the disk it booted from), so nothing is signed here.
+# Hito M: A's entry with its 3 tries (every boot counts), the rescue entry as it is, and
+# systemd-boot's reboot-on-error; Datos without the live disk's record of what came up well. The
 # disk is wiped.
 set -eu
 . /usr/lib/helix/slot.sh
@@ -70,7 +72,7 @@ mount "$DATA" "$WORK/data"
 D=$WORK/data
 cp -a /var/lib/helix-data/. "$D/"
 rm -rf "$D/helix/audit.jsonl" "$D/helix/evidence" "$D/update.json" \
-  "$D/updatecheck.jsonl" "$D/updatecheck-password" 2> /dev/null || true
+  "$D/updatecheck.jsonl" "$D/updatecheck-password" "$D/boot-good" 2> /dev/null || true
 
 say "boot loader on the EFI system partition: this one's systemd-boot and the running slot's UKI, signed"
 RUNNING_LABEL=$(blkid -o value -s PARTLABEL "$SLOT")
@@ -80,8 +82,13 @@ mount "$ESP" "$WORK/esp"
 E=$WORK/esp
 mkdir -p "$E/EFI/BOOT" "$E/EFI/Linux" "$E/loader"
 cp /efi/EFI/BOOT/BOOTX64.EFI "$E/EFI/BOOT/BOOTX64.EFI"
-cp "$UKI" "$E/EFI/Linux/helix-a.efi"
-printf 'default helix-*\ntimeout 0\n' > "$E/loader/loader.conf"
+cp "$UKI" "$E/EFI/Linux/helix-a+3.efi"
+if [ -e /efi/EFI/Linux/helix-rescue.efi ]; then
+  cp /efi/EFI/Linux/helix-rescue.efi "$E/EFI/Linux/helix-rescue.efi"
+else
+  say "this disk has no rescue entry (/efi/EFI/Linux/helix-rescue.efi): the installed one has none either"
+fi
+printf 'default helix-*\ntimeout 0\nreboot-on-error auto\n' > "$E/loader/loader.conf"
 sync
 VERSION=$(cat /etc/helix/version)
-say "installed on $DISK (slot A PARTUUID $A_UUID, version $VERSION, with $(basename "$UKI") as helix-a.efi; slot B empty): boot from it"
+say "installed on $DISK (slot A PARTUUID $A_UUID, version $VERSION, with $(basename "$UKI") as helix-a+3.efi, and the rescue entry; slot B empty): boot from it"

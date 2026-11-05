@@ -16,7 +16,11 @@ OFF=$(( $(sgdisk -i 1 "$DISK" | sed -n 's/^First sector: \([0-9]*\).*/\1/p') * 5
 ESP="$DISK@@$OFF"
 W=/tmp/k2
 rm -rf "$W" && mkdir -p "$W"
-mcopy -n -i "$ESP" ::/EFI/Linux/helix-a.efi "$W/good.efi"
+# Hito M: A's entry has a counter in its name (helix-a+3.efi): every boot counts.
+a_entries() { mdir -/ -b -i "$ESP" ::/EFI/Linux 2> /dev/null | grep '/helix-a[^/]*\.efi$'; }
+A_ENTRY=$(a_entries | head -n 1)
+[ -n "$A_ENTRY" ] || { echo "[secure] slot A has no entry on the disk the first boots left"; exit 1; }
+mcopy -n -i "$ESP" "$A_ENTRY" "$W/good.efi"
 
 cp "$W/good.efi" "$W/byte-changed.efi"
 printf '\x5a' | dd of="$W/byte-changed.efi" bs=1 seek=20000000 conv=notrunc status=none
@@ -33,8 +37,11 @@ A_UUID=$(sgdisk -i 2 "$DISK" | sed -n 's/^Partition unique GUID: \(\S*\).*/\1/p'
 printf 'title Ubuntu kernel\nlinux /ubuntu/vmlinuz\ninitrd /ubuntu/initrd.img\noptions root=PARTUUID=%s rw console=ttyS0,115200\n' \
   "$A_UUID" > "$W/helix-a.conf"
 
+# What is refused goes in as helix-a.efi, without a counter, as in hito K: systemd-boot hands the
+# firmware's refusal back to it (reboot-on-error auto restarts only an entry with tries left), and
+# the firmware stops. M2 is the case with tries.
 clear_esp() {
-  mdel -i "$ESP" ::/EFI/Linux/helix-a.efi 2> /dev/null || true
+  for f in $(a_entries); do mdel -i "$ESP" "$f" 2> /dev/null || true; done
   mdel -i "$ESP" ::/loader/entries/helix-a.conf 2> /dev/null || true
 }
 boot() { # case

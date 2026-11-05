@@ -1,0 +1,17 @@
+[Unit]
+Description=Hélix: this boot came up well, so its entry gets its 3 tries back (hito M)
+Documentation=file:///usr/share/doc/helix/sistema.md
+# helix-health is RequiredBy boot-complete.target: this runs only once it passed.
+Requires=boot-complete.target
+After=boot-complete.target
+RequiresMountsFor=/var/lib/helix-data /efi
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/helix/boot-good.sh
+
+[Install]
+WantedBy=multi-user.target

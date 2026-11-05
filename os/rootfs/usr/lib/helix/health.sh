@@ -1,8 +1,8 @@
 #!/bin/sh
 # helix-health.service (docs/sistema.md, hito J): whether this boot came up well. Hélix watches
 # (helix watch renews its status), the shell server answers on 127.0.0.1, and the desktop loaded
-# the shell. Then boot-complete.target is reached, and systemd marks this boot's entry good (a
-# version with tries left keeps them otherwise). If helix has failed (or keeps restarting), or it
+# the shell. Then boot-complete.target is reached, and helix-boot-good gives this boot's entry its
+# 3 tries back (hito M: every boot counts). If helix has failed (or keeps restarting), or it
 # is not all up in 15 minutes, it fails, and the unit restarts the machine: the entry has one try
 # fewer, and with none left systemd-boot boots the version before.
 say() { echo "HELIX-HEALTH: $*" > /dev/console; echo "HELIX-HEALTH: $*"; }

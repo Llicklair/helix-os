@@ -17,6 +17,11 @@ PREREQ=""
 prereqs() { echo "$PREREQ"; }
 case "$1" in prereqs) prereqs; exit 0 ;; esac
 
+# Hito M: the rescue entry's command line says helix.rescue. It has no root: the rescue runs
+# from memory, and never comes back (it restarts or powers off when the person asks).
+for x in $(cat /proc/cmdline); do
+  [ "$x" = helix.rescue ] && exec /bin/sh /usr/lib/helix/rescue.sh
+done
 [ -z "$ROOT" ] || exit 0 # a root= on the command line (no Secure Boot) is left as it is
 LOADER=4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
 VARS=/sys/firmware/efi/efivars

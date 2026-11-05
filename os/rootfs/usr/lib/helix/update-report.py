@@ -5,8 +5,10 @@ runs, from which slot, and how the last update went, on the serial console and i
 
 helix-update leaves what it was asked in Datos (update.json); the slots' UKIs on the EFI system
 partition (/EFI/Linux, hito K) tell the rest, as systemd-boot counts them: one with tries left
-(helix-a+2-1.efi) is still being tried, one with none (helix-a+0-3.efi) did not come up well, and
-one without a counter came up well (systemd-bless-boot took its counter away)."""
+(helix-a+2-1.efi) is being tried, and one with none (helix-a+0-3.efi) did not come up in them.
+Hito M: every boot counts, so a version's entry always has a counter; which version came up well
+in each slot is in Datos (boot-good/A, boot-good/B, from helix-boot-good), and a version the
+rescue wrote says so in the EFI system partition (/EFI/helix/rescue.json)."""
 
 import glob
 import json
@@ -17,6 +19,8 @@ import time
 
 ESP = "/efi"
 STATE = "/var/lib/helix-data/update.json"
+GOOD = "/var/lib/helix-data/boot-good"
+RESCUE = os.path.join(ESP, "EFI", "helix", "rescue.json")
 OUT = "/run/helix-update/status.json"
 ENTRY = re.compile(r"^helix-([ab])(?:\+(\d+)(?:-(\d+))?)?\.efi$")
 
@@ -81,6 +85,12 @@ def when(t):
     return time.strftime("%d/%m/%Y %H:%M", time.localtime(t))
 
 
+def came_up_well(slot):
+    """The version that last came up well in that slot (helix-boot-good), or None."""
+    words = read(os.path.join(GOOD, slot)).split()
+    return int(words[0]) if words and words[0].isdigit() else None
+
+
 def main():
     version = int(read("/etc/helix/version", "0") or 0)
     slot = running_slot()
@@ -89,22 +99,45 @@ def main():
         asked = json.loads(read(STATE, "null"))
     except ValueError:
         asked = None
+    try:
+        rescued = json.loads(read(RESCUE, "null"))
+    except ValueError:
+        rescued = None
     update = {"state": "none", "text": "Sin actualizaciones todavía: es la versión con la que se instaló."}
-    if asked:
+    name, left, done = found.get(slot, (None, None, None))
+    good_here = came_up_well(slot) == version
+    if (rescued and rescued.get("version") == version and rescued.get("slot") == slot
+            and rescued.get("time", 0) >= (asked or {}).get("time", 0)):
+        # Hito M: the rescue wrote this version, from an update disk.
+        how = "Arrancó bien." if good_here else f"Comprobando que arranca bien (intento {done} de {(done or 0) + (left or 0)})."
+        update = {"state": "rescued", "text": f"La versión {version} la escribió el rescate el {when(rescued['time'])}, "
+                                              f"desde un disco de actualización. {how}",
+                  "from": None, "to": version, "to_slot": slot, "entry": name}
+        say(f"version {version} runs from slot {slot}: the rescue wrote it from {rescued.get('disk', 'an update disk')}; "
+            + ("it came up well" if good_here else f"checking that it comes up well (try {done} of {(done or 0) + (left or 0)}, entry {name})"))
+    elif asked:
         to, frm, to_slot = asked.get("to"), asked.get("from"), asked.get("to_slot")
         name, left, done = found.get(to_slot, (None, None, None))
         if version == to and slot == to_slot:
-            if left is None:
+            if good_here:
                 update = {"state": "good", "text": f"Actualizado de la versión {frm} a la {to} el {when(asked['time'])}. Arrancó bien."}
                 say(f"version {to} runs from slot {slot}: updated from {frm}; it came up well (entry {name})")
             else:
                 update = {"state": "trying", "text": f"Actualizado de la versión {frm} a la {to} el {when(asked['time'])}. "
-                                                     f"Comprobando que arranca bien (intento {done} de {done + left})."}
-                say(f"version {to} runs from slot {slot}: updated from {frm}; checking that it comes up well (try {done} of {done + left}, entry {name})")
+                                                     f"Comprobando que arranca bien (intento {done} de {(done or 0) + (left or 0)})."}
+                say(f"version {to} runs from slot {slot}: updated from {frm}; checking that it comes up well "
+                    f"(try {done} of {(done or 0) + (left or 0)}, entry {name})")
         elif version < (to or 0) and left == 0:
-            update = {"state": "failed", "text": f"La versión {to} no arrancó bien en {done} intentos: el equipo volvió solo a la {version}. "
-                                                 "No se ha perdido nada tuyo."}
-            say(f"version {to} did not come up well in {done} tries: back on version {version} (slot {slot}) by itself")
+            if came_up_well(to_slot) == to:
+                # Hito M: it came up well before, and has stopped booting (a byte changed, a UKI refused...).
+                update = {"state": "failed", "text": f"La versión {to} arrancó bien antes, pero ahora no arrancó en {done} intentos: "
+                                                     f"el equipo volvió solo a la {version}. No se ha perdido nada tuyo."}
+                say(f"version {to} in slot {to_slot} came up well before, but did not in {done} tries now: "
+                    f"back on version {version} (slot {slot}) by itself")
+            else:
+                update = {"state": "failed", "text": f"La versión {to} no arrancó bien en {done} intentos: el equipo volvió solo a la {version}. "
+                                                     "No se ha perdido nada tuyo."}
+                say(f"version {to} did not come up well in {done} tries: back on version {version} (slot {slot}) by itself")
         elif version < (to or 0):
             update = {"state": "pending", "text": f"La versión {to} está escrita en la ranura {to_slot}: el próximo arranque será de ella."}
             say(f"version {to} is written in slot {to_slot}, for the next boot; version {version} runs from slot {slot}")

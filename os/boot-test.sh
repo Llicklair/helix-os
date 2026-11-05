@@ -13,7 +13,9 @@ set -uo pipefail
 DISK=$1
 OUT=$2
 MINUTES=${3:-40}
-CHECKS=${CHECKS:-SELFTEST QUIET DESKTOP USER SETUP-CHECK}
+# Hito M: BOOT-GOOD too, so that a boot the test ends has given its entry its tries back (every
+# boot counts: three boots cut before it would leave the slot without tries).
+CHECKS=${CHECKS:-SELFTEST QUIET DESKTOP USER SETUP-CHECK BOOT-GOOD}
 EXTRA=()
 [ -n "${POWER:-}" ] && EXTRA=(-smbios type=11,value=io.systemd.credential:helix.powertest=1)
 # Hito K: another Hélix disk in the same machine (ALSO=<image>, read-only), that must not be booted from.

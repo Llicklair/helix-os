@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Hitos J, K and L (docs/sistema.md): what the tests read from the disk from outside the machine,
-and their verdicts.
+"""Hitos J, K, L and M (docs/sistema.md): what the tests read from the disk from outside the
+machine, and their verdicts.
 
   update-judge.py measure <disk image> <out.json>   the partitions, every file of the EFI system
                                                     partition with its SHA-256, and each slot's
@@ -10,8 +10,15 @@ and their verdicts.
   update-judge.py installed <disk image> <out.json> J7: the disk helix-install left
   update-judge.py own-slot <serial> <disk image> <name>  K3: that boot's root and Datos are the disk's
   update-judge.py secure <out dir>                  K1-K6, one line each; secure/secure-result.txt
-  update-judge.py change-byte <disk> <slot> helix|tree <out.json>  L2, L3: one byte of a slot changed
+  update-judge.py change-byte <disk> <slot> helix|tree|uki <out.json>  L2, L3, M: one byte of a
+                                                    slot changed, or of its UKI
   update-judge.py verity <out dir>                  L1-L5, one line each; verity/verity-result.txt
+  update-judge.py partition-sha <disk> <label>      M3: one partition's SHA-256
+  update-judge.py verify-slots <disk> <out.json>    M4: L1's check from outside, of one disk
+  update-judge.py rescue <out dir>                  M1-M5, one line each; rescue/rescue-result.txt
+
+Hito M: every boot counts, so an entry's name carries its counter (helix-a+3.efi, helix-a+2-1.efi):
+the verdicts look at an entry by its slot and its contents, not by its exact name.
 
 No loop devices: sgdisk gives each partition's place, mtools reads the EFI system partition at
 its offset (image@@offset), debugfs and e2fsck an ext4 one (image?offset=N); pefile reads a
@@ -64,6 +71,12 @@ def uki_sections(data):
         elif name == ".initrd":
             out["initrd"] = body
     return out
+
+
+def slot_entries(esp, slot):
+    """{name: file} of the EFI system partition's entries for that slot (helix-a or helix-b),
+    whatever counter their name has (hito M)."""
+    return {k: v for k, v in esp.items() if re.fullmatch(rf"EFI/Linux/{slot}(\+\d+(-\d+)?)?\.efi", k)}
 
 
 def uki_version(uki):
@@ -232,7 +245,7 @@ def judge(outdir):
     try:
         layout = (names == ["helix-esp", "helix-a", "helix-b", "helix-data"]
                   and m0["partitions"]["helix-a"]["bytes"] == m0["partitions"]["helix-b"]["bytes"])
-        j1 = (layout and one and one["version"] == 1 and one["slot"] == "A" and one["selected"] == "helix-a.efi"
+        j1 = (layout and one and one["version"] == 1 and one["slot"] == "A" and (one["selected"] or "").startswith("helix-a")
               and in_datos(one) and "XKB_DEFAULT_LAYOUT=es" in one["settings"]["keyboard.conf"]
               and one["settings"]["timezone"] == "Europe/Madrid" and one["learned"] and one["g4"] == "there, unchanged"
               and pw1.get("password_set") == 200 and pw1.get("password_kept"))
@@ -247,7 +260,7 @@ def judge(outdir):
 
     # J2: version 2 checked and written into B with 3 tries, A and its entry untouched; the next boot is 2 from B.
     try:
-        a_entry = lambda m: {k: v["sha256"] for k, v in m["esp"].items() if k == "EFI/Linux/helix-a.efi"}
+        a_entry = lambda m: sorted(v["sha256"] for v in slot_entries(m["esp"], "helix-a").values())
         j2 = (up1.get("code") == 0 and any("written into slot B" in l and "helix-b+3.efi" in l for l in up1.get("said", []))
               and two and two["version"] == 2 and two["slot"] == "B" and (two["count_path"] or "").endswith("helix-b+2-1.efi")
               and len(a_entry(m0)) == 1 and a_entry(m0) == a_entry(m1) and m1["slots"]["A"]["version"] == "1" and m1["slots"]["A"]["fsck"] == 0)
@@ -272,11 +285,12 @@ def judge(outdir):
         healthy = said("1-to-2", r"HELIX-HEALTH: PASS: version 2")
         again = u2[0] if u2 else None
         boot_test = open(os.path.join(outdir, "2-again", "result.txt")).read().strip()
-        j4 = (healthy and "helix-b.efi" in entries(m1) and not any(e.startswith("helix-b+") for e in entries(m1))
-              and again and again["version"] == 2 and again["slot"] == "B" and again["selected"] == "helix-b.efi"
-              and not again["count_path"] and boot_test == "pass")
+        good = said("1-to-2", r"HELIX-BOOT-GOOD: PASS: version 2 came up well from slot B: its entry has its 3 tries again")
+        j4 = (healthy and good and "helix-b+3.efi" in entries(m1)
+              and again and again["version"] == 2 and again["slot"] == "B" and (again["selected"] or "").startswith("helix-b")
+              and (again["count_path"] or "").endswith("helix-b+2-1.efi") and boot_test == "pass")
         check("J4 the good one stays", j4,
-              f"{healthy[:1]}; the entries then {entries(m1)}; the next boot: version {again and again['version']} from slot "
+              f"{healthy[:1]}; {good[:1]}; the entries then {entries(m1)}; the next boot: version {again and again['version']} from slot "
               f"{again and again['slot']} (entry {again and again['selected']}, counting {again and again['count_path']}), "
               f"with the checks of the other hitos: {boot_test}")
     except (KeyError, TypeError, OSError) as e:
@@ -340,7 +354,7 @@ def installed(disk, out):
     with open(out) as f:
         m = json.load(f)
     names = list(m["partitions"])
-    uki = (m["esp"].get("EFI/Linux/helix-a.efi") or {}).get("uki")
+    uki = (m["esp"].get("EFI/Linux/helix-a+3.efi") or {}).get("uki")
     entry_version = uki_version(uki)
     a, b = m["slots"]["A"], m["slots"]["B"]
     data = m["partitions"].get("helix-data")
@@ -348,7 +362,8 @@ def installed(disk, out):
                 if data and ext4_cat(disk, data["offset"], n) is not None]
     ok = (names == ["helix-esp", "helix-a", "helix-b", "helix-data"]
           and m["partitions"]["helix-a"]["bytes"] == m["partitions"]["helix-b"]["bytes"]
-          and sorted(k for k in m["esp"] if k.startswith("EFI/Linux/")) == ["EFI/Linux/helix-a.efi"]
+          and sorted(k for k in m["esp"] if k.startswith("EFI/Linux/")) == ["EFI/Linux/helix-a+3.efi", "EFI/Linux/helix-rescue.efi"]
+          and "reboot-on-error auto" in m["esp"].get("loader/loader.conf", {}).get("text", "")
           and "EFI/BOOT/BOOTX64.EFI" in m["esp"] and "root=" not in (uki or {}).get("cmdline", "root=")
           and "default helix-*" in m["esp"].get("loader/loader.conf", {}).get("text", "")
           and entry_version and a["version"] == entry_version and a["fsck"] == 0
@@ -681,7 +696,28 @@ def change_byte(disk, label, where, out):
     """L2 and L3: one byte of a slot changed from outside the machine, inside the program helix
     (the first block of /usr/bin/helix) or in the hash tree (its first block, the top of the
     tree). It says where, and what the byte was."""
-    p = partitions(disk)[label]
+    parts = partitions(disk)
+    p = parts[label]
+    if where == "uki":
+        # Hito M: a byte of the slot's UKI, at the place hito K changed one (it is in the signed image).
+        image = f"{disk}@@{parts['helix-esp']['offset']}"
+        names = [n for n in run("mdir", "-/", "-b", "-i", image, "::/EFI/Linux").stdout.split()
+                 if re.search(rf"/{label}(\+\d+(-\d+)?)?\.efi$", n)]
+        data = bytearray(subprocess.run(["mcopy", "-n", "-i", image, names[0], "-"], capture_output=True).stdout)
+        at = 20000000
+        was = data[at]
+        data[at] ^= 0xFF
+        tmp = f"/tmp/uki-{os.getpid()}.efi"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        run("mcopy", "-o", "-i", image, tmp, names[0])
+        os.remove(tmp)
+        told = {"disk": disk, "slot": label, "where": "uki", "file": names[0][3:], "offset_in_file": at,
+                "was": was, "now": was ^ 0xFF}
+        with open(out, "w") as f:
+            json.dump(told, f, indent=1)
+        print(f"[rescue] changed one byte of {names[0][3:]} (byte {at}): {was:#04x} -> {was ^ 0xFF:#04x}", flush=True)
+        return
     if where == "helix":
         r = run("debugfs", "-c", "-R", "bmap /usr/bin/helix 0", f"{disk}?offset={p['offset']}")
         block = int(r.stdout.split()[-1])
@@ -872,6 +908,192 @@ def verity(outdir):
     return 0 if ok else 1
 
 
+# --- hito M ----------------------------------------------------------------------------------
+def partition_sha(disk, label):
+    p = partitions(disk)[label]
+    print(region_sha256(disk, p["offset"], p["bytes"]))
+
+
+def rescue(outdir):
+    verdict = {}
+
+    def check(name, ok, detail):
+        verdict[name] = bool(ok)
+        print(f"{name}: {'PASS' if ok else 'FAIL'} ({detail})", flush=True)
+
+    def text(path):
+        try:
+            with open(path, "rb") as f:
+                return f.read().decode(errors="replace").replace("\r", "")
+        except OSError:
+            return ""
+
+    def load(path, default=None):
+        try:
+            with open(path) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return default
+
+    D = os.path.join(outdir, "rescue")
+    os.makedirs(D, exist_ok=True)
+
+    def lines(case):
+        # Not systemd's echo of the console lines (with a timestamp), only the lines themselves.
+        return [l for l in text(os.path.join(D, case, "serial.log")).splitlines() if not re.match(r"^\[ *\d+\.\d+\] HELIX", l)]
+
+    def said(case, pattern):
+        return [l for l in lines(case) if re.search(pattern, l)]
+
+    def entries(name):
+        return sorted(k.rsplit("/", 1)[1] for k in (load(os.path.join(D, name), {}) or {}).get("esp", {}) if k.startswith("EFI/Linux/"))
+
+    def records(name):
+        try:
+            return [json.loads(l) for l in open(os.path.join(D, name)) if l.strip()]
+        except (OSError, ValueError):
+            return []
+
+    def boots_in(case, recs):
+        ids = list(dict.fromkeys(re.findall(r"HELIX-UPDATECHECK: boot ([0-9a-f]{8}):", text(os.path.join(D, case, "serial.log")))))
+        return [r for r in recs if r["kind"] == "boot" and r["boot_id"][:8] in ids]
+
+    def person(last, before):
+        return {"learned the same": last.get("learned") is not None and last["learned"] == before.get("learned"),
+                "learned again": last.get("learned_this_boot"), "G4 file": last.get("g4"),
+                "keyboard": last.get("keyboard"), "zone": last.get("zone"),
+                "password kept": before.get("password_kept") is not None and last.get("password_kept") == before["password_kept"],
+                "it opens the desktop": last.get("password_opens")}
+
+    def person_ok(p):
+        return (p.get("learned the same") and not p.get("learned again") and p.get("G4 file") == "there, unchanged"
+                and p.get("keyboard") == "es" and p.get("zone") == "Europe/Madrid" and p.get("password kept")
+                and p.get("it opens the desktop") == 200)
+
+    came_back = r"HELIX-UPDATE: (version 2 in slot B came up well before, but did not in 3 tries now: back on version 1[^\n]*)"
+
+    # M1: the entry of version 2 in B gets its 3 tries back when it comes up well; with a byte
+    # changed in B, 3 tries stopped by dm-verity, then version 1 in A, which says 2 came up well before.
+    try:
+        good = said("m-good", r"HELIX-BOOT-GOOD: PASS: version 2 came up well from slot B: its entry has its 3 tries again")
+        log = "\n".join(lines("m1"))
+        changed = load(os.path.join(D, "m1-changed.json"), {})
+        corrupted = re.findall(r"device-mapper: verity: [\d:]+: data block (\d+) is corrupted", log)
+        told = re.findall(came_back, log)
+        last = (boots_in("m1", records("m1-facts.jsonl")) or [{}])[-1]
+        m1 = (good and "helix-b+3.efi" in entries("m-good-disk.json") and len(corrupted) >= 3
+              and set(corrupted) == {str(changed.get("block"))} and log.count("dm-verity device corrupted") == 3
+              and log.count("Linux version") == 4 and told and last.get("version") == 1 and last.get("slot") == "A"
+              and "helix-b+0-3.efi" in entries("m1-disk.json"))
+        check("M1 what came up well counts too", m1,
+              f"{good[:1]}; the entries then {entries('m-good-disk.json')}; byte changed in block {changed.get('block')} of B; "
+              f"dm-verity stopped {log.count('dm-verity device corrupted')} boots (blocks {sorted(set(corrupted))}); "
+              f"{log.count('Linux version')} kernels in one machine; then version {last.get('version')} from slot {last.get('slot')}, "
+              f"which said {told[:1]}; the entries {entries('m1-disk.json')}")
+    except (KeyError, TypeError, IndexError) as e:
+        check("M1 what came up well counts too", False, f"a fact is missing: {e!r}")
+
+    # M2: a byte of B's UKI changed: refused 3 times, systemd-boot restarts each time, then version 1
+    # in A, which says so; B's kernel never runs.
+    try:
+        log = "\n".join(lines("m2"))
+        changed = load(os.path.join(D, "m2-changed.json"), {})
+        # systemd-boot's line for the firmware's refusal names the entry and the firmware's status.
+        refused = re.findall(r"(\S*helix-b[^\s:]*)[^\n]*(Access denied|Security Violation)", log)
+        restarted = log.count("Failed to start boot entry")
+        told = re.findall(came_back, log)
+        last = (boots_in("m2", records("m2-facts.jsonl")) or [{}])[-1]
+        m2 = (changed.get("file", "").startswith("EFI/Linux/helix-b") and len(refused) >= 3 and restarted == 3
+              and log.count("Linux version") == 1 and "HELIX-ROOT: entry helix-b" not in log
+              and told and last.get("version") == 1 and last.get("slot") == "A" and "helix-b+0-3.efi" in entries("m2-disk.json"))
+        check("M2 a refused UKI gives way too", m2,
+              f"byte {changed.get('offset_in_file')} of {changed.get('file')} changed; the firmware refused {refused}; "
+              f"systemd-boot said it would restart {restarted} times; {log.count('Linux version')} kernels in one machine; "
+              f"then version {last.get('version')} from slot {last.get('slot')}, which said {told[:1]}; the entries {entries('m2-disk.json')}")
+    except (KeyError, TypeError, IndexError) as e:
+        check("M2 a refused UKI gives way too", False, f"a fact is missing: {e!r}")
+
+    # M3: with a byte changed in A too, after A's tries the rescue boots by itself, mounting no slot
+    # and not Datos; it says each slot's version, no tries left, its UKI signed with db, and the
+    # block that does not match, on the screen and the serial console; then it waits 3 minutes.
+    try:
+        log = "\n".join(lines("m3"))
+        before_rescue = log.split("HELIX-RESCUE:", 1)[0]
+        ca, cb = load(os.path.join(D, "m3-changed-a.json"), {}), load(os.path.join(D, "m3-changed-b.json"), {})
+        wait = load(os.path.join(D, "m3-wait.json"), {})
+        slot_said = {s: (said("m3", rf"HELIX-RESCUE: slot {s} ") or [""])[0] for s in "AB"}
+        screen = {s: (said("m3", rf"HELIX-RESCUE-SCREEN:\s+Ranura {s}:") or [""])[0] for s in "AB"}
+        want = {"A": ("1", ca.get("block")), "B": ("2", cb.get("block"))}
+        slots_ok = all(f"version {v}," in slot_said[s] and "0 of 3 tries left" in slot_said[s] and "its UKI is signed with db" in slot_said[s]
+                       and f"data block {b} does not match its root hash" in slot_said[s]
+                       and f"versión {v};" in screen[s] and "le quedan 0 de 3 intentos" in screen[s] and "su UKI la firmó tu clave" in screen[s]
+                       and f"el bloque {b} no cuadra con su firma" in screen[s] for s, (v, b) in want.items())
+        mounts = (said("m3", r"HELIX-RESCUE: mounted: ") or [""])[0]
+        parts = load(os.path.join(D, "m3-disk.json"), {}).get("partitions", {})
+        nums = {n: v["number"] for n, v in parts.items()}
+        mounted_bad = [n for n in ("helix-a", "helix-b", "helix-data") if n in nums and re.search(rf"/dev/vda{nums[n]}\b", mounts)]
+        m3 = (said("m3", r"HELIX-RESCUE: no slot has tries left: the rescue booted by itself") and slots_ok
+              and before_rescue.count("dm-verity device corrupted") == 6 and before_rescue.count("Linux version") == 7
+              and mounts and not mounted_bad and f"/dev/vda{nums.get('helix-esp')}" in mounts
+              and wait.get("QEMU still running") == "yes" and wait.get("kernels when it waited") == wait.get("kernels 3 minutes later")
+              and wait.get("times it said it waits") == 1
+              and wait.get("Datos sha256 when it waited") and wait.get("Datos sha256 when it waited") == wait.get("Datos sha256 3 minutes later")
+              and os.path.exists(os.path.join(D, "m3", "rescue.png")))
+        check("M3 with both slots broken, the rescue boots by itself", m3,
+              f"dm-verity stopped {before_rescue.count('dm-verity device corrupted')} boots, {before_rescue.count('Linux version')} kernels "
+              f"up to the rescue's; it said {[l.split('HELIX-RESCUE: ', 1)[-1] for l in slot_said.values()]}; on the screen "
+              f"{[l.split('HELIX-RESCUE-SCREEN: ', 1)[-1].strip() for l in screen.values()]}; changed blocks A {ca.get('block')}, "
+              f"B {cb.get('block')}; {mounts.split('HELIX-RESCUE: ', 1)[-1]} (slots or Datos among them: {mounted_bad or 'none'}); "
+              f"waiting: {wait}")
+    except (KeyError, TypeError, IndexError, AttributeError) as e:
+        check("M3 with both slots broken, the rescue boots by itself", False, f"a fact is missing: {e!r}")
+
+    # M4: it refuses the disk without a signature, saying why, offers version 2, and with the key
+    # checks it whole, writes it into a slot that does not match, with 3 tries, and restarts.
+    # Version 2 comes up well from that slot and says the rescue wrote it; the person's is as before.
+    try:
+        refused = said("m3", r"HELIX-RESCUE: update /dev/vdb: refused: SHA256SUMS has no signature")
+        offered = said("m3", r"HELIX-RESCUE: update /dev/vdc: version 2, signed with the update key, its UKI with db")
+        typed = said("m3", r"HELIX-RESCUE: the person typed 'e'")
+        checked = said("m3", r"HELIX-RESCUE: version 2 checked \(signed, its UKI too, every piece\); writing it into slot A")
+        written = said("m3", r"HELIX-RESCUE: version 2 written into slot A, its entry with 3 tries \(helix-a\+3\.efi\): restarting")
+        after = log.split("written into slot A", 1)[-1] if written else ""
+        told = re.findall(r"HELIX-UPDATE: (version 2 runs from slot A: the rescue wrote it from /dev/vdc[^\n]*)", after)
+        healthy = re.findall(r"HELIX-HEALTH: PASS: version 2 came up well", after)
+        recs = records("m3-facts.jsonl")
+        before = [r for r in records("m3-facts.jsonl") if r["kind"] == "before"]
+        last = (boots_in("m3", recs) or [{}])[-1]
+        p = person(last, before[-1]) if last and before else {}
+        m = load(os.path.join(D, "m3-disk.json"), {})
+        a_uki = (m.get("esp", {}).get("EFI/Linux/helix-a+3.efi") or {}).get("uki")
+        note = last.get("rescue_note")
+        outside = load(os.path.join(D, "m3-slots.json"), {}) or {}
+        a_ok = [r for k, r in outside.items() if k.startswith("EFI/Linux/helix-a")]
+        m4 = (refused and offered and typed and checked and written and told and healthy and after.count("Linux version") == 1
+              and last.get("version") == 2 and last.get("slot") == "A" and (last.get("update") or {}).get("state") == "rescued"
+              and uki_version(a_uki) == "2" and "helix-b+0-3.efi" in entries("m3-disk.json")
+              and a_ok and all(r["verified"] for r in a_ok) and person_ok(p))
+        check("M4 the rescue mends from an update disk", m4,
+              f"{[l.split('HELIX-RESCUE: ', 1)[-1] for l in refused + offered + typed + checked + written]}; then "
+              f"{after.count('Linux version')} kernel, version {last.get('version')} from slot {last.get('slot')}, which said {told[:1]} "
+              f"and {healthy[:1]}; A's entry is version {uki_version(a_uki)}, the entries {entries('m3-disk.json')}; slot A from outside: "
+              f"{[(r.get('version'), r['verified']) for r in a_ok]}; the rescue's note {note}; the person's: {p}")
+    except (KeyError, TypeError, IndexError, ValueError) as e:
+        check("M4 the rescue mends from an update disk", False, f"a fact is missing: {e!r}")
+
+    # M5: the earlier hitos, with systemd-boot 259 and the rescue entry.
+    results = {name: text(os.path.join(outdir, path)).strip() or "no result" for name, path in
+               (("A, C, D, G, H, I (first boots)", "firstboot-result.txt"), ("J", "update/update-result.txt"),
+                ("K", "secure/secure-result.txt"), ("L", "verity/verity-result.txt"), ("B (installed)", "install-result.txt"))}
+    check("M5 the rest, the same", all(v == "pass" for v in results.values()), f"{results}")
+
+    ok = all(verdict.values()) and len(verdict) == 5
+    with open(os.path.join(D, "rescue-result.txt"), "w") as f:
+        f.write("pass\n" if ok else "fail\n")
+    print(f"[rescue] {'pass' if ok else 'fail'}: {sum(verdict.values())} of 5")
+    return 0 if ok else 1
+
+
 if __name__ == "__main__":
     what = sys.argv[1]
     if what == "measure":
@@ -888,5 +1110,12 @@ if __name__ == "__main__":
         change_byte(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5])
     elif what == "verity":
         sys.exit(verity(sys.argv[2]))
+    elif what == "partition-sha":
+        partition_sha(sys.argv[2], sys.argv[3])
+    elif what == "verify-slots":
+        with open(sys.argv[3], "w") as f:
+            json.dump(verify_slots(sys.argv[2]), f, indent=1)
+    elif what == "rescue":
+        sys.exit(rescue(sys.argv[2]))
     else:
         sys.exit(judge(sys.argv[2]))

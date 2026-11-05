@@ -193,7 +193,11 @@ def facts(boot):
                 password_kept=sha(LOCK_FILE), update=(status or {}).get("update"), health=health,
                 cmdline=read("/proc/cmdline"), esp_source=run("findmnt", "-no", "SOURCE", "/efi"),
                 root_partuuid=run("blkid", "-o", "value", "-s", "PARTUUID", slot_partition()),
-                data_partuuid=run("blkid", "-o", "value", "-s", "PARTUUID", data_dev), **secure_boot(), **verity())
+                data_partuuid=run("blkid", "-o", "value", "-s", "PARTUUID", data_dev),
+                # Hito M: which version came up well in each slot, and what the rescue wrote.
+                boot_good={s: read(f"/var/lib/helix-data/boot-good/{s}") or None for s in ("A", "B")},
+                rescue_note=read("/efi/EFI/helix/rescue.json") or None,
+                **secure_boot(), **verity())
 
 
 def gpt_auto():
@@ -230,7 +234,7 @@ def main():
     BOOT = boot["boot_id"][:8]
     shell = wait_shell()
     f = facts(boot)
-    landed = (f["update"] or {}).get("state") in ("good", "failed")
+    landed = (f["update"] or {}).get("state") in ("good", "failed", "rescued")
     # J3: the password set before the update opens the desktop after it; then it is taken away.
     if landed and os.path.exists(PASSWORD_MARK) and shell:
         f["password_opens"] = call("POST", "/unlock", {"password": PASSWORD})[0]

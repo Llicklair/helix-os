@@ -74,7 +74,8 @@ chmod 755 "$ROOT/usr/lib/helix/start.sh" "$ROOT/usr/lib/helix/selftest.sh" "$ROO
   "$ROOT/usr/sbin/helix-update" "$ROOT/usr/lib/helix/health.sh" "$ROOT/usr/lib/helix/settings.sh" \
   "$ROOT/usr/lib/helix/update-report.py" "$ROOT/usr/lib/helix/updatecheck.py" \
   "$ROOT/etc/initramfs-tools/scripts/local-top/helix-root" "$ROOT/etc/initramfs-tools/hooks/helix-root" \
-  "$ROOT/etc/initramfs-tools/scripts/local-bottom/helix-state" "$ROOT/usr/lib/systemd/system-generators/helix-disk"
+  "$ROOT/etc/initramfs-tools/scripts/local-bottom/helix-state" "$ROOT/usr/lib/systemd/system-generators/helix-disk" \
+  "$ROOT/usr/lib/helix/boot-good.sh" "$ROOT/usr/lib/helix/rescue.sh"
 chmod 644 "$ROOT/usr/lib/helix/slot.sh"
 # Hito K: what is public of the person's keys, for helix-update to check an update with.
 install -m 644 "$KEYS/db.crt" "$ROOT/etc/helix/secureboot-db.crt"
@@ -90,8 +91,12 @@ chroot "$ROOT" systemctl enable helix.service helix-selftest.service helix-autoi
   helix-quietcheck.service helix-demo-traffic.service \
   helix-shell.service helix-desktop.service helix-desktopcheck.service getty@tty2.service seatd.service \
   helix-power.path helix-usercheck.service helix-powercheck.service helix-setup.path helix-setupcheck.service \
-  helix-health.service helix-settings.service helix-update-report.service helix-updatecheck.service
+  helix-health.service helix-settings.service helix-update-report.service helix-updatecheck.service \
+  helix-boot-good.service
 chroot "$ROOT" systemctl disable getty@tty1.service
+# Hito M: a boot that came up well gives its entry its 3 tries back (helix-boot-good) instead of
+# taking its counter away.
+chroot "$ROOT" systemctl mask systemd-bless-boot.service
 # It would put an unsigned systemd-boot on the ESP; the signed one is the build's (hito K).
 chroot "$ROOT" systemctl mask systemd-boot-update.service
 # Hito L: the root is read-only and verified; there is nothing to repair, and e2fsck would want
@@ -123,6 +128,16 @@ uki() { # version out helix.verity=… [key name]
   printf 'ID=helix\nIMAGE_ID=helix\nIMAGE_VERSION=%s\nVERSION_ID=%s\nPRETTY_NAME="Hélix %s"\n' "$1" "$1" "$1" > /work/os-release-uki
   ukify build --linux="$KERNEL" --initrd="$INITRD" --cmdline="$CMDLINE $3" --os-release=@/work/os-release-uki \
     --secureboot-private-key="$KEYS/$key.key" --secureboot-certificate="$KEYS/$key.crt" --output="$2" > /dev/null
+}
+# Hito M: the rescue entry's UKI: the same kernel and initrd, no root (helix.rescue: the initrd
+# runs the rescue), and its own name, helix-rescue, which systemd-boot sorts after every slot with
+# tries left (helix) and before the ones without. panic=0: a rescue that cannot start stays on the
+# screen instead of going round.
+rescue_uki() { # out
+  printf 'ID=helix\nIMAGE_ID=helix-rescue\nIMAGE_VERSION=1\nVERSION_ID=1\nPRETTY_NAME="Hélix · rescate"\n' > /work/os-release-rescue
+  ukify build --linux="$KERNEL" --initrd="$INITRD" --cmdline="console=tty1 console=ttyS0,115200 panic=0 helix.rescue" \
+    --os-release=@/work/os-release-rescue --secureboot-private-key="$KEYS/db.key" --secureboot-certificate="$KEYS/db.crt" \
+    --output="$1" > /dev/null
 }
 # Hito L: a slot image's dm-verity hash tree (SHA-256 of every 4 KiB block, with a salt), written
 # right after the file system, with no superblock; prints the command line's
@@ -211,17 +226,22 @@ uki 1 /work/helix-1.efi "$V1"
 uki 2 /work/helix-2.efi "$V2"
 uki 3 /work/helix-3.efi "$V3"
 uki 3 /work/helix-3-other-db.efi "$V3" other-db
+rescue_uki /work/helix-rescue.efi
 
-log "EFI system partition (systemd-boot and slot A's UKI, signed with db)"
+# Hito M: systemd-boot 259 (Ubuntu 26.04's, in the builder: Dockerfile.builder), for
+# reboot-on-error. Slot A's entry starts with its 3 tries: every boot counts. The rescue entry has
+# no counter: it is there for when no slot has tries left.
+log "EFI system partition (systemd-boot $(cat /opt/systemd-boot-259/version), slot A's UKI and the rescue's, signed with db)"
 ESP=/work/esp.img
 rm -f "$ESP"
 mkfs.vfat -n HELIX-ESP -C "$ESP" $((ESP_MB * 1024)) > /dev/null
 mmd -i "$ESP" ::/EFI ::/EFI/BOOT ::/EFI/Linux ::/loader
 sbsign --key "$KEYS/db.key" --cert "$KEYS/db.crt" --output /work/BOOTX64.EFI \
-  /usr/lib/systemd/boot/efi/systemd-bootx64.efi > /dev/null 2>&1
+  /opt/systemd-boot-259/systemd-bootx64.efi > /dev/null 2>&1
 mcopy -i "$ESP" /work/BOOTX64.EFI ::/EFI/BOOT/BOOTX64.EFI
-mcopy -i "$ESP" /work/helix-1.efi ::/EFI/Linux/helix-a.efi
-printf 'default helix-*\ntimeout 0\n' > /work/loader.conf
+mcopy -i "$ESP" /work/helix-1.efi ::/EFI/Linux/helix-a+3.efi
+mcopy -i "$ESP" /work/helix-rescue.efi ::/EFI/Linux/helix-rescue.efi
+printf 'default helix-*\ntimeout 0\nreboot-on-error auto\n' > /work/loader.conf
 mcopy -i "$ESP" /work/loader.conf ::/loader/loader.conf
 
 log "GPT disk image"
