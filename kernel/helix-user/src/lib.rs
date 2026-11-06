@@ -24,6 +24,11 @@ pub mod files {
     include!("../../fs-protocol.rs");
 }
 
+/// How the network driver, the network stack's task and the kernel talk (hito N15).
+pub mod net {
+    include!("../../net-protocol.rs");
+}
+
 pub mod call {
     pub const WRITE: u64 = 0;
     pub const YIELD: u64 = 1;
