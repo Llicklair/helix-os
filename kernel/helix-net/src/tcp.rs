@@ -965,6 +965,30 @@ mod tests {
     }
 
     #[test]
+    fn only_a_reset_at_the_exact_next_byte_ends_a_connection() {
+        let near = ([10, 0, 2, 15], 40001);
+        let far = ([10, 0, 2, 16], 80);
+        let mut a = Tcb::connect(near, far, 1000);
+        let syn = a.plan().unwrap();
+        a.commit(&syn, 0);
+        let seg = Segment { seq: syn.seq, ack: 0, flags: syn.flags, window: 65535, mss: syn.mss, data: &[] };
+        let mut b = Tcb::passive(far, near, 5000, &seg);
+        exchange(&mut b, &mut a, 1);
+        exchange(&mut a, &mut b, 1);
+        assert_eq!((a.state, b.state), (State::Established, State::Established));
+        let rst = |seq| Segment { seq, ack: 0, flags: RST, window: 0, mss: None, data: &[] };
+        // In the window but not exact: a challenge ACK, and the connection stays.
+        assert!(a.input(&rst(a.rcv_nxt + 100), 2).is_none());
+        assert_eq!(a.state, State::Established);
+        assert!(a.ack_now);
+        // Outside the window: ignored.
+        a.input(&rst(a.rcv_nxt.wrapping_sub(10)), 2);
+        assert_eq!(a.state, State::Established);
+        a.input(&rst(a.rcv_nxt), 2);
+        assert_eq!((a.state, a.error), (State::Closed, Some(Error::Reset)));
+    }
+
+    #[test]
     fn rto_follows_rfc_6298() {
         let mut t = Tcb::connect(([10, 0, 2, 15], 40000), ([10, 0, 2, 2], 80), 7);
         t.sample(100);

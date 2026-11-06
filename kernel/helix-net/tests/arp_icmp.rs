@@ -157,3 +157,20 @@ fn bad_checksums_are_dropped() {
     s.receive(&bad_ip, now);
     assert!(drain(&mut s, now).is_empty());
 }
+
+#[test]
+fn port_unreachable_fails_a_connect_in_progress() {
+    let mut net = Net::new(1);
+    net.bring_up();
+    let now = net.now;
+    let h = net.stacks[0].tcp_connect(GATEWAY, 25, now).unwrap();
+    net.run_until(10, |_| false);
+    let (_, syn) = net.sent[0].iter().find(|(t, f)| *t >= now && classify(f) == Kind::Tcp { flags: 0x02 }).unwrap();
+    let quoted = &ip_packet(syn).unwrap()[..28];
+    let mut m = vec![3, 3, 0, 0, 0, 0, 0, 0];
+    m.extend_from_slice(quoted);
+    let now = net.now;
+    net.stacks[0].receive(&icmp_frame(mac(0), SERVER_MAC, GATEWAY, address(0), m), now);
+    assert_eq!(net.stacks[0].events(h).error, Some(Error::Refused));
+    assert!(net.stacks[0].events(h).hangup);
+}
