@@ -70,6 +70,18 @@ print(f"N15-MEASURED urllib seconds {seconds:.3f}")
       -e 's/^\(.* packets transmitted.*\)/N15 ping \1/p' -e 's/^round-trip/N15-MEASURED ping round-trip/p' /tmp/n15-ping.out
     [ "$code" = 0 ] || echo "N15 ping exit $code"
     ;;
+  restart)
+    # R1: on Hélix the kernel stops the driver early in the first download, and the keeper
+    # starts it again; the second download must end well. Linux has no such stop: there both
+    # are plain downloads, and the second is compared.
+    sum=$( { busybox wget -q -O - "$URL" 2> /dev/null; echo $? > /tmp/n15-r1.code; } | busybox sha256sum)
+    echo "N15-HELIX restart first: exit $(cat /tmp/n15-r1.code), sha256 ${sum%% *}"
+    sum=$( { busybox wget -q -O - "$URL" 2> /tmp/n15-r1.err; echo $? > /tmp/n15-r1.code; } | busybox sha256sum)
+    echo "N15 restart sha256 ${sum%% *}"
+    code=$(cat /tmp/n15-r1.code)
+    [ "$code" = 0 ] || echo "N15 restart exit $code"
+    stderr restart /tmp/n15-r1.err
+    ;;
   server)
     # In the foreground of a job of its own, for its pid; what it says, to a file.
     busybox httpd -f -p 8080 -h /usr/share/helix/www < /dev/null > /tmp/n15-httpd.log 2>&1 &

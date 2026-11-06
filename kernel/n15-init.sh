@@ -34,7 +34,7 @@ busybox chmod 755 /tmp/udhcpc.sh
 busybox ip link set eth0 up
 busybox udhcpc -f -q -n -t 5 -T 2 -i eth0 -s /tmp/udhcpc.sh
 echo "N15 ready"
-for step in start client server law end; do
+for step in start client restart server law end; do
   sh /usr/share/helix/n15-steps.sh "$step"
 done
 echo "HELIX-N15-LINUX: done"

@@ -18,9 +18,10 @@ use alloc::vec::Vec;
 
 use helix_immune::Settings;
 
+use crate::sched::{Ending, Personality};
 use crate::tests::{Report, wait_ticks};
 use crate::tests_m7::{sh, text};
-use crate::{files, immune, net, sched::Personality, storage};
+use crate::{files, immune, net, storage};
 
 /// Whether this is the boot of kernel/n15.sh.
 pub fn boot() -> bool {
@@ -67,9 +68,12 @@ pub fn run(r: &mut Report) {
         wait_ticks(10);
     }
 
-    // R1: the driver stops in the middle of a download once, and the keeper starts it again.
-    // The step that downloads sets nothing here; the test boot asks for one failed frame so a
-    // restart is exercised. A real measured run would do this against the 64 MiB download.
+    // R1, first: a driver that reads past its device's registers is stopped there (a page
+    // fault), before the network starts. Later, the `restart` step: the driver is stopped in the
+    // middle of a download, and the keeper starts it again.
+    let rogue = net::rogue();
+    let rogue_stopped = matches!(rogue, Ok(Some(Ending::Stopped { vector: 14, .. })));
+    kprintln!("HELIX-N15: a ROGUE driver, before the network: {rogue:?}");
     net::fail_after_set(0);
     if let Err(why) = net::start() {
         r.check("N15", 3, "the network", false, format_args!("the network did not start: {why}"));
@@ -117,10 +121,15 @@ pub fn run(r: &mut Report) {
     // The host sends its clients once it sees this line (as kernel/n12.sh does for "N12 ready").
     kprintln!("N15 ready");
 
-    let steps = ["start", "client", "server", "law", "end"];
+    let steps = ["start", "client", "restart", "server", "law", "end"];
     let mut said: Vec<String> = Vec::new();
     let mut codes: Vec<i64> = Vec::new();
     for name in steps {
+        if name == "restart" {
+            // Early in the step's first download: about 2000 frames sent is a few MiB in.
+            let told = net::fail_after_now(2000);
+            kprintln!("HELIX-N15: the driver is told to stop after 2000 more frames ({told})");
+        }
         if name == "law" {
             let law_only = Settings { floor: [1.0e6; 4], ..Settings::default() };
             match immune::watch(Personality::Linux, &law_only) {
@@ -152,7 +161,12 @@ pub fn run(r: &mut Report) {
     // connection to port 8000 goes through.
     let isolated = has("law port 25: state T");
     let through = has("law port 8000: nc exit 0");
+    // R1: the second download of `restart`, after the driver was stopped and started again,
+    // ends well (its SHA-256 is compared with Linux's by kernel/n15.sh).
+    let again = has("N15 restart sha256") && !has("N15 restart exit");
 
+    r.check("N15", 1, "the driver, outside and with only its device", rogue_stopped && restarts > 0 && again, format_args!(
+        "a ROGUE driver stopped by a page fault: {rogue_stopped} ({rogue:?}); stopped in the middle of a download and started again {restarts} time(s), the last ended {last:?}; the next download ended well: {again}"));
     r.check("N15", 3, "the network", configured && steps_ok, format_args!(
         "DHCP configured the stack ({}); the steps start/client/server/law/end of n15-steps.sh ran and ended well ({}); client saw {}, server saw {}; kernel/n15.sh compares what they said with Linux and the capture with R5",
         configured, steps_ok, has("client"), has("server")));

@@ -114,6 +114,20 @@ pub mod kind {
     /// Driver to `net`: it is ready, with its start number (`ready`); the shared pages come
     /// with it. A second READY means the driver was started again: the old pages are gone.
     pub const READY: u8 = 1;
+    /// The kernel to the driver, on its control channel (its third capability): stop after
+    /// `count` more frames handed to the device (R1, a driver stopped in the middle of a
+    /// download). The keeper's next start has none.
+    pub const FAIL_AFTER: u8 = 2;
+}
+
+pub fn fail_after(count: u32) -> [u8; 8] {
+    let mut m = [0u8; 8];
+    m[0] = kind::FAIL_AFTER;
+    put32(&mut m, 4, count);
+    m
+}
+pub fn read_fail_after(m: &[u8]) -> Option<u32> {
+    (m.len() >= 8 && m[0] == kind::FAIL_AFTER).then(|| word32(m, 4))
 }
 
 fn word32(b: &[u8], at: usize) -> u32 {

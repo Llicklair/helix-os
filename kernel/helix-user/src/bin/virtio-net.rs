@@ -7,21 +7,26 @@
 //! the control page, the receive buffers and the send buffers, all of them DMA pages the device
 //! reads and writes. Frames never go as messages: the device writes received frames into the
 //! receive buffers, reads the frames to send from the send buffers, and the control page's rings
-//! say which buffer is whose. Slot 1: the device.
+//! say which buffer is whose. Slot 1: the device. Slot 2: the kernel's control channel, looked at
+//! once a pass, without waiting.
 //!
 //! Started with ROGUE, it touches the byte after its device's registers, which is nobody's, and
-//! is stopped there; with FAIL_AFTER n, it does the same right after it hands the device its
-//! n-th frame to send (R1: a driver stopped in the middle of a download).
+//! is stopped there; with FAIL_AFTER n (its argument, or the kernel's FAIL_AFTER message), it
+//! does the same right after it hands the device its n-th frame to send from then (R1: a
+//! driver stopped in the middle of a download).
 #![no_std]
 #![no_main]
 
 use core::sync::atomic::{Ordering, fence};
 
 use helix_user::net::{self, BUFFER, FRAME_MAX, HEADER, RX_BUFFERS, SHARED_PAGES, TX_BUFFERS, control, start};
-use helix_user::{device_config, dma, error, exit, map_device, share, sleep_until, time, write, yield_now};
+use helix_user::{
+    device_config, dma, error, exit, map_device, share, sleep_until, time, try_receive, write, yield_now,
+};
 
 const NET: u64 = 0;
 const DEVICE: u64 = 1;
+const CONTROL: u64 = 2;
 
 /// Where its device's registers go (one BAR every 16 MiB), and its DMA pages.
 const DEVICE_AT: u64 = 0x50_0000_0000;
@@ -512,7 +517,16 @@ pub extern "C" fn _start(arg: u64) -> ! {
         }
     }
     say_ready(&mac, number);
+    let mut message = [0u8; 64];
     loop {
+        // The kernel's FAIL_AFTER (R1): counted from the frames handed so far.
+        let got = try_receive(CONTROL, &mut message);
+        if got.len >= 0
+            && let Some(count) = net::read_fail_after(&message[..got.len as usize])
+            && count > 0
+        {
+            driver.fail_after = driver.handed + count as u64;
+        }
         if driver.pass() {
             yield_now();
         } else {

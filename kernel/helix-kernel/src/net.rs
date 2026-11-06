@@ -60,6 +60,8 @@ struct Net {
     /// The driver's two channels: the kernel sends it nothing (it only has its device and the
     /// stack's channel), but the keeper needs them to start it again with the same capabilities.
     driver_to_stack: u16,
+    /// The kernel to the driver: FAIL_AFTER (R1).
+    control: u16,
     /// The kernel's three channels with the stack.
     to_stack: u16,
     answers: u16,
@@ -103,13 +105,52 @@ pub fn find_device() -> Option<u16> {
 }
 
 fn spawn_driver(n: &Net, arg: u64) -> Result<u64, &'static str> {
+    spawn_driver_with(n.driver_to_stack, n.device, n.control, arg)
+}
+
+fn spawn_driver_with(to_stack: u16, device: u16, control: u16, arg: u64) -> Result<u64, &'static str> {
     task::spawn(
         "virtio-net",
         programs::VIRTIO_NET,
         arg,
         false,
-        &[Cap { channel: n.driver_to_stack, rights: SEND | GRANT }, Cap { channel: n.device, rights: DEVICE }],
+        &[
+            Cap { channel: to_stack, rights: SEND | GRANT },
+            Cap { channel: device, rights: DEVICE },
+            Cap { channel: control, rights: RECEIVE },
+        ],
     )
+}
+
+/// R1, before the network starts: a driver started with ROGUE touches the byte after its
+/// device's registers, and must be stopped there. How it ended, or why it could not be tried.
+pub fn rogue() -> Result<Option<Ending>, &'static str> {
+    let device = find_device().ok_or("no virtio-net device")?;
+    let scratch = channel()?;
+    let id = spawn_driver_with(scratch, device, scratch, protocol::start::ROGUE)?;
+    for _ in 0..2000 {
+        if !sched::running(id) {
+            break;
+        }
+        sched::sleep(10);
+    }
+    if sched::running(id) {
+        return Err("the ROGUE driver is still running");
+    }
+    pci::stop(device);
+    Ok(sched::reap(id))
+}
+
+/// R1: the driver stops after `count` more frames handed to its device, now (the kernel's
+/// FAIL_AFTER message on its control channel). False with no network, or a full channel.
+pub fn fail_after_now(count: u32) -> bool {
+    let Some(n) = net() else { return false };
+    let data = protocol::fail_after(count);
+    let mut message = Message { len: data.len(), data: [0; MESSAGE], from: 0, cap: None, grant: None };
+    message.data[..data.len()].copy_from_slice(&data);
+    let pushed = ipc::push(n.control, message);
+    sched::wake(n.control);
+    pushed
 }
 
 /// The driver's argument: its start number, plus FAIL_AFTER for the test (R1).
@@ -137,6 +178,7 @@ pub fn start() -> Result<(), &'static str> {
     let mut n = Net {
         device,
         driver_to_stack: channel()?,
+        control: channel()?,
         to_stack: channel()?,
         answers: channel()?,
         events: channel()?,
