@@ -3098,3 +3098,64 @@ En QEMU con OVMF:
 - **Cifrado.** Ni TLS ni HTTPS: eso lo ponen los programas, no la red.
 - **Más de una tarjeta, rutas, cortafuegos y fragmentos de IP.** Una sola tarjeta, una sola puerta,
   y los paquetes que llegan partidos se descartan.
+
+## Mejora 13 · varios núcleos de la CPU, con un cerrojo grande (fijada el 2026-11-06, antes de escribir el código)
+
+Hoy el núcleo corre en una sola CPU, y está hecho para eso:
+- **Nada es de cada CPU.** Hay una sola GDT y un solo TSS, con sus pilas de excepción, y la entrada
+  de las llamadas al sistema guarda la pila del usuario en dos variables globales antes de que corra
+  una línea de Rust.
+- **La exclusión mutua es apagar las interrupciones** (`without_interrupts`, en 116 sitios). No hay
+  ningún cerrojo.
+- **El planificador tiene un solo «hilo en marcha»**, la FPU un solo dueño, y la TLB se invalida solo
+  en la CPU que cambia la memoria.
+- **El cargador no le pasa al núcleo las tablas ACPI**, y nadie lee la MADT, que dice qué CPUs hay.
+- **A los programas de Linux se les dice que hay una CPU**, y QEMU nunca recibe `-smp`.
+
+Se hace como mejora, no como hito, para no volver a correr los números de N16 y N17.
+
+**Diseño**: primero un cerrojo grande, como hicieron Linux 2.0 y FreeBSD 5. Dentro del núcleo, una
+sola CPU a la vez; el código de los programas, en todas a la vez. Así, todo lo que hoy protege
+`without_interrupts` sigue protegido, y cada sitio que lo necesite se cambia después por un cerrojo
+fino.
+- **El cargador** pasa la RSDP de las tablas ACPI (de la tabla de configuración de UEFI) y reserva
+  una página por debajo de 1 MiB, para el código con el que arranca cada CPU.
+- **El núcleo**:
+  - Lee la MADT y arranca las demás CPUs (INIT, SIPI, SIPI).
+  - Cada CPU tiene lo suyo: su bloque (al que apunta su GS, con `swapgs` al entrar desde el anillo
+    3), su GDT y su TSS con sus pilas de excepción, su pila para las llamadas al sistema y su
+    temporizador. Solo la CPU de arranque cuenta el tiempo (`TICKS`).
+- **El cerrojo grande**:
+  - Lo toma cada entrada al núcleo: una llamada al sistema, una interrupción o una excepción.
+  - Lo suelta la vuelta al anillo 3.
+  - Un hilo del núcleo lo tiene mientras corre. El hilo ocioso lo suelta mientras espera.
+- **El planificador**:
+  - Un hilo corre en una sola CPU a la vez.
+  - Una CPU sin trabajo se para, y otra la despierta con una interrupción entre procesadores (IPI)
+    cuando hay un hilo listo.
+- **La memoria**:
+  - Cuando cambia un espacio de direcciones que otra CPU está usando, esa CPU lo sabe por un IPI e
+    invalida su TLB antes de que la llamada vuelva.
+  - Una pila del núcleo se suelta solo cuando su hilo no está en ninguna CPU.
+- **La FPU** se guarda y se recupera en cada cambio de hilo, no al primer uso.
+- **Linux**: `/sys/devices/system/cpu/online` y `possible` dicen las CPUs que hay, y
+  `sched_getaffinity` y `sched_setaffinity` las cuentan y se respetan.
+- **La prueba**: QEMU con `-smp 4` y con `-smp 1`, y el Linux de Ubuntu con lo mismo, el mismo día.
+
+En QEMU con OVMF, sin KVM (cada CPU emulada es un hilo de QEMU):
+
+| # | Criterio |
+|---|---|
+| S1 | **Arrancan todas.** Con `-smp 4`, el núcleo encuentra 4 CPUs en la MADT, las arranca, y cada una dice su identificador de APIC. Con `-smp 1`, una, como hoy |
+| S2 | **Los programas corren a la vez.** Un programa de Linux con 4 hilos de cálculo puro (`linux-check`, sin llamadas al sistema en el bucle) tarda al menos 2,5 veces menos con 4 CPUs que con 1. El `sort` de coreutils de Ubuntu, sin tocar, con `--parallel=4`, tarda menos con 4 CPUs que con 1, y lo que escribe es lo mismo que en Linux |
+| S3 | **La memoria compartida, sin restos.** Con 4 hilos en 4 CPUs, uno quita una página (`munmap`) que los otros tres están leyendo. Desde que la llamada vuelve, cada lectura de los otros falla (`SIGSEGV`): ninguno lee lo que había. Igual con `mprotect` y una escritura |
+| S4 | **La ley y el sistema inmune, en todas.** Un hilo fijado a la CPU 3 (`sched_setaffinity`) intenta leer `/etc/shadow`: el núcleo lo bloquea, y el sistema inmune lo ve y actúa como en la CPU 0 (A3, N3) |
+| S5 | **Lo demás, igual.** N1 a N11, las mejoras 6 a 12 y N15 pasan en los 3 arranques normales con `-smp 4`, y en uno con `-smp 1` |
+| S6 | **Medido**, en la misma máquina emulada, en Hélix y en Linux: lo que tardan S2 con 1, 2 y 4 CPUs, y cuánto tiempo espera cada CPU por el cerrojo grande durante S2 y durante los casos de N4 |
+
+**Lo que la mejora 13 no cubre, y se dice**:
+- **Las llamadas al sistema no corren a la vez**: con el cerrojo grande, un programa que pasa el
+  tiempo en el núcleo no va más rápido con más CPUs. Los cerrojos finos son el paso siguiente.
+- **Hardware de verdad**: solo la MADT y las CPUs de QEMU, sin x2APIC, sin NUMA, y sin quitar o
+  poner CPUs en marcha.
+- **Hélix Live** no cambia: corre sobre Linux, que ya usa todas las CPUs.
