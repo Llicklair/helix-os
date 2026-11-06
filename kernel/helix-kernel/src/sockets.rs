@@ -29,8 +29,10 @@ use core::cell::RefCell;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::arch::Global;
+use crate::immune;
 use crate::linux::{self, Fd, Open, Step, Task, What};
 use crate::memory;
+use crate::net::{self, protocol::op as netop};
 use crate::sched;
 use crate::signals::{self, Info, SI_USER, SIGPIPE};
 use crate::syscall::{copy_from_user, copy_to_user, copy_user};
@@ -39,8 +41,11 @@ const AF_UNIX: u64 = 1;
 const AF_INET: u64 = 2;
 const SOCK_STREAM: u64 = 1;
 const SOCK_DGRAM: u64 = 2;
+const SOCK_RAW: u64 = 3;
 const SOCK_SEQPACKET: u64 = 5;
+const IPPROTO_ICMP: u64 = 1;
 const IPPROTO_TCP: u64 = 6;
+const IPPROTO_UDP: u64 = 17;
 const SOCK_NONBLOCK: u64 = 0o4000;
 const SOCK_CLOEXEC: u64 = 0o2000000;
 
@@ -76,6 +81,10 @@ const ENOTCONN: i64 = 107;
 const ECONNREFUSED: i64 = 111;
 const EADDRNOTAVAIL: i64 = 99;
 const ENETUNREACH: i64 = 101;
+// Hito N15: a network socket's extra errors.
+const EDESTADDRREQ: i64 = 89;
+const EINPROGRESS: i64 = 115;
+const ENETDOWN: i64 = 100;
 
 /// What an inbox holds at most, as Linux's default buffer.
 const INBOX: usize = 212_992;
@@ -87,6 +96,46 @@ enum Kind {
     Stream,
     Datagram,
     SeqPacket,
+}
+
+/// Hito N15: what a network socket is, for the stack `net`. A TCP socket (connect, listen,
+/// accept, byte streams), a UDP socket (datagrams), or a raw ICMP socket (BusyBox's ping).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NetKind {
+    Tcp,
+    Udp,
+    Icmp,
+}
+
+/// Hito N15: an AF_INET socket to an address that is not 127.0.0.0/8, backed by the stack
+/// `net` (net.rs). Its handle there, once connect/listen/accept/bind/open has made one; a
+/// non-blocking connect under way; the last error (SO_ERROR reads and clears it); a UDP
+/// socket's remembered peer (connect) and local port; whether it listens; and whether the law
+/// has already judged its destination (R6: judged once, not again on each blocking retry).
+struct NetSock {
+    kind: NetKind,
+    handle: Option<u32>,
+    connecting: bool,
+    error: i64,
+    peer: Option<([u8; 4], u16)>,
+    local_port: u16,
+    listening: bool,
+    law_checked: bool,
+}
+
+impl NetSock {
+    fn new(kind: NetKind) -> NetSock {
+        NetSock {
+            kind,
+            handle: None,
+            connecting: false,
+            error: 0,
+            peer: None,
+            local_port: 0,
+            listening: false,
+            law_checked: false,
+        }
+    }
 }
 
 impl Kind {
@@ -148,6 +197,12 @@ pub struct Socket {
     /// Hito N13: an AF_INET socket of 127.0.0.1, and its port (0 until it has one).
     inet: bool,
     port: u16,
+    /// Hito N15: a network socket (not 127.0.0.0/8), backed by the stack `net`; None for a
+    /// local one (an AF_UNIX socket, or the in-kernel 127.0.0.1 pipe).
+    net: Option<NetSock>,
+    /// Hito N15: a TCP socket's bind address before it listens. 0.0.0.0 or a network address
+    /// listens on the stack (network peers); 127.0.0.1 stays in the kernel.
+    bind_addr: Option<([u8; 4], u16)>,
 }
 
 /// The abstract namespace: each name, and the socket bound to it.
@@ -186,11 +241,25 @@ fn ephemeral() -> u16 {
 
 /// A sockaddr_in of 127.0.0.1 and `port`.
 fn inet_address(port: u16) -> Vec<u8> {
+    inet_sockaddr([127, 0, 0, 1], port)
+}
+
+/// A sockaddr_in of `ip` and `port` (hito N15: a network peer's address).
+pub fn inet_sockaddr(ip: [u8; 4], port: u16) -> Vec<u8> {
     let mut a = vec![0u8; 16];
     a[0] = AF_INET as u8;
     a[2..4].copy_from_slice(&port.to_be_bytes());
-    a[4..8].copy_from_slice(&[127, 0, 0, 1]);
+    a[4..8].copy_from_slice(&ip);
     a
+}
+
+/// The (address, port) of the sockaddr_in at `at`, for a network send (hito N15); None when
+/// the call gives no address (a connected socket's send).
+pub fn inet_dest(at: u64, len: u64) -> Result<Option<([u8; 4], u16)>, i64> {
+    if at == 0 || len == 0 {
+        return Ok(None);
+    }
+    inet_of(at, len).map(Some)
 }
 
 /// The address and port of the sockaddr_in at `at`.
@@ -206,12 +275,6 @@ fn inet_of(at: u64, len: u64) -> Result<([u8; 4], u16), i64> {
         return Err(-EAFNOSUPPORT);
     }
     Ok(([a[4], a[5], a[6], a[7]], u16::from_be_bytes([a[2], a[3]])))
-}
-
-/// This machine, as AF_INET says it: 127.0.0.0/8, and 0.0.0.0 (any of its addresses, which
-/// here is the one).
-fn this_machine(addr: [u8; 4]) -> bool {
-    addr[0] == 127 || addr == [0; 4]
 }
 
 impl Socket {
@@ -231,6 +294,8 @@ impl Socket {
             number: NUMBERS.fetch_add(1, Ordering::Relaxed),
             inet: false,
             port: 0,
+            net: None,
+            bind_addr: None,
         }))
     }
 
@@ -274,8 +339,31 @@ impl Socket {
     pub fn events(&self, events: u16) -> u16 {
         const POLLIN: u16 = 1;
         const POLLOUT: u16 = 4;
+        const POLLERR: u16 = 8;
         const POLLHUP: u16 = 0x10;
         const POLLRDHUP: u16 = 0x2000;
+        // Hito N15: a network socket's readiness comes from the stack's events table (net.rs).
+        if let Some(net) = &self.net {
+            let Some(h) = net.handle else {
+                // No handle yet (a fresh UDP/TCP socket): it can send, nothing to read.
+                return POLLOUT & events;
+            };
+            let ev = crate::net::events(h);
+            let mut r = 0;
+            if ev & crate::net::protocol::events::READABLE != 0 {
+                r |= POLLIN;
+            }
+            if ev & crate::net::protocol::events::WRITABLE != 0 || net.kind != NetKind::Tcp {
+                r |= POLLOUT; // UDP and raw are always writable
+            }
+            if ev & crate::net::protocol::events::HANGUP != 0 {
+                r |= POLLHUP | POLLRDHUP;
+            }
+            if ev >> crate::net::protocol::events::ERROR_SHIFT != 0 {
+                r |= POLLERR;
+            }
+            return r & (events | POLLHUP | POLLERR);
+        }
         let mut r = 0;
         match &self.state {
             State::Listening(queue) => {
@@ -309,6 +397,12 @@ impl Socket {
 
 impl Drop for Socket {
     fn drop(&mut self) {
+        // Hito N15: a network socket's handle goes back to the stack (fire and forget, net.rs).
+        if let Some(net) = &self.net
+            && let Some(handle) = net.handle
+        {
+            net::close_handle(handle);
+        }
         if let Some(name) = &self.name
             && names().get(name).is_some_and(|w| w.strong_count() == 0)
         {
@@ -376,14 +470,49 @@ fn kind_of(domain: u64, ty: u64, protocol: u64) -> Result<Kind, i64> {
 
 /// socket(domain, type, protocol).
 pub fn socket(p: &mut Task, domain: u64, ty: u64, protocol: u64) -> i64 {
+    if domain == AF_INET {
+        return inet_socket(p, ty, protocol);
+    }
     match kind_of(domain, ty, protocol) {
         Ok(kind) => {
             let socket = Socket::new(kind, p.pid);
-            socket.borrow_mut().inet = domain == AF_INET;
             install(p, socket, ty).map_or_else(|e| e, |fd| fd as i64)
         }
         Err(e) => e,
     }
+}
+
+/// An AF_INET socket (hito N15). A stream stays undetermined: 127.0.0.1 is the in-kernel pipe
+/// (hito N13, below), a network address promotes it to the stack at connect or listen. A
+/// datagram is always the stack (UDP; no local inet datagram existed before). A raw ICMP
+/// socket is the stack from the start (BusyBox's ping). Other families and kinds keep today's
+/// errors (IPv6, netlink, packet sockets are not here).
+fn inet_socket(p: &mut Task, ty: u64, protocol: u64) -> i64 {
+    let base = ty & !(SOCK_NONBLOCK | SOCK_CLOEXEC);
+    let (kind, net) = match (base, protocol) {
+        (SOCK_STREAM, 0 | IPPROTO_TCP) => (Kind::Stream, None),
+        (SOCK_STREAM, _) => return -EPROTONOSUPPORT,
+        (SOCK_DGRAM, 0 | IPPROTO_UDP) => (Kind::Datagram, Some(NetSock::new(NetKind::Udp))),
+        (SOCK_DGRAM, _) => return -EPROTONOSUPPORT,
+        (SOCK_RAW, IPPROTO_ICMP) => (Kind::Datagram, Some(NetSock::new(NetKind::Icmp))),
+        (SOCK_RAW, _) => return -EPROTONOSUPPORT,
+        _ => return -ESOCKTNOSUPPORT,
+    };
+    if net.is_some() && !net::started() {
+        return -EAFNOSUPPORT; // no NIC: UDP and raw ICMP have no stack to reach
+    }
+    let socket = Socket::new(kind, p.pid);
+    {
+        let mut s = socket.borrow_mut();
+        s.inet = true;
+        s.net = net;
+    }
+    install(p, socket, ty).map_or_else(|e| e, |fd| fd as i64)
+}
+
+/// Whether `socket` is a network socket, backed by the stack `net` (hito N15).
+pub fn backs_network(socket: &Rc<RefCell<Socket>>) -> bool {
+    socket.borrow().net.is_some()
 }
 
 /// socketpair(domain, type, protocol, sv): two sockets connected to each other.
@@ -473,6 +602,10 @@ pub fn bind(p: &mut Task, id: u64, fd: u64, at: u64, len: u64) -> Step {
         Ok(s) => s,
         Err(e) => return Step::Done(e),
     };
+    // Hito N15: a UDP or raw socket binds on the stack.
+    if socket.borrow().net.is_some() {
+        return net_bind(p, id, &socket, at, len);
+    }
     if socket.borrow().name.is_some() || socket.borrow().path.is_some() || socket.borrow().port != 0 {
         return Step::Done(-EINVAL);
     }
@@ -482,8 +615,11 @@ pub fn bind(p: &mut Task, id: u64, fd: u64, at: u64, len: u64) -> Step {
             Ok(a) => a,
             Err(e) => return Step::Done(e),
         };
-        if !this_machine(addr) {
-            return Step::Done(-EADDRNOTAVAIL);
+        // Hito N15: a stream bound to 0.0.0.0 or a network address is recorded; listen then
+        // puts it on the stack. 127.0.0.0/8 is the in-kernel pipe, unchanged.
+        if addr == [0, 0, 0, 0] || addr[0] != 127 {
+            socket.borrow_mut().bind_addr = Some((addr, port));
+            return Step::Done(0);
         }
         let port = if port == 0 { ephemeral() } else { port };
         if ports().get(&port).is_some_and(|w| w.strong_count() > 0) {
@@ -528,14 +664,30 @@ fn autobind_name() -> Vec<u8> {
 }
 
 /// listen(fd, backlog).
-pub fn listen(p: &mut Task, fd: u64) -> i64 {
+pub fn listen(p: &mut Task, id: u64, fd: u64, backlog: u64) -> Step {
     let (_, socket) = match socket_of(p, fd) {
         Ok(s) => s,
-        Err(e) => return e,
+        Err(e) => return Step::Done(e),
     };
+    // Hito N15: a stream bound to 0.0.0.0 or a network address listens on the stack (network
+    // peers); a 127.0.0.1 one stays the in-kernel pipe (hito N13). A listener bound to 0.0.0.0
+    // here does not also take a local 127.0.0.1 peer: the stack's listener gets network peers.
+    let promote = {
+        let s = socket.borrow();
+        s.net.is_none() && s.bind_addr.is_some_and(|(a, _)| a == [0, 0, 0, 0] || a[0] != 127)
+    };
+    if promote {
+        if !net::started() {
+            return Step::Done(-EADDRNOTAVAIL);
+        }
+        socket.borrow_mut().net = Some(NetSock::new(NetKind::Tcp));
+    }
+    if socket.borrow().net.is_some() {
+        return net_listen(p, id, &socket, backlog);
+    }
     let mut s = socket.borrow_mut();
     if !s.kind.connected() {
-        return -EOPNOTSUPP;
+        return Step::Done(-EOPNOTSUPP);
     }
     // An AF_INET socket with no port gets one, as on Linux.
     if s.inet && s.port == 0 {
@@ -546,10 +698,10 @@ pub fn listen(p: &mut Task, fd: u64) -> i64 {
     match s.state {
         State::Fresh if s.name.is_some() || s.path.is_some() || s.port != 0 => {
             s.state = State::Listening(VecDeque::new());
-            0
+            Step::Done(0)
         }
-        State::Listening(_) => 0,
-        _ => -EINVAL,
+        State::Listening(_) => Step::Done(0),
+        _ => Step::Done(-EINVAL),
     }
 }
 
@@ -557,18 +709,30 @@ pub fn listen(p: &mut Task, fd: u64) -> i64 {
 /// in its queue for accept), or a datagram socket's default destination. A path is looked up
 /// first (the thread may wait for the file server).
 pub fn connect(p: &mut Task, id: u64, fd: u64, at: u64, len: u64) -> Step {
-    let (_, socket) = match socket_of(p, fd) {
+    let (open, socket) = match socket_of(p, fd) {
         Ok(s) => s,
         Err(e) => return Step::Done(e),
     };
-    // Hito N13: the socket listening on that port of this machine; nothing else is reachable.
-    if socket.borrow().inet {
+    let (is_net, is_inet) = {
+        let s = socket.borrow();
+        (s.net.is_some(), s.inet)
+    };
+    if is_inet {
         let (addr, port) = match inet_of(at, len) {
             Ok(a) => a,
             Err(e) => return Step::Done(e),
         };
-        if !this_machine(addr) {
-            return Step::Done(-ENETUNREACH);
+        // Hito N15: a UDP or raw socket is already the stack's; a stream to a network address
+        // becomes one here. 127.0.0.0/8 (and 0.0.0.0) stays the in-kernel pipe (hito N13).
+        if is_net {
+            return net_connect(p, id, &open, &socket, addr, port);
+        }
+        if addr[0] != 127 {
+            if !net::started() {
+                return Step::Done(-ENETUNREACH);
+            }
+            socket.borrow_mut().net = Some(NetSock::new(NetKind::Tcp));
+            return net_connect(p, id, &open, &socket, addr, port);
         }
         let there = ports().get(&port).and_then(Weak::upgrade).filter(|t| t.borrow().inet);
         if socket.borrow().port == 0 {
@@ -640,6 +804,9 @@ pub fn accept(p: &mut Task, id: u64, fd: u64, at: u64, len_at: u64, flags: u64) 
         Ok(s) => s,
         Err(e) => return Step::Done(e),
     };
+    if socket.borrow().net.is_some() {
+        return net_accept(p, id, &open, &socket, at, len_at, flags);
+    }
     let mut s = socket.borrow_mut();
     let State::Listening(queue) = &mut s.state else { return Step::Done(-EINVAL) };
     let Some(server) = queue.pop_front() else {
@@ -669,18 +836,21 @@ fn s_inet(socket: &Rc<RefCell<Socket>>) -> bool {
 }
 
 /// shutdown(fd, how): no more reading (SHUT_RD), writing (SHUT_WR), or both.
-pub fn shutdown(p: &mut Task, fd: u64, how: u64) -> i64 {
+pub fn shutdown(p: &mut Task, id: u64, fd: u64, how: u64) -> Step {
     let (_, socket) = match socket_of(p, fd) {
         Ok(s) => s,
-        Err(e) => return e,
+        Err(e) => return Step::Done(e),
     };
     if how > 2 {
-        return -EINVAL;
+        return Step::Done(-EINVAL);
+    }
+    if socket.borrow().net.is_some() {
+        return net_shutdown(p, id, &socket, how);
     }
     let peer = {
         let mut s = socket.borrow_mut();
         if !matches!(s.state, State::Connected(_)) {
-            return -ENOTCONN;
+            return Step::Done(-ENOTCONN);
         }
         if how != 1 {
             s.reads_shut = true;
@@ -698,25 +868,31 @@ pub fn shutdown(p: &mut Task, fd: u64, how: u64) -> i64 {
         peer.peer_done = true;
         peer.changed();
     }
-    0
+    Step::Done(0)
 }
 
 /// getsockname and getpeername(fd, addr, addrlen).
-pub fn name(p: &mut Task, fd: u64, at: u64, len_at: u64, peer: bool) -> i64 {
+pub fn name(p: &mut Task, id: u64, fd: u64, at: u64, len_at: u64, peer: bool) -> Step {
     let (_, socket) = match socket_of(p, fd) {
         Ok(s) => s,
-        Err(e) => return e,
+        Err(e) => return Step::Done(e),
     };
+    if socket.borrow().net.is_some() {
+        return net_names(p, id, &socket, at, len_at, peer);
+    }
     let s = socket.borrow();
     let a = if peer {
         match s.peer() {
             Some(other) => other.borrow().address(),
-            None => return -ENOTCONN,
+            None => return Step::Done(-ENOTCONN),
         }
     } else {
         s.address()
     };
-    put_address(at, len_at, &a).map_or_else(|e| e, |_| 0)
+    match put_address(at, len_at, &a) {
+        Ok(()) => Step::Done(0),
+        Err(e) => Step::Done(e),
+    }
 }
 
 /// setsockopt(fd, level, name, value, len): the common ones are taken (and change nothing).
@@ -725,9 +901,9 @@ pub fn setsockopt(p: &mut Task, fd: u64, level: u64, option: u64) -> i64 {
         return e;
     }
     match (level, option) {
-        // SO_REUSEADDR, SO_SNDBUF, SO_RCVBUF, SO_KEEPALIVE, SO_LINGER, SO_REUSEPORT, SO_PASSCRED,
-        // SO_RCVTIMEO, SO_SNDTIMEO
-        (SOL_SOCKET, 2 | 7 | 8 | 9 | 13 | 15 | 16 | 20 | 21) => 0,
+        // SO_REUSEADDR, SO_BROADCAST (hito N15, ping), SO_SNDBUF, SO_RCVBUF, SO_KEEPALIVE,
+        // SO_LINGER, SO_REUSEPORT, SO_PASSCRED, SO_RCVTIMEO, SO_SNDTIMEO
+        (SOL_SOCKET, 2 | 6 | 7 | 8 | 9 | 13 | 15 | 16 | 20 | 21) => 0,
         // Hito N13: TCP_NODELAY and the keepalive's times, IP_TOS: nothing to change here.
         (IPPROTO_TCP, 1 | 4 | 5 | 6) | (0, 1) => 0,
         _ => -ENOPROTOOPT,
@@ -740,8 +916,31 @@ pub fn getsockopt(p: &mut Task, fd: u64, level: u64, option: u64, at: u64, len_a
         Ok(s) => s,
         Err(e) => return e,
     };
+    // Hito N15: SO_ERROR on a network socket reads and clears the error the stack reported (a
+    // non-blocking connect's result lands here).
+    if level == SOL_SOCKET && option == 4 && socket.borrow().net.is_some() {
+        let err = {
+            let mut s = socket.borrow_mut();
+            let n = s.net.as_mut().unwrap();
+            core::mem::replace(&mut n.error, 0)
+        };
+        let v = (err as u32).to_le_bytes();
+        let mut room = [0u8; 4];
+        if !copy_from_user(len_at, &mut room) {
+            return -EFAULT;
+        }
+        let k = (u32::from_le_bytes(room) as usize).min(4);
+        if !copy_to_user(at, &v[..k]) || !copy_to_user(len_at, &(k as u32).to_le_bytes()) {
+            return -EFAULT;
+        }
+        return 0;
+    }
     let s = socket.borrow();
     let value: Vec<u8> = match (level, option) {
+        // SO_TYPE: a raw ICMP socket says SOCK_RAW (hito N15); the rest, their kind.
+        (SOL_SOCKET, 3) if matches!(s.net.as_ref().map(|n| n.kind), Some(NetKind::Icmp)) => {
+            (SOCK_RAW as u32).to_le_bytes().to_vec()
+        }
         (SOL_SOCKET, 3) => (s.kind.number() as u32).to_le_bytes().to_vec(),
         (SOL_SOCKET, 9) => 0u32.to_le_bytes().to_vec(), // SO_KEEPALIVE
         (IPPROTO_TCP, 1) if s.inet => 1u32.to_le_bytes().to_vec(), // TCP_NODELAY
@@ -1128,5 +1327,443 @@ pub fn destination(at: u64, len: u64) -> Result<Option<Vec<u8>>, i64> {
         Ok(Name::Path(_)) => Err(-ENOENT), // a datagram to a path: not yet
         Ok(Name::Unnamed) => Err(-EINVAL),
         Err(e) => Err(e),
+    }
+}
+
+// --- Network sockets (hito N15): the stack `net` ------------------------------------------
+//
+// Each call below translates to a request to `net` (net.rs) and waits for the answer; what the
+// stack cannot do yet is EAGAIN, and the thread then waits for an EVENT about the handle before
+// it is let ask again (net::wait_ready). The pattern mirrors linux.rs's `ask` on the file
+// server: `p.net_slot` holds the slot of a request in flight, and everything before the request
+// is idempotent, because a call that waits is made again from the top when woken.
+
+use crate::net::protocol::{self as netproto, Request as NetRequest};
+
+fn net_request(op: u8, handle: u32, ip: [u8; 4], port: u16, length: u32) -> NetRequest {
+    NetRequest { op, slot: 0, tag: 0, handle, ip, port, length }
+}
+
+/// Sends `request` to the stack and returns its answer and slot, or a Step the caller returns
+/// (it waits for the answer, tries again later, or the network is down). The caller frees the
+/// slot once it has read any received data from it.
+fn net_ask(p: &mut Task, id: u64, request: NetRequest, data: &[u8]) -> Result<(netproto::Answer, u8), Step> {
+    if let Some(slot) = p.net_slot {
+        match net::collect(slot) {
+            Some(answer) => {
+                p.net_slot = None;
+                Ok((answer, slot))
+            }
+            None => Err(Step::Wait),
+        }
+    } else {
+        match net::ask(id, request, data) {
+            Ok(slot) => {
+                p.net_slot = Some(slot);
+                Err(Step::Wait)
+            }
+            Err(net::NotSent::Busy) => Err(Step::Retry),
+            Err(net::NotSent::Down) => Err(Step::Done(-ENETDOWN)),
+        }
+    }
+}
+
+/// Makes sure a UDP or raw socket has a handle (UDP_BIND to an ephemeral port, or ICMP_OPEN);
+/// a TCP socket gets its handle from connect, accept or listen. None when ready, Some(step)
+/// while it waits or on an error.
+fn ensure_handle(p: &mut Task, id: u64, socket: &Rc<RefCell<Socket>>) -> Option<Step> {
+    let (kind, handle) = {
+        let s = socket.borrow();
+        let n = s.net.as_ref().unwrap();
+        (n.kind, n.handle)
+    };
+    if handle.is_some() {
+        return None;
+    }
+    let request = match kind {
+        NetKind::Udp => net_request(netop::UDP_BIND, 0, [0; 4], 0, 0),
+        NetKind::Icmp => net_request(netop::ICMP_OPEN, 0, [0; 4], 0, 0),
+        NetKind::Tcp => return Some(Step::Done(-ENOTCONN)),
+    };
+    match net_ask(p, id, request, &[]) {
+        Ok((answer, slot)) => {
+            net::free(slot);
+            if answer.result < 0 {
+                return Some(Step::Done(answer.result));
+            }
+            let mut s = socket.borrow_mut();
+            let n = s.net.as_mut().unwrap();
+            n.handle = Some(answer.result as u32);
+            if kind == NetKind::Udp {
+                n.local_port = answer.port;
+            }
+            None
+        }
+        Err(step) => Some(step),
+    }
+}
+
+/// The law judges a destination port once per socket (R6); false means EACCES.
+fn allowed_once(socket: &Rc<RefCell<Socket>>, id: u64, port: u16) -> bool {
+    if socket.borrow().net.as_ref().unwrap().law_checked {
+        return true;
+    }
+    let ok = immune::law_allows_connect(id, sched::current_name(), port);
+    socket.borrow_mut().net.as_mut().unwrap().law_checked = true;
+    ok
+}
+
+/// connect on a network socket: a TCP handshake (waits for WRITABLE or an error; non-blocking
+/// returns EINPROGRESS), or a datagram's remembered peer.
+fn net_connect(p: &mut Task, id: u64, open: &Rc<Open>, socket: &Rc<RefCell<Socket>>, addr: [u8; 4], port: u16) -> Step {
+    let kind = socket.borrow().net.as_ref().unwrap().kind;
+    let nonblocking = open.nonblocking.get();
+    match kind {
+        NetKind::Udp => {
+            if !allowed_once(socket, id, port) {
+                return Step::Done(-EACCES);
+            }
+            if let Some(step) = ensure_handle(p, id, socket) {
+                return step;
+            }
+            socket.borrow_mut().net.as_mut().unwrap().peer = Some((addr, port));
+            Step::Done(0)
+        }
+        NetKind::Icmp => Step::Done(-EOPNOTSUPP), // a raw socket names its target in sendto
+        NetKind::Tcp => {
+            let handle = socket.borrow().net.as_ref().unwrap().handle;
+            let handle = match handle {
+                Some(h) => h,
+                None => {
+                    if !allowed_once(socket, id, port) {
+                        return Step::Done(-EACCES);
+                    }
+                    match net_ask(p, id, net_request(netop::TCP_CONNECT, 0, addr, port, 0), &[]) {
+                        Ok((answer, slot)) => {
+                            net::free(slot);
+                            if answer.result < 0 {
+                                return Step::Done(answer.result);
+                            }
+                            let h = answer.result as u32;
+                            socket.borrow_mut().net.as_mut().unwrap().handle = Some(h);
+                            h
+                        }
+                        Err(step) => return step,
+                    }
+                }
+            };
+            let ev = net::events(handle);
+            let err = net::error_of(handle);
+            if err != 0 {
+                socket.borrow_mut().net.as_mut().unwrap().error = err;
+                return Step::Done(-err);
+            }
+            if ev & netproto::events::WRITABLE != 0 {
+                return Step::Done(0);
+            }
+            if ev & netproto::events::HANGUP != 0 {
+                return Step::Done(-ECONNREFUSED);
+            }
+            if nonblocking {
+                socket.borrow_mut().net.as_mut().unwrap().connecting = true;
+                return Step::Done(-EINPROGRESS);
+            }
+            net::wait_ready(handle, id);
+            Step::Block
+        }
+    }
+}
+
+/// bind on a network socket: UDP_BIND for a datagram (port 0 = ephemeral); a raw socket is not
+/// bound to a port.
+fn net_bind(p: &mut Task, id: u64, socket: &Rc<RefCell<Socket>>, at: u64, len: u64) -> Step {
+    let (_, port) = match inet_of(at, len) {
+        Ok(a) => a,
+        Err(e) => return Step::Done(e),
+    };
+    let kind = socket.borrow().net.as_ref().unwrap().kind;
+    match kind {
+        NetKind::Udp => {
+            if socket.borrow().net.as_ref().unwrap().handle.is_some() {
+                return Step::Done(-EINVAL);
+            }
+            match net_ask(p, id, net_request(netop::UDP_BIND, 0, [0; 4], port, 0), &[]) {
+                Ok((answer, slot)) => {
+                    net::free(slot);
+                    if answer.result < 0 {
+                        return Step::Done(answer.result);
+                    }
+                    let mut s = socket.borrow_mut();
+                    let n = s.net.as_mut().unwrap();
+                    n.handle = Some(answer.result as u32);
+                    n.local_port = answer.port;
+                    Step::Done(0)
+                }
+                Err(step) => step,
+            }
+        }
+        NetKind::Icmp => Step::Done(0),
+        NetKind::Tcp => Step::Done(-EINVAL),
+    }
+}
+
+/// listen on a network socket: TCP_LISTEN with the backlog.
+fn net_listen(p: &mut Task, id: u64, socket: &Rc<RefCell<Socket>>, backlog: u64) -> Step {
+    if socket.borrow().net.as_ref().unwrap().handle.is_some() {
+        socket.borrow_mut().net.as_mut().unwrap().listening = true;
+        return Step::Done(0);
+    }
+    let port = socket.borrow().bind_addr.map_or(0, |(_, p)| p);
+    match net_ask(p, id, net_request(netop::TCP_LISTEN, 0, [0; 4], port, backlog.min(1024) as u32), &[]) {
+        Ok((answer, slot)) => {
+            net::free(slot);
+            if answer.result < 0 {
+                return Step::Done(answer.result);
+            }
+            let mut s = socket.borrow_mut();
+            let n = s.net.as_mut().unwrap();
+            n.handle = Some(answer.result as u32);
+            n.listening = true;
+            n.local_port = answer.port;
+            Step::Done(0)
+        }
+        Err(step) => step,
+    }
+}
+
+/// accept on a network listener: ACCEPT gives a new handle and the peer's address.
+fn net_accept(
+    p: &mut Task,
+    id: u64,
+    open: &Rc<Open>,
+    listener: &Rc<RefCell<Socket>>,
+    at: u64,
+    len_at: u64,
+    flags: u64,
+) -> Step {
+    let (handle, listening) = {
+        let s = listener.borrow();
+        let n = s.net.as_ref().unwrap();
+        (n.handle, n.listening)
+    };
+    let Some(handle) = handle.filter(|_| listening) else { return Step::Done(-EINVAL) };
+    let nonblocking = open.nonblocking.get() || flags & SOCK_NONBLOCK != 0;
+    match net_ask(p, id, net_request(netop::ACCEPT, handle, [0; 4], 0, 0), &[]) {
+        Ok((answer, slot)) => {
+            net::free(slot);
+            let r = answer.result;
+            if r == -EAGAIN {
+                if nonblocking {
+                    return Step::Done(-EAGAIN);
+                }
+                net::wait_ready(handle, id);
+                return Step::Block;
+            }
+            if r < 0 {
+                return Step::Done(r);
+            }
+            let server = Socket::new(Kind::Stream, p.pid);
+            {
+                let mut s = server.borrow_mut();
+                s.inet = true;
+                let mut n = NetSock::new(NetKind::Tcp);
+                n.handle = Some(r as u32);
+                s.net = Some(n);
+            }
+            if let Err(e) = put_address(at, len_at, &inet_sockaddr(answer.peer_ip, answer.peer_port)) {
+                return Step::Done(e);
+            }
+            match install(p, server, flags) {
+                Ok(fd) => Step::Done(fd as i64),
+                Err(e) => Step::Done(e),
+            }
+        }
+        Err(step) => step,
+    }
+}
+
+/// shutdown on a network socket: SHUT_WR (and SHUT_RDWR) tells the stack to stop sending.
+fn net_shutdown(p: &mut Task, id: u64, socket: &Rc<RefCell<Socket>>, how: u64) -> Step {
+    let handle = socket.borrow().net.as_ref().unwrap().handle;
+    let Some(handle) = handle else { return Step::Done(-ENOTCONN) };
+    if how == 0 {
+        return Step::Done(0); // SHUT_RD: nothing to tell the stack
+    }
+    match net_ask(p, id, net_request(netop::SHUTDOWN_WRITE, handle, [0; 4], 0, 0), &[]) {
+        Ok((answer, slot)) => {
+            net::free(slot);
+            Step::Done(answer.result)
+        }
+        Err(step) => step,
+    }
+}
+
+/// getsockname and getpeername on a network socket: NAMES from the stack.
+fn net_names(p: &mut Task, id: u64, socket: &Rc<RefCell<Socket>>, at: u64, len_at: u64, peer: bool) -> Step {
+    let (handle, local_port) = {
+        let s = socket.borrow();
+        let n = s.net.as_ref().unwrap();
+        (n.handle, n.local_port)
+    };
+    let Some(handle) = handle else {
+        if peer {
+            return Step::Done(-ENOTCONN);
+        }
+        return match put_address(at, len_at, &inet_sockaddr([0; 4], local_port)) {
+            Ok(()) => Step::Done(0),
+            Err(e) => Step::Done(e),
+        };
+    };
+    match net_ask(p, id, net_request(netop::NAMES, handle, [0; 4], 0, 0), &[]) {
+        Ok((answer, slot)) => {
+            net::free(slot);
+            if answer.result < 0 {
+                return Step::Done(answer.result);
+            }
+            let a = if peer {
+                inet_sockaddr(answer.peer_ip, answer.peer_port)
+            } else {
+                inet_sockaddr(answer.ip, answer.port)
+            };
+            match put_address(at, len_at, &a) {
+                Ok(()) => Step::Done(0),
+                Err(e) => Step::Done(e),
+            }
+        }
+        Err(step) => step,
+    }
+}
+
+/// send, sendto, sendmsg and write on a network socket: `buffers` (already checked readable),
+/// up to a slot's worth in one request. A TCP SEND answers how many bytes it took (a short
+/// write, as on a stream); a UDP SEND_TO or an ICMP_SEND, the whole datagram.
+pub fn net_send(
+    p: &mut Task,
+    id: u64,
+    socket: &Rc<RefCell<Socket>>,
+    nonblocking: bool,
+    buffers: &[(u64, u64)],
+    flags: u64,
+    to: Option<([u8; 4], u16)>,
+) -> Step {
+    let nonblocking = nonblocking || flags & MSG_DONTWAIT != 0;
+    if let Some(step) = ensure_handle(p, id, socket) {
+        return step;
+    }
+    let (kind, handle, peer) = {
+        let s = socket.borrow();
+        let n = s.net.as_ref().unwrap();
+        (n.kind, n.handle.unwrap(), n.peer)
+    };
+    let total: u64 = buffers.iter().map(|&(_, len)| len).sum();
+    let n = (total as usize).min(netproto::SLOT_BYTES);
+    let data = gather(buffers, 0, n);
+    let (op, ip, port) = match kind {
+        NetKind::Tcp => (netop::SEND, [0u8; 4], 0u16),
+        NetKind::Udp => {
+            let Some((ip, port)) = to.or(peer) else { return Step::Done(-EDESTADDRREQ) };
+            if !allowed_once(socket, id, port) {
+                return Step::Done(-EACCES);
+            }
+            (netop::SEND_TO, ip, port)
+        }
+        NetKind::Icmp => {
+            let Some((ip, _)) = to.or(peer) else { return Step::Done(-EDESTADDRREQ) };
+            (netop::ICMP_SEND, ip, 0)
+        }
+    };
+    match net_ask(p, id, net_request(op, handle, ip, port, n as u32), &data) {
+        Ok((answer, slot)) => {
+            net::free(slot);
+            let r = answer.result;
+            if r == -EAGAIN {
+                if nonblocking {
+                    return Step::Done(-EAGAIN);
+                }
+                net::wait_ready(handle, id);
+                return Step::Block;
+            }
+            Step::Done(r)
+        }
+        Err(step) => step,
+    }
+}
+
+/// What a network receive got besides its bytes: who sent a datagram (ICMP and UDP).
+pub struct NetGot {
+    pub from: Option<([u8; 4], u16)>,
+    pub truncated: bool,
+}
+
+/// recv, recvfrom, recvmsg and read on a network socket, into `buffers` (already checked
+/// writable): a TCP stream's bytes (0 at the end), a whole UDP datagram, or a whole ICMP packet
+/// with its IPv4 header; or the thread waits.
+pub fn net_recv(
+    p: &mut Task,
+    id: u64,
+    socket: &Rc<RefCell<Socket>>,
+    nonblocking: bool,
+    buffers: &[(u64, u64)],
+    flags: u64,
+    got: &mut NetGot,
+) -> Step {
+    let nonblocking = nonblocking || flags & MSG_DONTWAIT != 0;
+    if let Some(step) = ensure_handle(p, id, socket) {
+        return step;
+    }
+    let (kind, handle) = {
+        let s = socket.borrow();
+        let n = s.net.as_ref().unwrap();
+        (n.kind, n.handle.unwrap())
+    };
+    let room: u64 = buffers.iter().map(|&(_, len)| len).sum();
+    let want = (room as usize).min(netproto::SLOT_BYTES);
+    let op = match kind {
+        NetKind::Tcp => netop::RECV,
+        NetKind::Udp => netop::RECV_FROM,
+        NetKind::Icmp => netop::ICMP_RECV,
+    };
+    match net_ask(p, id, net_request(op, handle, [0; 4], 0, want as u32), &[]) {
+        Ok((answer, slot)) => {
+            let r = answer.result;
+            if r == -EAGAIN {
+                net::free(slot);
+                if nonblocking {
+                    return Step::Done(-EAGAIN);
+                }
+                net::wait_ready(handle, id);
+                return Step::Block;
+            }
+            if r < 0 {
+                net::free(slot);
+                return Step::Done(r);
+            }
+            let n = (r as usize).min(netproto::SLOT_BYTES);
+            let mut buf = vec![0u8; n];
+            net::data(slot, &mut buf);
+            net::free(slot);
+            let copied = scatter(buffers, &buf);
+            if kind != NetKind::Tcp {
+                got.truncated = n > copied;
+                got.from = Some((answer.peer_ip, answer.peer_port));
+            }
+            // MSG_TRUNC on a datagram: its whole length, even if it did not all fit.
+            let reported = if kind != NetKind::Tcp && flags & MSG_TRUNC as u64 != 0 { n } else { copied };
+            Step::Done(reported as i64)
+        }
+        Err(step) => step,
+    }
+}
+
+/// For poll and epoll: register `id` to be woken when the socket changes. A network socket
+/// waits on its handle's readiness (net.rs); a local one on its own list.
+pub fn register_poll(socket: &Rc<RefCell<Socket>>, id: u64) {
+    let handle = {
+        let s = socket.borrow();
+        s.net.as_ref().and_then(|n| n.handle)
+    };
+    match handle {
+        Some(h) => net::wait_ready(h, id),
+        None => socket.borrow_mut().wait(id),
     }
 }
