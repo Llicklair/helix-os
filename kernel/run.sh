@@ -24,7 +24,7 @@
 # disk. Mejora 10: /usr/bin/caja (linux-check by another name) and its profile,
 # /etc/helix/profiles; Linux measures the same opens with Landlock. Mejora 11: kernel/m11.sh boots a
 # disk that is written once, for its C3. Hito N15: the network test's tree (kernel/n15-tree.sh) on
-# the disk, and kernel/n15.sh, its boot on Hélix and on Linux, for now only with ONLY=N15. Last, the
+# the disk, and kernel/n15.sh, its boot on Hélix and on Linux, after N13's. Last, the
 # lines of code (N1.6).
 #   ONLY=N10 RUNS=1 bash kernel/run.sh   one boot of N10 (N10, N11, M9, M10, M11 or M12) alone, while it is built (never a pass)
 #   TRACE=1 ONLY=N10 RUNS=1 bash kernel/run.sh   the same, with the kernel's trace of Wine's calls
@@ -286,6 +286,9 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEO
   # Hito N13: the boot of the desktop, and the same on Linux.
   bash /k/n13.sh
   n13=$?
+  # Hito N15: the boot of the network, and the same programs on Linux, on the same network.
+  bash /k/n15.sh
+  n15=$?
   # Linux gets an ext4 disk of its own, in the container as the written disk of mejora 7 is.
   rm -f /tmp/keep-ext4.img && truncate -s 64M /tmp/keep-ext4.img && mkfs.ext4 -q -F /tmp/keep-ext4.img
   bash /k/linux-bench/boot.sh /out/linux-bench /out /out/esp/HELIX/PROGRAMS/busybox /out/esp/HELIX/PROGRAMS/linux-check \
@@ -328,7 +331,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEO
   echo "[kernel] N10.1: the 12 cases identical to Windows 10 in $same of $RUNS boots"
   [ "$same" = "$RUNS" ] || n10=1
   [ "$pass" = "$RUNS" ] && [ "$n4" = 0 ] && [ "$n5" = 0 ] && [ "$n6" = 0 ] && [ "$n7" = 0 ] && [ "$n8" = 0 ] && [ "$n9" = 0 ] && [ "$n10" = 0 ] \
-    && [ "$n11" = 0 ] && [ "$m7" = 0 ] && [ "$m8" = 0 ] && [ "$m11" = 0 ] && [ "$n12" = 0 ] && [ "$n13" = 0 ]' || status=$?
+    && [ "$n11" = 0 ] && [ "$m7" = 0 ] && [ "$m8" = 0 ] && [ "$m11" = 0 ] && [ "$n12" = 0 ] && [ "$n13" = 0 ] && [ "$n15" = 0 ]' || status=$?
 
 # N1.6: everything that runs in ring 0 is in this folder, and none of it comes from outside.
 echo "[kernel] lines of Rust: kernel $(cat helix-kernel/src/*.rs | wc -l) (its boot tests $(cat helix-kernel/src/tests*.rs | wc -l)), boot info $(cat helix-bootinfo/src/*.rs | wc -l), loader $(cat helix-boot/src/*.rs | wc -l), user programs $(cat helix-user/src/*.rs helix-user/src/bin/*.rs helix-user/src/bin/fs/*.rs | wc -l) (the disk's driver $(wc -l < helix-user/src/bin/virtio-blk.rs), its file server $(cat helix-user/src/bin/fs.rs helix-user/src/bin/fs/*.rs | wc -l)), shared protocols $(cat fs-protocol.rs block-protocol.rs | wc -l)"

@@ -33,6 +33,9 @@ step "the Hélix kernel, its UEFI loader and its test programs build, with no pa
   cargo build -q --release -p linux-bench -p linux-check -p helix-launch --target x86_64-unknown-linux-musl
   HELIX_KERNEL_ELF="$(pwd -W 2> /dev/null || pwd)/target/x86_64-unknown-none/release/helix-kernel" \
     cargo build -q --release -p helix-boot --target x86_64-unknown-uefi
+  # Hito N15: the network stack's own tests, on the host (two stacks on a cable in memory).
+  cargo test -q -p helix-net 2>&1 | grep -E '^test result|FAILED|panicked' | grep -v ' 0 passed' | sed 's/^/  /'
+  cargo test -q -p helix-net > /dev/null 2>&1
 )
 if grep -q '^source = ' kernel/Cargo.lock; then
   echo "  kernel/Cargo.lock has packages from outside the repository:"
