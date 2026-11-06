@@ -35,6 +35,10 @@ name = "helix-launch"
 version = "0.1.0"
 
 [[package]]
+name = "helix-net"
+version = "0.1.0"
+
+[[package]]
 name = "helix-policy"
 version = "0.1.0"
 
