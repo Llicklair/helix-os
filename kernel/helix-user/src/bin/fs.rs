@@ -1699,7 +1699,17 @@ impl Server {
                 let room = (r.length as usize).min(SLOT_DATA);
                 self.entries(r.handle, &mut data[..room]).map(|n| n as i64)
             }),
-            op::VERIFY => self.verify(data).map(|n| n as i64),
+            op::VERIFY => {
+                // The lines go into the pages lent with the request, if any (the disk has had
+                // more files than the slot's data holds since hito N15), or into the slot.
+                let out = if r.length > 0 {
+                    let length = r.length.min(LOAN_SIZE) as usize;
+                    unsafe { core::slice::from_raw_parts_mut(loan_at(r.slot as usize) as *mut u8, length) }
+                } else {
+                    &mut data[..]
+                };
+                self.verify(out).map(|n| n as i64)
+            }
             op::CREATE => self.create(&path, r.length, r.position, page, 0),
             op::TRUNCATE => {
                 let id = if r.path == 0 {

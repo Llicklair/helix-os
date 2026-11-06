@@ -43,6 +43,11 @@ Hito N13: --import-disk puts a folder into the tree as --import does, but only o
 files are not in --cpio or --tree (the desktop's 450 MiB, which the Linux of the other hitos
 does not need, and has 1 GiB for; kernel/n13.sh gives its Linux a root of its own).
 
+Hito N15 (R7, N5.2 again): --manifest FILE writes the SHA-256 of every file of the disk, those
+of --import-disk too, as sha256sum writes them from the root of the tree, in the order of
+their paths' bytes. It was the tree's, through find and sha256sum, and the disk-only files
+were not in it.
+
     helixfs.py IMAGE --tamper OUT --path PATH [--path PATH ...] [--rehash]
 
 Mejora 9: each --text puts SOURCE's bytes at DEST as a file to read (0644), not a program:
@@ -328,6 +333,13 @@ def build(root, version=VERSION, free_blocks=0):
     return bytes(image), nodes
 
 
+def manifest(nodes):
+    """Every file of the disk, one line "<sha256>  ./<path>" each, in the order of the paths'
+    bytes."""
+    files = sorted((n.path.encode(), n.data) for n in nodes if kind_of(n.content) == FILE)
+    return b"".join(hashlib.sha256(data).hexdigest().encode() + b"  ." + path + b"\n" for path, data in files)
+
+
 def cpio(nodes):
     """The tree, from the root, as newc entries with the same owner, modes and date."""
     out = bytearray()
@@ -611,6 +623,7 @@ def main():
     ap.add_argument("--import-disk", dest="disk_imports", action="append", default=[], metavar="DIR")
     ap.add_argument("--cpio")
     ap.add_argument("--tree")
+    ap.add_argument("--manifest")
     ap.add_argument("--version", type=int, default=VERSION, choices=(1, 2, 3))
     ap.add_argument("--free-mib", type=int, default=0)
     ap.add_argument("--check", action="store_true", help="read IMAGE and check it, instead of making it")
@@ -663,6 +676,9 @@ def main():
             f.write(cpio(shown))
     if args.tree:
         write_tree(shown, args.tree)
+    if args.manifest:
+        with open(args.manifest, "wb") as f:
+            f.write(manifest(nodes))
     files = sum(kind_of(n.content) == FILE for n in nodes)
     links = sum(kind_of(n.content) == SYMLINK for n in nodes)
     print(f"helixfs: {args.image}: {len(image) // BLOCK} blocks of {BLOCK} bytes, {len(nodes)} inodes ({files} files, {links} links)")

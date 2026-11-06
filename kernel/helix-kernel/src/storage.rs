@@ -361,7 +361,7 @@ pub fn answer(m: &Message) {
         for i in 0..lent.len() {
             memory::release(fs, loan_at(s) + i as u64 * PAGE);
         }
-        if a.result > 0 {
+        if a.result > 0 && d.ops[s] == op::READ_INTO {
             READ_INTO.fetch_add(a.result as u64, Ordering::Relaxed);
         }
         // Kept pages it filled are ready now; if it failed, they are not kept at all.
@@ -699,6 +699,56 @@ pub fn call_with(request: Request, path: Option<&[u8]>, data: &[u8]) -> Result<(
         }
         sched::sleep(1);
     }
+}
+
+/// VERIFY, from a kernel thread: the server checks every file of the disk, and gives its
+/// result and its lines ("<sha256> <path> ok|BAD"). The lines go into pages lent for them, as
+/// READ_INTO's do: since the trees of hitos N13 and N15 the disk has some 6,000 files, and their
+/// lines (some 690 KB) no longer fit in one slot's data (64 KiB). 2 MiB holds three times that.
+pub fn verify() -> Result<(i64, Vec<u8>), &'static str> {
+    const PAGES: usize = 512;
+    let mut frames = Vec::with_capacity(PAGES);
+    for _ in 0..PAGES {
+        let Some(frame) = memory::alloc_frame() else {
+            frames.into_iter().for_each(memory::free_frame);
+            return Err("no memory for VERIFY's lines");
+        };
+        // Zeroed: the server sees these pages, and must not see what they held before.
+        unsafe { core::ptr::write_bytes(memory::virt(frame), 0, PAGE as usize) };
+        frames.push(frame);
+    }
+    let me = sched::current_task().0;
+    let asked = request(op::VERIFY, 0, 0, (PAGES as u64) * PAGE);
+    let slot = loop {
+        match send(me, asked, None, &frames, &[]) {
+            Ok(slot) => break slot,
+            Err(NotSent::Busy) => sched::sleep(1),
+            Err(NotSent::Down) => {
+                frames.into_iter().for_each(memory::free_frame);
+                return Err("the file server is not running");
+            }
+        }
+    };
+    let result = loop {
+        if let Some(result) = collect(slot) {
+            break result;
+        }
+        sched::sleep(1);
+    };
+    free(slot);
+    // The answer took the pages out of the server; what it wrote is the first `result` bytes.
+    let n = (result.max(0) as usize).min(PAGES * PAGE as usize);
+    let mut lines = Vec::with_capacity(n);
+    for (i, &frame) in frames.iter().enumerate() {
+        let from = i * PAGE as usize;
+        if from >= n {
+            break;
+        }
+        let take = (n - from).min(PAGE as usize);
+        lines.extend_from_slice(unsafe { core::slice::from_raw_parts(memory::virt(frame), take) });
+    }
+    frames.into_iter().for_each(memory::let_go);
+    Ok((result, lines))
 }
 
 fn request(op: u8, handle: u64, position: u64, length: u64) -> Request {

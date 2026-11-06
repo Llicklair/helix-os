@@ -71,7 +71,9 @@ pub mod op {
     /// kernel's, and the kernel no longer sends it.)
     pub const CLOSE_ALL: u8 = 9;
     /// Reads every file and folder, checks each against the SHA-256 its inode keeps, and
-    /// writes a line per file in the slot: "<sha256> <path> ok|BAD".
+    /// writes a line per file: "<sha256> <path> ok|BAD". With `length` > 0, up to `length`
+    /// bytes of lines into the pages the kernel lent (at `loan_at(slot)`, as READ_INTO); with
+    /// 0, into the slot (hito N15: the disk's lines no longer fit there).
     pub const VERIFY: u8 = 10;
     /// Up to `length` bytes from `position` straight into the pages the kernel lent for this
     /// request (at `loan_at(slot)`); the handle does not move (hito N6).

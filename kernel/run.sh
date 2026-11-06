@@ -208,12 +208,12 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   bash /k/n15-tree.sh /out /tmp/n15 || exit 1
   files+=(--import-disk /tmp/n15)
   rm -rf /out/n15-root && cp -a /tmp/n15 /out/n15-root || exit 1
-  # Hito N5: the disk, and what the host says of it, with its own tools.
+  # Hito N5: the disk, and what the host says of it, with its own tools. The manifest is of every
+  # file of the disk, those of the trees of N13 and N15 too (hito N15, R7), from helixfs.py itself.
   rm -rf /tmp/tree && python3 /k/helixfs.py /out/disk.img "${files[@]}" --cpio /out/disk.cpio --tree /tmp/tree \
-    --seal /out/disk.seal || exit 1
+    --seal /out/disk.seal --manifest /out/esp/HELIX/PROGRAMS/disk.manifest || exit 1
   sha256sum /out/disk.img | cut -d" " -f1 > /out/esp/HELIX/PROGRAMS/disk.sha256
-  (cd /tmp/tree && find . -type f | LC_ALL=C sort | xargs sha256sum) > /out/esp/HELIX/PROGRAMS/disk.manifest
-  sed "s/^/  [host] /" /out/esp/HELIX/PROGRAMS/disk.manifest
+  echo "  [host] disk.manifest: $(wc -l < /out/esp/HELIX/PROGRAMS/disk.manifest) files, SHA-256 $(sha256sum < /out/esp/HELIX/PROGRAMS/disk.manifest | cut -d" " -f1)"
   # Hito N11: the seal as the host reads it back from the image, with --check (its own code):
   # the kernel is built with the one the image was made with (/out/disk.seal).
   python3 /k/helixfs.py --check /out/disk.img | sed -n "s/.*table SHA-256 \([0-9a-f]*\): good/\1/p" \
