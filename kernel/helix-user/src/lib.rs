@@ -144,10 +144,20 @@ pub struct Received {
 
 /// Waits for a message on the channel in `slot` and puts it in `buffer`.
 pub fn receive(slot: u64, buffer: &mut [u8]) -> Received {
+    receive_with(slot, buffer, 0)
+}
+
+/// A message on the channel in `slot` if there is one now; `len` is `error::AGAIN` if not
+/// (hito N15).
+pub fn try_receive(slot: u64, buffer: &mut [u8]) -> Received {
+    receive_with(slot, buffer, 1)
+}
+
+fn receive_with(slot: u64, buffer: &mut [u8], flags: u64) -> Received {
     let (len, cap, from, at, count): (i64, u64, u64, u64, u64);
     unsafe {
         asm!("syscall", inlateout("rax") call::RECEIVE as i64 => len, in("rdi") slot, in("rsi") buffer.as_mut_ptr(),
-             inlateout("rdx") buffer.len() => cap, inlateout("r10") 0u64 => from, lateout("r8") at, lateout("r9") count,
+             inlateout("rdx") buffer.len() => cap, inlateout("r10") flags => from, lateout("r8") at, lateout("r9") count,
              out("rcx") _, out("r11") _, options(nostack));
     }
     Received {

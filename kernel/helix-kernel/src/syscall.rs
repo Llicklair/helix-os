@@ -218,7 +218,9 @@ fn receive(f: &mut TrapFrame) -> Result<i64, ()> {
     if cap.rights & RECEIVE == 0 {
         return Ok(NO_RIGHT);
     }
-    let Some(message) = ipc::peek(cap.channel) else { return Err(()) };
+    // Hito N15: with bit 0 of r10, an empty channel answers AGAIN instead of waiting (the
+    // network stack's task polls its frames and its requests in one loop).
+    let Some(message) = ipc::peek(cap.channel) else { return if f.r10 & 1 != 0 { Ok(AGAIN) } else { Err(()) } };
     let n = message.len.min(f.rdx as usize);
     // Everything that can fail is checked before the message leaves the channel.
     if !copy_user(f.rsi, n as u64, true, |_, _, _| {}) {
