@@ -341,6 +341,11 @@ impl Stack {
 
     fn ip_input(&mut self, p: &[u8], now: u64) {
         let Some(ip) = parse_ipv4(p) else { return };
+        // A packet from a broadcast or multicast address is bogus (RFC 1122 3.2.1.3); answering
+        // it would make every host answer at once.
+        if ip.src[0] >= 224 || (self.link.config.is_some() && self.link.is_broadcast(ip.src)) {
+            return;
+        }
         let for_us = match self.link.config {
             Some(c) => ip.dst == c.address || self.link.is_broadcast(ip.dst),
             // Without an address only DHCP can be for us, whatever it is sent to.

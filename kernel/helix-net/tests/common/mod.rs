@@ -317,6 +317,9 @@ pub struct Net {
     pub reorder_ms: u64,
     /// The cable is cut: nothing arrives anywhere.
     pub cut: bool,
+    /// How far the clock may jump at once. Traffic to a stack's own address never reaches the
+    /// cable, so the bench cannot see it and would jump straight to the next timer.
+    pub max_jump_ms: Option<u64>,
     /// Every frame each stack sent, with when.
     pub sent: Vec<Vec<(u64, Vec<u8>)>>,
     pub lost: usize,
@@ -339,6 +342,7 @@ impl Net {
             reorder_per_thousand: 0,
             reorder_ms: 3,
             cut: false,
+            max_jump_ms: None,
             sent: vec![Vec::new(); stacks],
             lost: 0,
             spins: 0,
@@ -446,7 +450,8 @@ impl Net {
                     next = Some(next.map_or(self.now + t, |n| n.min(self.now + t)));
                 }
             }
-            self.now = next.unwrap_or(self.now + 100).max(self.now + 1);
+            let to = next.unwrap_or(self.now + 100).max(self.now + 1);
+            self.now = self.max_jump_ms.map_or(to, |most| to.min(self.now + most));
         }
     }
 

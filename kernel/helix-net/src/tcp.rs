@@ -142,6 +142,9 @@ pub(crate) struct Tcb {
     adv_edge: u32,
 
     ack_now: bool,
+    /// Duplicate ACKs owed, one per segment that arrived out of order: the sender counts them to
+    /// retransmit fast (RFC 5681 3.2), so several that arrive together must not merge into one.
+    acks_owed: u32,
     ack_due: Option<u64>,
     unacked: u32,
 
@@ -193,6 +196,7 @@ impl Tcb {
             out_of_order: Vec::new(),
             adv_edge: 0,
             ack_now: false,
+            acks_owed: 0,
             ack_due: None,
             unacked: 0,
             rto: INITIAL_RTO_MS,
@@ -276,12 +280,13 @@ impl Tcb {
     /// The next segment to send, if any. It decides and changes nothing: `commit` does.
     pub(crate) fn plan(&self) -> Option<Plan> {
         let syn = |flags| Plan { seq: self.iss, len: 0, flags, mss: Some(MSS), resend_one: false };
-        let ack = || Plan { seq: self.snd_nxt, len: 0, flags: ACK, mss: None, resend_one: false };
+        let ack = || Plan { seq: self.acceptable_seq(), len: 0, flags: ACK, mss: None, resend_one: false };
         match self.state {
             State::Closed => None,
             State::SynSent => (self.snd_nxt == self.iss).then(|| syn(SYN)),
             State::SynReceived if self.snd_nxt == self.iss => Some(syn(SYN | ACK)),
-            State::SynReceived | State::TimeWait | State::FinWait2 => self.ack_now.then(ack),
+            State::SynReceived | State::TimeWait | State::FinWait2 => (self.ack_now || self.acks_owed > 0).then(ack),
+            _ if self.acks_owed > 0 => Some(ack()),
             _ => self.plan_data().or_else(|| self.ack_now.then(ack)),
         }
     }
@@ -306,7 +311,14 @@ impl Tcb {
         let flight = self.flight() as usize;
         let unsent = self.unsent();
         if unsent > 0 {
-            let usable = (self.snd_wnd.min(self.cwnd) as usize).saturating_sub(flight);
+            // Limited transmit (RFC 3042): each of the first two duplicate ACKs lets one new
+            // segment go, so that a small window still yields the three that trigger a fast
+            // retransmit instead of waiting for the timer.
+            // The window counts whole segments (as Linux counts packets): a part of one left over
+            // after congestion avoidance must not hold a segment back.
+            let limited = if self.recover.is_none() { self.dup_acks.min(2) } else { 0 };
+            let cwnd = (self.cwnd.div_ceil(self.snd_mss) + limited) * self.snd_mss;
+            let usable = (self.snd_wnd.min(cwnd) as usize).saturating_sub(flight);
             let mut len = unsent.min(usable).min(mss);
             if len == 0 && self.probe {
                 len = 1;
@@ -357,6 +369,9 @@ impl Tcb {
             self.rto_at = Some(now + self.rto);
         }
         if p.flags & ACK != 0 {
+            if !occupies {
+                self.acks_owed = self.acks_owed.saturating_sub(1);
+            }
             self.ack_now = false;
             self.ack_due = None;
             self.unacked = 0;
@@ -365,9 +380,18 @@ impl Tcb {
         self.probe = false;
     }
 
+    /// The sequence number of a segment without data. After a timeout `snd_nxt` goes back, and
+    /// the peer may already hold what lies after it: a pure ACK sent from there would look old and
+    /// be dropped, and two ends going back at once would stop hearing each other. So, as BSD and
+    /// Linux do, it goes from the highest number sent, but never past the peer's window.
+    fn acceptable_seq(&self) -> u32 {
+        let edge = self.snd_una.wrapping_add(self.snd_wnd);
+        if le(self.snd_max, edge) { self.snd_max } else { edge }
+    }
+
     /// The reset that aborts this connection.
     pub(crate) fn abort_rst(&self) -> Rst {
-        Rst { seq: self.snd_nxt, ack: self.rcv_nxt, flags: RST | ACK }
+        Rst { seq: self.acceptable_seq(), ack: self.rcv_nxt, flags: RST | ACK }
     }
 
     /// Ends the connection with an error for the caller (an ICMP error, ARP giving up).
@@ -388,6 +412,7 @@ impl Tcb {
         self.orphan_until = None;
         self.ack_due = None;
         self.ack_now = false;
+        self.acks_owed = 0;
         self.send.clear();
         self.out_of_order.clear();
     }
@@ -568,6 +593,7 @@ impl Tcb {
             && s.data.is_empty()
             && !s.has(FIN)
             && window == self.snd_wnd
+            && window != 0
             && self.snd_max != self.snd_una
         {
             self.dup_acks += 1;
@@ -651,7 +677,7 @@ impl Tcb {
         }
         if offset > 0 {
             self.hold(seq, data, fin);
-            self.ack_now = true;
+            self.acks_owed = (self.acks_owed + 1).min(OUT_OF_ORDER as u32);
             return;
         }
         let n = self.recv.push(data);
@@ -741,6 +767,9 @@ impl Tcb {
     fn timeout(&mut self, now: u64) {
         self.rto_at = None;
         let opening = matches!(self.state, State::SynSent | State::SynReceived);
+        if !opening && self.snd_max == self.snd_una && self.unsent() == 0 {
+            return;
+        }
         if self.retries >= if opening { SYN_RETRIES } else { DATA_RETRIES } {
             self.error = Some(Error::TimedOut);
             self.become_closed();
@@ -751,10 +780,10 @@ impl Tcb {
         self.rtt_seq = None;
         if opening {
             self.snd_nxt = self.iss;
-        } else if self.snd_max == self.snd_una {
-            if self.unsent() == 0 {
-                return;
-            }
+        } else if self.snd_wnd == 0 || self.snd_max == self.snd_una {
+            // A closed window is probed with one byte (RFC 9293 3.8.6.1), from the oldest byte:
+            // whatever went past the window was dropped. It is no sign of congestion.
+            self.snd_nxt = self.snd_una;
             self.probe = true;
         } else {
             let outstanding = self.snd_max.wrapping_sub(self.snd_una);
@@ -870,6 +899,69 @@ mod tests {
         assert!(gt(0x10, 0xffff_fff0));
         assert!(le(5, 5) && ge(5, 5));
         assert!(!lt(0x10, 0xffff_fff0));
+    }
+
+    /// Hands every segment `from` has to `to`, as a cable that loses nothing would.
+    fn exchange(from: &mut Tcb, to: &mut Tcb, now: u64) {
+        while let Some(p) = from.plan() {
+            let mut data = vec![0u8; p.len];
+            from.copy_out(p.seq, &mut data);
+            let ack = if p.flags & ACK != 0 { from.rcv_nxt } else { 0 };
+            let seg =
+                Segment { seq: p.seq, ack, flags: p.flags, window: from.rcv_window() as u16, mss: p.mss, data: &data };
+            from.commit(&p, now);
+            assert!(to.input(&seg, now).is_none(), "no reset expected");
+        }
+    }
+
+    #[test]
+    fn a_transfer_across_the_sequence_wrap() {
+        let near = ([10, 0, 2, 15], 40000);
+        let far = ([10, 0, 2, 16], 80);
+        let mut a = Tcb::connect(near, far, 0xffff_f000);
+        let syn = a.plan().unwrap();
+        a.commit(&syn, 0);
+        let seg = Segment { seq: syn.seq, ack: 0, flags: syn.flags, window: 65535, mss: syn.mss, data: &[] };
+        let mut b = Tcb::passive(far, near, 0xffff_ff00, &seg);
+        let out_a: Vec<u8> = (0..300_000u32).map(|i| (i * 7 + i / 251) as u8).collect();
+        let out_b: Vec<u8> = (0..200_000u32).map(|i| (i * 13 + i / 241) as u8).collect();
+        let (mut sent_a, mut sent_b) = (0, 0);
+        let (mut got_a, mut got_b) = (Vec::new(), Vec::new());
+        let mut buf = [0u8; 8192];
+        for now in 1..20_000 {
+            exchange(&mut b, &mut a, now);
+            exchange(&mut a, &mut b, now);
+            if a.state == State::Established || a.state == State::CloseWait {
+                if sent_a < out_a.len() {
+                    sent_a += a.send(&out_a[sent_a..]).unwrap_or(0);
+                } else {
+                    a.shutdown().unwrap();
+                }
+            }
+            if b.state == State::Established || b.state == State::CloseWait {
+                if sent_b < out_b.len() {
+                    sent_b += b.send(&out_b[sent_b..]).unwrap_or(0);
+                } else {
+                    b.shutdown().unwrap();
+                }
+            }
+            while let Ok(n @ 1..) = a.recv(&mut buf) {
+                got_a.extend_from_slice(&buf[..n]);
+            }
+            while let Ok(n @ 1..) = b.recv(&mut buf) {
+                got_b.extend_from_slice(&buf[..n]);
+            }
+            a.tick(now);
+            b.tick(now);
+            if a.state == State::Closed && b.state == State::Closed {
+                break;
+            }
+        }
+        assert!(got_b == out_a && got_a == out_b);
+        // Both sides' numbers went past 2^32 and came round.
+        assert!(a.snd_una < 0x1000_0000 && b.snd_una < 0x1000_0000);
+        assert_eq!((a.state, b.state), (State::Closed, State::Closed));
+        assert!(a.error.is_none() && b.error.is_none());
     }
 
     #[test]
