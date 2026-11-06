@@ -1094,6 +1094,7 @@ fn reap_or_wait(id: u64, wait: bool) -> Option<(Ending, Option<Output>)> {
                 let mut ending = ending;
                 if let Some(l) = linux.as_deref_mut() {
                     crate::storage::ended(id);
+                    crate::net::ended(id);
                     ending = crate::processes::status(id, l).unwrap_or(ending);
                     output = crate::processes::reaped(id, l);
                 }

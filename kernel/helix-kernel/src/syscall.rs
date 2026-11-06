@@ -11,7 +11,7 @@ use crate::ipc::{self, Cap, DEVICE, GRANT, GRANT_PAGES, Grant, MESSAGE, Message,
 use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, RECEIVED, SHARED, USER, USER_END, WRITABLE};
 use crate::sched::{self, Personality};
 use crate::trap::{TICKS, TrapFrame};
-use crate::{immune, input, linux, pci, storage};
+use crate::{immune, input, linux, net, pci, storage};
 
 const WRITE: u64 = 0;
 const YIELD: u64 = 1;
@@ -200,6 +200,16 @@ fn deliver(channel: u16, message: Message) -> i64 {
     }
     if input::listens(channel) {
         input::deliver(channel, &message);
+        return 0;
+    }
+    // Hito N15: the network stack's answers fill their slot, and its events update the
+    // readiness table and wake whoever waits on those handles (net.rs).
+    if net::listens_answers(channel) {
+        net::answer(&message);
+        return 0;
+    }
+    if net::listens_events(channel) {
+        net::event(&message);
         return 0;
     }
     if !ipc::push(channel, message) {

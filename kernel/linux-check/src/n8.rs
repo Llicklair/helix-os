@@ -270,7 +270,9 @@ pub fn threads() -> ! {
 }
 
 const AF_UNIX: u64 = 1;
+const AF_INET: u64 = 2;
 const SOCK_STREAM: u64 = 1;
+const CLOSE: u64 = 3;
 const POLLIN: i16 = 1;
 
 /// sendmsg of `data` with descriptor `fd` (SCM_RIGHTS) on socket `sock`.
@@ -449,10 +451,22 @@ pub fn sockets() -> ! {
     std::process::exit(l.1 as i32)
 }
 
-/// Other families than AF_UNIX: EAFNOSUPPORT on Hélix, which has no network (N8.4 c).
+/// AF_INET and the families Hélix does not have (N8.4 c). Since hito N15 (the network, docs/
+/// nucleo.md, R7) a socket(AF_INET, SOCK_STREAM) succeeds, as it does on Linux: it used to give
+/// EAFNOSUPPORT because there was no network. AF_INET6 and AF_NETLINK still give EAFNOSUPPORT on
+/// Hélix (IPv6 and netlink are what N15 does not cover). This runs only on Hélix.
 pub fn inet() -> ! {
     let mut wrong = 0;
-    for (family, name) in [(2u64, "AF_INET"), (10, "AF_INET6"), (16, "AF_NETLINK")] {
+    // AF_INET now opens, as Linux (N15 R7): a valid descriptor, closed again.
+    let inet = sys(SOCKET, AF_INET, SOCK_STREAM, 0);
+    println!("inet: socket(AF_INET): {inet}");
+    if inet < 0 {
+        wrong += 1;
+    } else {
+        sys(CLOSE, inet as u64, 0, 0);
+    }
+    // IPv6 and netlink: still not here.
+    for (family, name) in [(10u64, "AF_INET6"), (16, "AF_NETLINK")] {
         let r = sys(SOCKET, family, SOCK_STREAM, 0);
         println!("inet: socket({name}): {r}");
         wrong += (r != EAFNOSUPPORT) as i32;

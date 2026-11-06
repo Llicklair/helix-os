@@ -126,6 +126,22 @@ pub(crate) enum What {
     /// how many have been read.
     Made(RefCell<(Vec<u8>, usize)>),
     MadeFolder(RefCell<(Vec<(Vec<u8>, u8)>, usize)>),
+    /// Hito N15: an epoll instance (epoll_create), the fds it watches and with what.
+    Epoll(RefCell<Epoll>),
+}
+
+/// Hito N15: what an epoll instance watches. Level-triggered: epoll_wait reports whatever is
+/// ready each time, as poll does; EPOLLET is accepted but treated as level. One interest per fd.
+pub(crate) struct Epoll {
+    pub(crate) interest: Vec<EpollItem>,
+}
+
+pub(crate) struct EpollItem {
+    pub(crate) fd: u64,
+    /// The events asked for (EPOLLIN, EPOLLOUT, ...), ET and ONESHOT bits kept as given.
+    pub(crate) events: u32,
+    /// The opaque value epoll_wait hands back with a ready event.
+    pub(crate) data: u64,
 }
 
 impl Open {
@@ -235,6 +251,11 @@ pub struct Task {
     process: Rc<UnsafeCell<Process>>,
     /// The transfer slot of the file request it waits for (storage.rs).
     waiting: Option<u8>,
+    /// Hito N15: the transfer slot of the network request it waits for (net.rs).
+    pub(crate) net_slot: Option<u8>,
+    /// Hito N15: how many messages of a sendmmsg have gone, so a call that waits and is made
+    /// again does not send them twice.
+    pub(crate) mmsg_done: u32,
     /// The file mapping the server is filling for it (`map_file`).
     filling: Option<Fill>,
     /// How much of the pipe or socket write it waits in went so far.
@@ -337,6 +358,8 @@ impl Task {
         Task {
             process,
             waiting: None,
+            net_slot: None,
+            mmsg_done: 0,
             filling: None,
             written: 0,
             disk_done: 0,
@@ -622,6 +645,15 @@ const EVENTFD2: u64 = 290;
 const MLOCK2: u64 = 325;
 const STATX: u64 = 332;
 const CLOSE_RANGE: u64 = 436;
+// Hito N15: the network. epoll for sockets, pipes, files and the rest poll handles; sendmmsg
+// (glibc's resolver) and recvmmsg.
+const EPOLL_CREATE: u64 = 213;
+const EPOLL_WAIT: u64 = 232;
+const EPOLL_CTL: u64 = 233;
+const EPOLL_PWAIT: u64 = 281;
+const EPOLL_CREATE1: u64 = 291;
+const RECVMMSG: u64 = 299;
+const SENDMMSG: u64 = 307;
 
 /// Every call the personality answers (published with hito N4.3; hito N7's at the end).
 pub const IMPLEMENTED: &[u64] = &[
@@ -773,6 +805,14 @@ pub const IMPLEMENTED: &[u64] = &[
     MLOCK2,
     STATX,
     CLOSE_RANGE,
+    // Hito N15: the network (sockets to an address that is not 127.0.0.1 go to the stack, net.rs).
+    EPOLL_CREATE,
+    EPOLL_CREATE1,
+    EPOLL_CTL,
+    EPOLL_WAIT,
+    EPOLL_PWAIT,
+    SENDMMSG,
+    RECVMMSG,
 ];
 
 // Linux's error numbers, returned negated.
@@ -938,23 +978,43 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
             let step = sockets::bind(p, id, a, b, c);
             return finish(p, frame, step);
         }
-        LISTEN => sockets::listen(p, a),
+        LISTEN => {
+            let step = sockets::listen(p, id, a, b);
+            return finish(p, frame, step);
+        }
         CONNECT => {
             let step = sockets::connect(p, id, a, b, c);
             return finish(p, frame, step);
         }
-        SHUTDOWN => sockets::shutdown(p, a, b),
-        GETSOCKNAME => sockets::name(p, a, b, c, false),
-        GETPEERNAME => sockets::name(p, a, b, c, true),
+        SHUTDOWN => {
+            let step = sockets::shutdown(p, id, a, b);
+            return finish(p, frame, step);
+        }
+        GETSOCKNAME => {
+            let step = sockets::name(p, id, a, b, c, false);
+            return finish(p, frame, step);
+        }
+        GETPEERNAME => {
+            let step = sockets::name(p, id, a, b, c, true);
+            return finish(p, frame, step);
+        }
         SETSOCKOPT => sockets::setsockopt(p, a, b, c),
         GETSOCKOPT => sockets::getsockopt(p, a, b, c, d, f.r8),
-        ACCEPT | ACCEPT4 | SENDTO | RECVFROM | SENDMSG | RECVMSG => match net(p, id, nr, f) {
-            Step::Done(result) => result,
-            Step::Block => return signals::block(frame, true),
-            Step::BlockUntil(tick) => return signals::block_until(frame, true, Some(tick)),
-            Step::Wrote(n) => return written_so_far(p, frame, n),
-            Step::Wait | Step::Retry => -EIO,
-        },
+        ACCEPT | ACCEPT4 | SENDTO | RECVFROM | SENDMSG | RECVMSG => {
+            let step = net(p, id, nr, f);
+            return finish(p, frame, step);
+        }
+        SENDMMSG => {
+            let step = sendmmsg(p, id, f);
+            return finish(p, frame, step);
+        }
+        RECVMMSG => {
+            let step = recvmmsg(p, id, f);
+            return finish(p, frame, step);
+        }
+        EPOLL_CREATE | EPOLL_CREATE1 => epoll_create(p, nr, a),
+        EPOLL_CTL => epoll_ctl(p, a, b, c, d),
+        EPOLL_WAIT | EPOLL_PWAIT => return epoll_wait(p, frame, nr),
         IOCTL => match (p.file(a), b) {
             (None, _) => -EBADF,
             // FIONBIO: O_NONBLOCK, as fcntl's F_SETFL (hito N9: Rust's standard library sets it
@@ -1258,6 +1318,10 @@ fn net(p: &mut Task, id: u64, nr: u64, f: &TrapFrame) -> Step {
     let What::Socket(socket) = &open.what else { return Step::Done(-ENOTSOCK) };
     let socket = socket.clone();
     let nonblocking = open.nonblocking.get();
+    // Hito N15: a network socket's send and receive go to the stack (net.rs).
+    if sockets::backs_network(&socket) {
+        return net_io(p, id, nr, f, &socket, nonblocking);
+    }
     match nr {
         SENDTO | SENDMSG => {
             let (buffers, flags, extra) = if nr == SENDTO {
@@ -1307,11 +1371,17 @@ fn net(p: &mut Task, id: u64, nr: u64, f: &TrapFrame) -> Step {
                 && n >= 0
                 && f.r8 != 0
             {
-                let mut a = vec![1u8, 0];
-                if let Some(name) = &got.from {
-                    a.push(0);
-                    a.extend_from_slice(name);
-                }
+                // An inet socket (127.0.0.1): a sockaddr_in, not an AF_UNIX one (the old bug).
+                let a = if got.inet {
+                    sockets::inet_sockaddr([127, 0, 0, 1], 0)
+                } else {
+                    let mut a = vec![1u8, 0];
+                    if let Some(name) = &got.from {
+                        a.push(0);
+                        a.extend_from_slice(name);
+                    }
+                    a
+                };
                 let mut room = [0u8; 4];
                 if copy_from_user(f.r9, &mut room) {
                     let k = (u32::from_le_bytes(room) as usize).min(a.len());
@@ -1342,6 +1412,97 @@ fn net(p: &mut Task, id: u64, nr: u64, f: &TrapFrame) -> Step {
                 },
                 step => step,
             }
+        }
+    }
+}
+
+/// Hito N15: send and receive on a network socket (net.rs). The data goes through the stack,
+/// not a local inbox; the address is a sockaddr_in. A msg's control data (SCM_RIGHTS) has no
+/// meaning off the machine and is left out.
+#[inline(never)]
+fn net_io(p: &mut Task, id: u64, nr: u64, f: &TrapFrame, socket: &Rc<RefCell<Socket>>, nonblocking: bool) -> Step {
+    let (b, c, d) = (f.rsi, f.rdx, f.r10);
+    match nr {
+        SENDTO | SENDMSG => {
+            let (buffers, to) = if nr == SENDTO {
+                let to = match sockets::inet_dest(f.r8, f.r9) {
+                    Ok(to) => to,
+                    Err(e) => return Step::Done(e),
+                };
+                (vec![(b, c)], to)
+            } else {
+                let h = match sockets::header(b) {
+                    Ok(h) => h,
+                    Err(e) => return Step::Done(e),
+                };
+                let buffers = match iovecs(h.iov, h.iov_len) {
+                    Ok(v) => v,
+                    Err(e) => return Step::Done(e),
+                };
+                let to = match sockets::inet_dest(h.name, h.name_len) {
+                    Ok(to) => to,
+                    Err(e) => return Step::Done(e),
+                };
+                (buffers, to)
+            };
+            if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, false, |_, _, _| {})) {
+                return Step::Done(-EFAULT);
+            }
+            let flags = if nr == SENDTO { d } else { c };
+            sockets::net_send(p, id, socket, nonblocking, &buffers, flags, to)
+        }
+        RECVFROM => {
+            if !copy_user(b, c, true, |_, _, _| {}) {
+                return Step::Done(-EFAULT);
+            }
+            let mut got = sockets::NetGot { from: None, truncated: false };
+            let step = sockets::net_recv(p, id, socket, nonblocking, &[(b, c)], d, &mut got);
+            if let Step::Done(n) = step
+                && n >= 0
+                && f.r8 != 0
+            {
+                let (ip, port) = got.from.unwrap_or(([0; 4], 0));
+                let addr = sockets::inet_sockaddr(ip, port);
+                let mut room = [0u8; 4];
+                if copy_from_user(f.r9, &mut room) {
+                    let k = (u32::from_le_bytes(room) as usize).min(addr.len());
+                    copy_to_user(f.r8, &addr[..k]);
+                    copy_to_user(f.r9, &(addr.len() as u32).to_le_bytes());
+                }
+            }
+            step
+        }
+        _ => {
+            // RECVMSG
+            let h = match sockets::header(b) {
+                Ok(h) => h,
+                Err(e) => return Step::Done(e),
+            };
+            let buffers = match iovecs(h.iov, h.iov_len) {
+                Ok(v) => v,
+                Err(e) => return Step::Done(e),
+            };
+            if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
+                return Step::Done(-EFAULT);
+            }
+            let mut got = sockets::NetGot { from: None, truncated: false };
+            let step = sockets::net_recv(p, id, socket, nonblocking, &buffers, c, &mut got);
+            if let Step::Done(n) = step
+                && n >= 0
+            {
+                // The sender's address, no control data, and MSG_TRUNC if a datagram did not fit.
+                if h.name != 0 {
+                    let (ip, port) = got.from.unwrap_or(([0; 4], 0));
+                    let addr = sockets::inet_sockaddr(ip, port);
+                    let k = (h.name_len as usize).min(addr.len());
+                    copy_to_user(h.name, &addr[..k]);
+                    copy_to_user(b + 8, &(addr.len() as u32).to_le_bytes());
+                }
+                copy_to_user(b + 40, &0u64.to_le_bytes()); // msg_controllen
+                let msg_flags: u32 = if got.truncated { 0x20 } else { 0 };
+                copy_to_user(b + 48, &msg_flags.to_le_bytes());
+            }
+            step
         }
     }
 }
@@ -1385,6 +1546,12 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
         What::Socket(socket) => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
                 return Step::Done(-EFAULT);
+            }
+            // Hito N15: a network socket's read goes to the stack (net.rs).
+            if sockets::backs_network(socket) {
+                let socket = socket.clone();
+                let mut got = sockets::NetGot { from: None, truncated: false };
+                return sockets::net_recv(p, id, &socket, open.nonblocking.get(), buffers, 0, &mut got);
             }
             let mut got = Got { from: None, fds: Vec::new(), truncated: false, inet: false };
             return sockets::recv(id, socket, open.nonblocking.get(), buffers, 0, &mut got);
@@ -1475,6 +1642,11 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
         What::Socket(socket) => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, false, |_, _, _| {})) {
                 return Step::Done(-EFAULT);
+            }
+            // Hito N15: a network socket's write goes to the stack (net.rs).
+            if sockets::backs_network(socket) {
+                let socket = socket.clone();
+                return sockets::net_send(p, id, &socket, open.nonblocking.get(), buffers, 0, None);
             }
             let done = p.written;
             let extra = Extra { to: None, fds: Vec::new() };
@@ -2572,7 +2744,7 @@ fn poll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
         let fd = i32::from_le_bytes(pfd[..4].try_into().unwrap());
         match p.what(fd as u64) {
             Some(What::Reads(pipe) | What::Writes(pipe)) => pipe.borrow_mut().wait(id),
-            Some(What::Socket(socket)) => socket.borrow_mut().wait(id),
+            Some(What::Socket(socket)) => sockets::register_poll(socket, id),
             Some(What::Event(n)) => input::wait(*n, id),
             Some(What::Counter(c)) => c.borrow_mut().wait(id),
             Some(What::Timer(t)) => {
@@ -2603,36 +2775,7 @@ fn poll(p: &Task, at: u64, count: u64) -> i64 {
         }
         let fd = i32::from_le_bytes(pfd[..4].try_into().unwrap());
         let events = u16::from_le_bytes(pfd[4..6].try_into().unwrap());
-        let revents: u16 = match p.what(fd as u64) {
-            _ if fd < 0 => 0,
-            None => 0x20,                          // POLLNVAL
-            Some(What::Input(_)) => events & 1,    // POLLIN: what is left, or its end, is always there
-            Some(What::Disk { .. }) => events & 5, // a file is always ready, as on Linux
-            Some(What::Output(_)) => events & 4,   // POLLOUT
-            Some(What::Null(_)) => events & 5,     // always ready, as on Linux
-            Some(What::Socket(socket)) => socket.borrow().events(events),
-            // A pipe, as Linux says: POLLIN with bytes, POLLHUP with no writers; POLLOUT with
-            // room, POLLERR with no readers.
-            Some(What::Reads(pipe)) => {
-                let pipe = pipe.borrow();
-                (if pipe.len() > 0 { events & 1 } else { 0 }) | if pipe.writers() == 0 { 0x10 } else { 0 }
-            }
-            Some(What::Writes(pipe)) => {
-                let pipe = pipe.borrow();
-                (if pipe.len() < crate::pipes::SIZE { events & 4 } else { 0 }) | if pipe.readers() == 0 { 8 } else { 0 }
-            }
-            Some(What::Framebuffer) => events & 5,
-            Some(What::Made(_) | What::MadeFolder(_) | What::Random) => events & 5,
-            Some(What::Counter(c)) => c.borrow().events(events),
-            Some(What::Timer(t)) => t.borrow_mut().events(events),
-            Some(What::Event(n)) => {
-                if input::ready(*n) {
-                    events & 1
-                } else {
-                    0
-                }
-            }
-        };
+        let revents = fd_revents(p, fd, events);
         pfd[6..8].copy_from_slice(&revents.to_le_bytes());
         if !copy_to_user(at + i * 8, &pfd) {
             return -EFAULT;
@@ -2640,6 +2783,386 @@ fn poll(p: &Task, at: u64, count: u64) -> i64 {
         ready += (revents != 0) as i64;
     }
     ready
+}
+
+/// What is ready now on descriptor `fd`, of the events `events` asks for (and POLLNVAL,
+/// POLLHUP, POLLERR whatever they are): poll's per-fd answer, shared with epoll (hito N15).
+fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
+    match p.what(fd as u64) {
+        _ if fd < 0 => 0,
+        None => 0x20,                          // POLLNVAL
+        Some(What::Input(_)) => events & 1,    // POLLIN: what is left, or its end, is always there
+        Some(What::Disk { .. }) => events & 5, // a file is always ready, as on Linux
+        Some(What::Output(_)) => events & 4,   // POLLOUT
+        Some(What::Null(_)) => events & 5,     // always ready, as on Linux
+        Some(What::Socket(socket)) => socket.borrow().events(events),
+        // A pipe, as Linux says: POLLIN with bytes, POLLHUP with no writers; POLLOUT with
+        // room, POLLERR with no readers.
+        Some(What::Reads(pipe)) => {
+            let pipe = pipe.borrow();
+            (if pipe.len() > 0 { events & 1 } else { 0 }) | if pipe.writers() == 0 { 0x10 } else { 0 }
+        }
+        Some(What::Writes(pipe)) => {
+            let pipe = pipe.borrow();
+            (if pipe.len() < crate::pipes::SIZE { events & 4 } else { 0 }) | if pipe.readers() == 0 { 8 } else { 0 }
+        }
+        Some(What::Framebuffer) => events & 5,
+        Some(What::Made(_) | What::MadeFolder(_) | What::Random) => events & 5,
+        Some(What::Counter(c)) => c.borrow().events(events),
+        Some(What::Timer(t)) => t.borrow_mut().events(events),
+        Some(What::Event(n)) => {
+            if input::ready(*n) {
+                events & 1
+            } else {
+                0
+            }
+        }
+        // Hito N15: an epoll fd is readable (POLLIN) when any of what it watches is ready.
+        Some(What::Epoll(e)) => {
+            if e.borrow().interest.iter().any(|it| fd_revents(p, it.fd as i32, epoll_to_poll(it.events)) != 0) {
+                events & 1
+            } else {
+                0
+            }
+        }
+    }
+}
+
+// --- epoll (hito N15) ---------------------------------------------------------------------
+//
+// epoll over every descriptor poll handles (sockets of both kinds, pipes, files, eventfd and
+// timerfd). Level-triggered: epoll_wait reports whatever is ready each time it is called, as
+// poll does; EPOLLET is accepted and treated as level. The poll bits and the epoll bits are the
+// same values for IN/OUT/PRI/ERR/HUP/RDHUP, so the two translate by keeping the low 16 bits.
+
+const EPOLL_CTL_ADD: u64 = 1;
+const EPOLL_CTL_DEL: u64 = 2;
+const EPOLL_CTL_MOD: u64 = 3;
+const EPOLLERR: u32 = 8;
+const EPOLLHUP: u32 = 0x10;
+/// One epoll_event: a u32 of events and a u64 of the caller's data, packed (12 bytes).
+const EPOLL_EVENT: u64 = 12;
+
+/// The poll events an epoll interest asks for (its low 16 bits; EPOLLET and EPOLLONESHOT are
+/// above bit 16 and drop out).
+fn epoll_to_poll(events: u32) -> u16 {
+    (events & 0xffff) as u16
+}
+
+/// epoll_create (its size is ignored, must be positive) and epoll_create1 (only EPOLL_CLOEXEC).
+fn epoll_create(p: &mut Task, nr: u64, arg: u64) -> i64 {
+    let cloexec = if nr == EPOLL_CREATE1 {
+        if arg & !O_CLOEXEC != 0 {
+            return -EINVAL;
+        }
+        arg & O_CLOEXEC != 0
+    } else {
+        if (arg as i64) <= 0 {
+            return -EINVAL;
+        }
+        false
+    };
+    let Some(fd) = p.free_fd(0) else { return -EMFILE };
+    let open = Open::new(What::Epoll(RefCell::new(Epoll { interest: Vec::new() })));
+    p.put(fd, Fd { open, cloexec });
+    fd as i64
+}
+
+/// epoll_ctl(epfd, op, fd, event): add, change or drop what `epfd` watches on `fd`.
+fn epoll_ctl(p: &mut Task, epfd: u64, op: u64, fd: u64, ev: u64) -> i64 {
+    let Some(open) = p.file(epfd) else { return -EBADF };
+    let What::Epoll(epoll) = &open.what else { return -EINVAL };
+    if !p.open(fd) {
+        return -EBADF;
+    }
+    if fd == epfd {
+        return -EINVAL; // an epoll fd cannot watch itself
+    }
+    let (events, data) = if op == EPOLL_CTL_DEL {
+        (0, 0)
+    } else {
+        let mut e = [0u8; EPOLL_EVENT as usize];
+        if !copy_from_user(ev, &mut e) {
+            return -EFAULT;
+        }
+        (u32::from_le_bytes(e[..4].try_into().unwrap()), u64::from_le_bytes(e[4..12].try_into().unwrap()))
+    };
+    let mut ep = epoll.borrow_mut();
+    let pos = ep.interest.iter().position(|it| it.fd == fd);
+    match op {
+        EPOLL_CTL_ADD if pos.is_some() => -EEXIST,
+        EPOLL_CTL_ADD => {
+            ep.interest.push(EpollItem { fd, events, data });
+            0
+        }
+        EPOLL_CTL_MOD => match pos {
+            Some(i) => {
+                ep.interest[i].events = events;
+                ep.interest[i].data = data;
+                0
+            }
+            None => -ENOENT,
+        },
+        EPOLL_CTL_DEL => match pos {
+            Some(i) => {
+                ep.interest.remove(i);
+                0
+            }
+            None => -ENOENT,
+        },
+        _ => -EINVAL,
+    }
+}
+
+/// epoll_wait(epfd, events, maxevents, timeout) and epoll_pwait (with a mask while it waits):
+/// what is ready now; if nothing, the thread waits as poll does, until something is, the time
+/// runs out, or a signal cuts it short.
+#[inline(never)]
+fn epoll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
+    let f = unsafe { &mut *frame };
+    let (epfd, out, maxevents) = (f.rdi, f.rsi, f.rdx as i64);
+    if maxevents <= 0 {
+        return signals::done(frame, -EINVAL);
+    }
+    let Some(open) = p.file(epfd) else { return signals::done(frame, -EBADF) };
+    let What::Epoll(epoll) = &open.what else { return signals::done(frame, -EINVAL) };
+    let now = TICKS.load(Ordering::Relaxed);
+    let masked = nr == EPOLL_PWAIT && f.r8 != 0;
+    let until = match p.poll_until {
+        Some(until) => until,
+        None => {
+            let ms = f.r10 as i32;
+            let until = (ms >= 0).then(|| now + (ms as u64 * 1_000_000).div_ceil(NS_PER_TICK));
+            if masked {
+                if f.r9 != 8 {
+                    return signals::done(frame, -EINVAL);
+                }
+                let mut m = [0u8; 8];
+                if !copy_from_user(f.r8, &mut m) {
+                    return signals::done(frame, -EFAULT);
+                }
+                signals::swap_mask(p, u64::from_le_bytes(m));
+            }
+            p.poll_until = Some(until);
+            until
+        }
+    };
+    // What it watches, copied out so no borrow is held while readiness is computed.
+    let items: Vec<(u64, u32, u64)> = epoll.borrow().interest.iter().map(|it| (it.fd, it.events, it.data)).collect();
+    let finish_wait = |p: &mut Task, frame: *mut TrapFrame, result: i64| {
+        p.poll_until = None;
+        if masked {
+            signals::restore_mask(p);
+        }
+        signals::done(frame, result)
+    };
+    let mut out_events: Vec<(u32, u64)> = Vec::new();
+    for &(fd, events, data) in &items {
+        let revents = fd_revents(p, fd as i32, epoll_to_poll(events));
+        if revents != 0 {
+            let ready = (revents as u32) & (events | EPOLLERR | EPOLLHUP);
+            if ready != 0 {
+                out_events.push((ready, data));
+                if out_events.len() as i64 >= maxevents {
+                    break;
+                }
+            }
+        }
+    }
+    if !out_events.is_empty() || until.is_some_and(|u| now >= u) {
+        for (i, &(ev, data)) in out_events.iter().enumerate() {
+            let mut rec = [0u8; EPOLL_EVENT as usize];
+            rec[..4].copy_from_slice(&ev.to_le_bytes());
+            rec[4..12].copy_from_slice(&data.to_le_bytes());
+            if !copy_to_user(out + i as u64 * EPOLL_EVENT, &rec) {
+                return finish_wait(p, frame, -EFAULT);
+            }
+        }
+        return finish_wait(p, frame, out_events.len() as i64);
+    }
+    if signals::cut_short() {
+        p.poll_until = None;
+        return signals::interrupted(frame, false);
+    }
+    // Woken by any watched fd when it changes, or by the first timerfd's alarm (as poll does).
+    let id = sched::current_task().0;
+    let mut until = until;
+    for &(fd, _, _) in &items {
+        match p.what(fd) {
+            Some(What::Reads(pipe) | What::Writes(pipe)) => pipe.borrow_mut().wait(id),
+            Some(What::Socket(socket)) => sockets::register_poll(socket, id),
+            Some(What::Event(n)) => input::wait(*n, id),
+            Some(What::Counter(c)) => c.borrow_mut().wait(id),
+            Some(What::Timer(t)) => {
+                let mut t = t.borrow_mut();
+                t.wait(id);
+                if let Some(next) = t.next() {
+                    until = Some(until.map_or(next, |u| u.min(next)));
+                }
+            }
+            _ => {}
+        }
+    }
+    match until {
+        Some(until) => sched::wait_until(until, frame),
+        None => sched::wait_for_answer(frame),
+    }
+}
+
+// --- sendmmsg and recvmmsg (hito N15) -----------------------------------------------------
+//
+// sendmmsg is repeated sendmsg (glibc's resolver sends its A and AAAA queries with it); a call
+// that waits is made again and resumes at `p.mmsg_done`, so a message is never sent twice.
+// recvmmsg receives one message (vlen >= 1) and returns 1: enough for glibc, which can cope.
+
+/// The stride of one mmsghdr: a msghdr (56 bytes) and its msg_len (u32), padded to 8.
+const MMSGHDR: u64 = 64;
+
+fn sendmmsg(p: &mut Task, id: u64, f: &TrapFrame) -> Step {
+    let (fd, vec, vlen, flags) = (f.rdi, f.rsi, (f.rdx as u32).min(1024), f.r10);
+    let Some(open) = p.file(fd) else { return Step::Done(-EBADF) };
+    let What::Socket(socket) = &open.what else { return Step::Done(-ENOTSOCK) };
+    let (socket, is_net, nonblocking) = (socket.clone(), sockets::backs_network(socket), open.nonblocking.get());
+    if vlen == 0 {
+        return Step::Done(0);
+    }
+    while p.mmsg_done < vlen {
+        let base = vec + p.mmsg_done as u64 * MMSGHDR;
+        match send_one(p, id, &socket, is_net, nonblocking, base, flags) {
+            Step::Done(n) if n >= 0 => {
+                if !copy_to_user(base + 56, &(n as u32).to_le_bytes()) {
+                    let done = core::mem::replace(&mut p.mmsg_done, 0);
+                    return Step::Done(if done > 0 { done as i64 } else { -EFAULT });
+                }
+                p.mmsg_done += 1;
+            }
+            Step::Done(e) => {
+                let done = core::mem::replace(&mut p.mmsg_done, 0);
+                return Step::Done(if done > 0 { done as i64 } else { e });
+            }
+            // Waiting for the stack or for room: the call is made again, resuming here.
+            step => return step,
+        }
+    }
+    let n = core::mem::replace(&mut p.mmsg_done, 0);
+    Step::Done(n as i64)
+}
+
+/// One message of a sendmmsg (or a sendmsg), on a network or a local socket.
+fn send_one(
+    p: &mut Task,
+    id: u64,
+    socket: &Rc<RefCell<Socket>>,
+    is_net: bool,
+    nonblocking: bool,
+    msghdr: u64,
+    flags: u64,
+) -> Step {
+    let h = match sockets::header(msghdr) {
+        Ok(h) => h,
+        Err(e) => return Step::Done(e),
+    };
+    let buffers = match iovecs(h.iov, h.iov_len) {
+        Ok(v) => v,
+        Err(e) => return Step::Done(e),
+    };
+    if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, false, |_, _, _| {})) {
+        return Step::Done(-EFAULT);
+    }
+    if is_net {
+        let to = match sockets::inet_dest(h.name, h.name_len) {
+            Ok(t) => t,
+            Err(e) => return Step::Done(e),
+        };
+        sockets::net_send(p, id, socket, nonblocking, &buffers, flags, to)
+    } else {
+        let to = match sockets::destination(h.name, h.name_len) {
+            Ok(t) => t,
+            Err(e) => return Step::Done(e),
+        };
+        let fds = match sockets::rights(p, &h) {
+            Ok(f) => f,
+            Err(e) => return Step::Done(e),
+        };
+        let done = p.written;
+        match sockets::send(p, id, socket, nonblocking, &buffers, flags, Extra { to, fds }, done) {
+            Step::Done(n) => {
+                p.written = 0;
+                Step::Done(n)
+            }
+            step => step,
+        }
+    }
+}
+
+fn recvmmsg(p: &mut Task, id: u64, f: &TrapFrame) -> Step {
+    let (fd, vec, vlen, flags) = (f.rdi, f.rsi, f.rdx as u32, f.r10);
+    if vlen == 0 {
+        return Step::Done(0);
+    }
+    let Some(open) = p.file(fd) else { return Step::Done(-EBADF) };
+    let What::Socket(socket) = &open.what else { return Step::Done(-ENOTSOCK) };
+    let (socket, is_net, nonblocking) = (socket.clone(), sockets::backs_network(socket), open.nonblocking.get());
+    match recv_one(p, id, &socket, is_net, nonblocking, vec, flags) {
+        Step::Done(n) if n >= 0 => {
+            if !copy_to_user(vec + 56, &(n as u32).to_le_bytes()) {
+                return Step::Done(-EFAULT);
+            }
+            Step::Done(1)
+        }
+        step => step,
+    }
+}
+
+/// One message of a recvmmsg (or a recvmsg), on a network or a local socket.
+fn recv_one(
+    p: &mut Task,
+    id: u64,
+    socket: &Rc<RefCell<Socket>>,
+    is_net: bool,
+    nonblocking: bool,
+    msghdr: u64,
+    flags: u64,
+) -> Step {
+    let h = match sockets::header(msghdr) {
+        Ok(h) => h,
+        Err(e) => return Step::Done(e),
+    };
+    let buffers = match iovecs(h.iov, h.iov_len) {
+        Ok(v) => v,
+        Err(e) => return Step::Done(e),
+    };
+    if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
+        return Step::Done(-EFAULT);
+    }
+    if is_net {
+        let mut got = sockets::NetGot { from: None, truncated: false };
+        let step = sockets::net_recv(p, id, socket, nonblocking, &buffers, flags, &mut got);
+        if let Step::Done(n) = step
+            && n >= 0
+        {
+            if h.name != 0 {
+                let (ip, port) = got.from.unwrap_or(([0; 4], 0));
+                let addr = sockets::inet_sockaddr(ip, port);
+                let k = (h.name_len as usize).min(addr.len());
+                copy_to_user(h.name, &addr[..k]);
+                copy_to_user(msghdr + 8, &(addr.len() as u32).to_le_bytes());
+            }
+            copy_to_user(msghdr + 40, &0u64.to_le_bytes());
+            let msg_flags: u32 = if got.truncated { 0x20 } else { 0 };
+            copy_to_user(msghdr + 48, &msg_flags.to_le_bytes());
+        }
+        step
+    } else {
+        let mut got = Got { from: None, fds: Vec::new(), truncated: false, inet: false };
+        match sockets::recv(id, socket, nonblocking, &buffers, flags, &mut got) {
+            Step::Done(n) if n >= 0 => match sockets::finish_recvmsg(p, msghdr, &h, got, flags) {
+                Ok(()) => Step::Done(n),
+                Err(e) => Step::Done(e),
+            },
+            step => step,
+        }
+    }
 }
 
 #[inline(never)]
@@ -2678,7 +3201,7 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
                 What::Disk { access, .. } => 0o100000 | *access as i64,
                 What::Null(access) => (*access as i64) | 0o100000,
                 What::Socket(_) | What::Framebuffer | What::Counter(_) | What::Random => 2, // O_RDWR
-                What::Event(_) | What::Timer(_) | What::Made(_) | What::MadeFolder(_) => 0,
+                What::Event(_) | What::Timer(_) | What::Made(_) | What::MadeFolder(_) | What::Epoll(_) => 0,
                 What::Output(_) | What::Writes(_) => 1,
             };
             mode | if open.nonblocking.get() { O_NONBLOCK as i64 } else { 0 }

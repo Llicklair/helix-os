@@ -30,3 +30,7 @@ program!(VIRTIO_INPUT, "virtio-input");
 program!(FS, "fs");
 program!(LENDER, "lender");
 program!(BORROWER, "borrower");
+// Hito N15: the network's driver and stack, outside the kernel (net.rs). Until the merge
+// these are placeholder bins that only exit (helix-user/src/bin/{virtio-net,net}.rs).
+program!(VIRTIO_NET, "virtio-net");
+program!(NET, "net");
