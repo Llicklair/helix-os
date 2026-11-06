@@ -11,6 +11,7 @@ extern crate alloc;
 
 #[macro_use]
 mod serial;
+mod alarms;
 mod apic;
 mod arch;
 mod files;

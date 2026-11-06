@@ -7,7 +7,12 @@ use crate::sched;
 use crate::trap::TrapFrame;
 
 fn traced(name: &str) -> bool {
-    name.starts_with("wine") || name == "helix-kiosk" || name.starts_with("WebKit")
+    // Hito N15: the network's programs too (BusyBox's applets and Python).
+    name.starts_with("wine")
+        || name == "helix-kiosk"
+        || name.starts_with("WebKit")
+        || name == "busybox"
+        || name.starts_with("python3")
 }
 
 /// Where the call's path is, if it takes one: its argument's number.

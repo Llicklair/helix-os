@@ -16,6 +16,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use helix_immune::Settings;
+
 use crate::tests::{Report, wait_ticks};
 use crate::tests_m7::{sh, text};
 use crate::{files, immune, net, sched::Personality, storage};
@@ -45,10 +47,13 @@ fn dotted(ip: [u8; 4]) -> String {
 
 pub fn run(r: &mut Report) {
     kprintln!("HELIX-KERNEL: N15: the network, a driver and a stack of its own (hito N15, kernel/n15.sh)");
-    // The immune system is not under test here; its engines are stopped so the test tasks are
-    // not frozen (as the other N12/N13 boots do).
-    immune::stop(Personality::Linux);
+    // R6: the lab's rule about the network is the law. The Linux engine learns during the steps
+    // and watches only during `law`, with floors no score reaches: there it acts on the law
+    // alone, so that no step's own shell is frozen for being new (the other N12/N13 boots stop
+    // the engines for that reason).
+    immune::set_law("no process can connect to port 25").expect("the law parses");
     immune::stop(Personality::Helix);
+    immune::learn(Personality::Linux);
 
     if let Err(why) = storage::start() {
         r.check("N15", 3, "the network", false, format_args!("the disk did not start: {why}"));
@@ -116,7 +121,19 @@ pub fn run(r: &mut Report) {
     let mut said: Vec<String> = Vec::new();
     let mut codes: Vec<i64> = Vec::new();
     for name in steps {
+        if name == "law" {
+            let law_only = Settings { floor: [1.0e6; 4], ..Settings::default() };
+            match immune::watch(Personality::Linux, &law_only) {
+                Ok(traces) => kprintln!(
+                    "HELIX-N15: the immune system watches during `law` ({traces} traces learned; it acts on the law alone)"
+                ),
+                Err(why) => kprintln!("HELIX-N15: the immune system could not watch: {why}"),
+            }
+        }
         let (out, code) = step(name);
+        if name == "law" {
+            immune::stop(Personality::Linux);
+        }
         said.push(out);
         codes.push(code);
     }
@@ -131,11 +148,15 @@ pub fn run(r: &mut Report) {
     let has = |s: &str| said.iter().any(|t| t.contains(s));
     // R6: the law blocked a forbidden connection (the `law` step connects to port 25).
     let blocked = immune::LAW_BLOCKS.load(core::sync::atomic::Ordering::Relaxed) > 0;
+    // And the process the law stopped is isolated (frozen, keeping the evidence), while the
+    // connection to port 8000 goes through.
+    let isolated = has("law port 25: state T");
+    let through = has("law port 8000: nc exit 0");
 
     r.check("N15", 3, "the network", configured && steps_ok, format_args!(
         "DHCP configured the stack ({}); the steps start/client/server/law/end of n15-steps.sh ran and ended well ({}); client saw {}, server saw {}; kernel/n15.sh compares what they said with Linux and the capture with R5",
         configured, steps_ok, has("client"), has("server")));
-    r.check("N15", 6, "under the law", blocked, format_args!(
-        "with the lab rule \"no process can connect to port 25\", the `law` step's connect to port 25 was blocked in the kernel ({} block(s) told); the capture shows no frame left before the network came up (R5)",
-        immune::LAW_BLOCKS.load(core::sync::atomic::Ordering::Relaxed)));
+    r.check("N15", 6, "under the law", blocked && isolated && through, format_args!(
+        "with the rule \"no process can connect to port 25\", the `law` step's connect to port 25 was blocked in the kernel ({} block(s) told), its nc isolated ({}); to port 8000 it connected ({})",
+        immune::LAW_BLOCKS.load(core::sync::atomic::Ordering::Relaxed), isolated, through));
 }

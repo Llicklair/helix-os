@@ -517,6 +517,9 @@ const MADVISE: u64 = 28;
 const DUP: u64 = 32;
 const DUP2: u64 = 33;
 const NANOSLEEP: u64 = 35;
+const GETITIMER: u64 = 36;
+const ALARM: u64 = 37;
+const SETITIMER: u64 = 38;
 const GETPID: u64 = 39;
 const SOCKET: u64 = 41;
 const CONNECT: u64 = 42;
@@ -657,6 +660,9 @@ const SENDMMSG: u64 = 307;
 
 /// Every call the personality answers (published with hito N4.3; hito N7's at the end).
 pub const IMPLEMENTED: &[u64] = &[
+    GETITIMER,
+    ALARM,
+    SETITIMER,
     READ,
     WRITE,
     OPEN,
@@ -935,6 +941,14 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
                 Step::Wrote(n) => return written_so_far(p, frame, n),
             }
         }
+        // Hito N15: the process's real-time timer (alarms.rs).
+        ALARM => {
+            let (left, _) = crate::alarms::set(p.pid, a.saturating_mul(1_000_000_000), 0);
+            // Seconds left, rounded as Linux does; a timer that had any time left says 1 at least.
+            if left == 0 { 0 } else { ((left + 500_000_000) / 1_000_000_000).max(1) as i64 }
+        }
+        GETITIMER => itimer_get(p.pid, a, b),
+        SETITIMER => itimer_set(p.pid, a, b, f.rdx),
         GETPID => p.pid as i64,
         GETTID => id as i64,
         GETPPID if p.parent == processes::ORPHAN => 0,
@@ -3420,6 +3434,48 @@ fn timespec(seconds: u64, fraction: u64) -> [u8; 16] {
     t[..8].copy_from_slice(&seconds.to_le_bytes());
     t[8..].copy_from_slice(&fraction.to_le_bytes());
     t
+}
+
+const ITIMER_REAL: u64 = 0;
+
+/// A struct itimerval: its interval, then its value, each a timeval (seconds, microseconds).
+fn itimerval(interval_ns: u64, value_ns: u64) -> [u8; 32] {
+    let mut v = [0u8; 32];
+    v[..16].copy_from_slice(&timespec(interval_ns / 1_000_000_000, interval_ns % 1_000_000_000 / 1000));
+    v[16..].copy_from_slice(&timespec(value_ns / 1_000_000_000, value_ns % 1_000_000_000 / 1000));
+    v
+}
+
+/// getitimer(which, curr): ITIMER_REAL only (hito N15); the virtual and profiling timers are not
+/// kept, and say EINVAL.
+fn itimer_get(pid: u64, which: u64, curr: u64) -> i64 {
+    if which != ITIMER_REAL {
+        return -EINVAL;
+    }
+    let (left, interval) = crate::alarms::get(pid);
+    if copy_to_user(curr, &itimerval(interval, left)) { 0 } else { -EFAULT }
+}
+
+/// setitimer(which, new, old): ITIMER_REAL only, as getitimer.
+fn itimer_set(pid: u64, which: u64, new: u64, old: u64) -> i64 {
+    if which != ITIMER_REAL {
+        return -EINVAL;
+    }
+    let mut v = [0u8; 32];
+    if new == 0 || !copy_from_user(new, &mut v) {
+        return -EFAULT;
+    }
+    let word = |at: usize| u64::from_le_bytes(v[at..at + 8].try_into().unwrap());
+    let (isec, iusec, vsec, vusec) = (word(0), word(8), word(16), word(24));
+    if iusec >= 1_000_000 || vusec >= 1_000_000 || isec >> 62 != 0 || vsec >> 62 != 0 {
+        return -EINVAL;
+    }
+    let ns = |s: u64, us: u64| s.saturating_mul(1_000_000_000).saturating_add(us * 1000);
+    let (left, interval) = crate::alarms::set(pid, ns(vsec, vusec), ns(isec, iusec));
+    if old != 0 && !copy_to_user(old, &itimerval(interval, left)) {
+        return -EFAULT;
+    }
+    0
 }
 
 fn clock(clock: u64, at: u64, resolution: bool) -> i64 {

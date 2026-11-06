@@ -906,6 +906,10 @@ pub fn setsockopt(p: &mut Task, fd: u64, level: u64, option: u64) -> i64 {
         (SOL_SOCKET, 2 | 6 | 7 | 8 | 9 | 13 | 15 | 16 | 20 | 21) => 0,
         // Hito N13: TCP_NODELAY and the keepalive's times, IP_TOS: nothing to change here.
         (IPPROTO_TCP, 1 | 4 | 5 | 6) | (0, 1) => 0,
+        // Hito N15: IP_TTL, IP_PKTINFO, IP_MTU_DISCOVER, IP_RECVERR. glibc's resolver asks for
+        // IP_RECVERR on its UDP socket and gives up the name if it is refused (the second N15
+        // boot); the stack has no error queue to fill, so taking it changes nothing.
+        (0, 2 | 8 | 10 | 11) => 0,
         _ => -ENOPROTOOPT,
     }
 }

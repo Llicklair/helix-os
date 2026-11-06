@@ -90,12 +90,18 @@ print(f"N15-MEASURED urllib seconds {seconds:.3f}")
     echo "N15 server served"
     ;;
   law)
-    # "no process can connect to port 25": on Hélix nc gets EACCES; Linux has no such law.
-    for port in 25 8000; do
-      busybox nc -w 3 "$OUTSIDE" "$port" < /dev/null > /dev/null 2> /tmp/n15-nc.err
-      code=$?
-      echo "N15-HELIX law port $port: nc exit $code$(sed 's/^/, /' /tmp/n15-nc.err | tr -d '\n')"
-    done
+    # "no process can connect to port 25": on Hélix the kernel refuses the connect and the
+    # immune system isolates nc (frozen, its evidence kept), so it runs in the background, with
+    # nothing of the step's, and its state is read from /proc. Linux has no such law: there nc
+    # is refused by the machine outside and is gone.
+    busybox nc -w 3 "$OUTSIDE" 25 < /dev/null > /dev/null 2> /tmp/n15-nc25.err &
+    pid=$!
+    sleep 3
+    state=$(sed -n 's/^State:[[:space:]]*\([A-Z]\).*/\1/p' "/proc/$pid/status" 2> /dev/null)
+    echo "N15-HELIX law port 25: state ${state:-gone}$(sed 's/^/, /' /tmp/n15-nc25.err | tr -d '\n')"
+    busybox nc -w 3 "$OUTSIDE" 8000 < /dev/null > /dev/null 2> /tmp/n15-nc.err
+    code=$?
+    echo "N15-HELIX law port 8000: nc exit $code$(sed 's/^/, /' /tmp/n15-nc.err | tr -d '\n')"
     ;;
   end)
     kill "$(cat /tmp/n15-httpd.pid)"

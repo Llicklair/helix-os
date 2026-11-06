@@ -142,6 +142,9 @@ fn process_file(t: &Task, pid: u64, file: &[u8]) -> Vec<u8> {
     let pages: u64 = map.iter().map(|&(s, e, _)| (e - s) / memory::PAGE).sum();
     let ppid = if t.parent == processes::ORPHAN { 1 } else { t.parent };
     let comm = String::from_utf8_lossy(&comm_of(t)).into_owned();
+    // Hito N15: a process the immune system froze is stopped, as Linux says of a stopped one.
+    let frozen = processes::threads(pid).iter().any(|&id| crate::sched::frozen(id));
+    let (state, state_long) = if frozen { ('T', "T (stopped)") } else { ('R', "R (running)") };
     match file {
         b"cmdline" => t.cmdline.clone(),
         b"comm" => format!("{comm}\n").into_bytes(),
@@ -158,12 +161,12 @@ fn process_file(t: &Task, pid: u64, file: &[u8]) -> Vec<u8> {
         }
         b"statm" => format!("{pages} {pages} 0 0 0 {pages} 0\n").into_bytes(),
         b"stat" => format!(
-            "{pid} ({comm}) R {ppid} {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 {threads} 0 0 {} {pages} 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+            "{pid} ({comm}) {state} {ppid} {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 {threads} 0 0 {} {pages} 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
             pages * memory::PAGE
         )
         .into_bytes(),
         _ => format!(
-            "Name:\t{comm}\nUmask:\t{:04o}\nState:\tR (running)\nTgid:\t{pid}\nNgid:\t0\nPid:\t{pid}\nPPid:\t{ppid}\nTracerPid:\t0\nUid:\t{u}\t{u}\t{u}\t{u}\nGid:\t{u}\t{u}\t{u}\t{u}\nFDSize:\t64\nGroups:\t\nVmSize:\t{} kB\nVmRSS:\t{} kB\nThreads:\t{threads}\n",
+            "Name:\t{comm}\nUmask:\t{:04o}\nState:\t{state_long}\nTgid:\t{pid}\nNgid:\t0\nPid:\t{pid}\nPPid:\t{ppid}\nTracerPid:\t0\nUid:\t{u}\t{u}\t{u}\t{u}\nGid:\t{u}\t{u}\t{u}\t{u}\nFDSize:\t64\nGroups:\t\nVmSize:\t{} kB\nVmRSS:\t{} kB\nThreads:\t{threads}\n",
             t.umask,
             pages * 4,
             pages * 4,
