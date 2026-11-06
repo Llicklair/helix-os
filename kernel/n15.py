@@ -16,7 +16,14 @@
       - R4's clients: once the guest's httpd is up ("N15 server ready" on the serial port, or
         the guest's first ask for /served, whichever comes first) and answers, three clients at
         once get http://127.0.0.1:18080/file1m (QEMU's redirection to the guest's port 8080) and
-        check its SHA-256; then R8's small requests, one after another; then /served says "yes".
+        check its SHA-256; then R8's small requests, one after another; then /served says "yes";
+      - R2's neighbour, 10.0.2.99 (MAC 52:54:00:00:00:99), on the guest's own wire: kernel/n15.sh
+        puts the guest's card on a QEMU hub with the user network and a UDP tunnel of whole
+        Ethernet frames (a dgram netdev: QEMU's end 127.0.0.1:18100, the neighbour's
+        127.0.0.1:18101), which nothing else outside could reach. It answers the guest's ARP for
+        itself, and a moment after "N15 ready" (in the quiet of the step "start") it asks for the
+        guest's MAC by ARP and sends it three echo requests, and checks what comes back: the MAC,
+        and each reply's id, sequence, payload and checksums.
       What it saw goes to events.json, at every change; it ends at SIGTERM.
   n15.py cpio <root folder> <init> <out.cpio>
       The initramfs of kernel/n15.sh's Linux: the folder's tree as it is (files, links,
@@ -50,6 +57,16 @@ DNS_PORT = 53
 GUEST_HTTP_PORT = 8080  # the guest's httpd
 FORWARD = ("127.0.0.1", 18080)  # QEMU's redirection to it (hostfwd)
 LAW_PORT = 25  # the port the law forbids (R6)
+# R2's neighbour on the guest's wire (kernel/n15.sh's hub): its address and MAC, and the two ends
+# of the UDP tunnel that QEMU's dgram netdev makes of the wire (QEMU's, the neighbour's).
+NEIGHBOUR = "10.0.2.99"
+NEIGHBOUR_MAC = bytes.fromhex("525400000099")
+WIRE_QEMU = ("127.0.0.1", 18100)
+WIRE_NEIGHBOUR = ("127.0.0.1", 18101)
+BROADCAST = b"\xff" * 6
+PING_ID = 0x4E15
+PINGS = 3
+NEIGHBOUR_AFTER = 0.3  # seconds after "N15 ready"
 
 # What is served, from fixed seeds: the same bytes every time, anywhere.
 FILE64_SIZE = 64 << 20
@@ -94,6 +111,189 @@ def files(folder):
     return 0
 
 
+# --- the wire ----------------------------------------------------------------------------
+
+
+def ip(b):
+    return socket.inet_ntoa(bytes(b))
+
+
+def mac_text(b):
+    return bytes(b).hex(":")
+
+
+def checksum(data):
+    """The Internet checksum (RFC 1071): 0 over a header or message that carries its own."""
+    if len(data) % 2:
+        data += b"\0"
+    s = sum(struct.unpack(f">{len(data) // 2}H", data))
+    while s >> 16:
+        s = (s & 0xFFFF) + (s >> 16)
+    return ~s & 0xFFFF
+
+
+def arp_frame(op, sha, spa, tha, tpa):
+    """An Ethernet frame with an ARP request (op 1, broadcast) or reply (op 2, to `tha`)."""
+    body = struct.pack(">HHBBH6s4s6s4s", 1, 0x0800, 6, 4, op, sha, socket.inet_aton(spa), tha, socket.inet_aton(tpa))
+    return ((BROADCAST if op == 1 else tha) + sha + b"\x08\x06" + body).ljust(60, b"\0")
+
+
+def ping_payload(seq):
+    return (hashlib.sha256(b"helix n15 neighbour %d" % seq).digest() * 2)[:56]
+
+
+def echo_frame(dst_mac, seq, payload):
+    """The neighbour's echo request `seq` to the guest, as a frame to `dst_mac`."""
+    icmp = struct.pack(">BBHHH", 8, 0, 0, PING_ID, seq) + payload
+    icmp = icmp[:2] + struct.pack(">H", checksum(icmp)) + icmp[4:]
+    header = struct.pack(">BBHHHBBH4s4s", 0x45, 0, 20 + len(icmp), seq, 0x4000, 64, 1, 0,
+                         socket.inet_aton(NEIGHBOUR), socket.inet_aton(GUEST))
+    header = header[:10] + struct.pack(">H", checksum(header)) + header[12:]
+    return dst_mac + NEIGHBOUR_MAC + b"\x08\x00" + header + icmp
+
+
+def read_arp(frame):
+    if len(frame) < 42 or frame[12:14] != b"\x08\x06" or frame[14:20] != b"\x00\x01\x08\x00\x06\x04":
+        return None
+    return {"op": struct.unpack(">H", frame[20:22])[0], "sha": frame[22:28], "sender": ip(frame[28:32]),
+            "tha": frame[32:38], "target": ip(frame[38:42]), "eth_src": frame[6:12]}
+
+
+def read_ipv4(frame):
+    if len(frame) < 34 or frame[12:14] != b"\x08\x00" or frame[14] >> 4 != 4:
+        return None
+    ihl = (frame[14] & 0x0F) * 4
+    total = struct.unpack(">H", frame[16:18])[0]
+    if ihl < 20 or total < ihl or len(frame) < 14 + total:
+        return None
+    return {"eth_src": frame[6:12], "proto": frame[23], "src": ip(frame[26:30]), "dst": ip(frame[30:34]),
+            "ip_ok": checksum(frame[14:14 + ihl]) == 0, "body": frame[14 + ihl:14 + total]}
+
+
+def guest_arp_reply(frame):
+    """The guest's ARP reply to the neighbour, or None."""
+    a = read_arp(frame)
+    return a if a and a["op"] == 2 and a["sender"] == GUEST and a["target"] == NEIGHBOUR else None
+
+
+def echo_reply(frame, seq):
+    """The guest's echo reply `seq` to the neighbour (from the guest's card), or None."""
+    p = read_ipv4(frame)
+    if not p or p["proto"] != 1 or p["src"] != GUEST or p["dst"] != NEIGHBOUR or p["eth_src"] != GUEST_MAC:
+        return None
+    b = p["body"]
+    if len(b) < 8 or b[0] != 0 or b[1] != 0 or struct.unpack(">HH", b[4:8]) != (PING_ID, seq):
+        return None
+    return {"payload": b[8:], "icmp_ok": checksum(b) == 0, "ip_ok": p["ip_ok"]}
+
+
+class Neighbour:
+    """R2's machine on the guest's own wire (see serve): 10.0.2.99, which QEMU's hub sends every
+    frame of the wire to."""
+
+    def __init__(self, outside):
+        self.outside = outside
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 8 << 20)
+        self.sock.bind(WIRE_NEIGHBOUR)
+        self.sock.settimeout(0.2)
+        self.cond = threading.Condition()
+        self.inbox = None  # while it waits for answers: the frames to it, (host time, frame)
+        self.seen = self.answered = 0
+
+    def send(self, frame):
+        self.sock.sendto(frame, WIRE_QEMU)
+
+    def recv(self):
+        return self.sock.recv(65536)
+
+    def wire(self):
+        """Every frame on the wire: the guest's ARP for the neighbour answered, and what is for
+        the neighbour (its MAC, or broadcast) kept while it waits for answers."""
+        while not self.outside.stop.is_set():
+            try:
+                frame = self.recv()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            self.seen += 1
+            if frame[0:6] not in (NEIGHBOUR_MAC, BROADCAST):
+                continue
+            a = read_arp(frame)
+            if a and a["op"] == 1 and a["target"] == NEIGHBOUR and a["sender"] == GUEST:
+                self.send(arp_frame(2, NEIGHBOUR_MAC, NEIGHBOUR, a["sha"], GUEST))
+                self.answered += 1
+                continue
+            with self.cond:
+                if self.inbox is not None:
+                    self.inbox.append((time.time(), frame))
+                    self.cond.notify_all()
+
+    def wait(self, match, seconds):
+        """The first kept frame match() says something of: (host time, what it said), or None."""
+        end = time.time() + seconds
+        with self.cond:
+            while True:
+                for i, (t, frame) in enumerate(self.inbox):
+                    m = match(frame)
+                    if m is not None:
+                        del self.inbox[i]
+                        return t, m
+                left = end - time.time()
+                if left <= 0:
+                    return None
+                self.cond.wait(left)
+
+    def probe(self):
+        """The guest's MAC by ARP (up to 3 tries, 1 s each), then PINGS echo requests to its
+        card's MAC, each answered within 2 s: the reply's id, sequence, payload and checksums."""
+        time.sleep(NEIGHBOUR_AFTER)
+        with self.cond:
+            self.inbox = []
+        arp = {"attempts": 0, "sent": None, "reply": None, "mac": None, "eth_src": None}
+        result = {"started": time.time(), "arp": arp, "pings": [], "done": False}
+        # In the events from the start, and saved after each answer: a boot that ends first
+        # still says how far it got.
+        with self.outside.lock:
+            self.outside.state["neighbour"] = result
+        for _ in range(3):
+            arp["attempts"] += 1
+            arp["sent"] = time.time()
+            self.send(arp_frame(1, NEIGHBOUR_MAC, NEIGHBOUR, bytes(6), GUEST))
+            got = self.wait(guest_arp_reply, 1.0)
+            if got:
+                arp["reply"], arp["mac"], arp["eth_src"] = got[0], mac_text(got[1]["sha"]), mac_text(got[1]["eth_src"])
+                break
+        self.outside.save()
+        for seq in range(1, PINGS + 1):
+            payload = ping_payload(seq)
+            p = {"seq": seq, "sent": time.time(), "reply": None, "rtt_ms": None, "right": False, "why": "no echo reply in 2 s"}
+            self.send(echo_frame(GUEST_MAC, seq, payload))
+            got = self.wait(lambda frame: echo_reply(frame, seq), 2.0)
+            if got:
+                t, r = got
+                problems = [what for what, ok in (("another payload", r["payload"] == payload),
+                                                  ("a wrong ICMP checksum", r["icmp_ok"]),
+                                                  ("a wrong IP checksum", r["ip_ok"])) if not ok]
+                p.update(reply=t, rtt_ms=(t - p["sent"]) * 1000, right=not problems, why=", ".join(problems) or None)
+            with self.outside.lock:
+                result["pings"].append(p)
+            self.outside.save()
+            time.sleep(0.2)
+        with self.cond:
+            self.inbox = None
+        with self.outside.lock:
+            result["answered_guest_arp"] = self.answered
+            result["done"] = True
+        self.outside.save()
+        right = sum(p["right"] for p in result["pings"])
+        print(f"[n15] {self.outside.system}: the neighbour {NEIGHBOUR}: ARP answered with {arp['mac'] or 'nothing'} "
+              f"({arp['attempts']} asks); {right} of {PINGS} echo replies right ("
+              + "; ".join(f"seq {p['seq']}: " + ", ".join(x for x in (f"{p['rtt_ms']:.1f} ms" if p["reply"] else "", p["why"] or "") if x)
+                          for p in result["pings"]) + ")", flush=True)
+
+
 # --- serve -------------------------------------------------------------------------------
 
 
@@ -114,8 +314,10 @@ class Outside:
             "clients_trigger": None,
             "small": None,
             "served": False,
+            "neighbour": None,
         }
         self.clients_started = False
+        self.neighbour = None
 
     def save(self):
         with self.lock:
@@ -220,6 +422,8 @@ class Outside:
                             self.event(name, line)
                     if line == "N15 ready" and ready_at is None:
                         ready_at = time.time()
+                        if self.neighbour:
+                            threading.Thread(target=self.neighbour.probe, daemon=True).start()
                     if line == "N15 server ready":
                         self.start_clients("serial")
             if ready_at is not None and time.time() >= ready_at + QUIET_AFTER:
@@ -361,16 +565,20 @@ def serve(system, serial, pcap, out):
     httpd.daemon_threads = True
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     udp.bind(("0.0.0.0", DNS_PORT))
+    outside.neighbour = Neighbour(outside)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     threading.Thread(target=outside.dns, args=(udp,), daemon=True).start()
+    threading.Thread(target=outside.neighbour.wire, daemon=True).start()
     threading.Thread(target=outside.watch, daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: outside.stop.set())
     signal.signal(signal.SIGINT, lambda *_: outside.stop.set())
     outside.save()
-    print(f"[n15] {system}: listening: HTTP on 0.0.0.0:{HTTP_PORT}, DNS on 0.0.0.0:{DNS_PORT}/udp ({NAME} is {GATEWAY}); "
-          f"file64 SHA-256 {FILE64_SHA256}", flush=True)
+    print(f"[n15] {system}: listening: HTTP on 0.0.0.0:{HTTP_PORT}, DNS on 0.0.0.0:{DNS_PORT}/udp ({NAME} is {GATEWAY}), "
+          f"the neighbour {NEIGHBOUR} on the wire at {WIRE_NEIGHBOUR[0]}:{WIRE_NEIGHBOUR[1]}; file64 SHA-256 {FILE64_SHA256}", flush=True)
     while not outside.stop.wait(0.5):
         pass
+    with outside.lock:
+        outside.state["wire"] = {"frames_seen": outside.neighbour.seen, "answered_guest_arp": outside.neighbour.answered}
     outside.event("exit")
     httpd.shutdown()
     udp.close()
@@ -425,10 +633,6 @@ def cpio(root, init, out):
 # --- judge -------------------------------------------------------------------------------
 
 
-def ip(b):
-    return socket.inet_ntoa(bytes(b))
-
-
 DHCP_TYPES = {1: "DISCOVER", 2: "OFFER", 3: "REQUEST", 4: "DECLINE", 5: "ACK", 6: "NAK", 7: "RELEASE", 8: "INFORM"}
 
 
@@ -465,14 +669,19 @@ class Frame:
 
     def classify(self):
         d = self.data
+        # R2's neighbour: its frames, the guest's answers to it, and whatever else is about it
+        # (QEMU's own ARP for it, say), on the wire because it asked; never unasked traffic.
+        neighbour = NEIGHBOUR_MAC in (d[0:6], d[6:12])
         etype = struct.unpack(">H", d[12:14])[0]
         if etype == 0x0806:
             op = struct.unpack(">H", d[20:22])[0]
             spa, tpa = ip(d[28:32]), ip(d[38:42])
-            self.kind = "arp"
+            self.kind = "neighbour" if neighbour or NEIGHBOUR in (spa, tpa) else "arp"
             self.info = {"op": op, "sender": spa, "target": tpa}
             self.detail = f"ARP who-has {tpa} tell {spa}" if op == 1 else f"ARP {spa} is-at {d[22:28].hex(':')}"
             return
+        if neighbour:
+            self.kind, self.detail = "neighbour", f"EtherType {etype:#06x}"
         if etype == 0x86DD:
             self.detail = "IPv6"
             return
@@ -483,6 +692,11 @@ class Frame:
         proto = d[23]
         src, dst = ip(d[26:30]), ip(d[30:34])
         l4 = d[14 + ihl:]
+        if neighbour or NEIGHBOUR in (src, dst):
+            self.kind = "neighbour"
+            self.info = {"proto": proto, "src": src, "dst": dst, "icmp": l4[0] if proto == 1 else None}
+            self.detail = f"IP protocol {proto} {src} > {dst}" + (f", ICMP type {l4[0]}" if proto == 1 else "")
+            return
         remote = dst if self.from_guest else src
         if proto == 17:
             sport, dport = struct.unpack(">HH", l4[0:4])
@@ -632,7 +846,30 @@ def verdict(n, title, good, detail):
     return good
 
 
-def r2(h):
+def neighbour_said(s):
+    """What R2's neighbour got from system s: (its ARP answered with the card's MAC, how many of
+    its echo requests were answered right, what to say), and the capture's count of the guest's
+    answers to it."""
+    n = s.state.get("neighbour")
+    if not n:
+        return False, 0, "the neighbour never ran (no \"N15 ready\")"
+    arp = n["arp"]
+    arp_ok = arp["mac"] == mac_text(GUEST_MAC) and arp["eth_src"] == mac_text(GUEST_MAC)
+    right = sum(p["right"] for p in n["pings"])
+    wrong = "; ".join(f"seq {p['seq']}: {p['why']}" for p in n["pings"] if not p["right"])
+    said = (f"the guest answered the neighbour's ARP ({arp['mac'] or 'no answer'}"
+            + ("" if arp_ok or not arp["mac"] else f", from {arp['eth_src']}: NOT its card's {mac_text(GUEST_MAC)}")
+            + f", {arp['attempts']} asks) and {right} of {PINGS} pings from outside ({NEIGHBOUR})" + (f" ({wrong})" if wrong else "")
+            + ("" if n.get("done") else ", the neighbour NOT done when the boot ended"))
+    if s.frames is not None:
+        mine = [f for f in s.frames if f.from_guest and f.kind == "neighbour"]
+        arps = sum(f.info.get("op") == 2 and f.info.get("target") == NEIGHBOUR for f in mine)
+        echoes = sum(f.info.get("icmp") == 0 and f.info.get("dst") == NEIGHBOUR for f in mine)
+        said += f"; in the capture, the guest's ARP replies to it {arps} and echo replies {echoes}"
+    return arp_ok, right, said
+
+
+def r2(h, l):
     line = h.value("HELIX-KERNEL: N15 network:")
     quad = r"(\d+\.\d+\.\d+\.\d+)"
     m = re.search(rf"address {quad}.*?gateway {quad}.*?dns {quad}", line or "")
@@ -652,14 +889,16 @@ def r2(h):
     qemu_asked = any(not f.from_guest and f.info["op"] == 1 and f.info["target"] == GUEST for f in arp)
     answered = any(f.from_guest and f.info["op"] == 2 and f.info["sender"] == GUEST for f in arp)
     exchange = asked_gw or (qemu_asked and answered)
-    good = line_ok and "DISCOVER" in asked and "REQUEST" in asked and ack_ok and exchange
+    arp_ok, pings, neighbour = neighbour_said(h)
+    good = line_ok and "DISCOVER" in asked and "REQUEST" in asked and ack_ok and exchange and arp_ok and pings == PINGS
     arp_said = (f"the guest asked for {GATEWAY} and got its answer: {'yes' if asked_gw else 'no'}; QEMU asked for {GUEST}: "
                 + (f"yes, and the guest answered: {'yes' if answered else 'NO'}" if qemu_asked else "no (it never needed to)"))
-    return verdict(2, "the stack, its own", good,
+    good = verdict(2, "the stack, its own", good,
                    f"the kernel: {line!r} ({'ok' if line_ok else 'NO: want ' + GUEST + ', ' + GATEWAY + ', ' + QEMU_DNS}); "
                    f"DHCP from the guest: {', '.join(asked) or 'none'}; QEMU's ACK gave {GUEST}, {GATEWAY}, {QEMU_DNS}: "
-                   f"{'yes' if ack_ok else 'NO'}; ARP: {arp_said}. A ping from outside cannot reach the guest through "
-                   "QEMU's user network: not seen here")
+                   f"{'yes' if ack_ok else 'NO'}; ARP: {arp_said}; {neighbour}")
+    print(f"N15 R2 (Linux, the same neighbour, not judged): {neighbour_said(l)[2]}")
+    return good
 
 
 def r3(h, l):
@@ -703,22 +942,24 @@ def r5(h, l):
     if "quiet" not in h.events:
         return verdict(5, "nothing goes out unasked", False, "Hélix never said \"N15 ready\": no phases")
     firmware, off, on, programs = h.phases()
-    bad_on, said_on = others(on, {"dhcp", "arp"})
-    bad_programs, said_programs = others(programs, PROGRAMS | {"arp"})
+    # R2's neighbour asks from outside, in the quiet of the step "start": what is about it is
+    # asked for, in either phase.
+    bad_on, said_on = others(on, {"dhcp", "arp", "neighbour"})
+    bad_programs, said_programs = others(programs, PROGRAMS | {"arp", "neighbour"})
     discovered = any(f.from_guest and f.kind == "dhcp" and f.info["type"] == "DISCOVER" for f in on)
     good = not off and discovered and not bad_on and not bad_programs
     detail = (f"the firmware's, before Hélix's kernel ran: {len(firmware)} ({counts(firmware)}), not Hélix's; "
               f"off, from the kernel's start to its first DHCP: {len(off)}" + (f" ({counts(off)})" if off else "")
               + f"; on with no program (to {QUIET_AFTER} s after \"N15 ready\"): {counts(on)}"
-              + (f", NOT DHCP or ARP: {said_on}" if bad_on else "")
+              + (f", NOT DHCP, ARP or the neighbour's: {said_on}" if bad_on else "")
               + f"; with the programs: {len(programs)} frames, {counts(programs)}"
-              + (f", NOT the programs': {said_programs}" if bad_programs else ", all of the programs' flows or ARP")
+              + (f", NOT the programs': {said_programs}" if bad_programs else ", all of the programs' flows, ARP or the neighbour's")
               + f"; the law's port 25: {sum(f.kind == 'tcp to 10.0.2.2:25' for f in programs)} frames (R6 wants 0)")
     good = verdict(5, "nothing goes out unasked", good, detail)
     if l.frames is not None and "quiet" in l.events:
         lf, loff, lon, lprog = l.phases()
-        _, lsaid_on = others(lon, {"dhcp", "arp"})
-        _, lsaid = others(lprog, PROGRAMS | {"arp"})
+        _, lsaid_on = others(lon, {"dhcp", "arp", "neighbour"})
+        _, lsaid = others(lprog, PROGRAMS | {"arp", "neighbour"})
         print(f"N15 R5 (Linux, the same capture, not judged): the firmware's {len(lf)} ({counts(lf)}); before its first DHCP "
               f"{len(loff)}; on with no program: {counts(lon)}{'; not DHCP or ARP: ' + lsaid_on if lsaid_on else ''}; "
               f"with the programs: {len(lprog)} frames{'; not the programs: ' + lsaid if lsaid else ''}")
@@ -729,11 +970,16 @@ def r8(h, l):
     rows = []
     have = True
 
-    def both(what, fn):
+    def both(what, fn, needed=True):
         nonlocal have
         a, b = fn(h), fn(l)
-        have &= a is not None and b is not None
+        have &= not needed or (a is not None and b is not None)
         rows.append(f"  {what}: Hélix {a if a is not None else '-'} | Linux {b if b is not None else '-'}")
+
+    def from_outside(s):
+        n = s.state.get("neighbour")
+        rtts = [p["rtt_ms"] for p in (n or {}).get("pings", []) if p["right"]]
+        return f"{min(rtts):.1f}/{sum(rtts) / len(rtts):.1f}/{max(rtts):.1f} ms" if rtts else None
 
     def urllib_own(s):
         v = s.value("N15-MEASURED urllib seconds")
@@ -771,6 +1017,7 @@ def r8(h, l):
     both("urllib, 64 MiB, the server's clock (request to last byte written)", served("Python-urllib"))
     both("wget, 64 MiB, the server's clock", served("Wget"))
     both("ping 10.0.2.2, round-trip min/avg/max", ping)
+    both("(not judged) the neighbour's pings to the guest, min/avg/max, its Python's clock", from_outside, needed=False)
     both("httpd, small requests one after another, each its own connection", small)
     both("httpd, 1 MiB to three clients at once, all of them", three)
     rows.append("  (not judged) from QEMU's start to the network up: Hélix {} | Linux {}; to \"N15 ready\": Hélix {} | Linux {}".format(
@@ -783,7 +1030,7 @@ def r8(h, l):
 
 def judge(hs, he, hp, ls, le, lp):
     h, l = System("Hélix", hs, he, hp), System("Linux", ls, le, lp)
-    results = [r2(h), r3(h, l), r4(h), r5(h, l), r8(h, l)]
+    results = [r2(h, l), r3(h, l), r4(h), r5(h, l), r8(h, l)]
     print(f"[n15] {sum(results)} of {len(results)} criteria the host judges passed (R2, R3, R4, R5, R8)")
     return 0 if all(results) else 1
 

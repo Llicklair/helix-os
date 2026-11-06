@@ -7,10 +7,13 @@
 #
 # Both machines get QEMU's virtio-net on its user network: the guest is 10.0.2.15 by DHCP, and
 # reaches the container's own services at 10.0.2.2; the guest's port 8080 is the container's
-# 127.0.0.1:18080; everything on the wire is recorded (filter-dump, /tmp/n15-<system>.pcap). For
-# each, kernel/n15.py serve is the machine outside: HTTP on port 8000 and DNS on port 53, the
-# serial log watched (the host's times of its lines, and how far the capture had got), and R4's
-# clients.
+# 127.0.0.1:18080; everything on the wire is recorded (filter-dump, /tmp/n15-<system>.pcap). The
+# card is on a QEMU hub, with the user network and a UDP tunnel of whole frames on its other
+# ports: R2's neighbour (10.0.2.99, in n15.py) is on the same wire as the guest, so that it can
+# ask the guest's ARP and ping it, which the user network lets nobody outside do. For each,
+# kernel/n15.py serve is the machine outside: HTTP on port 8000 and DNS on port 53, the serial
+# log watched (the host's times of its lines, and how far the capture had got), R4's clients,
+# and the neighbour.
 # 1. Hélix: the sealed disk and kernel, with the boot file n15.boot (the kernel's boot test of
 #    N15), 2 GiB.
 # 2. Linux: Ubuntu's 6.8 (the helix-os-work volume), booted with OVMF, 2 GiB, its init
@@ -30,12 +33,20 @@ FIRMWARE() {
   cp /usr/share/OVMF/OVMF_VARS_4M.fd "/tmp/vars-$1.fd"
   echo -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive "if=pflash,format=raw,file=/tmp/vars-$1.fd"
 }
-# The network card and its network, the same for both; the capture in the container's own /tmp,
-# so that writing it does not slow the network down.
+# The network card and its network, the same for both. Hub 0 has three ports: the card's (hp0),
+# the user network's (hp1: DHCP, DNS at 10.0.2.3, 10.0.2.2 and the redirection), and the
+# neighbour's tunnel (hp2: QEMU's end 127.0.0.1:18100, n15.py's 127.0.0.1:18101). A hub sends each
+# frame to every other port. The capture is on the card's port, so it is still exactly what the
+# guest sends and gets; it goes to the container's own /tmp, so that writing it does not slow
+# the network down.
 net() {
-  NET=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:18080-10.0.2.15:8080"
-    -device virtio-net-pci,netdev=n0,disable-legacy=on,mac=52:54:00:12:34:56
-    -object "filter-dump,id=f0,netdev=n0,file=/tmp/n15-$1.pcap,maxlen=600")
+  NET=(-netdev "user,id=u0,hostfwd=tcp:127.0.0.1:18080-10.0.2.15:8080"
+    -netdev hubport,id=hp1,hubid=0,netdev=u0
+    -netdev dgram,id=s0,local.type=inet,local.host=127.0.0.1,local.port=18100,remote.type=inet,remote.host=127.0.0.1,remote.port=18101
+    -netdev hubport,id=hp2,hubid=0,netdev=s0
+    -netdev hubport,id=hp0,hubid=0
+    -device virtio-net-pci,netdev=hp0,disable-legacy=on,mac=52:54:00:12:34:56
+    -object "filter-dump,id=f0,netdev=hp0,file=/tmp/n15-$1.pcap,maxlen=600")
 }
 # The machine outside, for system $1, until stop.
 serve() {
