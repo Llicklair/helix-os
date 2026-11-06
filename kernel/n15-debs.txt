@@ -1,0 +1,13 @@
+# Hito N15: Python 3.12 of Ubuntu 24.04, for urllib in the network's test (kernel/n15-tree.sh), as
+# its packages were fixed (2026-11-06): SHA-256 and where each is in the archive. The interpreter,
+# its standard library and the libraries what urllib imports loads (python3.12-minimal's Depends,
+# and libbz2 and liblzma for _bz2 and _lzma, which shutil imports); glibc and OpenSSL are
+# kernel/run.sh's (LIBC_DEB, LIBSSL_DEB), and BusyBox is hito N4's (BUSYBOX_DEB). The same versions
+# as kernel/n13-debs.txt: the disk has both trees, and a file in both has to be the same.
+d452689b9660845345a4c3e05e4ad82c082d5474e04031b7aa47f1a6d5610a6e pool/main/p/python3.12/python3.12-minimal_3.12.3-1ubuntu0.17_amd64.deb
+d646ad7112b5adec21ba0e1af015f04ae8ca7f5efdc619622547dd6673c4c14b pool/main/p/python3.12/libpython3.12-minimal_3.12.3-1ubuntu0.17_amd64.deb
+45d3f530ba1f9d6e879ad46b92046fabab13fe50a82450e4f65557a3bbad1489 pool/main/p/python3.12/libpython3.12-stdlib_3.12.3-1ubuntu0.17_amd64.deb
+494b8e672f722130c6bca6a7bc4cc31a43ca891a31d60d868bfdd699a3c20b13 pool/main/e/expat/libexpat1_2.6.1-2ubuntu0.6_amd64.deb
+376249c8de139568221dbb242318cc8cb8f02299e3a62b7432948e1754fbddf9 pool/main/z/zlib/zlib1g_1.3.dfsg-3.1ubuntu2.3_amd64.deb
+36ee08b00b1ee5018b2fce02881b7d2d73c9b4e32990bde3388400d86c48126a pool/main/b/bzip2/libbz2-1.0_1.0.8-5.1ubuntu0.1_amd64.deb
+5bcf5da2339331e21d3f42a831e82c61c54c6b2f29804010e8d59abd0ae52167 pool/main/x/xz-utils/liblzma5_5.6.1+really5.4.5-1ubuntu0.4_amd64.deb

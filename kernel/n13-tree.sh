@@ -32,5 +32,6 @@ done
 install -D -m 0644 "$K/n13-steps.sh" "$DEST/usr/share/helix/n13-steps.sh"
 mkdir -p "$DEST/etc"
 printf '127.0.0.1 localhost\n' > "$DEST/etc/hosts"
-printf 'passwd: files\ngroup: files\nhosts: files\n' > "$DEST/etc/nsswitch.conf"
+# Hito N15: a name not in /etc/hosts goes to DNS, /etc/resolv.conf's (N15's tree, on the same disk).
+printf 'passwd: files\ngroup: files\nhosts: files dns\n' > "$DEST/etc/nsswitch.conf"
 echo "[kernel] the desktop's tree: $(find "$DEST" -type f | wc -l) files, $(find "$DEST" -type l | wc -l) links, $(du -sm "$DEST" | cut -f1) MiB"
