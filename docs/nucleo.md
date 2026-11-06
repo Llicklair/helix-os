@@ -3018,3 +3018,83 @@ por el camino, y difiere del diseño fijado o no se esperaba:
 
 Los criterios no se mueven. Falta que el escritorio cargue, el lado de Linux de `kernel/n13.sh`, y
 después la tanda medida, con el PC libre.
+
+## Hito N15 · la red: un driver y una pila propios, fuera del núcleo (fijado el 2026-11-06, antes de construirlo)
+
+El 2026-11-06 Marcos pidió avanzar con lo que más le falta al núcleo para ser un sistema operativo
+de verdad (la red, los drivers y los gráficos), en paralelo. N12 y N13 siguen abiertos: a N12 le
+falta su tercera tanda medida, y N13 se para en el proceso de red de WebKit. N14 va después de N13.
+La red no depende de ellos, y se empieza ahora.
+
+Hoy el núcleo no tiene red: `AF_INET` es solo 127.0.0.1, una tubería dentro del núcleo (N13), y
+cualquier otra dirección da `ENETUNREACH`.
+
+**Antes de fijar esto se miró lo que piden los programas**
+([`evidence/n15/sonda/`](evidence/n15/sonda/)): con `strace`, en Ubuntu 24.04, contra un servidor
+de la misma máquina.
+- El `wget` de BusyBox 1.36.1: un socket `AF_INET` de flujo, `connect` y `fcntl` para
+  `O_NONBLOCK`. Después lee y escribe con `read` y `write`.
+- `nslookup`: un socket de datagramas, `bind` a 0.0.0.0:0 y `connect` al puerto 53.
+- `ping`: un socket `SOCK_RAW` de ICMP, `SO_BROADCAST` y `SO_RCVBUF`, `sendto` y `recvfrom` con la
+  cabecera IP, y `SIGALRM` para el intervalo.
+- El `urllib` de Python 3.12: `epoll_create1`, que Hélix no tiene, `SOCK_CLOEXEC`, `TCP_NODELAY`,
+  y `sendto` y `recvfrom` sin dirección.
+- El `udhcpc` de BusyBox necesita `AF_PACKET` e `ioctl` de interfaces. La pila pedirá su dirección
+  ella misma.
+- El resolutor de glibc manda sus preguntas con `sendmmsg`.
+
+**Diseño**:
+- **El driver**, `virtio-net`: una tarea del anillo 3 con solo su dispositivo, como `virtio-blk`
+  (N5).
+  - Sus dos colas, recibir y enviar, en memoria DMA.
+  - Sondea, sin interrupciones: el núcleo aún no entrega interrupciones a ningún driver. Es otro
+    paso, también para el disco.
+- **La pila**, `net`: otra tarea del anillo 3, escrita aquí.
+  - Ethernet, ARP, IPv4, ICMP, UDP, TCP y el cliente de DHCP.
+  - El driver y ella se pasan las tramas por páginas compartidas, como `virtio-blk` y `fs`.
+- **El núcleo traduce a peticiones a `net`** los sockets `AF_INET` de Linux que no son de
+  127.0.0.1, como traduce los ficheros a peticiones a `fs`.
+  - De flujo (TCP), de datagramas (UDP) y `SOCK_RAW` de ICMP.
+  - 127.0.0.1 se queda dentro del núcleo, como en N13.
+  - Añade lo que piden los programas y no hay: `sendmmsg`, y `epoll` (crear, añadir y esperar)
+    para sockets, tuberías y ficheros.
+- **Nada sale sin pedirlo** (R9 del whitepaper).
+  - La red está apagada hasta que se enciende: en la prueba, con un fichero de arranque.
+  - Encendida, la pila solo manda DHCP y ARP hasta que un programa la usa.
+  - No hay NTP, ni un DNS propio, ni nada más que salga solo.
+- **La ley y el sistema inmune ven cada llamada de red**, como las demás.
+  - Conectar es el hecho `connect` de la ley, con el puerto de destino: la regla de la política
+    del laboratorio «no process can connect to port 25» se aplica ya a los programas de Linux.
+  - Una conexión prohibida da `EACCES`, como un fichero prohibido. Mientras vigila, el sistema
+    inmune aísla el proceso.
+- **La prueba**, `kernel/n15.sh`, como `n12.sh`:
+  - QEMU con `virtio-net` y su red de usuario: Hélix es 10.0.2.15, y la máquina de fuera, 10.0.2.2.
+  - Fuera, en el contenedor: un servidor HTTP con un fichero de 64 MiB al azar; un servidor de DNS
+    que responde un nombre de prueba (`helix-prueba.lan`, 10.0.2.2), al que apunta
+    `/etc/resolv.conf`; y los clientes que piden a Hélix.
+  - Lo que pasa por el cable se graba fuera (`filter-dump` de QEMU), para R5.
+  - Los mismos programas, con la misma red, en el Linux 6.8 de Ubuntu, el mismo día.
+
+En QEMU con OVMF:
+
+| # | Criterio |
+|---|---|
+| R1 | **El driver, fuera y con solo su dispositivo.** `virtio-net` es una tarea del anillo 3. Si lee fuera de sus registros, se para. Si se para a mitad de una descarga, el núcleo lo arranca de nuevo y la red vuelve: una descarga nueva acaba bien |
+| R2 | **La pila, propia y fuera.** `net` pide su dirección por DHCP y obtiene 10.0.2.15, con la puerta 10.0.2.2 y el DNS que da QEMU. Contesta al ARP y al `ping` de fuera |
+| R3 | **Programas de Linux, sin tocar, hablan por ella.** El `wget`, el `nslookup` y el `ping` de BusyBox, y el `urllib` del Python 3.12 de Ubuntu. `wget` y `urllib` bajan el fichero de 64 MiB del servidor de fuera, por su nombre, con el SHA-256 correcto. `nslookup` resuelve el nombre de prueba, y `ping` recibe 3 respuestas de 10.0.2.2. Lo que escriben es igual que en Linux, salvo los tiempos |
+| R4 | **Un servidor en Hélix.** El `httpd` de BusyBox, en Hélix, sirve un fichero a tres clientes de fuera a la vez (por la redirección de puertos de QEMU), los tres con el SHA-256 correcto |
+| R5 | **Nada sale sin pedirlo.** Grabado fuera: con la red apagada, ni una trama. Encendida y sin programas, solo DHCP y ARP. Con los programas, solo lo suyo |
+| R6 | **Bajo la ley.** Con la regla «no process can connect to port 25», el `nc` de BusyBox no conecta al puerto 25 de fuera: recibe `EACCES`, el núcleo dice qué regla lo bloqueó, y el sistema inmune aísla el proceso. Al puerto 8000, sí conecta |
+| R7 | **Lo demás, igual.** N1 a N11 y las mejoras 6 a 12 pasan en los 3 arranques normales, y 127.0.0.1 sigue dentro del núcleo. Cambia, y se fija aquí, N8.4 (c): pedía `EAFNOSUPPORT` para un socket `AF_INET` porque no había red; ahora pide lo que da Linux |
+| R8 | **Medido**, en la misma máquina emulada, frente a Linux: lo que tarda en bajar los 64 MiB, el tiempo de ida y vuelta de `ping`, y cuántas peticiones pequeñas por segundo sirve `httpd` |
+
+**Lo que N15 no cubre, y se dice**:
+- **Interrupciones.** El driver sondea: gasta CPU sin tráfico y añade espera. Es el paso siguiente,
+  también para el disco.
+- **IPv6, `AF_PACKET`, `netlink` y los `ioctl` de interfaces.** Siguen dando el error de hoy. glibc
+  y GLib saben vivir sin ellos.
+- **Hardware de verdad.** Solo `virtio-net`, la tarjeta de QEMU. Una tarjeta Intel o Realtek es
+  otro driver.
+- **Cifrado.** Ni TLS ni HTTPS: eso lo ponen los programas, no la red.
+- **Más de una tarjeta, rutas, cortafuegos y fragmentos de IP.** Una sola tarjeta, una sola puerta,
+  y los paquetes que llegan partidos se descartan.
