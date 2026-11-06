@@ -23,10 +23,13 @@
 # chain gets a kernel without a seal (out/unsealed). Mejora 9: helix-launch and its services on the
 # disk. Mejora 10: /usr/bin/caja (linux-check by another name) and its profile,
 # /etc/helix/profiles; Linux measures the same opens with Landlock. Mejora 11: kernel/m11.sh boots a
-# disk that is written once, for its C3. Last, the lines of code (N1.6).
+# disk that is written once, for its C3. Hito N15: the network test's tree (kernel/n15-tree.sh) on
+# the disk, and kernel/n15.sh, its boot on Hélix and on Linux, for now only with ONLY=N15. Last, the
+# lines of code (N1.6).
 #   ONLY=N10 RUNS=1 bash kernel/run.sh   one boot of N10 (N10, N11, M9, M10, M11 or M12) alone, while it is built (never a pass)
 #   TRACE=1 ONLY=N10 RUNS=1 bash kernel/run.sh   the same, with the kernel's trace of Wine's calls
 #   BOOT_TIMEOUT=900 ONLY=M9 RUNS=1 bash kernel/run.sh   the same, each boot of Hélix cut at 900 s (3600 by default)
+#   ONLY=N15 RUNS=0 bash kernel/run.sh   kernel/n15.sh alone, without the normal boots (N15_TIMEOUT=1800 s a boot)
 #   bash kernel/run.sh        RUNS=1 bash kernel/run.sh        M7_ONLY=1 bash kernel/run.sh        M8_ONLY=1 bash kernel/run.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -92,6 +95,12 @@ done
 # (kernel/n13-build.sh: Linux as a tool of the development machine), what those packages make when
 # they are installed, and the kiosk, kept in out/n13.
 grep -v '^#' n13-debs.txt | while read -r sha pool; do
+  file=out/packages/$(basename "$pool")
+  [ -f "$file" ] || curl -fsSL -o "$file" "http://archive.ubuntu.com/ubuntu/$pool"
+  echo "$sha  $file" | sha256sum -c --quiet -
+done
+# Hito N15: Python 3.12 of Ubuntu, for the network's test (kernel/n15-debs.txt).
+grep -v '^#' n15-debs.txt | while read -r sha pool; do
   file=out/packages/$(basename "$pool")
   [ -f "$file" ] || curl -fsSL -o "$file" "http://archive.ubuntu.com/ubuntu/$pool"
   echo "$sha  $file" | sha256sum -c --quiet -
@@ -193,6 +202,12 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   rm -rf /out/n13-root && cp -a /tmp/n13 /out/n13-root \
     && tar -C /out/n12-root -cf - . | tar -C /out/n13-root -xf - --keep-directory-symlink \
     && cp /tmp/wine/etc/passwd /tmp/wine/etc/group /out/n13-root/etc/ || exit 1
+  # Hito N15: the tree of the network test (kernel/n15-tree.sh): Python, BusyBox, the steps, what
+  # httpd serves and the names, on the disk only, as for N13. Its Linux (kernel/n15.sh) gets the
+  # same tree.
+  bash /k/n15-tree.sh /out /tmp/n15 || exit 1
+  files+=(--import-disk /tmp/n15)
+  rm -rf /out/n15-root && cp -a /tmp/n15 /out/n15-root || exit 1
   # Hito N5: the disk, and what the host says of it, with its own tools.
   rm -rf /tmp/tree && python3 /k/helixfs.py /out/disk.img "${files[@]}" --cpio /out/disk.cpio --tree /tmp/tree \
     --seal /out/disk.seal || exit 1
@@ -221,7 +236,7 @@ mkdir -p out/unsealed
 cp target/unsealed/x86_64-unknown-uefi/release/helix-boot.efi out/unsealed/BOOTX64.EFI
 
 status=0
-MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
+MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
   set -o pipefail
   pass=0
@@ -248,6 +263,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEO
     [ "$ONLY" = M11 ] && { bash /k/n11.sh; bash /k/m11.sh; }
     [ "$ONLY" = N12 ] && bash /k/n12.sh
     [ "$ONLY" = N13 ] && bash /k/n13.sh
+    [ "$ONLY" = N15 ] && bash /k/n15.sh
     exit 1
   fi
   # Hito N11: the boots of two disks the host changed.
