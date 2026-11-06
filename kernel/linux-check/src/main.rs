@@ -168,10 +168,14 @@ fn plain(args: &[String]) -> ! {
 }
 
 /// Every number from 335 to 511, and one no system has: each one Hélix does not have has
-/// to be ENOSYS. (faccessat2, 439, is one it has: with no path, it is an error of its own.)
+/// to be ENOSYS. Two it has: faccessat2 (439), which with no path is an error of its own, and
+/// close_range (436, hito N13), which with fds 0..0 closes fd 0 here and says 0.
 fn odd() {
     let mut wrong = 0;
     for nr in (335..=511).chain([u64::MAX - 7]) {
+        if nr == 436 {
+            continue; // close_range(0, 0, 0) would close this program's standard input
+        }
         let r = unsafe { syscall(nr, 0, 0, 0, 0, 0, 0) };
         if nr != 439 && r != ENOSYS {
             println!("call {nr}: {r}");
