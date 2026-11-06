@@ -92,7 +92,9 @@ echo "[rescue] version 2 written into B, then booted until it comes up well"
 cp --sparse=always /work/after-firstboot.img "$DISK"
 vm m-update 45 "^NOTHING$" -drive "$(drive /work/update-2.img)" \
   -smbios "$(credential helix.update=/dev/vdb)" -smbios "$(credential helix.update-then=poweroff)"
-vm m-good 40 "$DONE 2"
+# The password the update set stays (helix.keep-password): M4 checks it still opens the desktop
+# after the rescue (the fifth pass found it taken away here, before M3).
+vm m-good 40 "$DONE 2" -smbios "$(credential helix.keep-password=1)"
 $JUDGE measure "$DISK" "$DIR/m-good-disk.json"
 cp --sparse=always "$DISK" "$GOOD"
 

@@ -241,10 +241,15 @@ def main():
     f = facts(boot)
     landed = (f["update"] or {}).get("state") in ("good", "failed", "rescued")
     # J3: the password set before the update opens the desktop after it; then it is taken away.
+    # Hito M: with the helix.keep-password credential it stays, for the rescue's test (M4) to find
+    # it still there after the rescue.
+    creds = os.environ.get("CREDENTIALS_DIRECTORY")
+    keep = bool(creds) and read(os.path.join(creds, "helix.keep-password")) == "1"
     if landed and os.path.exists(PASSWORD_MARK) and shell:
         f["password_opens"] = call("POST", "/unlock", {"password": PASSWORD})[0]
-        f["password_removed"] = call("POST", "/password", {"current": PASSWORD, "password": None})[0]
-        os.remove(PASSWORD_MARK)
+        if not keep:
+            f["password_removed"] = call("POST", "/password", {"current": PASSWORD, "password": None})[0]
+            os.remove(PASSWORD_MARK)
     code, system = call("GET", "/system")
     f["about"] = system if code == 200 else f"/system answered {code}"  # what «Acerca de este equipo» reads
     try:
@@ -255,7 +260,8 @@ def main():
     say(f"version {f['version']} from slot {f['slot']} (entry {f['selected']}, counting {f['count_path'] or 'none'}); "
         f"entries {' '.join(f['entries']) or 'none'}; learned again: {f['learned_this_boot']}; G4 file: {f['g4']}; "
         f"keyboard {f['keyboard'] or '-'}, zone {f['zone']}; update: {(f['update'] or {}).get('state')}"
-        + (f"; the password opened the desktop ({f['password_opens']}) and was taken away ({f['password_removed']})"
+        + (f"; the password opened the desktop ({f['password_opens']}) and was "
+           + (f"taken away ({f['password_removed']})" if "password_removed" in f else "kept (helix.keep-password)")
            if "password_opens" in f else ""))
 
     creds = os.environ.get("CREDENTIALS_DIRECTORY")

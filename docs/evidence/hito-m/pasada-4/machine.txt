@@ -1,0 +1,130 @@
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.24s
+[keys] /work/keys: nothing new; db 9A:AA:57:3B:FE:C9:82:A6…
+[os 00:24:20] packages: kernel, systemd, libbpf, python3, the desktop (cage, WebKitGTK)
+Hit:1 http://archive.ubuntu.com/ubuntu noble InRelease
+Hit:2 http://archive.ubuntu.com/ubuntu noble-updates InRelease
+Reading package lists...
+Reading package lists...
+Building dependency tree...
+Reading state information...
+linux-image-virtual is already the newest version (6.8.0-147.147).
+initramfs-tools is already the newest version (0.142ubuntu25.8).
+systemd-sysv is already the newest version (255.4-1ubuntu8.18).
+udev is already the newest version (255.4-1ubuntu8.18).
+kmod is already the newest version (31+20240202-2ubuntu7.2).
+libbpf1 is already the newest version (1:1.3.0-2build2).
+libelf1t64 is already the newest version (0.190-1.1ubuntu0.1).
+zlib1g is already the newest version (1:1.3.dfsg-3.1ubuntu2.3).
+python3 is already the newest version (3.12.3-0ubuntu2.1).
+procps is already the newest version (2:4.0.4-4ubuntu3.3).
+less is already the newest version (590-2ubuntu2.1).
+gdisk is already the newest version (1.0.10-1build1).
+dosfstools is already the newest version (4.2-1.1build1).
+e2fsprogs is already the newest version (1.47.0-2.4~exp1ubuntu4.1).
+systemd-boot-efi is already the newest version (255.4-1ubuntu8.18).
+systemd-boot is already the newest version (255.4-1ubuntu8.18).
+util-linux is already the newest version (2.39.3-9ubuntu6.6).
+iproute2 is already the newest version (6.1.0-1ubuntu6.4).
+openssl is already the newest version (3.0.13-0ubuntu3.16).
+sbsigntool is already the newest version (0.9.4-3.1ubuntu7).
+dmsetup is already the newest version (2:1.02.185-3ubuntu3.2).
+cage is already the newest version (0.1.5+20240127-2build1).
+seatd is already the newest version (0.8.0-1).
+python3-gi is already the newest version (3.48.2-1).
+gir1.2-webkit2-4.1 is already the newest version (2.52.6-0ubuntu0.24.04.1).
+fonts-dejavu-core is already the newest version (2.37-8).
+tzdata is already the newest version (2026e-0ubuntu0.24.04.1).
+0 upgraded, 0 newly installed, 0 to remove and 45 not upgraded.
+[os 00:24:22] installing Hélix
+W: No zstd in /usr/bin:/sbin:/bin, using gzip
+Couldn't find EFI system partition. It is recommended to mount it to /boot or /efi.
+Alternatively, use --esp-path= to specify path to mount point.
+Synchronizing state of seatd.service with SysV service script with /usr/lib/systemd/systemd-sysv-install.
+Executing: /usr/lib/systemd/systemd-sysv-install enable seatd
+[os 00:24:26] kernel vmlinuz-6.8.0-147-generic; slot A PARTUUID f51d9c65-9a12-42f1-a55b-023b62646481, B 0361294b-ddcf-4c75-9344-eacfc6d54f6a
+[os 00:24:26] slot images (ext4, 2528 MiB, then its hash tree): version 1, 2, and 3 with helix broken
+Creating regular file /work/root.img
+Creating regular file /work/data.img
+[os 00:25:01] version 1: helix.verity=647168,17d739222465560659379d33f0f092ecba490459831cad7b01e45a66f98edee3,a7e6f9b239001006597ba188cbce8e32c5086599d9d3a5a23c224e29eff04e2d
+Signing Unsigned original image
+Signing Unsigned original image
+Signing Unsigned original image
+Signing Unsigned original image
+Signing Unsigned original image
+[os 00:25:04] EFI system partition (systemd-boot 259.9-0ubuntu0.1, slot A's UKI and the rescue's, signed with db)
+[os 00:25:04] GPT disk image
+Number  Start (sector)    End (sector)  Size       Code  Name
+   1            2048          526335   256.0 MiB   EF00  helix-esp
+   2          526336         5769215   2.5 GiB     8304  helix-a
+   3         5769216        11012095   2.5 GiB     8304  helix-b
+   4        11012096        13109247   1024.0 MiB  8300  helix-data
+[os 00:25:19] done: /work/helix-live.img (6.3G)
+[os 00:25:19] test updates: 2, 3 (helix broken), bad, old, unsigned, other-key, sums-changed, uki-not-db
+Creating regular file /work/update-2.img
+Creating regular file /work/update-3.img
+
+Filesystem too small for a journal
+Creating regular file /work/update-bad.img
+Creating regular file /work/update-old.img
+Creating regular file /work/update-unsigned.img
+Creating regular file /work/update-other-key.img
+Creating regular file /work/update-sums-changed.img
+Creating regular file /work/update-uki-not-db.img
+  2948M /work/update-2.img
+  2948M /work/update-3.img
+  404M /work/update-bad.img
+  404M /work/update-old.img
+  404M /work/update-other-key.img
+  404M /work/update-sums-changed.img
+  404M /work/update-uki-not-db.img
+  404M /work/update-unsigned.img
+[firstboot] boot 1: a fresh machine
+[boot] 00:25:56 QEMU, UEFI (OVMF, Secure Boot), KVM: no, software
+grep: /out/boot1/serial.log: No data available
+grep: /out/boot1/serial.log: No data available
+grep: /out/boot1/serial.log: No data available
+grep: /out/boot1/serial.log: No data available
+grep: /out/boot1/serial.log: No data available
+grep: /out/boot1/serial.log: No data available
+[boot] 00:33:48 sent the key semicolon (I2)
+[boot] 00:34:58 checks (SELFTEST QUIET DESKTOP USER SETUP-CHECK BOOT-GOOD): fail
+HELIX-ROOT: entry helix-a.efi: helix-a on vda (/dev/vda2, PARTUUID f51d9c65-9a12-42f1-a55b-023b62646481), the disk of the EFI system partition a4495f38-ae95-4a97-9e8b-399e0b742799; verified: dm-verity over it, root hash 17d739222465560659379d33f0f092ecba490459831cad7b01e45a66f98edee3, 647168 blocks[   17.300171] hrtimer: interrupt took 88640300 ns
+HELIX-STATE: / read-only (dm-verity under it); in memory over it: /etc /var; machine-id 24cd0e7edcf641bcbbb648a7b0bae8b5 (Datos's PARTUUID)
+helix: first boot: learning what is normal on this machine for 120s
+helix login: HELIX-UPDATE: version 1 runs from slot A; no update asked for
+helix: learned: learned 543 traces (292 set aside for calibration), 3 lineages, 3 programs with their own model
+HELIX-HEALTH: PASS: version 1 came up well: Hélix watches, the shell answers, the desktop loaded
+HELIX-SELFTEST: kernel 6.8.0-147-generic; watching (sensor /usr/lib/helix/helix-sensor); 6 policy rules (5 blocked in the kernel, the rest reactive); thresholds [0.5, 1.0, 2.0, 4.0] bits/syscall with evidence [1, 1, 10, 30]; 0 remembered threats
+HELIX-BOOT-GOOD: PASS: version 1 came up well from slot A: its entry has its 3 tries again (helix-a+2-1.efi -> helix-a+3.efi)
+HELIX-SELFTEST: inside watched, read /etc/shadow: blocked (want blocked); outside: read (want read); in the audit: yes (want yes); syscalls seen: 3583
+HELIX-SELFTEST: PASS
+HELIX-UPDATE: version 1 runs from slot A; no update asked for
+HELIX-QUIET: watching 300s of normal traffic
+HELIX-UPDATECHECK: boot f22dd576: version 1 from slot A (entry helix-a.efi, counting \EFI\Linux\helix-a+2-1.efi); entries helix-a+3.efi helix-rescue.efi; learned again: True; G4 file: no mark; keyboard -, zone Etc/UTC; update: none
+HELIX-UPDATECHECK: boot f22dd576: done on version 1
+HELIX-USER: G2 about this machine: kernel 6.8.0-147-generic, 2 processors, 1929 MiB, disk 2416 MiB, up 246 s: as /proc says
+HELIX-USER: G3 monitor: 122 processes listed, 122 in /proc (0 not listed: started since); the service ([1731]) marked watched: True; 11 using CPU
+HELIX-USER: G4 files: saved Documentos/prueba-G4.txt through the desktop's interface; the next boot checks it
+HELIX-USER: H1 lock: password set (200), the machine keeps a derivation and not the password (True); locked (200), the server refused {'GET /vfs': 423, 'GET /processes': 423, 'GET /system': 423, 'POST /power': 423}; a wrong password 403, the right one 200; the files again 200; password taken away (200)
+HELIX-USER: PASS
+HELIX-DESKTOP: loaded the shell: 1 time(s) (want 1 or more); it shows: Todo en calma | He revisado 31 mil llamadas y he bloqueado 1 intento de saltarse las reglas.
+HELIX-DESKTOP: what it shows changed after the self-test: yes (want yes)
+HELIX-DESKTOP: the page's request outside refused by its CSP: yes; the navigation outside refused: yes; sockets of the session: none (outside: 0)
+HELIX-DESKTOP: PASS
+HELIX-SETUP-CHECK: I1 the assistant was on the screen: True (12 reports)
+HELIX-SETUP-CHECK: I5 while learning it said: 'nothing'; once learned: 'Ya he aprendido lo normal de este equipo He aprendido 543 trazas de 3 programas (python3, sh, wc). Ahora vigilo con eso: si algo se aparta, te lo explico.'; learn.txt: 'learned 543 traces (292 set aside for calibration), 3 lineages, 3 programs with their own model': NOT the same
+HELIX-SETUP: applied: keyboard es; the desktop's session starts again
+HELIX-SETUP: applied: keyboard es, time zone Europe/Madrid; the desktop's session starts again
+HELIX-SETUP-CHECK: I3 time zone: applied True; /etc/localtime Europe/Madrid; the page's clock in Europe/Madrid, showing 01:33 (the machine in Europe/Madrid: 01:33)
+HELIX-SETUP-CHECK: ready for the key
+HELIX-SETUP-CHECK: I2 keyboard: applied True; keyboard.conf 'XKB_DEFAULT_LAYOUT=es'; the session's layout es; the quick note got 'ñ' (want 'ñ')
+HELIX-SETUP-CHECK: I4 the name 'Ana' in the start menu, on the lock screen True; locked 200, the rest 423, a wrong password 403, the right one 200; kept: a derivation, not the password: True
+HELIX-SETUP: refused a keyboard layout not on the list ('xx'): nothing applied
+HELIX-SETUP: refused a time zone not on the list ('../../etc/passwd'): nothing applied
+HELIX-SETUP: refused a line that is not one keyboard= or timezone= ('shell=/bin/sh'): nothing applied
+HELIX-SETUP: refused a request that is a link: nothing applied
+HELIX-SETUP-CHECK: I6 refused: a layout off the list, a zone off the list, a line that is not theirs, a link: [True, True, True, True]; nothing applied: True
+HELIX-SETUP-CHECK: FAIL (I1 True, I5 False, I3 True, I2 True, I4 True, I6 True)
+[boot] picture: /out/boot1/tty1.png (1280x800)
+[boot] picture: /out/boot1/tty2.png (1280x800)
+exit 1

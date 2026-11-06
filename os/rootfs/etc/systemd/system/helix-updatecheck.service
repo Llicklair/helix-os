@@ -9,6 +9,7 @@ Before=helix-usercheck.service helix-setupcheck.service helix-desktopcheck.servi
 Type=oneshot
 ImportCredential=helix.update
 ImportCredential=helix.update-then
+ImportCredential=helix.keep-password
 ExecStart=/usr/bin/python3 /usr/lib/helix/updatecheck.py
 StandardOutput=journal
 TimeoutStartSec=30min
