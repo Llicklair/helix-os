@@ -78,7 +78,11 @@ pub fn run(r: &mut Report) {
     }
     kprintln!("HELIX-N15: the driver is task {driver}, the stack task {stack}");
 
-    // R5: nothing leaves until the network is turned on. The host's capture checks this.
+    // R5: nothing leaves until the network is turned on. The host's capture checks this: the
+    // driver and the stack run for 10 s with the network off, and no frame may leave in them.
+    kprintln!("HELIX-KERNEL: N15 network off: 10 s with the driver and the stack running");
+    wait_ticks(19_073); // 10 s of 0.524 ms ticks
+    kprintln!("HELIX-KERNEL: N15 network on");
     if let Err(why) = net::up() {
         kprintln!("HELIX-KERNEL: N15: the network could not come up: {why}");
     }
