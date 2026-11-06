@@ -297,7 +297,9 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `libz-mingw-w64`, y `wine-tree.sh` lo repite.
   - La glibc y su cargador están una sola vez en el disco (los de N6, en
     `/lib/x86_64-linux-gnu` y `/lib64`): una regla de la ley sobre una ruta tiene que nombrar la
-    única copia. No metas otra en `wine-files.txt`.
+    única copia. No metas otra en `wine-files.txt`. Los paquetes de Ubuntu traen las suyas en
+    `/usr/lib/x86_64-linux-gnu`: `n13-tree.sh` y `n15-tree.sh` las quitan o las mueven (N6.4
+    falló por la de N13 hasta el hito N15).
   - En Wine, los ficheros no los abre el programa de Windows (`wine64`) sino `wineserver64` en
     su nombre, que le pasa el descriptor por el socket (`SCM_RIGHTS`). Y los abre por
     `dosdevices/z:`, un enlace a `/`: por eso `fs` devuelve, tras los atributos de OPEN y
