@@ -15,13 +15,13 @@ Va por delante del orden de fases: la puerta 1 no está cruzada, y Marcos decidi
 
 | Pieza | Qué pide el whitepaper | Hoy | Siguiente paso |
 |---|---|---|---|
-| **Firmware y arranque** | Arranque verificado: cadena de confianza del firmware a cada componente, con firmas que el propio usuario puede comprobar | **Hitos K y L cumplidos**: Secure Boot con solo las claves de la persona; systemd-boot y una UKI por ranura, firmados; lo que no firmó, no arranca. Desde el L, también la ranura: cada bloque que se lee se comprueba contra la raíz de hashes que lleva la UKI (dm-verity) | El arranque medido con el TPM |
+| **Firmware y arranque** | Arranque verificado: cadena de confianza del firmware a cada componente, con firmas que el propio usuario puede comprobar | **Hitos K y L cumplidos**: Secure Boot con solo las claves de la persona; systemd-boot y una UKI por ranura, firmados; lo que no firmó, no arranca. Desde el L, también la ranura: cada bloque que se lee se comprueba contra la raíz de hashes que lleva la UKI (dm-verity). Desde el M, systemd-boot 259: una UKI que el firmware rechaza también cuenta como intento fallido | El arranque medido con el TPM |
 | **Núcleo** | Microkernel en Rust, seguridad por capacidades (fases 2 y 3) | El sistema inmune corre sobre Linux y su motor ya es `no_std` | El hito A usa el núcleo de Ubuntu (con BTF y el LSM BPF activado por la línea de arranque). El núcleo propio llega en la fase 2, con la puerta 1 cruzada |
 | **Arranque del espacio de usuario (init)** | «Nada oculto: ningún servicio arranca sin que algo lo pida», «mínimo por defecto» | — | systemd por ahora. helix es su propia unidad, con un subárbol de cgroups **delegado** (`Delegate=yes`), así que no choca con systemd (`docs/despliegue.md`) |
 | **Sistema inmune desde el arranque** | La capa inmune es parte del sistema, no un añadido | **Hito A cumplido**: helix arranca con el sistema y bloquea en el kernel desde el primer momento | Aprender en la propia máquina en el primer arranque: un perfil traído de fuera congela el servicio al arrancar |
 | **Instalador** | — | **Hito B cumplido**: `helix-install` desde Hélix Live, probado en una máquina virtual | Un asistente gráfico para elegir el disco; cifrado |
 | **Discos y sistema de ficheros** | Sistema base **inmutable** de solo lectura | ext4. Desde el hito J, dos ranuras del sistema (A y B) y Datos aparte, con lo de la persona. **Desde el hito L, cada ranura es de solo lectura y verificada** (dm-verity); `/etc` y `/var` van en memoria y vuelven a la imagen en cada arranque | Una imagen más pequeña (EROFS) y Datos cifrado (LUKS2 atado al TPM) |
-| **Actualizaciones** | Atómicas, con reversión automática si fallan | **Hito J cumplido**: `helix-update` escribe la versión nueva en la ranura que no está en uso, con 3 intentos, y si no arranca bien el equipo vuelve solo a la anterior, sin perder nada de la persona. Desde el hito K, firmadas por la persona (`SHA256SUMS` y la UKI) | Que una UKI rechazada también deje paso sola a la otra ranura |
+| **Actualizaciones** | Atómicas, con reversión automática si fallan | **Hito J cumplido**: `helix-update` escribe la versión nueva en la ranura que no está en uso, con 3 intentos, y si no arranca bien el equipo vuelve solo a la anterior, sin perder nada de la persona. Desde el hito K, firmadas por la persona (`SHA256SUMS` y la UKI). Desde el M, cada arranque cuenta, y una UKI rechazada también deja paso a la otra ranura | Volver a la versión anterior a mano, desde «Acerca de este equipo» |
 | **Configuración** | El estado del sistema se describe de forma declarativa; todo cambio se puede deshacer | La composición declarativa del escritorio, con historial (`ui/`) | Una composición del sistema entero (servicios, políticas, capacidades) con el mismo historial |
 | **Usuarios y permisos** | Sin root todopoderoso: cada proceso nace sin permisos y recibe las capacidades que su manifiesto declara y el usuario aprueba | Capacidades de las apps de la shell (prototipo) y la ley de helix (LSM BPF) | Manifiestos de capacidades para los servicios, aplicados por la ley en el kernel |
 | **Primer arranque** | — | **Hito I cumplido**: un asistente pregunta el teclado, la zona horaria, el nombre y la contraseña, lo aplica en el equipo y explica lo que aprende el sistema inmune (hito C) | El idioma (el escritorio solo está en español) y el cifrado del disco |
@@ -29,7 +29,7 @@ Va por delante del orden de fases: la puerta 1 no está cruzada, y Marcos decidi
 | **Gráficos y escritorio** | Entorno gráfico propio y ligero (perfil local) | La shell, en el navegador | Una sesión gráfica mínima que arranque directamente en la shell (un compositor Wayland en modo quiosco) |
 | **Controladores** | Drivers como procesos aislados, reiniciables (núcleo propio) | Los de Linux | Hasta el núcleo propio, los de Linux, igual que el whitepaper propone para la compatibilidad |
 | **Compatibilidad** | POSIX, binarios de Linux, OCI, WebAssembly | — | Llega con el núcleo propio; hoy todo es Linux |
-| **Recuperación** | Todo es reversible | La ranura anterior (hito J): una versión que no arranca bien, o con un byte cambiado (hito L), deja paso sola a la que funcionaba | Una entrada de arranque de rescate, también para una ranura sin intentos con un byte cambiado |
+| **Recuperación** | Todo es reversible | La ranura anterior (hito J): una versión que no arranca bien, o con un byte cambiado (hito L), deja paso sola a la que funcionaba. **Hito M cumplido**: también la que ya arrancó bien, y con las dos rotas arranca un rescate firmado, desde la memoria, que dice qué pasa en cada ranura y escribe una versión comprobada desde un disco de actualización, sin tocar Datos | Un rescate que se actualice con el sistema |
 | **Auditoría** | Registro encadenado que no se puede borrar sin dejar rastro | `helix-audit` | Que el registro sobreviva a reinicios y que su cabeza quede anclada fuera del disco (TPM o papel) |
 
 ## Hito A · Hélix Live arranca y vigila desde el arranque (fijado el 2026-11-01, antes de construirlo)
@@ -1012,3 +1012,84 @@ En una máquina virtual, con Secure Boot y sin red:
   prueba.
 - **Fuera de QEMU, el rescate no se ha probado**: solo con su teclado PS/2 y su pantalla.
 - **La pantalla del rescate está en español**, como el escritorio. El puerto serie, en inglés.
+
+**Resultado (2026-11-06): cumplido**, los cinco criterios, en la sexta pasada de
+`INSTALL=1 bash os/os.sh` (2 h 2 min). Las cinco primeras fallaron, y se cuenta abajo. Antes y
+entre ellas hubo seis sondas. Los brutos están en [`evidence/hito-m/`](evidence/hito-m/):
+- `machine.txt`: la sexta pasada, entera;
+- el puerto serie de cada arranque, en `boot1` a `boot3`, `update/`, `install/`, `secure/` y
+  `verity/`;
+- `rescue/`:
+  - los arranques del hito (`m-update`, `m-good`, `m1`, `m2` y `m3`, que es M3 y M4 en una sola
+    máquina), con la pantalla del rescate (`m3/rescue.png`);
+  - qué byte se cambió en cada caso (`m1-changed.json`, `m2-changed.json`, `m3-changed-a.json`,
+    `m3-changed-b.json`);
+  - el disco leído desde fuera después de cada uno (`*-disk.json`) y lo que escribió cada arranque
+    en Datos (`*-facts.jsonl`);
+  - la espera de M3 (`m3-wait.json`) y las ranuras verificadas desde fuera después de M4
+    (`m3-slots.json`);
+- las pasadas que fallaron, en `pasada-1/` a `pasada-5/`;
+- las sondas, en `sonda/` y `sondas/`;
+- el primer arranque de la imagen del hito L como vara de medir de I5, en `vara-l/`.
+
+| # | Resultado |
+|---|---|
+| M1 | ✓ La versión 2 arrancó bien en B, y `helix-boot-good` dijo «its entry has its 3 tries again (helix-b+2-1.efi -> helix-b+3.efi)». Con un byte cambiado en B, dentro de helix (el bloque 34 125), dm-verity paró tres arranques en ese bloque. El cuarto núcleo de la máquina fue la versión 1 en A, que dijo «version 2 in slot B came up well before, but did not in 3 tries now: back on version 1 (slot A) by itself». La entrada de B quedó `helix-b+0-3.efi`, sin un cuarto intento |
+| M2 | ✓ Con el byte 20 000 000 de `helix-b+3.efi` cambiado, el firmware la rechazó tres veces: «Error loading EFI binary \EFI\Linux\helix-b+2-1.efi: Access denied», y después `+1-2` y `+0-3`. Las tres veces, systemd-boot dijo «Failed to start boot entry. Rebooting in 5s.». El único núcleo que arrancó en esa máquina fue el de la versión 1 en A, que dijo lo mismo que en M1 |
+| M3 | ✓ Con el bloque 34 125 cambiado también en A, dm-verity paró seis arranques (los de B y los de A), y el séptimo núcleo fue el del rescate, que dijo «no slot has tries left: the rescue booted by itself». De cada ranura dijo su versión, «0 of 3 tries left», «its UKI is signed with db» y «data block 34125 does not match its root hash». En la pantalla: «Ranura A: versión 1; le quedan 0 de 3 intentos; su UKI la firmó tu clave; el bloque 34125 no cuadra con su firma.», y lo mismo de B con la versión 2. Solo tenía montadas la partición EFI y los dos discos de actualización. Esperó 3 minutos: los mismos 7 núcleos, QEMU en marcha, un solo «waiting», y el SHA-256 de Datos igual al principio y al final |
+| M4 | ✓ Rechazó `/dev/vdb` («SHA256SUMS has no signature») y ofreció la versión 2 de `/dev/vdc`. Con `e` e Intro, la comprobó entera («version 2 checked (signed, its UKI too, every piece)»), la escribió en A con `helix-a+3.efi` (de las dos ranuras que no cuadran, la de versión más vieja) y reinició. El núcleo siguiente fue la versión 2 en A, que dijo «the rescue wrote it from /dev/vdc» y arrancó bien. Desde fuera, A verifica entera. Lo de la persona sigue igual: lo aprendido, el fichero de G4, el teclado `es`, la zona `Europe/Madrid` y la contraseña, que abre el escritorio (200) |
+| M5 | ✓ Los arranques 1 a 3 (A, C, D, G, H e I) pasan, con I5 a 14 s del final del aprendizaje. J pasa 6 de 6, K 6 de 6 y L 5 de 5. La instalación lleva `helix-a+3.efi`, `helix-rescue.efi` y `reboot-on-error auto`, y arranca y pasa las mismas comprobaciones (J7, K3) |
+
+**Lo que cambió del diseño fijado**:
+- **El rescate reinicia y apaga con el `sysrq` del núcleo.** El `reboot` de klibc sale con 0 sin
+  reiniciar (pasada 1 y sonda 2).
+- **`helix-boot-good` entra en `/efi` por el automontaje**, sin `RequiresMountsFor`, y vuelve a
+  ejecutar `helix-update-report` cuando el arranque fue bien.
+- **La prueba de K2 quita también la entrada de rescate** de la partición EFI. systemd-boot pone una
+  entrada de texto (sin clave de orden) detrás de la UKI del rescate, y con ella el núcleo de Ubuntu
+  ni se intentaba.
+- **El juez de K2 acepta el mensaje de systemd-boot 259** («Error loading EFI binary …»).
+- **En K3, el arranque del disco live espera a BOOT-GOOD y USER**: el registro de
+  `helix-updatecheck` llega ahora después de `helix-boot-good`.
+- **En la prueba del hito, la contraseña se queda en m-good** (la credencial `helix.keep-password`),
+  para que M4 la encuentre después del rescate.
+
+**Lectura honesta**:
+- **Seis pasadas y seis sondas.**
+  - **La sonda 1**, antes de la pasada 1: el rescate arranca solo, comprueba una ranura entera,
+    rechaza un disco sin firma y apaga con una tecla.
+  - **La pasada 1** dio M1, M2 y M3. Fallaron M4 y M5, por errores míos:
+    - J3: `helix-update-report` se ordenaba tras `systemd-bless-boot`, ahora enmascarado. Informaba
+      antes de saber si el arranque iba bien, y la prueba no abría el escritorio con la contraseña.
+    - K2: el mensaje nuevo de systemd-boot, y el núcleo de Ubuntu que ni se intentaba.
+    - K3: la prueba cortaba el arranque antes de que `helix-updatecheck` escribiera su registro.
+    - M4: el rescate escribió la versión 2 en A, que verifica entera desde fuera, pero no reinició y
+      se quedó esperando otra vez.
+  - **Las sondas 2 a 6** buscaron por qué `helix-boot-good` no corría después del rescate. Creí que
+    era un ciclo de orden, y no lo era. La sonda 5, con el registro de depuración de systemd, lo
+    enseñó: la partición EFI se desmonta sola tras 2 minutos sin uso, y esa parada cancelaba el
+    trabajo de `helix-boot-good` cuando el arranque iba lento. La sonda 6 lo pasó entero.
+  - **Las pasadas 2, 3 y 4** se pararon en el primer arranque, en I5 (hito I).
+    - El escritorio se cargó cuando el aprendizaje, de 120 s, ya había acabado, y el asistente no
+      llegó a decir cuánto le faltaba.
+    - El margen de I5 venía bajando: 42 s en K, 31 s en L y 27 s en la pasada 1.
+    - Esas horas el equipo estaba más cargado: un vídeo en marcha, la CPU al 20-48 %.
+    - **La vara de medir**: la imagen del propio hito L, arrancada esa misma noche, pasó I5 con «Me
+      quedan 0:00». Hasta el autotest de helix, M y L iban igual (231 s y 233 s). Que I5 pase o no
+      depende entonces de cuándo cae el informe de la página, que llega cada 15 s.
+    - Lo que añade el M: el `initrd` lleva las herramientas del rescate y es algo más grande.
+    - La pasada 4 se lanzó por un error mío: PowerShell no ejecuta ficheros `.ps1` en este equipo,
+      y la espera a que el equipo estuviera tranquilo no esperó.
+  - **La pasada 5** lo dio todo menos M4, y M4 solo por la contraseña. Al volver a ejecutar
+    `helix-update-report`, m-good ya cuenta la actualización como llegada, y la prueba quitó ahí la
+    contraseña, antes de M3.
+  - **La pasada 6**, con el equipo tranquilo (la CPU al 12 %), las pasó todas.
+- **Que un arranque bueno vuelva a contar sus intentos escribe la partición EFI en cada arranque.**
+- **El rescate tarda poco con una ranura rota y bastante con una entera**: la lee entera a través
+  de dm-verity (en la sonda 1, 2,5 GB en menos de un minuto en QEMU).
+- **Las teclas del rescate las manda el monitor de QEMU**: no se ha probado con una persona ni
+  fuera de QEMU.
+- **Perdí las fotos de los primeros arranques de las pasadas 2 y 3** al pasar a LF los ficheros de
+  texto de las pruebas. Sus puertos serie están.
+- **La prueba del navegador no se repitió**: el hito M no toca `ui/`. «Acerca de este equipo» enseña
+  el texto del estado nuevo, `rescued`, como cualquier otro.

@@ -1,0 +1,14 @@
+{
+ "EFI/Linux/helix-a+3.efi": {
+  "slot": "helix-a",
+  "version": "2",
+  "verified": true,
+  "said": ""
+ },
+ "EFI/Linux/helix-b+0-3.efi": {
+  "slot": "helix-b",
+  "version": "2",
+  "verified": false,
+  "said": "Verification failed at position 139776000.\nVerification of data area failed."
+ }
+}

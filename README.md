@@ -47,7 +47,9 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >   **El sistema es de solo lectura y está firmado bloque a bloque**: un byte cambiado en el disco
 >   no se usa, y una versión nueva tocada deja paso sola a la anterior. Lo que cambia el sistema
 >   vuelve a la imagen en cada arranque; lo tuyo se queda.
->   Probado en una máquina virtual (hitos A-D y G-L).
+>   **Si ninguna versión arranca, arranca el rescate**: dice qué le pasa a cada una y escribe una
+>   versión firmada desde un disco de actualización, sin tocar lo tuyo.
+>   Probado en una máquina virtual (hitos A-D y G-M).
 > - **El núcleo de Hélix** (`kernel/`, `docs/nucleo.md`): un microkernel propio en Rust,
 >   con su propio cargador UEFI y **ningún paquete de fuera**. Hitos N1 a N11 cumplidos:
 >   - memoria, interrupciones y planificación con desalojo;

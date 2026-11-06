@@ -1,0 +1,9 @@
+{
+ "disk": "/work/l.img",
+ "slot": "helix-a",
+ "where": "tree",
+ "block": 647168,
+ "offset_in_slot": 2650800228,
+ "was": 115,
+ "now": 140
+}
