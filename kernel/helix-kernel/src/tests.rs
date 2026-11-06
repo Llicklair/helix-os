@@ -212,6 +212,8 @@ pub fn run(info: &BootInfo) -> ! {
     // --- N1.6 is counted outside (kernel/run.sh): lines of code, and no dependencies.
     screen::passed(5);
 
+    cpus_started(&mut r);
+
     SPIN.store(false, Ordering::Relaxed);
     // A run for one hito while it is built (kernel/run.sh with ONLY=N10, N11, M9, M10, M11 or M12, a
     // boot file `only`): the disk, then that hito alone (for M11, after N11's checks, its C4). It
@@ -269,6 +271,43 @@ pub fn run(info: &BootInfo) -> ! {
     crate::tests_m7::readonly(&mut r);
     crate::tests_m12::run(&mut r);
     verdict(r)
+}
+
+/// Mejora 13, S1: every CPU of the MADT started at boot (smp::start) and said it was up, as it
+/// should be, within the limit; with one CPU, nothing to start.
+fn cpus_started(r: &mut Report) {
+    let s = crate::smp::summary();
+    let Some(listed) = s.listed else {
+        r.check(
+            "M13",
+            1,
+            "the CPUs start",
+            false,
+            format_args!("no MADT: the loader found no ACPI tables, or they are not as they should be"),
+        );
+        return;
+    };
+    let ids = crate::smp::Ids(&s.madt[..listed.min(crate::smp::MAX_CPUS)]);
+    let others = s.cpus - 1;
+    let fine = s.this_listed && s.left_out == 0 && s.stopped.is_none() && s.up == others && s.sound == others;
+    if others == 0 {
+        r.check(
+            "M13",
+            1,
+            "the CPUs start",
+            fine,
+            format_args!(
+                "{listed} CPU in the MADT (APIC id {ids}), cpu 0 (this one, APIC id {}, listed: {}): nothing to start",
+                s.this,
+                ok(s.this_listed)
+            ),
+        );
+        return;
+    }
+    r.check("M13", 1, "the CPUs start", fine, format_args!(
+        "{listed} CPUs in the MADT (APIC ids {ids}), cpu 0 (this one, APIC id {}, listed: {}), {} left out; {others} started with INIT, start-up, start-up from the loader's page below 1 MiB: {} said they were up, the slowest {} cycles after its first start-up (limit {} timer periods, ~2 s); {} of them found themselves in long mode on their own stack, GDT, task state and block, on the kernel's page tables, with CR4, EFER and XCR0 as cpu 0's{}{}",
+        s.this, ok(s.this_listed), s.left_out, s.up, s.slowest, crate::smp::TO_SAY_UP, s.sound,
+        if s.stopped.is_some() { "; stopped: " } else { "" }, s.stopped.unwrap_or("")));
 }
 
 /// Hito N11's checks of a normal boot, and whether they all passed (mejora 11, C4).

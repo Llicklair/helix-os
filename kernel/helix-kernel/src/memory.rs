@@ -6,7 +6,8 @@
 //! - `PHYSICAL_OFFSET` and up: all physical memory, in 2 MiB pages, never executable
 //!   (devices uncached);
 //! - `HEAP_BASE`: the kernel heap (heap.rs);
-//! - `KERNEL_STACKS`: kernel stacks, each with an unmapped guard page below it;
+//! - `KERNEL_STACKS`: kernel stacks, each with an unmapped guard page below it (the threads',
+//!   then each CPU's own, mejora 13);
 //! - `KERNEL_BASE`: the kernel image, its code read-only and its data never executable.
 //!
 //! The upper half is the very same tables in every address space: they are all made at
@@ -50,6 +51,11 @@ pub const KERNEL_STACK_PAGES: u64 = 4;
 /// Each kernel stack has a slot of this many pages: the first is the guard, never mapped.
 const STACK_SLOT_PAGES: u64 = 8;
 pub const MAX_STACKS: usize = 64;
+/// Mejora 13: after the threads' slots, each CPU's own stacks (its kernel stack and its two
+/// interrupt stacks), never freed. They do not take the threads' slots: a case of N8 alone runs
+/// 48 threads.
+const CPU_STACKS: usize = 3;
+const STACK_SLOTS: usize = MAX_STACKS + crate::smp::MAX_CPUS * CPU_STACKS;
 
 /// What a physical address looks like from the kernel.
 pub fn virt(phys: u64) -> *mut u8 {
@@ -145,7 +151,7 @@ pub fn init(info: &BootInfo) {
         }
     }
     // The tables of the kernel stacks' region, so that mapping a stack never makes one.
-    for slot in 0..MAX_STACKS as u64 {
+    for slot in 0..STACK_SLOTS as u64 {
         walk(root, KERNEL_STACKS + slot * STACK_SLOT_PAGES * PAGE, 3);
     }
     unsafe {
@@ -515,15 +521,28 @@ pub fn alloc_kernel_stack() -> Option<(usize, u64)> {
     without_interrupts(|| {
         let used = unsafe { &mut *STACK_USED.get() };
         let slot = used.iter().position(|u| !u)?;
-        let base = KERNEL_STACKS + slot as u64 * STACK_SLOT_PAGES * PAGE;
-        for p in 1..=KERNEL_STACK_PAGES {
-            let frame = alloc_frame()?;
-            unsafe { core::ptr::write_bytes(virt(frame), 0, PAGE as usize) };
-            map(root(), base + p * PAGE, frame, WRITABLE | NO_EXECUTE);
-        }
+        let top = map_stack(slot)?;
         used[slot] = true;
-        Some((slot, base + (1 + KERNEL_STACK_PAGES) * PAGE))
+        Some((slot, top))
     })
+}
+
+/// Maps the stack of `slot`, on zeroed frames, and says where its top is.
+fn map_stack(slot: usize) -> Option<u64> {
+    let base = KERNEL_STACKS + slot as u64 * STACK_SLOT_PAGES * PAGE;
+    for p in 1..=KERNEL_STACK_PAGES {
+        let frame = alloc_frame()?;
+        unsafe { core::ptr::write_bytes(virt(frame), 0, PAGE as usize) };
+        map(root(), base + p * PAGE, frame, WRITABLE | NO_EXECUTE);
+    }
+    Some(base + (1 + KERNEL_STACK_PAGES) * PAGE)
+}
+
+/// Mejora 13: the top of stack `which` (of `CPU_STACKS`) of CPU `cpu`, made now, as a kernel
+/// stack is (zeroed, with its guard page); `None` when memory is out.
+pub fn alloc_cpu_stack(cpu: usize, which: usize) -> Option<u64> {
+    assert!(cpu < crate::smp::MAX_CPUS && which < CPU_STACKS, "no slot for stack {which} of cpu {cpu}");
+    without_interrupts(|| map_stack(MAX_STACKS + cpu * CPU_STACKS + which))
 }
 
 pub fn free_kernel_stack(slot: usize) {

@@ -5,8 +5,9 @@
 //! and at PHYSICAL_OFFSET for the kernel; the kernel at KERNEL_BASE), records the memory
 //! map, leaves the firmware (ExitBootServices) and jumps to the kernel. On the way it reads
 //! the files of `\HELIX\PROGRAMS` on its own partition into memory, for the kernel to run
-//! (there is no disk driver yet). Only the few firmware calls it needs are declared here,
-//! from the UEFI specification: no crates.
+//! (there is no disk driver yet). It also passes on where ACPI's tables are, and a page below
+//! 1 MiB for the other CPUs to start in (mejora 13). Only the few firmware calls it needs are
+//! declared here, from the UEFI specification: no crates.
 #![no_std]
 #![no_main]
 
@@ -23,14 +24,19 @@ type Status = usize;
 const SUCCESS: Status = 0;
 const BUFFER_TOO_SMALL: Status = (1 << 63) | 5;
 const ALLOCATE_ANY_PAGES: u32 = 0;
+const ALLOCATE_MAX_ADDRESS: u32 = 1;
 const LOADER_DATA: u32 = 2;
 const PAGE: u64 = 4096;
 
 #[repr(C)]
+#[derive(PartialEq)]
 struct Guid(u32, u16, u16, [u8; 8]);
 const GRAPHICS_OUTPUT: Guid = Guid(0x9042_a9de, 0x23dc, 0x4a38, [0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a]);
 const LOADED_IMAGE: Guid = Guid(0x5b1b_31a1, 0x9562, 0x11d2, [0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
 const SIMPLE_FILE_SYSTEM: Guid = Guid(0x964e_5b22, 0x6459, 0x11d2, [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
+/// The configuration table's entries for ACPI's RSDP: 2.0 and later, and 1.0.
+const ACPI_20: Guid = Guid(0x8868_e871, 0xe4f1, 0x11d3, [0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81]);
+const ACPI_10: Guid = Guid(0xeb9d_2d30, 0x2d88, 0x11d3, [0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d]);
 
 #[repr(C)]
 struct TableHeader {
@@ -54,6 +60,24 @@ struct SystemTable {
     std_err: *mut c_void,
     runtime_services: *mut c_void,
     boot_services: *const BootServices,
+    number_of_table_entries: usize,
+    configuration_table: *const ConfigurationTable,
+}
+
+/// EFI_CONFIGURATION_TABLE: one entry of what the firmware publishes, by GUID.
+#[repr(C)]
+struct ConfigurationTable {
+    vendor_guid: Guid,
+    vendor_table: *const c_void,
+}
+
+/// Where ACPI's RSDP is (mejora 13: the kernel reads the MADT through it), from the firmware's
+/// configuration table: ACPI 2.0's if it has one (it leads to the XSDT), else 1.0's; 0 if none.
+fn find_rsdp(system: *const SystemTable) -> u64 {
+    let (count, table) = unsafe { ((*system).number_of_table_entries, (*system).configuration_table) };
+    let entries = if table.is_null() { &[][..] } else { unsafe { core::slice::from_raw_parts(table, count) } };
+    let find = |guid: &Guid| entries.iter().find(|e| e.vendor_guid == *guid).map(|e| e.vendor_table as u64);
+    find(&ACPI_20).or_else(|| find(&ACPI_10)).unwrap_or(0)
 }
 
 /// EFI_RUNTIME_SERVICES: only its first entry, GetTime (hito N13).
@@ -448,6 +472,17 @@ extern "efiapi" fn efi_main(image: Handle, system: *const SystemTable) -> Status
     let time = firmware_time(system);
     say!("helix-boot: the firmware's clock says {time} s since 1970");
 
+    // --- Mejora 13: ACPI's tables, and a page for the other CPUs to start in: a start-up IPI
+    // starts a CPU in real mode at a page it names below 1 MiB (and this one is below 0xa0000,
+    // where the VGA window starts). A type the kernel never hands out keeps it. None (no low
+    // memory free) means one CPU.
+    let rsdp = find_rsdp(system);
+    let mut trampoline = 0x9_ffffu64; // the highest address the page may end at
+    if unsafe { (bs.allocate_pages)(ALLOCATE_MAX_ADDRESS, bi::MEMORY_TRAMPOLINE, 1, &mut trampoline) } != SUCCESS {
+        trampoline = 0;
+    }
+    say!("helix-boot: ACPI's RSDP at {rsdp:#x}; the page the other CPUs start in at {trampoline:#x}");
+
     // --- The first kernel stack and the boot information, then the memory map.
     let stack_pages = 16;
     let stack = boot.pages(stack_pages, bi::MEMORY_BOOT);
@@ -507,6 +542,8 @@ extern "efiapi" fn efi_main(image: Handle, system: *const SystemTable) -> Status
         files,
         file_count: file_count as u64,
         time,
+        rsdp,
+        trampoline,
     };
     // The kernel's view of the stack and of this information: through PHYSICAL_OFFSET. A
     // function expects its stack 8 bytes off a 16-byte boundary (a return address on it).

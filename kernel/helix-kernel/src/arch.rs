@@ -4,8 +4,9 @@ use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-/// A kernel global. The kernel runs on one CPU for now, and whoever touches one does it
-/// with interrupts off (`without_interrupts`) or before they are on.
+/// A kernel global. The kernel runs on one CPU for now (mejora 13's other CPUs only start and
+/// park), and whoever touches one does it with interrupts off (`without_interrupts`) or before
+/// they are on.
 pub struct Global<T>(UnsafeCell<T>);
 unsafe impl<T> Sync for Global<T> {}
 impl<T> Global<T> {
@@ -142,6 +143,16 @@ pub const FS_BASE: u32 = 0xc000_0100;
 /// The base of the GS segment in ring 3 (hito N9: Wine keeps the Windows thread block there).
 /// The kernel never uses GS itself, and never swaps it.
 pub const GS_BASE: u32 = 0xc000_0101;
+/// The base `swapgs` swaps in: each CPU's own block (smp.rs, mejora 13). Nothing swaps it yet,
+/// so the kernel reads it with `rdmsr`.
+pub const KERNEL_GS_BASE: u32 = 0xc000_0102;
+
+/// The extended control register 0: which register states XSAVE keeps. Only with CR4.OSXSAVE.
+pub fn xcr0() -> u64 {
+    let (lo, hi): (u32, u32);
+    unsafe { asm!("xgetbv", in("ecx") 0u32, out("eax") lo, out("edx") hi, options(nomem, nostack, preserves_flags)) }
+    (hi as u64) << 32 | lo as u64
+}
 
 /// CPUID `leaf` (subleaf 0): eax, ebx, ecx, edx.
 pub fn cpuid(leaf: u32) -> [u32; 4] {

@@ -4,6 +4,7 @@
 //! and the immune engine inside the kernel), N4 (the Linux personality), N5 (the disk and
 //! its files, outside the kernel), N6 (dynamic Linux programs, from the disk), N7 (Linux
 //! processes: fork, execve, wait, pipes and signals) and N8 (Linux threads and local sockets).
+//! Mejora 13 starts the other CPUs (smp.rs); for now they only say so and park.
 #![no_std]
 #![no_main]
 
@@ -11,6 +12,7 @@ extern crate alloc;
 
 #[macro_use]
 mod serial;
+mod acpi;
 mod alarms;
 mod apic;
 mod arch;
@@ -34,6 +36,7 @@ mod sched;
 mod screen;
 mod seal;
 mod signals;
+mod smp;
 mod sockets;
 mod storage;
 mod syscall;
@@ -80,6 +83,7 @@ extern "sysv64" fn _start(info: &'static BootInfo) -> ! {
     }
     trap::init();
     trap::init_syscalls();
+    smp::init(info); // mejora 13: the MADT's CPUs, before any memory is handed out
     memory::init(info); // from here on, the kernel's own page tables
     heap::init();
     files::init(info);
@@ -87,6 +91,7 @@ extern "sysv64" fn _start(info: &'static BootInfo) -> ! {
     apic::init();
     sched::init();
     linux::set_realtime_base(info.time); // hito N13: the wall clock, from the firmware
+    smp::start(info); // mejora 13: the other CPUs start, say so and park
     tests::run(info)
 }
 

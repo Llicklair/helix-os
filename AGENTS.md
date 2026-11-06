@@ -53,6 +53,7 @@ TRACE=1 ONLY=N10 RUNS=1 bash kernel/run.sh      # lo mismo, y el núcleo escribe
 ONLY=N12 RUNS=0 bash kernel/run.sh              # solo el arranque de N12 (kernel/n12.sh): Hélix y luego Linux, con la misma entrada
 ONLY=N13 RUNS=0 N13_HELIX_ONLY=1 bash kernel/run.sh   # solo el arranque del escritorio (kernel/n13.sh), y sin el de Linux
 ONLY=N15 RUNS=0 bash kernel/run.sh              # solo el arranque de la red (kernel/n15.sh): Hélix y luego Linux, con la misma red y los mismos programas
+bash kernel/m13.sh                              # mejora 13 mientras se hace: el núcleo nuevo, con el disco y la partición de arranque de un kernel/run.sh anterior, un arranque con -smp 4 y otro con -smp 1 (nunca cuenta como pasada)
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" ubuntu:24.04 bash /src/kernel/n13-debs.sh > kernel/n13-debs.txt   # rehace la lista de paquetes de N13
 MSYS_NO_PATHCONV=1 python kernel/helixfs.py disk.img --tree out/   # la imagen helixfs (docs/helixfs.md) y su árbol; con --file DESTINO=ORIGEN, programas (N6)
 
@@ -379,6 +380,19 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).
+  - Mejora 13, fase 1 (S1): el cargador pasa la RSDP de ACPI y una página por debajo de 1 MiB
+    (`MEMORY_TRAMPOLINE`). Las demás CPUs arrancan en `smp::start`, antes de las pruebas, dicen que
+    están y se quedan paradas con `cli; hlt`: no toman interrupciones ni corren el anillo 3, y el
+    núcleo sigue en una sola CPU. No pueden tocar el montón ni nada de `without_interrupts`.
+  - El trampolín (`smp.rs`) está en `.rodata` y se copia a esa página; el núcleo escribe en la copia
+    lo que solo se sabe al arrancar. Corre sobre unas tablas de páginas suyas (la mitad del núcleo y
+    la página uno a uno: las del núcleo no mapean la mitad baja), que se sueltan cuando han llegado
+    todas.
+  - El bloque de cada CPU (`smp::PerCpu`) está en `KERNEL_GS_BASE`, no en `GS_BASE`, que sigue siendo
+    el de la tarea (Wine) mientras nada haga `swapgs` (fase 2). Sus pilas van en ranuras propias, después
+    de las de los hilos (`memory::alloc_cpu_stack`): un caso de N8 corre 48 hilos, de 64 ranuras.
+  - `serial::print` toma un cerrojo por línea (el id de APIC de quien escribe). Una CPU que falla a mitad
+    de su propia línea sigue escribiendo, para decir por qué.
 - El escritorio (`ui/`):
   - El servidor de la shell (`ui/serve.py`) no ejecuta programas, y no debe poder hacerlo:
     la prueba del hito H lo comprueba buscando en su código.

@@ -1,17 +1,29 @@
 //! The local APIC: the timer that lets the kernel take the CPU back from a thread that
 //! never gives it up. The old PIC is set aside: remapped, so that its spurious interrupts
-//! land on known vectors (39, 47), and masked.
+//! land on known vectors (39, 47), and masked. Mejora 13: each CPU's id, and the interrupts
+//! that start the other CPUs (INIT and start-up).
 
 use crate::arch::{outb, rdmsr};
 use crate::memory;
 use crate::trap::{SPURIOUS, TIMER};
 
 const APIC_BASE_MSR: u32 = 0x1b;
+const ID: usize = 0x20;
 const EOI: usize = 0xb0;
 const SPURIOUS_VECTOR: usize = 0xf0;
 const LVT_TIMER: usize = 0x320;
 const TIMER_INITIAL: usize = 0x380;
+const TIMER_CURRENT: usize = 0x390;
 const TIMER_DIVIDE: usize = 0x3e0;
+/// The interrupt command register: the destination's APIC id in the high half (bits 24 to 31),
+/// and writing the low half sends.
+const ICR_LOW: usize = 0x300;
+const ICR_HIGH: usize = 0x310;
+const ICR_PENDING: u32 = 1 << 12;
+/// INIT, asserted: the CPU resets and waits for a start-up IPI.
+const ICR_INIT: u32 = 0x4500;
+/// Start-up, asserted: the CPU starts in real mode at the page the vector (bits 0 to 7) names.
+const ICR_STARTUP: u32 = 0x4600;
 
 /// Counts of the APIC timer between interrupts, divided by 16. QEMU counts at 1 GHz, so
 /// this is a tick about every 0.5 ms; a real machine counts at its own bus speed.
@@ -24,6 +36,64 @@ fn register(offset: usize) -> *mut u32 {
 
 fn write(offset: usize, value: u32) {
     unsafe { register(offset).write_volatile(value) }
+}
+
+fn read(offset: usize) -> u32 {
+    unsafe { register(offset).read_volatile() }
+}
+
+/// The local APIC id of the CPU that asks.
+pub fn id() -> u32 {
+    read(ID) >> 24
+}
+
+/// Sends an interrupt between CPUs (`command`, the ICR's low half) to the CPU with local APIC id
+/// `to`, and waits until the APIC has delivered it.
+fn send(to: u32, command: u32) {
+    while read(ICR_LOW) & ICR_PENDING != 0 {
+        core::hint::spin_loop();
+    }
+    write(ICR_HIGH, to << 24);
+    write(ICR_LOW, command);
+    while read(ICR_LOW) & ICR_PENDING != 0 {
+        core::hint::spin_loop();
+    }
+}
+
+/// INIT to the CPU `to`: it resets and waits for a start-up IPI.
+pub fn send_init(to: u32) {
+    send(to, ICR_INIT);
+}
+
+/// A start-up IPI to the CPU `to`: it starts in real mode at physical `page << 12`.
+pub fn send_startup(to: u32, page: u8) {
+    send(to, ICR_STARTUP | page as u32);
+}
+
+/// Waits `periods` periods of this CPU's timer, busy (`wait`).
+pub fn delay(periods: u32) {
+    wait(periods, || false);
+}
+
+/// Waits, with interrupts off and before the scheduler runs, until `done` or `periods` periods of
+/// this CPU's timer have gone by (one tick each: ~0.5 ms under QEMU, `TIMER_COUNT`), watching its
+/// count go round; whether `done` came. A wait that misses a round (a slow poll) is only longer.
+pub fn wait(periods: u32, done: impl Fn() -> bool) -> bool {
+    let (mut seen, mut last) = (0, read(TIMER_CURRENT));
+    loop {
+        if done() {
+            return true;
+        }
+        if seen >= periods {
+            return false;
+        }
+        let now = read(TIMER_CURRENT);
+        if now > last {
+            seen += 1; // it reloaded: one more period
+        }
+        last = now;
+        core::hint::spin_loop();
+    }
 }
 
 pub fn init() {

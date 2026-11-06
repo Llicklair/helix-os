@@ -229,8 +229,18 @@ pub fn init() {
             _zero: 0,
         };
     }
+    load_idt();
+}
+
+/// Loads the IDT on the CPU that calls it: every CPU uses the same one (mejora 13).
+pub fn load_idt() {
     let pointer = Pointer { limit: (size_of::<[Gate; 256]>() - 1) as u16, base: IDT.get() as u64 };
     unsafe { core::arch::asm!("lidt [{}]", in(reg) &pointer, options(nostack)) };
+}
+
+/// Where the IDT is (smp.rs checks that each CPU loaded it).
+pub fn idt() -> u64 {
+    IDT.get() as u64
 }
 
 pub static BREAKPOINTS: AtomicU64 = AtomicU64::new(0);
