@@ -1,0 +1,16 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: failed to load Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x3,0x0): Not Found
+BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+HELIX-BOOT: helix-boot: kernel of 1653472 bytes inside
+HELIX-BOOT: helix-boot: 4 kernel segments loaded, entry 0xffffffff800654f0
+HELIX-BOOT: helix-boot: program m11.boot (2 bytes)
+HELIX-BOOT: helix-boot: physical memory mapped up to 4 GiB; leaving the firmware
+HELIX-KERNEL: Hélix kernel 0.1.0 starting
+HELIX-KERNEL: M11: the boot of a disk that can be written (mejora 11, kernel/m11.sh)
+HELIX-KERNEL: profiles: none (/etc/helix/profiles is not on the disk)
+HELIX-KERNEL: linux: `sh` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `sh` asked for prctl (157), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `sh` asked for setgid (106), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `sh` asked for setuid (105), not in Hélix yet: ENOSYS
+HELIX-KERNEL: M11.3 what is written, up to date: PASS (linux-check reescribe: "reescribe /tmp/m11.txt: \"uno\" 2000 times, 8000 bytes, fsync: read back the same; reescribe /tmp/m11.txt: \"dos\" 3 times, 12 bytes, fsync: read back the same; reescribe /tmp/m11.txt: \"tres\" 3000 times, 15000 bytes, fsync: read back the same", exit 0 (ok); meanwhile the cache found 36 block(s), did not find 761, took 775 in, and the file server asked the driver 48 time(s); the cold read of the disk (CHECK, without the cache): generation 4 (superblock 1), 9 files, 14 folders, 1 links, 8187 free blocks, table 72f969c49e7d6114: all good (ok); the host reads the image after (kernel/m11.sh))
+HELIX-KERNEL: PASS

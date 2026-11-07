@@ -14,6 +14,10 @@ name = "helix-bootinfo"
 version = "0.1.0"
 
 [[package]]
+name = "helix-display"
+version = "0.1.0"
+
+[[package]]
 name = "helix-immune"
 version = "0.1.0"
 
@@ -31,12 +35,19 @@ name = "helix-launch"
 version = "0.1.0"
 
 [[package]]
+name = "helix-net"
+version = "0.1.0"
+
+[[package]]
 name = "helix-policy"
 version = "0.1.0"
 
 [[package]]
 name = "helix-user"
 version = "0.1.0"
+dependencies = [
+ "helix-net",
+]
 
 [[package]]
 name = "linux-bench"

@@ -71,7 +71,9 @@ pub mod op {
     /// kernel's, and the kernel no longer sends it.)
     pub const CLOSE_ALL: u8 = 9;
     /// Reads every file and folder, checks each against the SHA-256 its inode keeps, and
-    /// writes a line per file in the slot: "<sha256> <path> ok|BAD".
+    /// writes a line per file: "<sha256> <path> ok|BAD". With `length` > 0, up to `length`
+    /// bytes of lines into the pages the kernel lent (at `loan_at(slot)`, as READ_INTO); with
+    /// 0, into the slot (hito N15: the disk's lines no longer fit there).
     pub const VERIFY: u8 = 10;
     /// Up to `length` bytes from `position` straight into the pages the kernel lent for this
     /// request (at `loan_at(slot)`); the handle does not move (hito N6).
@@ -83,7 +85,8 @@ pub mod op {
     /// Opens the path in the slot to write (and read), as `length` says with Unix's open
     /// flags (O_ACCMODE, O_CREAT, O_EXCL, O_TRUNC, O_APPEND, O_DIRECTORY, O_NOFOLLOW), making
     /// it with `position` as its permissions if O_CREAT asks: a handle, and its attributes, and
-    /// after them the path it is, as OPEN.
+    /// after them the path it is, as OPEN. With O_TMPFILE (hito N12), the path is a folder,
+    /// and the file made in it has no name: it is there while a handle has it.
     pub const CREATE: u8 = 12;
     /// Writes the slot's first `length` data bytes where the handle is (at the end with
     /// O_APPEND), which moves past them: how many.
@@ -91,7 +94,7 @@ pub mod op {
     /// The same at `position`; the handle does not move.
     pub const WRITE_AT: u8 = 14;
     /// The file is `position` bytes long from now on: the handle's (with no path) or the
-    /// path's.
+    /// path's. With `length` 1, only if that is longer (hito N12, fallocate).
     pub const TRUNCATE: u8 = 15;
     /// Removes the path's name: a file's (or a link's, or a socket's), or with `length` 1 an
     /// empty folder's.

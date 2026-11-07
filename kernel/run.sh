@@ -23,10 +23,13 @@
 # chain gets a kernel without a seal (out/unsealed). Mejora 9: helix-launch and its services on the
 # disk. Mejora 10: /usr/bin/caja (linux-check by another name) and its profile,
 # /etc/helix/profiles; Linux measures the same opens with Landlock. Mejora 11: kernel/m11.sh boots a
-# disk that is written once, for its C3. Last, the lines of code (N1.6).
+# disk that is written once, for its C3. Hito N15: the network test's tree (kernel/n15-tree.sh) on
+# the disk, and kernel/n15.sh, its boot on Hélix and on Linux, after N13's. Last, the
+# lines of code (N1.6).
 #   ONLY=N10 RUNS=1 bash kernel/run.sh   one boot of N10 (N10, N11, M9, M10, M11 or M12) alone, while it is built (never a pass)
 #   TRACE=1 ONLY=N10 RUNS=1 bash kernel/run.sh   the same, with the kernel's trace of Wine's calls
 #   BOOT_TIMEOUT=900 ONLY=M9 RUNS=1 bash kernel/run.sh   the same, each boot of Hélix cut at 900 s (3600 by default)
+#   ONLY=N15 RUNS=0 bash kernel/run.sh   kernel/n15.sh alone, without the normal boots (N15_TIMEOUT=1800 s a boot)
 #   bash kernel/run.sh        RUNS=1 bash kernel/run.sh        M7_ONLY=1 bash kernel/run.sh        M8_ONLY=1 bash kernel/run.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -54,10 +57,11 @@ echo "[kernel] build"
 RUSTFLAGS="-C relocation-model=static" cargo build -q --release -p helix-user --target x86_64-unknown-none --target-dir target/user
 # Linux's side of N2.6: a static program that is the whole of a Linux system's userspace.
 # And linux-check, the Linux program of N4.2, the same file on both.
-cargo build -q --release -p linux-bench -p linux-check -p helix-launch --target x86_64-unknown-linux-musl
+cargo build -q --release -p linux-bench -p linux-check -p helix-launch -p helix-display --target x86_64-unknown-linux-musl
 mkdir -p out/esp/EFI/BOOT out/esp/HELIX/PROGRAMS out/busybox out/packages
 cp target/x86_64-unknown-linux-musl/release/linux-bench out/linux-bench
 cp target/x86_64-unknown-linux-musl/release/helix-launch out/helix-launch
+cp target/x86_64-unknown-linux-musl/release/helix-display out/helix-display
 cp target/x86_64-unknown-linux-musl/release/linux-check out/esp/HELIX/PROGRAMS/linux-check
 if [ ! -f "out/busybox/$BUSYBOX_DEB" ]; then
   curl -fsSL -o "out/busybox/$BUSYBOX_DEB" "http://archive.ubuntu.com/ubuntu/pool/main/b/busybox/$BUSYBOX_DEB"
@@ -81,6 +85,32 @@ grep -v '^#' wine-debs.txt | while read -r sha pool; do
   [ -f "$file" ] || curl -fsSL -o "$file" "http://archive.ubuntu.com/ubuntu/$pool"
   echo "$sha  $file" | sha256sum -c --quiet -
 done
+# Hito N12: the Wayland programs of Ubuntu and their libraries (kernel/n12-debs.txt).
+grep -v '^#' n12-debs.txt | while read -r sha pool; do
+  file=out/packages/$(basename "$pool")
+  [ -f "$file" ] || curl -fsSL -o "$file" "http://archive.ubuntu.com/ubuntu/$pool"
+  echo "$sha  $file" | sha256sum -c --quiet -
+done
+# Hito N13: the desktop's packages of Ubuntu (kernel/n13-debs.txt); and, made once in a container
+# (kernel/n13-build.sh: Linux as a tool of the development machine), what those packages make when
+# they are installed, and the kiosk, kept in out/n13.
+grep -v '^#' n13-debs.txt | while read -r sha pool; do
+  file=out/packages/$(basename "$pool")
+  [ -f "$file" ] || curl -fsSL -o "$file" "http://archive.ubuntu.com/ubuntu/$pool"
+  echo "$sha  $file" | sha256sum -c --quiet -
+done
+# Hito N15: Python 3.12 of Ubuntu, for the network's test (kernel/n15-debs.txt).
+grep -v '^#' n15-debs.txt | while read -r sha pool; do
+  file=out/packages/$(basename "$pool")
+  [ -f "$file" ] || curl -fsSL -o "$file" "http://archive.ubuntu.com/ubuntu/$pool"
+  echo "$sha  $file" | sha256sum -c --quiet -
+done
+if [ ! -f out/n13/generated.tar ] || [ ! -f out/n13/helix-kiosk ] || [ helix-kiosk/kiosk.c -nt out/n13/helix-kiosk ] \
+  || [ n13-debs.txt -nt out/n13/generated.tar ] || [ n13-build.sh -nt out/n13/generated.tar ]; then
+  MSYS_NO_PATHCONV=1 docker run --rm -v "$HERE/out:/out" -v "$HERE:/k:ro" ubuntu:24.04 bash /k/n13-build.sh
+fi
+# The shell, ui/, for the disk: the builder container sees only this folder.
+rm -rf out/n13/ui && cp -r ../ui out/n13/ui
 [ -f out/wine/busybox.exe ] || curl -fsSL -o out/wine/busybox.exe "https://frippery.org/files/busybox/$BUSYBOX_W32"
 echo "$BUSYBOX_W32_SHA256  out/wine/busybox.exe" | sha256sum -c --quiet -
 cargo build -q --release -p windows-check --target x86_64-pc-windows-gnu
@@ -111,6 +141,11 @@ e51fc98d1215569a555c03c991835c234d6f05ded01a23ae99a33b8854270e86 usr/bin/false /
 6866ed711dab8927e1bf82bf1cd30e828bdfc34f3cc1e83b1c9eb01ce6c37d9a usr/lib/x86_64-linux-gnu/libcrypto.so.3 /lib/x86_64-linux-gnu/libcrypto.so.3
 0052ad741146f4c344e61a9606b37209df7113ae9d569c620d1640e176d982d3 usr/bin/sort /usr/bin/sort
 4d2db56c867e5324e0084c9e897f6360d37517de77ac96f2bd31494223d69a60 usr/bin/sha256sum /usr/bin/sha256sum
+c4174132ca23181293f4a60abd92b1b71c148566fef782a2ca3a9eda800f9c98 usr/bin/wev /usr/bin/wev
+bebef1213abf4919fda5b126cf89cc5c0faf39f31ab95ceeb7f872868e7550b1 usr/bin/weston-simple-shm /usr/bin/weston-simple-shm
+1c22abb422953442aa12822ea51ac76d1c8be92ed143e0159e0f830776cde2b2 usr/lib/x86_64-linux-gnu/libwayland-client.so.0.22.0 /lib/x86_64-linux-gnu/libwayland-client.so.0
+3eb6c7315985803a7c72cb81aa3293b763e6cfc907b70b7b2f641c2827cd90f9 usr/lib/x86_64-linux-gnu/libxkbcommon.so.0.0.0 /lib/x86_64-linux-gnu/libxkbcommon.so.0
+00f593fe192f2851b8ce23b25cec2488d769beb5a8f63e8c9e563071e1075153 usr/lib/x86_64-linux-gnu/libffi.so.8.1.4 /lib/x86_64-linux-gnu/libffi.so.8
 EOF
 docker build -q -t helix-os-builder -f ../os/Dockerfile.builder ../os > /dev/null
 # The disk first (hito N11): the kernel carries its seal.
@@ -124,6 +159,8 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   rm -rf /tmp/pk && mkdir /tmp/pk
   dpkg-deb -x "/out/packages/$LIBC_DEB" /tmp/pk && dpkg-deb -x "/out/packages/$COREUTILS_DEB" /tmp/pk \
     && dpkg-deb -x "/out/packages/$LIBSSL_DEB" /tmp/pk || exit 1
+  # Hito N12: the Wayland programs of Ubuntu and their libraries.
+  grep -v "^#" /k/n12-debs.txt | while read -r sha pool; do dpkg-deb -x "/out/packages/$(basename "$pool")" /tmp/pk; done
   files=()
   while read -r sha from to; do
     echo "$sha  /tmp/pk/$from" | sha256sum -c --quiet - || exit 1
@@ -135,6 +172,20 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   # linux-check-wx, linux-check by another name.
   files+=(--file /usr/bin/busybox=/out/esp/HELIX/PROGRAMS/busybox --link /bin/sh=/usr/bin/busybox)
   files+=(--file /usr/bin/linux-check-wx=/out/esp/HELIX/PROGRAMS/linux-check)
+  # Hito N12: the display server, and the steps of the test, the same for Linux.
+  files+=(--file /usr/bin/helix-display=/out/helix-display --text /usr/share/helix/n12-steps.sh=/k/n12-steps.sh)
+  files+=(--text /usr/share/X11/xkb/README.helix=/k/xkb-note.txt)
+  # And the same files, where they go on the disk, for the Linux of kernel/n12.sh.
+  rm -rf /out/n12-root && mkdir -p /out/n12-root
+  for f in /lib64/ld-linux-x86-64.so.2 /lib/x86_64-linux-gnu/libc.so.6 /usr/bin/wev /usr/bin/weston-simple-shm \
+    /lib/x86_64-linux-gnu/libwayland-client.so.0 /lib/x86_64-linux-gnu/libxkbcommon.so.0 /lib/x86_64-linux-gnu/libffi.so.8; do
+    from=$(awk -v to="$f" "\$3 == to { print \$2 }" /out/packages/files.txt)
+    mkdir -p "/out/n12-root$(dirname "$f")" && cp "/tmp/pk/$from" "/out/n12-root$f" || exit 1
+  done
+  mkdir -p /out/n12-root/usr/bin /out/n12-root/usr/share/helix
+  cp /out/helix-display /out/esp/HELIX/PROGRAMS/linux-check /out/esp/HELIX/PROGRAMS/busybox /out/n12-root/usr/bin/
+  cp /k/n12-steps.sh /out/n12-root/usr/share/helix/
+  mkdir -p /out/n12-root/usr/share/X11/xkb && cp /k/xkb-note.txt /out/n12-root/usr/share/X11/xkb/README.helix
   # Mejora 9: the service manager, and its services.
   files+=(--file /usr/bin/helix-launch=/out/helix-launch --text /etc/helix/services=/k/services.txt)
   # Mejora 10: the profiles, and caja, linux-check by another name, with one.
@@ -142,12 +193,27 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   # Hito N10: Wine and its prefix, and the Windows programs and their folder (kernel/wine-tree.sh).
   bash /k/wine-tree.sh /out /tmp/wine || exit 1
   files+=(--import /tmp/wine)
-  # Hito N5: the disk, and what the host says of it, with its own tools.
+  # Hito N13: the desktop (kernel/n13-tree.sh), on the disk only: the Linux of the other hitos does
+  # not need it. Its Linux (kernel/n13.sh) gets the same tree, with what the desktop uses of the
+  # rest: the server and files of N12, BusyBox, linux-check, and the user of the machine.
+  bash /k/n13-tree.sh /out /tmp/n13 || exit 1
+  files+=(--import-disk /tmp/n13)
+  # (Ubuntu keeps /lib and /lib64 as links into /usr: what N12 has there goes through them.)
+  rm -rf /out/n13-root && cp -a /tmp/n13 /out/n13-root \
+    && tar -C /out/n12-root -cf - . | tar -C /out/n13-root -xf - --keep-directory-symlink \
+    && cp /tmp/wine/etc/passwd /tmp/wine/etc/group /out/n13-root/etc/ || exit 1
+  # Hito N15: the tree of the network test (kernel/n15-tree.sh): Python, BusyBox, the steps, what
+  # httpd serves and the names, on the disk only, as for N13. Its Linux (kernel/n15.sh) gets the
+  # same tree.
+  bash /k/n15-tree.sh /out /tmp/n15 || exit 1
+  files+=(--import-disk /tmp/n15)
+  rm -rf /out/n15-root && cp -a /tmp/n15 /out/n15-root || exit 1
+  # Hito N5: the disk, and what the host says of it, with its own tools. The manifest is of every
+  # file of the disk, those of the trees of N13 and N15 too (hito N15, R7), from helixfs.py itself.
   rm -rf /tmp/tree && python3 /k/helixfs.py /out/disk.img "${files[@]}" --cpio /out/disk.cpio --tree /tmp/tree \
-    --seal /out/disk.seal || exit 1
+    --seal /out/disk.seal --manifest /out/esp/HELIX/PROGRAMS/disk.manifest || exit 1
   sha256sum /out/disk.img | cut -d" " -f1 > /out/esp/HELIX/PROGRAMS/disk.sha256
-  (cd /tmp/tree && find . -type f | LC_ALL=C sort | xargs sha256sum) > /out/esp/HELIX/PROGRAMS/disk.manifest
-  sed "s/^/  [host] /" /out/esp/HELIX/PROGRAMS/disk.manifest
+  echo "  [host] disk.manifest: $(wc -l < /out/esp/HELIX/PROGRAMS/disk.manifest) files, SHA-256 $(sha256sum < /out/esp/HELIX/PROGRAMS/disk.manifest | cut -d" " -f1)"
   # Hito N11: the seal as the host reads it back from the image, with --check (its own code):
   # the kernel is built with the one the image was made with (/out/disk.seal).
   python3 /k/helixfs.py --check /out/disk.img | sed -n "s/.*table SHA-256 \([0-9a-f]*\): good/\1/p" \
@@ -170,7 +236,7 @@ mkdir -p out/unsealed
 cp target/unsealed/x86_64-unknown-uefi/release/helix-boot.efi out/unsealed/BOOTX64.EFI
 
 status=0
-MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e ONLY="${ONLY:-}" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
+MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
   set -o pipefail
   pass=0
@@ -195,6 +261,9 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEO
   if [ -n "$ONLY" ]; then
     [ "$ONLY" = N11 ] && bash /k/n11.sh
     [ "$ONLY" = M11 ] && { bash /k/n11.sh; bash /k/m11.sh; }
+    [ "$ONLY" = N12 ] && bash /k/n12.sh
+    [ "$ONLY" = N13 ] && bash /k/n13.sh
+    [ "$ONLY" = N15 ] && bash /k/n15.sh
     exit 1
   fi
   # Hito N11: the boots of two disks the host changed.
@@ -211,6 +280,15 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEO
   # Mejora 11: the boot of a disk that is written, for C3.
   bash /k/m11.sh
   m11=$?
+  # Hito N12: the boot of the screen, the keyboard and the mouse, and the same on Linux.
+  bash /k/n12.sh
+  n12=$?
+  # Hito N13: the boot of the desktop, and the same on Linux.
+  bash /k/n13.sh
+  n13=$?
+  # Hito N15: the boot of the network, and the same programs on Linux, on the same network.
+  bash /k/n15.sh
+  n15=$?
   # Linux gets an ext4 disk of its own, in the container as the written disk of mejora 7 is.
   rm -f /tmp/keep-ext4.img && truncate -s 64M /tmp/keep-ext4.img && mkfs.ext4 -q -F /tmp/keep-ext4.img
   bash /k/linux-bench/boot.sh /out/linux-bench /out /out/esp/HELIX/PROGRAMS/busybox /out/esp/HELIX/PROGRAMS/linux-check \
@@ -253,7 +331,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEO
   echo "[kernel] N10.1: the 12 cases identical to Windows 10 in $same of $RUNS boots"
   [ "$same" = "$RUNS" ] || n10=1
   [ "$pass" = "$RUNS" ] && [ "$n4" = 0 ] && [ "$n5" = 0 ] && [ "$n6" = 0 ] && [ "$n7" = 0 ] && [ "$n8" = 0 ] && [ "$n9" = 0 ] && [ "$n10" = 0 ] \
-    && [ "$n11" = 0 ] && [ "$m7" = 0 ] && [ "$m8" = 0 ] && [ "$m11" = 0 ]' || status=$?
+    && [ "$n11" = 0 ] && [ "$m7" = 0 ] && [ "$m8" = 0 ] && [ "$m11" = 0 ] && [ "$n12" = 0 ] && [ "$n13" = 0 ] && [ "$n15" = 0 ]' || status=$?
 
 # N1.6: everything that runs in ring 0 is in this folder, and none of it comes from outside.
 echo "[kernel] lines of Rust: kernel $(cat helix-kernel/src/*.rs | wc -l) (its boot tests $(cat helix-kernel/src/tests*.rs | wc -l)), boot info $(cat helix-bootinfo/src/*.rs | wc -l), loader $(cat helix-boot/src/*.rs | wc -l), user programs $(cat helix-user/src/*.rs helix-user/src/bin/*.rs helix-user/src/bin/fs/*.rs | wc -l) (the disk's driver $(wc -l < helix-user/src/bin/virtio-blk.rs), its file server $(cat helix-user/src/bin/fs.rs helix-user/src/bin/fs/*.rs | wc -l)), shared protocols $(cat fs-protocol.rs block-protocol.rs | wc -l)"

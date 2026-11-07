@@ -102,6 +102,8 @@ const O_TRUNC: u64 = 0o1000;
 const O_APPEND: u64 = 0o2000;
 const O_DIRECTORY: u64 = 0o200000;
 const O_NOFOLLOW: u64 = 0o400000;
+/// Linux's __O_TMPFILE (O_TMPFILE is it with O_DIRECTORY).
+const O_TMPFILE: u64 = 0o20000000;
 
 fn fail(why: &str) -> ! {
     write(why);
@@ -1314,6 +1316,9 @@ impl Server {
 
     /// CREATE: open to write, made if asked, emptied if asked; a disk file copied up first.
     fn create(&mut self, path: &[u8], flags: u64, mode: u64, page: &mut [u8], hops: u32) -> Result<i64, i64> {
+        if flags & O_TMPFILE != 0 {
+            return self.unnamed(path, mode, page);
+        }
         let (dir, name) = self.parent_of(path)?;
         let follow = flags & O_NOFOLLOW == 0;
         let existing = match self.child(&dir, &name) {
@@ -1387,6 +1392,24 @@ impl Server {
         page[..ATTRIBUTES].copy_from_slice(&self.attributes(node)?.encode());
         put_path(page, &at);
         self.new_handle(Handle { node, path: at, lower_dir, position: 0, append: flags & O_APPEND != 0 })
+    }
+
+    /// O_TMPFILE (hito N12, the kernel's memfd_create): a file of the layer with no name, in the
+    /// folder `path`, there while a handle has it.
+    fn unnamed(&mut self, path: &[u8], mode: u64, page: &mut [u8]) -> Result<i64, i64> {
+        let found = self.resolve(path, true)?;
+        if !self.is_dir(found.node) {
+            return Err(error::NOT_DIRECTORY);
+        }
+        // Its handle's path, which no name in the folder leads to.
+        let at = join(&found.path, b"#unnamed");
+        self.may_change(&at)?;
+        let id = self.new_node(Kind::File, (mode & 0o7777) as u16);
+        self.upper_mut(id).named = false;
+        let node = Node::Upper(id);
+        page[..ATTRIBUTES].copy_from_slice(&self.attributes(node)?.encode());
+        put_path(page, &at);
+        self.new_handle(Handle { node, path: at, lower_dir: None, position: 0, append: false })
     }
 
     fn mkdir(&mut self, path: &[u8], mode: u64) -> Result<i64, i64> {
@@ -1676,7 +1699,17 @@ impl Server {
                 let room = (r.length as usize).min(SLOT_DATA);
                 self.entries(r.handle, &mut data[..room]).map(|n| n as i64)
             }),
-            op::VERIFY => self.verify(data).map(|n| n as i64),
+            op::VERIFY => {
+                // The lines go into the pages lent with the request, if any (the disk has had
+                // more files than the slot's data holds since hito N15), or into the slot.
+                let out = if r.length > 0 {
+                    let length = r.length.min(LOAN_SIZE) as usize;
+                    unsafe { core::slice::from_raw_parts_mut(loan_at(r.slot as usize) as *mut u8, length) }
+                } else {
+                    &mut data[..]
+                };
+                self.verify(out).map(|n| n as i64)
+            }
             op::CREATE => self.create(&path, r.length, r.position, page, 0),
             op::TRUNCATE => {
                 let id = if r.path == 0 {
@@ -1696,7 +1729,7 @@ impl Server {
                         // Growing: the new bytes are zeros (pages made only when written).
                         self.upper_mut(id).size = r.position;
                         self.upper_mut(id).dirty = true;
-                    } else {
+                    } else if r.length != 1 {
                         self.truncate_upper(id, r.position);
                     }
                     Ok(0)

@@ -19,7 +19,7 @@ use core::fmt::Write;
 
 use crate::arch::{EXIT_FAIL, EXIT_PASS};
 use crate::sched::{self, Ending, Personality};
-use crate::storage::protocol::{Check, DiskInfo, LAYER_INODES, Request, SLOT_DATA, error, op};
+use crate::storage::protocol::{Check, DiskInfo, LAYER_INODES, Request, error, op};
 use crate::tests::{Report, wait_ticks};
 use crate::{files, heap, immune, memory, storage, task};
 
@@ -226,19 +226,10 @@ fn start(r: &mut Report) -> Option<(bool, bool, String)> {
     let image = hex(&report.sha256);
     let image_ok = image == host_image;
     // VERIFY, against the host's manifest, as N5.2.
-    let (n, data) = ask(op::VERIFY, SLOT_DATA);
-    let lines = String::from_utf8_lossy(&data[..n.max(0) as usize]).into_owned();
-    let (mut wanted, mut matched) = (0, 0);
-    for entry in manifest.lines() {
-        let mut parts = entry.split_whitespace();
-        let (Some(sha), Some(path)) = (parts.next(), parts.next()) else { continue };
-        wanted += 1;
-        let path = path.trim_start_matches('.');
-        if lines.lines().any(|l| l == alloc::format!("{sha} {path} ok")) {
-            matched += 1;
-        }
-    }
-    let files_ok = n > 0 && wanted > 0 && matched == wanted && lines.lines().count() == wanted;
+    let (n, data) = storage::verify().unwrap_or((error::IO, Vec::new()));
+    let lines = String::from_utf8_lossy(&data).into_owned();
+    let (matched, wanted, said) = crate::tests5::against_manifest(&manifest, &lines);
+    let files_ok = n > 0 && wanted > 0 && matched == wanted && said == wanted;
     let d = disk_info();
     let mut said = String::new();
     let _ = write!(

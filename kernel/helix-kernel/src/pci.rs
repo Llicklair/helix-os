@@ -141,6 +141,14 @@ pub fn find(vendor: u16, device: u16) -> Option<u16> {
     devices().iter().position(|d| d.vendor == vendor && d.device == device).map(|i| i as u16)
 }
 
+/// The numbers of every device with this vendor and device id, in the bus's order (hito N12:
+/// a keyboard and a tablet of virtio share theirs).
+pub fn find_all(vendor: u16, device: u16) -> alloc::vec::Vec<u16> {
+    (0..devices().len() as u16)
+        .filter(|&i| devices()[i as usize].vendor == vendor && devices()[i as usize].device == device)
+        .collect()
+}
+
 pub fn get(n: u16) -> Option<&'static Device> {
     devices().get(n as usize).map(|d| &*d)
 }

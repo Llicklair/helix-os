@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Hito N13 (docs/nucleo.md), inside the Hélix Live builder container (kernel/run.sh): the
+# desktop's tree, at DEST. Every file of the packages of kernel/n13-debs.txt, each package's
+# SHA-256 checked, and of glibc's and OpenSSL's as kernel/run.sh fixed them (LIBC_DEB,
+# LIBSSL_DEB: the disk had only the loader, libc.so.6 and libcrypto.so.3 of them); what the
+# packages make when they are installed (out/n13/generated.tar, from kernel/n13-build.sh); and
+# Hélix's own: the kiosk, the shell (ui/ and its server, which kernel/run.sh copies to
+# out/n13/ui), the steps of the test, and the names of this machine (/etc/hosts,
+# /etc/nsswitch.conf).
+#   n13-tree.sh OUT DEST
+set -euo pipefail
+OUT=$1
+DEST=$2
+K=$(cd "$(dirname "$0")" && pwd)
+rm -rf "$DEST" && mkdir -p "$DEST"
+grep -v '^#' "$K/n13-debs.txt" | while read -r sha pool; do
+  file=$OUT/packages/$(basename "$pool")
+  echo "$sha  $file" | sha256sum -c --quiet -
+  dpkg-deb -x "$file" "$DEST"
+done
+dpkg-deb -x "$OUT/packages/$LIBC_DEB" "$DEST"
+dpkg-deb -x "$OUT/packages/$LIBSSL_DEB" "$DEST"
+# glibc's loader and libc once, those of N6 (/lib64, /lib/x86_64-linux-gnu): a rule of the law on
+# a path names the only copy (AGENTS.md). Found in N15's normal boots (R7): with N6.4's law
+# against /lib/x86_64-linux-gnu/libc.so.6, the loader went on to this tree's copy in /usr/lib.
+# Here /lib64 is base-files' link into /usr, which the disk's folder wins over; kernel/run.sh
+# gives N13's Linux the two files where N12 has them, through the same link.
+rm "$DEST/usr/lib/x86_64-linux-gnu/libc.so.6" "$DEST/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2" \
+  "$DEST/usr/lib64/ld-linux-x86-64.so.2"
+# Where the packages' own scripts would have put something: nothing of it runs here.
+rm -rf "$DEST/etc/init.d" "$DEST/etc/cron.daily" "$DEST/etc/logrotate.d" "$DEST/usr/share/doc" \
+  "$DEST/usr/share/man" "$DEST/usr/share/lintian" "$DEST/usr/share/bug"
+tar -xf "$OUT/n13/generated.tar" -C "$DEST"
+install -D -m 0755 "$OUT/n13/helix-kiosk" "$DEST/usr/bin/helix-kiosk"
+mkdir -p "$DEST/usr/share/helix/ui"
+for f in index.html shell.css shell.js apps.js clock.js icons.js session.js terminal.js vfs.js composition.json serve.py; do
+  cp "$OUT/n13/ui/$f" "$DEST/usr/share/helix/ui/$f"
+done
+install -D -m 0644 "$K/n13-steps.sh" "$DEST/usr/share/helix/n13-steps.sh"
+mkdir -p "$DEST/etc"
+printf '127.0.0.1 localhost\n' > "$DEST/etc/hosts"
+# Hito N15: a name not in /etc/hosts goes to DNS, /etc/resolv.conf's (N15's tree, on the same disk).
+printf 'passwd: files\ngroup: files\nhosts: files dns\n' > "$DEST/etc/nsswitch.conf"
+echo "[kernel] the desktop's tree: $(find "$DEST" -type f | wc -l) files, $(find "$DEST" -type l | wc -l) links, $(du -sm "$DEST" | cut -f1) MiB"

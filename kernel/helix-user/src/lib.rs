@@ -24,6 +24,11 @@ pub mod files {
     include!("../../fs-protocol.rs");
 }
 
+/// How the network driver, the network stack's task and the kernel talk (hito N15).
+pub mod net {
+    include!("../../net-protocol.rs");
+}
+
 pub mod call {
     pub const WRITE: u64 = 0;
     pub const YIELD: u64 = 1;
@@ -39,6 +44,7 @@ pub mod call {
     pub const SHARE: u64 = 11;
     pub const UNMAP: u64 = 12;
     pub const MEMORY: u64 = 13;
+    pub const SLEEP: u64 = 14;
 }
 
 /// What a capability lets its holder do with the channel.
@@ -138,10 +144,20 @@ pub struct Received {
 
 /// Waits for a message on the channel in `slot` and puts it in `buffer`.
 pub fn receive(slot: u64, buffer: &mut [u8]) -> Received {
+    receive_with(slot, buffer, 0)
+}
+
+/// A message on the channel in `slot` if there is one now; `len` is `error::AGAIN` if not
+/// (hito N15).
+pub fn try_receive(slot: u64, buffer: &mut [u8]) -> Received {
+    receive_with(slot, buffer, 1)
+}
+
+fn receive_with(slot: u64, buffer: &mut [u8], flags: u64) -> Received {
     let (len, cap, from, at, count): (i64, u64, u64, u64, u64);
     unsafe {
         asm!("syscall", inlateout("rax") call::RECEIVE as i64 => len, in("rdi") slot, in("rsi") buffer.as_mut_ptr(),
-             inlateout("rdx") buffer.len() => cap, inlateout("r10") 0u64 => from, lateout("r8") at, lateout("r9") count,
+             inlateout("rdx") buffer.len() => cap, inlateout("r10") flags => from, lateout("r8") at, lateout("r9") count,
              out("rcx") _, out("r11") _, options(nostack));
     }
     Received {
@@ -188,6 +204,11 @@ pub fn share(slot: u64, data: &[u8], at: u64, pages: u64, writable: bool) -> i64
 /// `pages` fresh zeroed pages of the program's own at `at` (hito N9); 0 or an error.
 pub fn memory(at: u64, pages: u64) -> i64 {
     unsafe { syscall(call::MEMORY, at, pages, 0) }
+}
+
+/// Sleeps until timer tick `tick` (hito N12: a driver that polls, between looks).
+pub fn sleep_until(tick: u64) {
+    unsafe { syscall(call::SLEEP, tick, 0, 0) };
 }
 
 /// Lets go of `pages` pages at `at`; how many were mapped.

@@ -138,12 +138,13 @@ impl Thread {
     }
 }
 
-/// The floating point and SSE registers of each slot's thread, as `fxsave` leaves them.
-#[repr(C, align(16))]
-struct FpuArea([u8; 512]);
-static FPU: Global<[FpuArea; MAX_THREADS]> = Global::new([const { FpuArea([0; 512]) }; MAX_THREADS]);
+/// The floating point, SSE and AVX registers of each slot's thread, as `arch::save_registers`
+/// leaves them (hito N13: XSAVE's area; its first 512 bytes are FXSAVE's).
+#[repr(C, align(64))]
+struct FpuArea([u8; arch::REGISTERS]);
+static FPU: Global<[FpuArea; MAX_THREADS]> = Global::new([const { FpuArea([0; arch::REGISTERS]) }; MAX_THREADS]);
 /// Registers as at reset: all zero, the x87 control word and MXCSR as the CPU starts them.
-static FPU_CLEAN: Global<FpuArea> = Global::new(FpuArea([0; 512]));
+static FPU_CLEAN: Global<FpuArea> = Global::new(FpuArea([0; arch::REGISTERS]));
 /// The slot whose registers are the ones in the CPU now; NOBODY when they are clean.
 #[unsafe(link_section = ".data.hot")]
 static FPU_OWNER: Global<usize> = Global::new(NOBODY);
@@ -157,7 +158,8 @@ static FS_NOW: Global<u64> = Global::new(0);
 /// The GS base last written, as FS_NOW.
 static GS_NOW: Global<u64> = Global::new(0);
 
-fn reset_area(area: &mut [u8; 512]) {
+/// Registers as at reset (XSAVE's header all zero: every part as at reset, MXCSR as written).
+fn reset_area(area: &mut [u8; arch::REGISTERS]) {
     area.fill(0);
     area[0..2].copy_from_slice(&0x037fu16.to_le_bytes());
     area[24..28].copy_from_slice(&0x1f80u32.to_le_bytes());
@@ -185,16 +187,16 @@ fn fpu_hand_over(next: usize) {
     if *owner == next {
         return;
     }
-    fpu_traps(false); // fxsave and fxrstor trap too with TS on
+    fpu_traps(false); // saving and restoring trap too with TS on
     unsafe {
         let areas = &mut *FPU.get();
         if *owner != NOBODY {
-            arch::fxsave(areas[*owner].0.as_mut_ptr());
+            arch::save_registers(areas[*owner].0.as_mut_ptr());
         }
         if next == NOBODY {
-            arch::fxrstor((*FPU_CLEAN.get()).0.as_ptr());
+            arch::restore_registers((*FPU_CLEAN.get()).0.as_ptr());
         } else {
-            arch::fxrstor(areas[next].0.as_ptr());
+            arch::restore_registers(areas[next].0.as_ptr());
         }
     }
     *owner = next;
@@ -218,6 +220,13 @@ static MXCSR_MASK: Global<u32> = Global::new(0xffbf);
 /// The running task's floating point and SSE registers, as `fxsave` leaves them (for a
 /// signal's frame, hito N7).
 pub fn fpu_state(out: &mut [u8; 512]) {
+    let mut all = [0u8; arch::REGISTERS];
+    fpu_registers(&mut all);
+    out.copy_from_slice(&all[..512]);
+}
+
+/// The running task's registers, the whole area (fork and clone, hito N13: AVX's too).
+fn fpu_registers(out: &mut [u8; arch::REGISTERS]) {
     let s = sched();
     let i = s.current;
     let Some(t) = s.slots[i].as_ref() else { return };
@@ -228,7 +237,7 @@ pub fn fpu_state(out: &mut [u8; 512]) {
     let areas = unsafe { &mut *FPU.get() };
     if unsafe { *FPU_OWNER.get() } == i {
         fpu_traps(false);
-        unsafe { arch::fxsave(areas[i].0.as_mut_ptr()) };
+        unsafe { arch::save_registers(areas[i].0.as_mut_ptr()) };
     }
     out.copy_from_slice(&areas[i].0);
 }
@@ -245,7 +254,11 @@ pub fn set_fpu_state(state: Option<&[u8; 512]>) {
     let area = unsafe { &mut (*FPU.get())[i].0 };
     match state {
         Some(state) => {
-            area.copy_from_slice(state);
+            // FXSAVE's form, as a signal's frame keeps it: x87 and SSE from it (XSAVE's header
+            // says so), AVX's upper halves as at reset.
+            area.fill(0);
+            area[..512].copy_from_slice(state);
+            area[512..520].copy_from_slice(&3u64.to_le_bytes());
             let mxcsr = u32::from_le_bytes(area[24..28].try_into().unwrap()) & unsafe { *MXCSR_MASK.get() };
             area[24..28].copy_from_slice(&mxcsr.to_le_bytes());
         }
@@ -256,9 +269,9 @@ pub fn set_fpu_state(state: Option<&[u8; 512]>) {
     fpu_traps(false);
     unsafe {
         if *owner != i && *owner != NOBODY {
-            arch::fxsave((*FPU.get())[*owner].0.as_mut_ptr());
+            arch::save_registers((*FPU.get())[*owner].0.as_mut_ptr());
         }
-        arch::fxrstor(area.as_ptr());
+        arch::restore_registers(area.as_ptr());
     }
     *owner = i;
 }
@@ -303,7 +316,7 @@ pub fn init() {
         unsafe { *SCHED.get() = Some(Scheduler { slots, current: 0, next_id: 1 }) };
         reset_area(unsafe { &mut (*FPU_CLEAN.get()).0 });
         // What MXCSR may hold here: the mask fxsave writes (0 means the old default).
-        let mut probe = FpuArea([0; 512]);
+        let mut probe = FpuArea([0; arch::REGISTERS]);
         let traps = unsafe { *FPU_TRAPS.get() };
         fpu_traps(false);
         unsafe { arch::fxsave(probe.0.as_mut_ptr()) };
@@ -334,6 +347,14 @@ fn insert_at(mut thread: Thread) -> Option<(u64, usize)> {
         thread.id = s.next_id;
         s.next_id += 1;
         let id = thread.id;
+        // A new Linux process (spawn_linux, fork: its pid still 0) has its first thread's
+        // number as its pid before it can run. A kernel thread that starts one may lose the CPU
+        // as soon as it is in, and the process saw a pid of 0 (N12's first run).
+        if let Some(l) = thread.linux.as_deref_mut()
+            && l.pid == 0
+        {
+            l.pid = id;
+        }
         s.slots[free] = Some(thread);
         Some((id, free))
     })
@@ -442,8 +463,8 @@ pub fn spawn_thread(frame: &TrapFrame, fs_base: u64, linux: Box<Task>) -> Option
 
 fn new_linux_thread(frame: &TrapFrame, root: u64, fs_base: u64, linux: Box<Task>) -> Option<u64> {
     let (name, limited) = current().map(|t| (t.name, t.limited))?;
-    let mut registers = [0u8; 512];
-    fpu_state(&mut registers);
+    let mut registers = [0u8; arch::REGISTERS];
+    fpu_registers(&mut registers);
     let (slot, top) = memory::alloc_kernel_stack()?;
     let at = ((top - 8 - size_of::<TrapFrame>() as u64) & !0xf) as *mut TrapFrame;
     unsafe { at.write(TrapFrame { rax: 0, ..*frame }) };
@@ -947,7 +968,9 @@ pub fn exit_current(code: u64) -> *mut TrapFrame {
 }
 
 /// The running task faulted: it is stopped, the cause goes to the serial port, and the
-/// next thread runs. A page fault just below its stack is its stack running out.
+/// next thread runs. A page fault just below its stack is its stack running out. A thread of a
+/// Linux process ends its whole process (hito N13), as a fault's signal does on Linux when it
+/// has no handler: its other threads end too, not only it.
 pub fn kill_current(vector: u64, error: u64, rip: u64, address: u64) -> *mut TrapFrame {
     let overflow = vector == 14
         && ((crate::task::STACK_GUARD..crate::task::STACK_BOTTOM).contains(&address)
@@ -960,7 +983,11 @@ pub fn kill_current(vector: u64, error: u64, rip: u64, address: u64) -> *mut Tra
     } else {
         kprintln!("HELIX-KERNEL: task `{task}` stopped: {cause} (vector {vector}, error {error:#x}) at {rip:#x}");
     }
-    end_current(Ending::Stopped { vector, error, rip, address, overflow })
+    let ending = Ending::Stopped { vector, error, rip, address, overflow };
+    if let Some(pid) = linux_task().map(|t| t.pid) {
+        crate::processes::end_group(pid, ending);
+    }
+    end_current(ending)
 }
 
 /// A double fault with `address` in a kernel stack's guard page: if it is the running
@@ -1055,7 +1082,7 @@ fn reap_or_wait(id: u64, wait: bool) -> Option<(Ending, Option<Output>)> {
                 unsafe { *FPU_OWNER.get() = NOBODY };
                 let traps = unsafe { *FPU_TRAPS.get() };
                 fpu_traps(false);
-                unsafe { arch::fxrstor((*FPU_CLEAN.get()).0.as_ptr()) };
+                unsafe { arch::restore_registers((*FPU_CLEAN.get()).0.as_ptr()) };
                 fpu_traps(traps);
             }
             Some(Some((ending, t.personality, t.linux)))
@@ -1067,6 +1094,7 @@ fn reap_or_wait(id: u64, wait: bool) -> Option<(Ending, Option<Output>)> {
                 let mut ending = ending;
                 if let Some(l) = linux.as_deref_mut() {
                     crate::storage::ended(id);
+                    crate::net::ended(id);
                     ending = crate::processes::status(id, l).unwrap_or(ending);
                     output = crate::processes::reaped(id, l);
                 }
@@ -1087,6 +1115,11 @@ pub fn syscalls(id: u64) -> u64 {
 /// Whether thread `id` is still running (has not ended).
 pub fn running(id: u64) -> bool {
     without_interrupts(|| find(id).is_some_and(|t| t.ending.is_none()))
+}
+
+/// Whether task `id` is there and runs in ring 3 (hito N12: a driver is not the kernel's code).
+pub fn in_ring3(id: u64) -> bool {
+    without_interrupts(|| find(id).is_some_and(|t| t.user && t.ending.is_none()))
 }
 
 /// The address space of thread `id`.

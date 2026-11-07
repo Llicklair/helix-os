@@ -56,6 +56,55 @@ struct SystemTable {
     boot_services: *const BootServices,
 }
 
+/// EFI_RUNTIME_SERVICES: only its first entry, GetTime (hito N13).
+#[repr(C)]
+struct RuntimeServices {
+    hdr: TableHeader,
+    get_time: unsafe extern "efiapi" fn(*mut Time, *mut c_void) -> Status,
+}
+
+/// EFI_TIME.
+#[repr(C)]
+#[derive(Default)]
+struct Time {
+    year: u16,
+    month: u8,
+    day: u8,
+    hour: u8,
+    minute: u8,
+    second: u8,
+    _pad1: u8,
+    nanosecond: u32,
+    time_zone: i16,
+    daylight: u8,
+    _pad2: u8,
+}
+
+/// The firmware's clock, in seconds since 1970 (UTC), or 0 if it has none. A time zone of
+/// 2047 is "unspecified": the clock is taken as UTC, as QEMU's is.
+fn firmware_time(system: *const SystemTable) -> u64 {
+    let rt = unsafe { (*system).runtime_services } as *const RuntimeServices;
+    if rt.is_null() {
+        return 0;
+    }
+    let mut t = Time::default();
+    if unsafe { ((*rt).get_time)(&mut t, ptr::null_mut()) } != SUCCESS || t.month == 0 || t.day == 0 {
+        return 0;
+    }
+    // Days since 1970-01-01 of a date of the Gregorian calendar (Howard Hinnant's days_from_civil).
+    let (y, m, d) = (t.year as i64 - (t.month <= 2) as i64, t.month as i64, t.day as i64);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let mut seconds = days * 86_400 + t.hour as i64 * 3600 + t.minute as i64 * 60 + t.second as i64;
+    if t.time_zone != 2047 {
+        seconds += t.time_zone as i64 * 60; // UTC = local time + TimeZone, in minutes
+    }
+    seconds.max(0) as u64
+}
+
 /// EFI_BOOT_SERVICES, in the specification's order. The entries helix-boot does not call
 /// are placeholders of the right size.
 #[repr(C)]
@@ -395,6 +444,10 @@ extern "efiapi" fn efi_main(image: Handle, system: *const SystemTable) -> Status
         };
     }
 
+    // --- The wall clock, while the firmware can still say it (hito N13).
+    let time = firmware_time(system);
+    say!("helix-boot: the firmware's clock says {time} s since 1970");
+
     // --- The first kernel stack and the boot information, then the memory map.
     let stack_pages = 16;
     let stack = boot.pages(stack_pages, bi::MEMORY_BOOT);
@@ -453,6 +506,7 @@ extern "efiapi" fn efi_main(image: Handle, system: *const SystemTable) -> Status
         framebuffer,
         files,
         file_count: file_count as u64,
+        time,
     };
     // The kernel's view of the stack and of this information: through PHYSICAL_OFFSET. A
     // function expects its stack 8 bytes off a 16-byte boundary (a return address on it).

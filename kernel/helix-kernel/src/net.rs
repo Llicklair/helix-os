@@ -1,0 +1,544 @@
+//! The network, outside the kernel (docs/nucleo.md, hito N15). The kernel has no network
+//! code: it starts two tasks and passes messages between them and the Linux personality,
+//! exactly as storage.rs does for the disk.
+//!
+//! - `virtio-net`, the driver, gets the NIC by a capability (pci.rs) and moves Ethernet
+//!   frames in and out of its device's DMA rings. It shares those rings and the frame
+//!   buffers with the stack through a grant on its READY message (net-protocol.rs).
+//! - `net`, the stack, speaks Ethernet, ARP, IPv4, ICMP, UDP, TCP and DHCP. It answers the
+//!   kernel's socket requests (net-protocol.rs), and sends EVENT messages, unasked, when a
+//!   socket's readiness changes.
+//! - A Linux task's AF_INET socket calls to an address that is not 127.0.0.0/8 come here
+//!   (sockets.rs): the request goes to `net` with a transfer slot, the task waits, and
+//!   `net`'s answer wakes it. What cannot be done yet is EAGAIN; the kernel then waits for an
+//!   EVENT about that socket before it lets the task ask again.
+//! - A keeper, a kernel thread, starts the driver again when it ends (R1: a download that was
+//!   cut finishes on a fresh one). The stack keeps running and gets a new READY.
+//!
+//! The network is off until `up()` is called (R5: nothing leaves before). The normal boots
+//! have no virtio-net and never start any of this; the N15 test boot does (tests_n15.rs).
+//!
+//! Who the kernel sees: the slot table (Waiting/Answered/Abandoned) is storage.rs's, and so is
+//! how an answer wakes the one thread that waited for it. On top of it a readiness table keeps
+//! the last events bits of each handle, and every thread waiting on a handle, so an EVENT wakes
+//! all of them (poll and epoll on a socket wait this way).
+
+use alloc::collections::BTreeMap;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU16, Ordering};
+
+use crate::arch::{Global, without_interrupts};
+use crate::ipc::{self, Cap, DEVICE, GRANT, MESSAGE, Message, RECEIVE, SEND};
+use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, USER, WRITABLE};
+use crate::sched::{self, Ending};
+use crate::{pci, programs, task};
+
+// Both sides include the same file, each using its half.
+#[allow(dead_code)]
+pub mod protocol {
+    include!("../../net-protocol.rs");
+}
+
+use protocol::{Answer, Request, SLOT_BYTES, SLOT_PAGES, SLOTS, op};
+
+/// QEMU's virtio-net, the modern (virtio 1.0) one.
+const VIRTIO_VENDOR: u16 = 0x1af4;
+const VIRTIO_NET: u16 = 0x1041;
+
+/// A request's slot, as storage.rs's: free, a thread waiting for the answer, its answer there,
+/// or abandoned (the thread ended first, so the answer only frees the slot).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Free,
+    Waiting { owner: u64, tag: u32 },
+    Answered { owner: u64, tag: u32, answer: Answer },
+    Abandoned { tag: u32 },
+}
+
+struct Net {
+    device: u16,
+    /// The driver's two channels: the kernel sends it nothing (it only has its device and the
+    /// stack's channel), but the keeper needs them to start it again with the same capabilities.
+    driver_to_stack: u16,
+    /// The kernel to the driver: FAIL_AFTER (R1).
+    control: u16,
+    /// The kernel's three channels with the stack.
+    to_stack: u16,
+    answers: u16,
+    events: u16,
+    driver: u64,
+    stack: u64,
+    keeper: u64,
+    restarts: u64,
+    /// How the last driver to end ended.
+    stopped: Option<Ending>,
+    slots: [Slot; SLOTS],
+    frames: [[u64; SLOT_PAGES as usize]; SLOTS],
+    next_tag: u32,
+    /// The last events bits of each handle `net` told us of, and the threads waiting on it.
+    ready: BTreeMap<u32, u32>,
+    waiters: BTreeMap<u32, Vec<u64>>,
+    /// Set once `up()` has been sent.
+    up: bool,
+}
+
+static NET: Global<Option<Net>> = Global::new(None);
+/// The channels the kernel takes the stack's messages from (u16::MAX before it starts): apart
+/// from NET, because every send looks at them.
+#[unsafe(link_section = ".data.hot")]
+static ANSWERS: AtomicU16 = AtomicU16::new(u16::MAX);
+#[unsafe(link_section = ".data.hot")]
+static EVENTS: AtomicU16 = AtomicU16::new(u16::MAX);
+
+fn net() -> Option<&'static mut Net> {
+    unsafe { (*NET.get()).as_mut() }
+}
+
+fn channel() -> Result<u16, &'static str> {
+    ipc::create().ok_or("no room for another channel")
+}
+
+/// The NIC on the PCI bus; None when there is none (the normal boots).
+pub fn find_device() -> Option<u16> {
+    pci::init();
+    pci::find(VIRTIO_VENDOR, VIRTIO_NET)
+}
+
+fn spawn_driver(n: &Net, arg: u64) -> Result<u64, &'static str> {
+    spawn_driver_with(n.driver_to_stack, n.device, n.control, arg)
+}
+
+fn spawn_driver_with(to_stack: u16, device: u16, control: u16, arg: u64) -> Result<u64, &'static str> {
+    task::spawn(
+        "virtio-net",
+        programs::VIRTIO_NET,
+        arg,
+        false,
+        &[
+            Cap { channel: to_stack, rights: SEND | GRANT },
+            Cap { channel: device, rights: DEVICE },
+            Cap { channel: control, rights: RECEIVE },
+        ],
+    )
+}
+
+/// R1, before the network starts: a driver started with ROGUE touches the byte after its
+/// device's registers, and must be stopped there. How it ended, or why it could not be tried.
+pub fn rogue() -> Result<Option<Ending>, &'static str> {
+    let device = find_device().ok_or("no virtio-net device")?;
+    let scratch = channel()?;
+    let id = spawn_driver_with(scratch, device, scratch, protocol::start::ROGUE)?;
+    for _ in 0..2000 {
+        if !sched::running(id) {
+            break;
+        }
+        sched::sleep(10);
+    }
+    if sched::running(id) {
+        return Err("the ROGUE driver is still running");
+    }
+    pci::stop(device);
+    Ok(sched::reap(id))
+}
+
+/// R1: the driver stops after `count` more frames handed to its device, now (the kernel's
+/// FAIL_AFTER message on its control channel). False with no network, or a full channel.
+pub fn fail_after_now(count: u32) -> bool {
+    let Some(n) = net() else { return false };
+    let data = protocol::fail_after(count);
+    let mut message = Message { len: data.len(), data: [0; MESSAGE], from: 0, cap: None, grant: None };
+    message.data[..data.len()].copy_from_slice(&data);
+    let pushed = ipc::push(n.control, message);
+    sched::wake(n.control);
+    pushed
+}
+
+/// The driver's argument: its start number, plus FAIL_AFTER for the test (R1).
+fn driver_arg(number: u64, fail_after: u64) -> u64 {
+    number & protocol::start::NUMBER | (fail_after << protocol::start::FAIL_AFTER_SHIFT) & protocol::start::FAIL_AFTER
+}
+
+/// Starts the driver and the stack (and the keeper), if there is a NIC. With no NIC, does
+/// nothing and says so: there is no network.
+pub fn start() -> Result<(), &'static str> {
+    if net().is_some() {
+        return Err("started already");
+    }
+    let Some(device) = find_device() else {
+        kprintln!("HELIX-KERNEL: net: no virtio-net device on the PCI bus; no network");
+        return Ok(());
+    };
+    let mut frames = [[0u64; SLOT_PAGES as usize]; SLOTS];
+    for slot in frames.iter_mut() {
+        for frame in slot.iter_mut() {
+            *frame = memory::alloc_frame().ok_or("out of memory")?;
+            unsafe { core::ptr::write_bytes(memory::virt(*frame), 0, PAGE as usize) };
+        }
+    }
+    let mut n = Net {
+        device,
+        driver_to_stack: channel()?,
+        control: channel()?,
+        to_stack: channel()?,
+        answers: channel()?,
+        events: channel()?,
+        driver: 0,
+        stack: 0,
+        keeper: 0,
+        restarts: 0,
+        stopped: None,
+        slots: [Slot::Free; SLOTS],
+        frames,
+        next_tag: 1,
+        ready: BTreeMap::new(),
+        waiters: BTreeMap::new(),
+        up: false,
+    };
+    n.driver = spawn_driver(&n, driver_arg(0, fail_after()))?;
+    // The transfer slots, the kernel's pages, in the stack's half: it reads what is sent there
+    // and writes what it receives. Borrowed: not the stack's to free.
+    let mut pages = Vec::new();
+    for (s, slot) in n.frames.iter().enumerate() {
+        for (p, &frame) in slot.iter().enumerate() {
+            pages.push((protocol::slot_at(s) + p as u64 * PAGE, frame, USER | WRITABLE | NO_EXECUTE | BORROWED));
+        }
+    }
+    n.stack = task::spawn_with(
+        "net",
+        programs::NET,
+        crate::arch::cycles(), // a seed
+        false,
+        &[
+            Cap { channel: n.to_stack, rights: RECEIVE },
+            Cap { channel: n.answers, rights: SEND },
+            Cap { channel: n.events, rights: SEND },
+            Cap { channel: n.driver_to_stack, rights: RECEIVE },
+        ],
+        &pages,
+    )?;
+    let driver = n.driver;
+    ANSWERS.store(n.answers, Ordering::Relaxed);
+    EVENTS.store(n.events, Ordering::Relaxed);
+    without_interrupts(|| unsafe { *NET.get() = Some(n) });
+    let keeper = sched::spawn_kernel("net keeper", keeper, 0, false).ok_or("no thread for the keeper")?;
+    without_interrupts(|| net().unwrap().keeper = keeper);
+    sched::keep(driver, keeper);
+    Ok(())
+}
+
+/// The keeper: whenever the driver has ended, its device stops reaching memory, and a new one
+/// starts with the next start number (R1). The stack keeps running and gets a new READY.
+extern "sysv64" fn keeper(_: u64) -> ! {
+    loop {
+        let n = net().expect("the network is started");
+        if !sched::running(n.driver) {
+            pci::stop(n.device);
+            let ending = sched::reap(n.driver);
+            let number = without_interrupts(|| {
+                n.stopped = ending;
+                n.restarts += 1;
+                n.restarts
+            });
+            // The restart carries no FAIL_AFTER: the download that was cut finishes this time.
+            match spawn_driver(n, driver_arg(number, 0)) {
+                Ok(id) => {
+                    without_interrupts(|| n.driver = id);
+                    sched::keep(id, n.keeper);
+                    kprintln!("HELIX-KERNEL: net: the driver ended ({ending:?}); started again (start {number})");
+                }
+                Err(why) => kprintln!("HELIX-KERNEL: net: the driver ended and cannot start again: {why}"),
+            }
+        }
+        sched::sleep(2000);
+    }
+}
+
+/// The driver is stopped in the middle of its `count`th frame sent from the next start (R1).
+/// The N15 test boot sets it before a download; 0 (the default) never stops it.
+static FAIL_AFTER: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+fn fail_after() -> u64 {
+    FAIL_AFTER.load(Ordering::Relaxed)
+}
+
+/// Makes the next driver stop after `count` frames (R1); 0 takes it back. Takes effect on the
+/// next start, so the test sets it before the driver is restarted into a download.
+pub fn fail_after_set(count: u64) {
+    FAIL_AFTER.store(count & 0xffff, Ordering::Relaxed);
+}
+
+/// Whether the network has been started (there was a NIC).
+pub fn started() -> bool {
+    net().is_some()
+}
+
+/// (times the driver was started again, how the last one ended).
+pub fn restarts() -> (u64, Option<Ending>) {
+    without_interrupts(|| net().map_or((0, None), |n| (n.restarts, n.stopped)))
+}
+
+/// The tasks: (driver, stack).
+pub fn tasks() -> (u64, u64) {
+    net().map_or((0, 0), |n| (n.driver, n.stack))
+}
+
+/// Turns the network on: DHCP starts (R5). Sent once; later calls do nothing. From a kernel
+/// thread: it waits for the answer.
+pub fn up() -> Result<(), &'static str> {
+    let already = without_interrupts(|| match net() {
+        Some(n) if !n.up => {
+            n.up = true;
+            false
+        }
+        Some(_) => true,
+        None => true,
+    });
+    if already {
+        return if started() { Ok(()) } else { Err("no network") };
+    }
+    let (result, slot) = call(request(op::UP, 0, [0; 4], 0, 0))?;
+    free(slot);
+    if result < 0 { Err("the stack would not come up") } else { Ok(()) }
+}
+
+/// What DHCP gave: address, netmask, gateway, DNS, and the lease in seconds.
+pub type Config = ([u8; 4], [u8; 4], [u8; 4], [u8; 4], u32);
+
+/// What DHCP gave, or None before it has. From a kernel thread.
+pub fn config() -> Option<Config> {
+    let (result, slot) = call(request(op::CONFIG, 0, [0; 4], 0, 0)).ok()?;
+    if result < 0 {
+        free(slot);
+        return None;
+    }
+    let mut cfg = [0u8; 20];
+    data(slot, &mut cfg);
+    free(slot);
+    let four = |i: usize| [cfg[i], cfg[i + 1], cfg[i + 2], cfg[i + 3]];
+    Some((four(0), four(4), four(8), four(12), u32::from_le_bytes([cfg[16], cfg[17], cfg[18], cfg[19]])))
+}
+
+/// Whether the kernel takes the messages sent to `channel` (the stack's answers). In line, on
+/// the way of every send.
+#[inline(always)]
+pub fn listens_answers(channel: u16) -> bool {
+    ANSWERS.load(Ordering::Relaxed) == channel
+}
+
+/// Whether the kernel takes the messages sent to `channel` (the stack's events).
+#[inline(always)]
+pub fn listens_events(channel: u16) -> bool {
+    EVENTS.load(Ordering::Relaxed) == channel
+}
+
+/// An answer from the stack: its slot gets it, and whoever waits runs (storage.rs's `answer`).
+pub fn answer(m: &Message) {
+    let Some(a) = Answer::decode(&m.data[..m.len]) else { return };
+    let Some(n) = net() else { return };
+    let Some(slot) = n.slots.iter_mut().position(|s| {
+        matches!(
+            *s,
+            Slot::Waiting { tag, .. } | Slot::Abandoned { tag } if tag == a.tag
+        )
+    }) else {
+        return;
+    };
+    match n.slots[slot] {
+        Slot::Waiting { owner, tag } if tag == a.tag => {
+            n.slots[slot] = Slot::Answered { owner, tag, answer: a };
+            sched::wake_task(owner);
+        }
+        Slot::Abandoned { tag } if tag == a.tag => n.slots[slot] = Slot::Free,
+        _ => {}
+    }
+}
+
+/// An EVENT message from the stack: the readiness table is updated, and every thread waiting on
+/// a handle whose readiness changed is woken (poll and epoll on a socket).
+pub fn event(m: &Message) {
+    let Some(n) = net() else { return };
+    let mut pairs = [(0u32, 0u32); protocol::event_message::MOST];
+    let Some(count) = protocol::read_event(&m.data[..m.len], &mut pairs) else { return };
+    for &(handle, events) in &pairs[..count] {
+        n.ready.insert(handle, events);
+        if let Some(waiters) = n.waiters.remove(&handle) {
+            for id in waiters {
+                sched::wake_task(id);
+            }
+        }
+    }
+}
+
+/// Why a request could not go (storage.rs's `NotSent`).
+pub enum NotSent {
+    /// Every slot is in use: try again later.
+    Busy,
+    /// There is no stack.
+    Down,
+}
+
+fn request(op: u8, handle: u32, ip: [u8; 4], port: u16, length: u32) -> Request {
+    Request { op, slot: 0, tag: 0, handle, ip, port, length }
+}
+
+/// A request to send (its slot, tag and length filled in here), with `data` in the slot (at
+/// most SLOT_BYTES, what is sent); the slot it got. `owner` is the task the answer wakes.
+pub fn ask(owner: u64, mut request: Request, data: &[u8]) -> Result<u8, NotSent> {
+    without_interrupts(|| {
+        let n = net().ok_or(NotSent::Down)?;
+        if !sched::running(n.stack) {
+            return Err(NotSent::Down);
+        }
+        let s = n.slots.iter().position(|s| *s == Slot::Free).ok_or(NotSent::Busy)?;
+        if ipc::queued(n.to_stack) == ipc::QUEUE {
+            return Err(NotSent::Busy);
+        }
+        let tag = n.next_tag;
+        n.next_tag = n.next_tag.wrapping_add(1).max(1);
+        request.slot = s as u8;
+        request.tag = tag;
+        let data = &data[..data.len().min(SLOT_BYTES)];
+        write_slot(&n.frames[s], data);
+        // A send carries at most a slot; a receive asks for at most a slot. Either way, never
+        // past what the slot holds.
+        request.length = request.length.min(SLOT_BYTES as u32);
+        ipc::push(n.to_stack, message_of(&request));
+        n.slots[s] = Slot::Waiting { owner, tag };
+        sched::wake(n.to_stack);
+        Ok(s as u8)
+    })
+}
+
+/// Copies `data` into the slot's frames, page by page.
+fn write_slot(frames: &[u64; SLOT_PAGES as usize], data: &[u8]) {
+    let mut done = 0;
+    while done < data.len() {
+        let (page, within) = (done / PAGE as usize, done % PAGE as usize);
+        let n = (PAGE as usize - within).min(data.len() - done);
+        unsafe { core::ptr::copy_nonoverlapping(data[done..].as_ptr(), memory::virt(frames[page]).add(within), n) };
+        done += n;
+    }
+}
+
+fn message_of(request: &Request) -> Message {
+    let data = request.encode();
+    let mut message = Message { len: data.len(), data: [0; MESSAGE], from: 0, cap: None, grant: None };
+    message.data[..data.len()].copy_from_slice(&data);
+    message
+}
+
+/// The answer in `slot`, once it has come (the slot stays the caller's until `free`).
+pub fn collect(slot: u8) -> Option<Answer> {
+    without_interrupts(|| match net()?.slots.get(slot as usize)? {
+        Slot::Answered { answer, .. } => Some(*answer),
+        _ => None,
+    })
+}
+
+pub fn free(slot: u8) {
+    without_interrupts(|| {
+        if let Some(n) = net() {
+            n.slots[slot as usize] = Slot::Free;
+        }
+    })
+}
+
+/// `out.len()` bytes of the data `slot` holds (what was received), from the start.
+pub fn data(slot: u8, out: &mut [u8]) {
+    let Some(n) = net() else { return };
+    let frames = &n.frames[slot as usize];
+    let mut done = 0;
+    while done < out.len() && done < SLOT_BYTES {
+        let (page, within) = (done / PAGE as usize, done % PAGE as usize);
+        let k = (PAGE as usize - within).min(out.len() - done);
+        let src = unsafe { memory::virt(frames[page]).add(within) };
+        unsafe { core::ptr::copy_nonoverlapping(src, out[done..].as_mut_ptr(), k) };
+        done += k;
+    }
+}
+
+/// From a kernel thread: asks and waits for the answer. Gives (result, slot); the caller frees
+/// the slot.
+pub fn call(request: Request) -> Result<(i64, u8), &'static str> {
+    let me = sched::current_task().0;
+    let slot = loop {
+        match ask(me, request, &[]) {
+            Ok(slot) => break slot,
+            Err(NotSent::Busy) => sched::sleep(1),
+            Err(NotSent::Down) => return Err("the network stack is not running"),
+        }
+    };
+    loop {
+        if let Some(answer) = collect(slot) {
+            return Ok((answer.result, slot));
+        }
+        sched::sleep(1);
+    }
+}
+
+/// What the stack last said handle `handle` can do now (the events bits of net-protocol.rs);
+/// 0 if nothing is known yet.
+pub fn events(handle: u32) -> u32 {
+    without_interrupts(|| net().map_or(0, |n| n.ready.get(&handle).copied().unwrap_or(0)))
+}
+
+/// The error (a positive errno) the stack reported in handle `handle`'s events, if any.
+pub fn error_of(handle: u32) -> i64 {
+    (events(handle) >> protocol::events::ERROR_SHIFT) as i64
+}
+
+/// Task `id` waits for handle `handle`'s readiness to change (an EVENT wakes it).
+pub fn wait_ready(handle: u32, id: u64) {
+    without_interrupts(|| {
+        if let Some(n) = net() {
+            let waiters = n.waiters.entry(handle).or_default();
+            if !waiters.contains(&id) {
+                waiters.push(id);
+            }
+        }
+    })
+}
+
+/// Closes handle `handle` in the stack without waiting (nobody waits for the answer): a
+/// network socket let go (sockets.rs's Drop). Its readiness and its waiters go, and the slot
+/// the CLOSE takes is freed when its answer comes (as an abandoned request is).
+pub fn close_handle(handle: u32) {
+    without_interrupts(|| {
+        let Some(n) = net() else { return };
+        n.ready.remove(&handle);
+        n.waiters.remove(&handle);
+        if !sched::running(n.stack) {
+            return;
+        }
+        let Some(s) = n.slots.iter().position(|x| *x == Slot::Free) else { return };
+        if ipc::queued(n.to_stack) == ipc::QUEUE {
+            return;
+        }
+        let tag = n.next_tag;
+        n.next_tag = n.next_tag.wrapping_add(1).max(1);
+        let mut req = request(op::CLOSE, handle, [0; 4], 0, 0);
+        req.slot = s as u8;
+        req.tag = tag;
+        ipc::push(n.to_stack, message_of(&req));
+        n.slots[s] = Slot::Abandoned { tag };
+        sched::wake(n.to_stack);
+    })
+}
+
+/// A Linux task was freed: its waiting slots are abandoned (the answer, when it comes, frees
+/// them), and it is taken off every handle's waiters.
+pub fn ended(id: u64) {
+    let Some(n) = net() else { return };
+    without_interrupts(|| {
+        for slot in n.slots.iter_mut() {
+            match *slot {
+                Slot::Waiting { owner, tag } if owner == id => *slot = Slot::Abandoned { tag },
+                Slot::Answered { owner, .. } if owner == id => *slot = Slot::Free,
+                _ => {}
+            }
+        }
+        for waiters in n.waiters.values_mut() {
+            waiters.retain(|&w| w != id);
+        }
+    })
+}

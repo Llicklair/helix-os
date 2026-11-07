@@ -78,6 +78,9 @@ pub struct BootInfo {
     pub framebuffer: Framebuffer,
     pub files: [File; MAX_FILES],
     pub file_count: u64,
+    /// Hito N13: the wall clock as the firmware said it before the kernel started (UEFI's
+    /// GetTime), in seconds since 1970, UTC; 0 if it said nothing.
+    pub time: u64,
 }
 
 /// One UEFI memory descriptor.

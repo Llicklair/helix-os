@@ -4,6 +4,7 @@
 //! What the host computed of the disk comes as boot files: the image's SHA-256
 //! (`disk.sha256`) and each file's (`disk.manifest`, as sha256sum writes it).
 
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
@@ -143,44 +144,23 @@ pub fn run(r: &mut Report) {
         pci::dma_frames(device), report.bytes, ok(image_ok), ok(rogue_stopped)));
 
     // --- N5.2 every file read by `fs` from helixfs, checked against its inode and the host.
-    let verified = storage::call(
-        protocol::Request {
-            op: protocol::op::VERIFY,
-            slot: 0,
-            tag: 0,
-            handle: 0,
-            position: 0,
-            length: 0,
-            path: 0,
-            confined: 0,
-        },
-        None,
-    );
-    let (lines, verify_result) = match verified {
-        Ok((n, slot)) => {
-            let mut data = alloc::vec![0u8; n.max(0) as usize];
-            storage::data(slot, 0, &mut data);
-            storage::free(slot);
-            (String::from_utf8_lossy(&data).into_owned(), n)
-        }
+    let (lines, verify_result) = match storage::verify() {
+        Ok((n, data)) => (String::from_utf8_lossy(&data).into_owned(), n),
         Err(why) => (String::from(why), -1),
     };
-    for line in lines.lines() {
+    // Since hito N15 the disk has some 6,000 files: only the lines that do not say "ok" go to
+    // the log, and how many there were.
+    for line in lines.lines().filter(|l| !l.ends_with(" ok")) {
         kprintln!("HELIX-KERNEL: fs: {line}");
     }
+    kprintln!(
+        "HELIX-KERNEL: fs: VERIFY: {} lines, {} of them ok",
+        lines.lines().count(),
+        lines.lines().filter(|l| l.ends_with(" ok")).count()
+    );
     // Each file of the manifest: the same SHA-256, said good by the server against its inode.
-    let mut matched = 0;
-    let mut wanted = 0;
-    for entry in text(manifest).lines() {
-        let mut parts = entry.split_whitespace();
-        let (Some(sha), Some(path)) = (parts.next(), parts.next()) else { continue };
-        wanted += 1;
-        let path = path.trim_start_matches('.');
-        if lines.lines().any(|l| l == alloc::format!("{sha} {path} ok")) {
-            matched += 1;
-        }
-    }
-    let files_ok = verify_result > 0 && wanted > 0 && matched == wanted && lines.lines().count() == wanted;
+    let (matched, wanted, said) = against_manifest(text(manifest), &lines);
+    let files_ok = verify_result > 0 && wanted > 0 && matched == wanted && said == wanted;
     r.check("N5", 2, "the files, outside, in Hélix's own format", files_ok, format_args!(
         "`fs` (task {fs}) read every file and folder of helixfs through the driver, and checked the inode table against its superblock and each against its inode's SHA-256: {} ({verify_result}); {matched} of {wanted} files with the SHA-256 the host computed",
         if verify_result > 0 { "all good" } else { "FAILED" }));
@@ -311,4 +291,21 @@ fn channel() -> u16 {
 
 fn ok(b: bool) -> &'static str {
     if b { "ok" } else { "FAILED" }
+}
+
+/// VERIFY's lines against a host's manifest ("<sha256>  ./<path>" lines, as sha256sum writes
+/// them): (files of the manifest the server said good with the same SHA-256, files of the
+/// manifest, lines VERIFY gave). With some 6,000 files since hito N15, a set of the lines, not a
+/// search through them for each file.
+pub(crate) fn against_manifest(manifest: &str, lines: &str) -> (usize, usize, usize) {
+    let said: BTreeSet<&str> = lines.lines().collect();
+    let (mut matched, mut wanted) = (0, 0);
+    for entry in manifest.lines() {
+        let Some((sha, path)) = entry.split_once("  ") else { continue };
+        wanted += 1;
+        if said.contains(alloc::format!("{sha} {} ok", path.trim_start_matches('.')).as_str()) {
+            matched += 1;
+        }
+    }
+    (matched, wanted, lines.lines().count())
 }

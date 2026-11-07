@@ -1,0 +1,150 @@
+== processes (execve) ==
+kiosk.3299 /usr/bin/python3
+kiosk.3320 /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitNetworkProcess
+kiosk.3323 /usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/WebKitWebProcess
+kiosk.3395 /usr/lib/x86_64-linux-gnu/../../lib/x86_64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner
+serve.3294 /usr/bin/python3
+threads: 110
+
+== calls missing from Hélix (all processes), with counts ==
+timerfd_settime 173
+rseq 109
+clone3 106
+prctl 86
+sched_setscheduler 39
+eventfd2 30
+fstatfs 16
+statfs 12
+timerfd_create 9
+close_range 6
+mremap 5
+sysinfo 5
+sched_get_priority_min 5
+sched_get_priority_max 5
+flock 5
+statx 3
+epoll_create1 2
+getresuid 2
+getresgid 2
+pidfd_open 2
+fadvise64 2
+mlock 2
+sched_getscheduler 2
+sched_getparam 2
+setpriority 1
+inotify_init1 1
+inotify_add_watch 1
+fchown 1
+
+== socket families ==
+    26 AF_INET, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, IPPROTO_IP
+     7 AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0
+     2 AF_NETLINK, SOCK_RAW|SOCK_CLOEXEC|SOCK_NONBLOCK, NETLINK_ROUTE
+     1 AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0
+     1 AF_NETLINK, SOCK_RAW|SOCK_CLOEXEC|SOCK_NONBLOCK, NETLINK_KOBJECT_UEVENT
+     1 AF_INET, SOCK_STREAM|SOCK_CLOEXEC, IPPROTO_IP
+
+== connect / bind addresses ==
+    27 {sa_family=AF_INET, sin_port=htons(8090), sin_addr=inet_addr("127.0.0.1")}
+     5 {sa_family=AF_UNIX, sun_path="/run/dbus/system_bus_socket"}
+     2 {sa_family=AF_NETLINK, nl_pid=0, nl_groups=0x000440}
+     2 {sa_family=AF_UNIX, sun_path="/var/run/nscd/socket"}
+     1 {sa_family=AF_UNIX, sun_path="/tmp/xdg/wayland-0"}
+     1 {sa_family=AF_NETLINK, nl_pid=0, nl_groups=00000000}
+
+== mmap/mprotect with PROT_EXEC and PROT_WRITE ==
+     1 mmap(NULL, 1073750016, PROT_READ|PROT_WRITE|PROT_EXEC, MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE, -1, 0) = 0x792fbfffe000
+     1 mmap(NULL, 4096, PROT_READ|PROT_WRITE|PROT_EXEC, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x7940568c0000
+     1 mmap(NULL, 1073750016, PROT_READ|PROT_WRITE|PROT_EXEC, MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE, -1, 0) = 0x7a737a3fe000
+     1 mmap(NULL, 1073750016, PROT_READ|PROT_WRITE|PROT_EXEC, MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE, -1, 0) = 0x7f197d1fe000
+     1 mmap(NULL, 1073750016, PROT_READ|PROT_WRITE|PROT_EXEC, MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE, -1, 0) = 0x792fbfffe000
+     1 mmap(NULL, 4096, PROT_READ|PROT_WRITE|PROT_EXEC, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x7940568c0000
+     1 mmap(NULL, 1073750016, PROT_READ|PROT_WRITE|PROT_EXEC, MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE, -1, 0) = 0x7a737a3fe000
+     1 mmap(NULL, 1073750016, PROT_READ|PROT_WRITE|PROT_EXEC, MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE, -1, 0) = 0x7f197d1fe000
+
+== ioctl requests ==
+   184 TCGETS
+     9 TIOCGWINSZ
+     4 FIOCLEX
+     2 FIONBIO
+
+== prctl / clone flags ==
+    62 prctl(PR_SET_NAME
+    24 prctl(PR_CAPBSET_READ
+   104 CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID
+     7 CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD
+     2 CLONE_VM|CLONE_VFORK|CLONE_CLEAR_SIGHAND
+
+== files opened (successfully), by top folder ==
+   163 /usr/lib/x86_64-linux-gnu
+   132 /usr/lib/python3.12
+   123 /usr/share/icons
+    92 /usr/share/fontconfig
+    54 /etc/ld.so.cache
+    33 /sys/devices/system
+    33 /usr/share/fonts
+    31 /usr/share/X11
+    29 /usr/lib/python3
+    24 /etc/fonts/conf.avail
+    18 /usr/share/drirc.d
+    12 /root/.cache/mesa_shader_cache
+    10 /etc/vulkan/implicit_layer.d
+     8 /dev/urandom
+     8 /dev/null
+     8 /var/cache/fontconfig
+     6 /var/lib/dbus
+     6 /root/.local/share
+     5 /lib/x86_64-linux-gnu/libm.so.6
+     5 /lib/x86_64-linux-gnu/libz.so.1
+     5 /lib/x86_64-linux-gnu/libexpat.so.1
+     5 /lib/x86_64-linux-gnu/libc.so.6
+     5 /proc/mounts
+     5 /lib/x86_64-linux-gnu/libbz2.so.1.0
+     5 /lib/x86_64-linux-gnu/liblzma.so.5
+     5 /lib/x86_64-linux-gnu/libsoup-3.0.so.0
+     5 /root/.cache/kiosk.py
+     4 /usr/local/lib
+     4 /lib/x86_64-linux-gnu/libglib-2.0.so.0
+     4 /lib/x86_64-linux-gnu/libgobject-2.0.so.0
+     4 /lib/x86_64-linux-gnu/libffi.so.8
+     4 /lib/x86_64-linux-gnu/libpcre2-8.so.0
+     4 /lib/x86_64-linux-gnu/libgmodule-2.0.so.0
+     4 /lib/x86_64-linux-gnu/libgio-2.0.so.0
+     4 /lib/x86_64-linux-gnu/libmount.so.1
+     4 /lib/x86_64-linux-gnu/libselinux.so.1
+     4 /lib/x86_64-linux-gnu/libblkid.so.1
+     4 /proc/filesystems
+     4 /lib/x86_64-linux-gnu/libfreetype.so.6
+     4 /lib/x86_64-linux-gnu/libpng16.so.16
+     4 /lib/x86_64-linux-gnu/libbrotlidec.so.1
+     4 /lib/x86_64-linux-gnu/libbrotlicommon.so.1
+     4 /lib/x86_64-linux-gnu/libgdk_pixbuf-2.0.so.0
+     4 /lib/x86_64-linux-gnu/libjpeg.so.8
+     4 /lib/x86_64-linux-gnu/libcairo.so.2
+
+== files tried and missing (top) ==
+    25 /usr/local/share
+    23 /root/.local/share
+    21 /usr/lib/x86_64-linux-gnu
+    20 /tmp/ui/lock.local.json
+    17 /root/.config/vulkan
+    17 /etc/xdg/vulkan
+    17 /usr/share/vulkan
+    15 /root/.cache/mesa_shader_cache
+    12 /usr/share/fonts
+     9 /etc/drirc
+     9 /root/.drirc
+     8 /usr/lib/girepository-1.0
+     8 /root/.cache/fontconfig
+     8 /root/.fontconfig/
+     6 /usr/lib/locale
+     6 /lib/x86_64-linux-gnu/..
+     6 /dev/dri
+     5 /sys/fs/cgroup
+     4 /root//.local
+     4 /root//.icons
+     3 /usr/share/locale
+     3 /usr/share/pixmaps
+     3 /root//.cursors
+     3 /usr/share/cursors
+     3 /proc/sys/crypto

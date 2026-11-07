@@ -58,7 +58,7 @@ use crate::storage::{self, NotSent, Pages};
 use crate::syscall::{copy_from_user, copy_to_user, copy_user};
 use crate::task::STACK_TOP;
 use crate::trap::{TICKS, TrapFrame};
-use crate::{immune, processes};
+use crate::{immune, input, processes, screen};
 
 /// The user and group every Linux program sees itself run as. Hélix has no root.
 pub const UID: u64 = 1000;
@@ -74,7 +74,7 @@ const BRK_MAX: u64 = 256 << 20;
 /// What a program may write to its standard output or error and the kernel keeps.
 const OUTPUT_MAX: usize = 1 << 20;
 /// Nanoseconds a timer tick lasts (apic.rs: 0x8000 · 16 counts of QEMU's 1 GHz clock).
-const NS_PER_TICK: u64 = 524_288;
+pub(crate) const NS_PER_TICK: u64 = 524_288;
 
 /// What a Linux program's standard output or error gathers, for whoever started it (at most
 /// OUTPUT_MAX bytes): shared by every process that writes there.
@@ -112,6 +112,36 @@ pub(crate) enum What {
     Null(u64),
     /// An AF_UNIX socket (sockets.rs, hito N8).
     Socket(Rc<RefCell<Socket>>),
+    /// /dev/fb0: the framebuffer the firmware left (hito N12, screen.rs).
+    Framebuffer,
+    /// /dev/input/eventN: a keyboard's or a mouse's events, as Linux's evdev (input.rs).
+    Event(usize),
+    /// /dev/urandom and /dev/random (hito N13): what getrandom gives.
+    Random,
+    /// An eventfd, and a timerfd (timers.rs, hito N13).
+    Counter(Rc<RefCell<crate::timers::Counter>>),
+    Timer(Rc<RefCell<crate::timers::Timer>>),
+    /// A file of /proc, made by the personality when it was opened (procfs.rs, hito N13): its
+    /// bytes, and how much has been read; or a folder of it: its entries (name, and d_type), and
+    /// how many have been read.
+    Made(RefCell<(Vec<u8>, usize)>),
+    MadeFolder(RefCell<(Vec<(Vec<u8>, u8)>, usize)>),
+    /// Hito N15: an epoll instance (epoll_create), the fds it watches and with what.
+    Epoll(RefCell<Epoll>),
+}
+
+/// Hito N15: what an epoll instance watches. Level-triggered: epoll_wait reports whatever is
+/// ready each time, as poll does; EPOLLET is accepted but treated as level. One interest per fd.
+pub(crate) struct Epoll {
+    pub(crate) interest: Vec<EpollItem>,
+}
+
+pub(crate) struct EpollItem {
+    pub(crate) fd: u64,
+    /// The events asked for (EPOLLIN, EPOLLOUT, ...), ET and ONESHOT bits kept as given.
+    pub(crate) events: u32,
+    /// The opaque value epoll_wait hands back with a ready event.
+    pub(crate) data: u64,
 }
 
 impl Open {
@@ -173,6 +203,8 @@ pub struct Process {
     /// of the program it runs (/proc/self/exe; empty for a boot file's).
     pub cwd: Vec<u8>,
     pub exe: Vec<u8>,
+    /// Hito N13: its arguments, each with its ending 0 (/proc/<pid>/cmdline).
+    pub cmdline: Vec<u8>,
     /// Hito N9: the permissions files and folders it makes do not get (umask).
     pub umask: u64,
     /// Hito N9: a child of clone with CLONE_VM | CLONE_VFORK runs in its parent's memory, which
@@ -183,6 +215,25 @@ pub struct Process {
     /// Mejora 10: what its profiles let it do (none: everything), kept through fork, clone and
     /// execve; only a program with a profile of its own adds to it.
     pub confinement: Option<Rc<crate::profiles::Confinement>>,
+}
+
+/// In /proc/<pid>/maps (procfs.rs): the program break's part.
+pub(crate) const BREAK: u64 = 1 << 34;
+
+impl Process {
+    /// Hito N13: its memory, as /proc/<pid>/maps says it: what mmap gave, the program break
+    /// (BREAK) and its first thread's stack, each (start, end, protection), in order. The
+    /// program's own segments are not in it.
+    pub(crate) fn memory_map(&self) -> Vec<(u64, u64, u64)> {
+        let mut map: Vec<(u64, u64, u64)> = self.regions.iter().map(|&(s, e, prot)| (s, e, prot & 7)).collect();
+        let brk_end = self.brk.div_ceil(PAGE) * PAGE;
+        if brk_end > self.brk_start {
+            map.push((self.brk_start, brk_end, PROT_READ | PROT_WRITE | BREAK));
+        }
+        map.push((self.stack_low, crate::task::STACK_TOP, PROT_READ | PROT_WRITE));
+        map.sort_unstable_by_key(|&(s, _, _)| s);
+        map
+    }
 }
 
 impl Drop for Process {
@@ -200,6 +251,11 @@ pub struct Task {
     process: Rc<UnsafeCell<Process>>,
     /// The transfer slot of the file request it waits for (storage.rs).
     waiting: Option<u8>,
+    /// Hito N15: the transfer slot of the network request it waits for (net.rs).
+    pub(crate) net_slot: Option<u8>,
+    /// Hito N15: how many messages of a sendmmsg have gone, so a call that waits and is made
+    /// again does not send them twice.
+    pub(crate) mmsg_done: u32,
     /// The file mapping the server is filling for it (`map_file`).
     filling: Option<Fill>,
     /// How much of the pipe or socket write it waits in went so far.
@@ -223,6 +279,8 @@ pub struct Task {
     pub clear_tid: u64,
     /// The futex it waits on (futex.rs).
     pub futex: Option<crate::futex::Waiting>,
+    /// Hito N13: the name prctl(PR_SET_NAME) gave the thread (/proc's comm).
+    pub thread_name: Option<Vec<u8>>,
 }
 
 impl Deref for Task {
@@ -286,6 +344,7 @@ impl Task {
             first_ended: None,
             cwd: b"/".to_vec(),
             exe: Vec::new(),
+            cmdline: Vec::new(),
             umask: 0o022,
             borrowed_root: false,
             vfork_parent: None,
@@ -299,6 +358,8 @@ impl Task {
         Task {
             process,
             waiting: None,
+            net_slot: None,
+            mmsg_done: 0,
             filling: None,
             written: 0,
             disk_done: 0,
@@ -310,6 +371,7 @@ impl Task {
             signals,
             clear_tid: 0,
             futex: None,
+            thread_name: None,
         }
     }
 
@@ -337,6 +399,7 @@ impl Task {
             first_ended: None,
             cwd: p.cwd.clone(),
             exe: p.exe.clone(),
+            cmdline: p.cmdline.clone(),
             umask: p.umask,
             borrowed_root: false,
             vfork_parent: None,
@@ -454,6 +517,9 @@ const MADVISE: u64 = 28;
 const DUP: u64 = 32;
 const DUP2: u64 = 33;
 const NANOSLEEP: u64 = 35;
+const GETITIMER: u64 = 36;
+const ALARM: u64 = 37;
+const SETITIMER: u64 = 38;
 const GETPID: u64 = 39;
 const SOCKET: u64 = 41;
 const CONNECT: u64 = 42;
@@ -518,6 +584,9 @@ const DUP3: u64 = 292;
 const PIPE2: u64 = 293;
 const PRLIMIT64: u64 = 302;
 const GETRANDOM: u64 = 318;
+// Hito N12: shared memory for Wayland's buffers.
+const MEMFD_CREATE: u64 = 319;
+const FALLOCATE: u64 = 285;
 const FACCESSAT2: u64 = 439;
 // Hito N9: writing files, and the names of the tree.
 const PWRITE64: u64 = 18;
@@ -546,9 +615,54 @@ const MINCORE: u64 = 27;
 // Mejora 7: what is written is kept on the disk.
 const SYNC: u64 = 162;
 const SYNCFS: u64 = 306;
+// Hito N13: what the desktop's programs ask for besides (WebKit, GTK, GLib, Python).
+const CHOWN: u64 = 92;
+const FCHOWN: u64 = 93;
+const LCHOWN: u64 = 94;
+const FLOCK: u64 = 73;
+const SYSINFO: u64 = 99;
+const GETRESUID: u64 = 118;
+const GETRESGID: u64 = 120;
+const STATFS: u64 = 137;
+const FSTATFS: u64 = 138;
+const GETPRIORITY: u64 = 140;
+const SETPRIORITY: u64 = 141;
+const SCHED_SETPARAM: u64 = 142;
+const SCHED_GETPARAM: u64 = 143;
+const SCHED_SETSCHEDULER: u64 = 144;
+const SCHED_GETSCHEDULER: u64 = 145;
+const SCHED_GET_PRIORITY_MAX: u64 = 146;
+const SCHED_GET_PRIORITY_MIN: u64 = 147;
+const MLOCK: u64 = 149;
+const MUNLOCK: u64 = 150;
+const MLOCKALL: u64 = 151;
+const MUNLOCKALL: u64 = 152;
+const PRCTL: u64 = 157;
+const FADVISE64: u64 = 221;
+const FCHOWNAT: u64 = 260;
+const TIMERFD_CREATE: u64 = 283;
+const EVENTFD: u64 = 284;
+const TIMERFD_SETTIME: u64 = 286;
+const TIMERFD_GETTIME: u64 = 287;
+const EVENTFD2: u64 = 290;
+const MLOCK2: u64 = 325;
+const STATX: u64 = 332;
+const CLOSE_RANGE: u64 = 436;
+// Hito N15: the network. epoll for sockets, pipes, files and the rest poll handles; sendmmsg
+// (glibc's resolver) and recvmmsg.
+const EPOLL_CREATE: u64 = 213;
+const EPOLL_WAIT: u64 = 232;
+const EPOLL_CTL: u64 = 233;
+const EPOLL_PWAIT: u64 = 281;
+const EPOLL_CREATE1: u64 = 291;
+const RECVMMSG: u64 = 299;
+const SENDMMSG: u64 = 307;
 
 /// Every call the personality answers (published with hito N4.3; hito N7's at the end).
 pub const IMPLEMENTED: &[u64] = &[
+    GETITIMER,
+    ALARM,
+    SETITIMER,
     READ,
     WRITE,
     OPEN,
@@ -602,6 +716,8 @@ pub const IMPLEMENTED: &[u64] = &[
     SET_ROBUST_LIST,
     PRLIMIT64,
     GETRANDOM,
+    MEMFD_CREATE,
+    FALLOCATE,
     FACCESSAT2,
     RT_SIGRETURN,
     PIPE,
@@ -663,12 +779,53 @@ pub const IMPLEMENTED: &[u64] = &[
     MINCORE,
     SYNC,
     SYNCFS,
+    CHOWN,
+    FCHOWN,
+    LCHOWN,
+    FLOCK,
+    SYSINFO,
+    GETRESUID,
+    GETRESGID,
+    STATFS,
+    FSTATFS,
+    GETPRIORITY,
+    SETPRIORITY,
+    SCHED_SETPARAM,
+    SCHED_GETPARAM,
+    SCHED_SETSCHEDULER,
+    SCHED_GETSCHEDULER,
+    SCHED_GET_PRIORITY_MAX,
+    SCHED_GET_PRIORITY_MIN,
+    MLOCK,
+    MUNLOCK,
+    MLOCKALL,
+    MUNLOCKALL,
+    PRCTL,
+    FADVISE64,
+    FCHOWNAT,
+    TIMERFD_CREATE,
+    EVENTFD,
+    TIMERFD_SETTIME,
+    TIMERFD_GETTIME,
+    EVENTFD2,
+    MLOCK2,
+    STATX,
+    CLOSE_RANGE,
+    // Hito N15: the network (sockets to an address that is not 127.0.0.1 go to the stack, net.rs).
+    EPOLL_CREATE,
+    EPOLL_CREATE1,
+    EPOLL_CTL,
+    EPOLL_WAIT,
+    EPOLL_PWAIT,
+    SENDMMSG,
+    RECVMMSG,
 ];
 
 // Linux's error numbers, returned negated.
 const ENOENT: i64 = 2;
 const ESRCH: i64 = 3;
 const EINTR: i64 = 4;
+const EPERM: i64 = 1;
 const EIO: i64 = 5;
 const EBADF: i64 = 9;
 const ENOMEM: i64 = 12;
@@ -681,6 +838,8 @@ const EISDIR: i64 = 21;
 const EINVAL: i64 = 22;
 const EMFILE: i64 = 24;
 const ENOTTY: i64 = 25;
+const EAGAIN: i64 = 11;
+const EOPNOTSUPP: i64 = 95;
 const ESPIPE: i64 = 29;
 const EPIPE: i64 = 32;
 const ERANGE: i64 = 34;
@@ -702,6 +861,8 @@ const O_NOFOLLOW: u64 = 0o400000;
 const O_DIRECTORY: u64 = 0o200000;
 const O_NONBLOCK: u64 = 0o4000;
 const O_CLOEXEC: u64 = 0o2000000;
+/// Linux's __O_TMPFILE (O_TMPFILE is it with O_DIRECTORY): a file with no name (hito N12).
+const O_TMPFILE: u64 = 0o20000000;
 
 /// Calls asked for that are not here: (program, number), each told once.
 static MISSING: Global<BTreeSet<(&'static str, u64)>> = Global::new(BTreeSet::new());
@@ -724,9 +885,9 @@ pub fn not_here_now(nr: u64) -> i64 {
     not_here(sched::current_name(), nr)
 }
 
-/// The tick a timespec at `at` says: from now (relative), or since boot (`absolute`: the
-/// clocks all start at boot here).
-pub fn deadline(at: u64, absolute: bool) -> Result<u64, i64> {
+/// The tick a timespec at `at` says: from now (relative), or since boot (`absolute`), or, of
+/// CLOCK_REALTIME (`realtime`, hito N13), since 1970: the firmware's time at boot is taken off.
+pub fn deadline(at: u64, absolute: bool, realtime: bool) -> Result<u64, i64> {
     let mut ts = [0u8; 16];
     if !copy_from_user(at, &mut ts) {
         return Err(-EFAULT);
@@ -735,7 +896,10 @@ pub fn deadline(at: u64, absolute: bool) -> Result<u64, i64> {
     if n >= 1_000_000_000 || (s as i64) < 0 {
         return Err(-EINVAL);
     }
-    let ns = s.saturating_mul(1_000_000_000).saturating_add(n);
+    let mut ns = s.saturating_mul(1_000_000_000).saturating_add(n);
+    if absolute && realtime {
+        ns = ns.saturating_sub(realtime_base_ns());
+    }
     let now = TICKS.load(Ordering::Relaxed);
     Ok(if absolute { ns.div_ceil(NS_PER_TICK) } else { now + ns.div_ceil(NS_PER_TICK) })
 }
@@ -773,9 +937,18 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
                 Step::Wait => return signals::wait(frame, false),
                 Step::Retry => return signals::wait(frame, true),
                 Step::Block => return signals::block(frame, true),
+                Step::BlockUntil(tick) => return signals::block_until(frame, true, Some(tick)),
                 Step::Wrote(n) => return written_so_far(p, frame, n),
             }
         }
+        // Hito N15: the process's real-time timer (alarms.rs).
+        ALARM => {
+            let (left, _) = crate::alarms::set(p.pid, a.saturating_mul(1_000_000_000), 0);
+            // Seconds left, rounded as Linux does; a timer that had any time left says 1 at least.
+            if left == 0 { 0 } else { ((left + 500_000_000) / 1_000_000_000).max(1) as i64 }
+        }
+        GETITIMER => itimer_get(p.pid, a, b),
+        SETITIMER => itimer_set(p.pid, a, b, f.rdx),
         GETPID => p.pid as i64,
         GETTID => id as i64,
         GETPPID if p.parent == processes::ORPHAN => 0,
@@ -804,7 +977,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         POLL | PPOLL => return poll_wait(p, frame, nr),
         PWRITE64 | CREAT | TRUNCATE | FTRUNCATE | FSYNC | FDATASYNC | RENAME | MKDIR | RMDIR | UNLINK | SYMLINK
         | CHMOD | FCHMOD | MKDIRAT | UNLINKAT | RENAMEAT | SYMLINKAT | FCHMODAT | UTIMENSAT | RENAMEAT2 | SYNC
-        | SYNCFS => {
+        | SYNCFS | MEMFD_CREATE | FALLOCATE | STATX | STATFS => {
             let step = files(p, id, name, nr, f);
             return finish(p, frame, step);
         }
@@ -819,22 +992,43 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
             let step = sockets::bind(p, id, a, b, c);
             return finish(p, frame, step);
         }
-        LISTEN => sockets::listen(p, a),
+        LISTEN => {
+            let step = sockets::listen(p, id, a, b);
+            return finish(p, frame, step);
+        }
         CONNECT => {
             let step = sockets::connect(p, id, a, b, c);
             return finish(p, frame, step);
         }
-        SHUTDOWN => sockets::shutdown(p, a, b),
-        GETSOCKNAME => sockets::name(p, a, b, c, false),
-        GETPEERNAME => sockets::name(p, a, b, c, true),
+        SHUTDOWN => {
+            let step = sockets::shutdown(p, id, a, b);
+            return finish(p, frame, step);
+        }
+        GETSOCKNAME => {
+            let step = sockets::name(p, id, a, b, c, false);
+            return finish(p, frame, step);
+        }
+        GETPEERNAME => {
+            let step = sockets::name(p, id, a, b, c, true);
+            return finish(p, frame, step);
+        }
         SETSOCKOPT => sockets::setsockopt(p, a, b, c),
         GETSOCKOPT => sockets::getsockopt(p, a, b, c, d, f.r8),
-        ACCEPT | ACCEPT4 | SENDTO | RECVFROM | SENDMSG | RECVMSG => match net(p, id, nr, f) {
-            Step::Done(result) => result,
-            Step::Block => return signals::block(frame, true),
-            Step::Wrote(n) => return written_so_far(p, frame, n),
-            Step::Wait | Step::Retry => -EIO,
-        },
+        ACCEPT | ACCEPT4 | SENDTO | RECVFROM | SENDMSG | RECVMSG => {
+            let step = net(p, id, nr, f);
+            return finish(p, frame, step);
+        }
+        SENDMMSG => {
+            let step = sendmmsg(p, id, f);
+            return finish(p, frame, step);
+        }
+        RECVMMSG => {
+            let step = recvmmsg(p, id, f);
+            return finish(p, frame, step);
+        }
+        EPOLL_CREATE | EPOLL_CREATE1 => epoll_create(p, nr, a),
+        EPOLL_CTL => epoll_ctl(p, a, b, c, d),
+        EPOLL_WAIT | EPOLL_PWAIT => return epoll_wait(p, frame, nr),
         IOCTL => match (p.file(a), b) {
             (None, _) => -EBADF,
             // FIONBIO: O_NONBLOCK, as fcntl's F_SETFL (hito N9: Rust's standard library sets it
@@ -855,6 +1049,15 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
                 }
                 0
             }
+            // Hito N12: what the framebuffer is (FBIOGET_VSCREENINFO, FBIOGET_FSCREENINFO).
+            (Some(open), 0x4600 | 0x4602) if matches!(open.what, What::Framebuffer) => {
+                let copied = if b == 0x4600 {
+                    copy_to_user(c, &screen::variable_info())
+                } else {
+                    copy_to_user(c, &screen::fixed_info())
+                };
+                if copied { 0 } else { -EFAULT }
+            }
             (Some(_), _) => -ENOTTY, // nothing here is a terminal
         },
         FCNTL => fcntl(p, a, b, c),
@@ -868,7 +1071,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         MINCORE => mincore(p, a, b, c),
         MUNMAP => munmap(p, a, b),
         BRK => brk(p, a),
-        MADVISE => 0,
+        MADVISE => madvise(p, a, b, c),
         RT_SIGACTION => signals::action(p, a, b, c, d),
         RT_SIGPROCMASK => signals::mask(p, a, b, c, d),
         RT_SIGPENDING => signals::pending(p, a, b),
@@ -915,7 +1118,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         GETRANDOM => random(a, b),
         CLOCK_GETRES => clock(a, b, true),
         GETTIMEOFDAY => {
-            let ns = now_ns();
+            let ns = realtime_ns();
             if a != 0 && !copy_to_user(a, &timespec(ns / 1_000_000_000, ns % 1_000_000_000 / 1000)) {
                 -EFAULT
             } else {
@@ -923,7 +1126,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
             }
         }
         TIME => {
-            let seconds = now_ns() / 1_000_000_000;
+            let seconds = realtime_ns() / 1_000_000_000;
             if a != 0 && !copy_to_user(a, &seconds.to_le_bytes()) { -EFAULT } else { seconds as i64 }
         }
         NANOSLEEP | CLOCK_NANOSLEEP => return nanosleep(p, frame),
@@ -934,6 +1137,49 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         EXIT => return processes::exit_thread(a & 0xff),
         EXIT_GROUP => return processes::exit_group(a & 0xff),
         FUTEX => return crate::futex::futex(frame),
+        EVENTFD => crate::timers::eventfd(p, a, 0),
+        EVENTFD2 => crate::timers::eventfd(p, a, b),
+        TIMERFD_CREATE => crate::timers::timerfd_create(p, a, b),
+        TIMERFD_SETTIME => crate::timers::timerfd_settime(p, a, b, c, d),
+        TIMERFD_GETTIME => crate::timers::timerfd_gettime(p, a, b),
+        SYSINFO => sysinfo(a),
+        PRCTL => prctl(p, id, a, b),
+        FSTATFS if p.open(a) => statfs(b),
+        FSTATFS => -EBADF,
+        CLOSE_RANGE => close_range(p, a, b, c),
+        GETRESUID | GETRESGID => {
+            let ok = [a, b, c].iter().all(|&at| copy_to_user(at, &(UID as u32).to_le_bytes()));
+            if ok { 0 } else { -EFAULT }
+        }
+        // One user, and nothing of it to change: done, as root would be told.
+        CHOWN | FCHOWN | LCHOWN | FCHOWNAT => 0,
+        // Whole-file locks of flock, between the processes of one user on one machine: taken.
+        FLOCK if p.open(a) => 0,
+        FLOCK => -EBADF,
+        // Memory is never swapped out here: locked already. And advice on a file is taken.
+        MLOCK | MUNLOCK | MLOCKALL | MUNLOCKALL | MLOCK2 | FADVISE64 => 0,
+        // The scheduler has one policy (SCHED_OTHER, with its batch and idle forms) and no
+        // priorities: a real-time one is not for a program to take (EPERM, as for a user).
+        GETPRIORITY => 20,
+        SETPRIORITY | SCHED_SETPARAM | SCHED_GETSCHEDULER => 0,
+        SCHED_SETSCHEDULER => match b & !0x4000_0000 {
+            0 | 3 | 5 => 0,
+            1 | 2 => -EPERM,
+            _ => -EINVAL,
+        },
+        SCHED_GETPARAM => {
+            if copy_to_user(b, &0u32.to_le_bytes()) {
+                0
+            } else {
+                -EFAULT
+            }
+        }
+        SCHED_GET_PRIORITY_MAX | SCHED_GET_PRIORITY_MIN => match a {
+            1 | 2 if nr == SCHED_GET_PRIORITY_MAX => 99,
+            1 | 2 => 1,
+            0 | 3 | 5 => 0,
+            _ => -EINVAL,
+        },
         SCHED_SETAFFINITY => 0,
         SCHED_GETAFFINITY => {
             // One CPU, the first.
@@ -958,6 +1204,7 @@ fn finish(p: &mut Task, frame: *mut TrapFrame, step: Step) -> *mut TrapFrame {
         Step::Wait => signals::wait(frame, false),
         Step::Retry => signals::wait(frame, true),
         Step::Block => signals::block(frame, true),
+        Step::BlockUntil(tick) => signals::block_until(frame, true, Some(tick)),
         Step::Wrote(n) => written_so_far(p, frame, n),
     }
 }
@@ -996,7 +1243,8 @@ fn nanosleep(p: &mut Task, frame: *mut TrapFrame) -> *mut TrapFrame {
             }
             let mut ns = s.saturating_mul(1_000_000_000).saturating_add(n);
             if absolute {
-                ns = ns.saturating_sub(now_ns());
+                let clock = if f.rax == NANOSLEEP { 1 } else { f.rdi };
+                ns = ns.saturating_sub(if realtime(clock) { realtime_ns() } else { now_ns() });
             }
             let until = now + ns.div_ceil(NS_PER_TICK);
             p.sleep_until = Some(until);
@@ -1038,6 +1286,7 @@ fn files(p: &mut Task, id: u64, name: &'static str, nr: u64, f: &TrapFrame) -> S
         },
         OPEN => open(p, id, name, AT_FDCWD as u64, a, b, c),
         OPENAT => open(p, id, name, a, b, c, d),
+        MEMFD_CREATE => memfd(p, id, name, a, b),
         CREAT => open(p, id, name, AT_FDCWD as u64, a, O_CREAT | 1 | O_TRUNC, b),
         CLOSE => close(p, id, a),
         STAT => stat_path(p, id, AT_FDCWD as u64, a, b, true),
@@ -1048,6 +1297,12 @@ fn files(p: &mut Task, id: u64, name: &'static str, nr: u64, f: &TrapFrame) -> S
             Err(e) => Step::Done(e),
         },
         FSTAT => fstat(p, id, a, b),
+        STATX => statx(p, id, a, b, c, f.r8),
+        // Hito N13: statfs of a path that is there (the file server says so).
+        STATFS => match look_up(p, id, AT_FDCWD as u64, a, true) {
+            Ok(_) => Step::Done(statfs(b)),
+            Err(step) => step,
+        },
         ACCESS => access(p, id, AT_FDCWD as u64, a, b),
         FACCESSAT | FACCESSAT2 => access(p, id, a, b, c),
         READLINK => readlink(p, id, AT_FDCWD as u64, a, b, c),
@@ -1057,7 +1312,7 @@ fn files(p: &mut Task, id: u64, name: &'static str, nr: u64, f: &TrapFrame) -> S
         GETDENTS64 => entries(p, id, a, b, c),
         LSEEK => match p.disk(a) {
             Some((handle, _)) => seek(p, id, handle, b, c),
-            None if matches!(p.what(a), Some(What::Null(_))) => Step::Done(0),
+            None if matches!(p.what(a), Some(What::Null(_) | What::Random)) => Step::Done(0),
             None if p.open(a) => Step::Done(-ESPIPE),
             None => Step::Done(-EBADF),
         },
@@ -1077,6 +1332,10 @@ fn net(p: &mut Task, id: u64, nr: u64, f: &TrapFrame) -> Step {
     let What::Socket(socket) = &open.what else { return Step::Done(-ENOTSOCK) };
     let socket = socket.clone();
     let nonblocking = open.nonblocking.get();
+    // Hito N15: a network socket's send and receive go to the stack (net.rs).
+    if sockets::backs_network(&socket) {
+        return net_io(p, id, nr, f, &socket, nonblocking);
+    }
     match nr {
         SENDTO | SENDMSG => {
             let (buffers, flags, extra) = if nr == SENDTO {
@@ -1120,17 +1379,23 @@ fn net(p: &mut Task, id: u64, nr: u64, f: &TrapFrame) -> Step {
             if !copy_user(b, c, true, |_, _, _| {}) {
                 return Step::Done(-EFAULT);
             }
-            let mut got = Got { from: None, fds: Vec::new(), truncated: false };
+            let mut got = Got { from: None, fds: Vec::new(), truncated: false, inet: false };
             let step = sockets::recv(id, &socket, nonblocking, &[(b, c)], d, &mut got);
             if let Step::Done(n) = step
                 && n >= 0
                 && f.r8 != 0
             {
-                let mut a = vec![1u8, 0];
-                if let Some(name) = &got.from {
-                    a.push(0);
-                    a.extend_from_slice(name);
-                }
+                // An inet socket (127.0.0.1): a sockaddr_in, not an AF_UNIX one (the old bug).
+                let a = if got.inet {
+                    sockets::inet_sockaddr([127, 0, 0, 1], 0)
+                } else {
+                    let mut a = vec![1u8, 0];
+                    if let Some(name) = &got.from {
+                        a.push(0);
+                        a.extend_from_slice(name);
+                    }
+                    a
+                };
                 let mut room = [0u8; 4];
                 if copy_from_user(f.r9, &mut room) {
                     let k = (u32::from_le_bytes(room) as usize).min(a.len());
@@ -1153,7 +1418,7 @@ fn net(p: &mut Task, id: u64, nr: u64, f: &TrapFrame) -> Step {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
                 return Step::Done(-EFAULT);
             }
-            let mut got = Got { from: None, fds: Vec::new(), truncated: false };
+            let mut got = Got { from: None, fds: Vec::new(), truncated: false, inet: false };
             match sockets::recv(id, &socket, nonblocking, &buffers, c, &mut got) {
                 Step::Done(n) if n >= 0 => match sockets::finish_recvmsg(p, b, &h, got, c) {
                     Ok(()) => Step::Done(n),
@@ -1161,6 +1426,97 @@ fn net(p: &mut Task, id: u64, nr: u64, f: &TrapFrame) -> Step {
                 },
                 step => step,
             }
+        }
+    }
+}
+
+/// Hito N15: send and receive on a network socket (net.rs). The data goes through the stack,
+/// not a local inbox; the address is a sockaddr_in. A msg's control data (SCM_RIGHTS) has no
+/// meaning off the machine and is left out.
+#[inline(never)]
+fn net_io(p: &mut Task, id: u64, nr: u64, f: &TrapFrame, socket: &Rc<RefCell<Socket>>, nonblocking: bool) -> Step {
+    let (b, c, d) = (f.rsi, f.rdx, f.r10);
+    match nr {
+        SENDTO | SENDMSG => {
+            let (buffers, to) = if nr == SENDTO {
+                let to = match sockets::inet_dest(f.r8, f.r9) {
+                    Ok(to) => to,
+                    Err(e) => return Step::Done(e),
+                };
+                (vec![(b, c)], to)
+            } else {
+                let h = match sockets::header(b) {
+                    Ok(h) => h,
+                    Err(e) => return Step::Done(e),
+                };
+                let buffers = match iovecs(h.iov, h.iov_len) {
+                    Ok(v) => v,
+                    Err(e) => return Step::Done(e),
+                };
+                let to = match sockets::inet_dest(h.name, h.name_len) {
+                    Ok(to) => to,
+                    Err(e) => return Step::Done(e),
+                };
+                (buffers, to)
+            };
+            if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, false, |_, _, _| {})) {
+                return Step::Done(-EFAULT);
+            }
+            let flags = if nr == SENDTO { d } else { c };
+            sockets::net_send(p, id, socket, nonblocking, &buffers, flags, to)
+        }
+        RECVFROM => {
+            if !copy_user(b, c, true, |_, _, _| {}) {
+                return Step::Done(-EFAULT);
+            }
+            let mut got = sockets::NetGot { from: None, truncated: false };
+            let step = sockets::net_recv(p, id, socket, nonblocking, &[(b, c)], d, &mut got);
+            if let Step::Done(n) = step
+                && n >= 0
+                && f.r8 != 0
+            {
+                let (ip, port) = got.from.unwrap_or(([0; 4], 0));
+                let addr = sockets::inet_sockaddr(ip, port);
+                let mut room = [0u8; 4];
+                if copy_from_user(f.r9, &mut room) {
+                    let k = (u32::from_le_bytes(room) as usize).min(addr.len());
+                    copy_to_user(f.r8, &addr[..k]);
+                    copy_to_user(f.r9, &(addr.len() as u32).to_le_bytes());
+                }
+            }
+            step
+        }
+        _ => {
+            // RECVMSG
+            let h = match sockets::header(b) {
+                Ok(h) => h,
+                Err(e) => return Step::Done(e),
+            };
+            let buffers = match iovecs(h.iov, h.iov_len) {
+                Ok(v) => v,
+                Err(e) => return Step::Done(e),
+            };
+            if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
+                return Step::Done(-EFAULT);
+            }
+            let mut got = sockets::NetGot { from: None, truncated: false };
+            let step = sockets::net_recv(p, id, socket, nonblocking, &buffers, c, &mut got);
+            if let Step::Done(n) = step
+                && n >= 0
+            {
+                // The sender's address, no control data, and MSG_TRUNC if a datagram did not fit.
+                if h.name != 0 {
+                    let (ip, port) = got.from.unwrap_or(([0; 4], 0));
+                    let addr = sockets::inet_sockaddr(ip, port);
+                    let k = (h.name_len as usize).min(addr.len());
+                    copy_to_user(h.name, &addr[..k]);
+                    copy_to_user(b + 8, &(addr.len() as u32).to_le_bytes());
+                }
+                copy_to_user(b + 40, &0u64.to_le_bytes()); // msg_controllen
+                let msg_flags: u32 = if got.truncated { 0x20 } else { 0 };
+                copy_to_user(b + 48, &msg_flags.to_le_bytes());
+            }
+            step
         }
     }
 }
@@ -1187,12 +1543,31 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
     let Some(open) = p.file(fd) else { return Step::Done(-EBADF) };
     let input = match &open.what {
         What::Null(access) if access & 3 != 1 => return Step::Done(0),
-        What::Input(_) | What::Reads(_) | What::Socket(_) if at.is_some() => return Step::Done(-ESPIPE),
+        What::Input(_) | What::Reads(_) | What::Socket(_) | What::Counter(_) | What::Timer(_) | What::Made(_)
+            if at.is_some() =>
+        {
+            return Step::Done(-ESPIPE);
+        }
+        What::Counter(c) => {
+            let (ptr, len) = buffers.first().copied().unwrap_or((0, 0));
+            return crate::timers::read_counter(c, id, open.nonblocking.get(), ptr, len);
+        }
+        What::Timer(t) => {
+            let (ptr, len) = buffers.first().copied().unwrap_or((0, 0));
+            return crate::timers::read_timer(t, id, open.nonblocking.get(), ptr, len);
+        }
+        What::Made(made) => made,
         What::Socket(socket) => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
                 return Step::Done(-EFAULT);
             }
-            let mut got = Got { from: None, fds: Vec::new(), truncated: false };
+            // Hito N15: a network socket's read goes to the stack (net.rs).
+            if sockets::backs_network(socket) {
+                let socket = socket.clone();
+                let mut got = sockets::NetGot { from: None, truncated: false };
+                return sockets::net_recv(p, id, &socket, open.nonblocking.get(), buffers, 0, &mut got);
+            }
+            let mut got = Got { from: None, fds: Vec::new(), truncated: false, inet: false };
             return sockets::recv(id, socket, open.nonblocking.get(), buffers, 0, &mut got);
         }
         What::Input(input) => input,
@@ -1211,6 +1586,19 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
             }
             return pipe.borrow_mut().read(id, buffers, open.nonblocking.get());
         }
+        What::Event(n) => return read_events(id, *n, buffers, open.nonblocking.get()),
+        What::Random => {
+            let mut total = 0;
+            for &(ptr, len) in buffers {
+                let n = random(ptr, len);
+                if n < 0 {
+                    return Step::Done(if total > 0 { total } else { n });
+                }
+                total += n;
+            }
+            return Step::Done(total);
+        }
+        What::Framebuffer => return Step::Done(-EINVAL),
         _ => return Step::Done(-EBADF),
     };
     let (bytes, read) = &mut *input.borrow_mut();
@@ -1226,17 +1614,53 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
     Step::Done(total)
 }
 
+/// A read of /dev/input/eventN (hito N12): whole events only, as evdev gives them; with none,
+/// EAGAIN, or the task waits for the next ones.
+fn read_events(id: u64, n: usize, buffers: &[(u64, u64)], nonblocking: bool) -> Step {
+    let room: u64 = buffers.iter().map(|b| b.1).sum();
+    let most = (room / input::EVENT as u64) as usize;
+    if most == 0 {
+        return Step::Done(-EINVAL);
+    }
+    let events = input::take(n, most);
+    if events.is_empty() {
+        if nonblocking {
+            return Step::Done(-EAGAIN);
+        }
+        input::wait(n, id);
+        return Step::Block;
+    }
+    let mut done = 0;
+    for &(at, len) in buffers {
+        let k = (len as usize).min(events.len() - done);
+        if !copy_to_user(at, &events[done..done + k]) {
+            return Step::Done(-EFAULT);
+        }
+        done += k;
+    }
+    Step::Done(done as i64)
+}
+
 /// write and writev: standard output or error, or a pipe.
 #[inline(never)]
 fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
     let Some(open) = p.file(fd) else { return Step::Done(-EBADF) };
     match &open.what {
         What::Output(sink) => Step::Done(write_out(sink, buffers)),
+        What::Counter(c) => {
+            let (ptr, len) = buffers.first().copied().unwrap_or((0, 0));
+            crate::timers::write_counter(c, id, open.nonblocking.get(), ptr, len)
+        }
         What::Disk { access: 0, .. } => Step::Done(-EBADF), // opened only to read
         What::Disk { handle, .. } => write_disk(p, id, *handle, buffers, None),
         What::Socket(socket) => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, false, |_, _, _| {})) {
                 return Step::Done(-EFAULT);
+            }
+            // Hito N15: a network socket's write goes to the stack (net.rs).
+            if sockets::backs_network(socket) {
+                let socket = socket.clone();
+                return sockets::net_send(p, id, &socket, open.nonblocking.get(), buffers, 0, None);
             }
             let done = p.written;
             let extra = Extra { to: None, fds: Vec::new() };
@@ -1248,7 +1672,13 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
                 step => step,
             }
         }
-        // /dev/null takes it all, and keeps nothing.
+        // /dev/null takes it all, and keeps nothing; and so do the random devices (hito N13).
+        What::Random => {
+            if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, false, |_, _, _| {})) {
+                return Step::Done(-EFAULT);
+            }
+            Step::Done(buffers.iter().map(|&(_, len)| len as i64).sum())
+        }
         What::Null(access) if access & 3 != 0 => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, false, |_, _, _| {})) {
                 return Step::Done(-EFAULT);
@@ -1328,6 +1758,8 @@ pub enum Step {
     Block,
     /// A pipe write waits for room, with this much of it written.
     Wrote(u64),
+    /// It waits as Block does, but at most until this tick (a timerfd's next alarm, hito N13).
+    BlockUntil(u64),
 }
 
 /// The file server's answer to this very call, if the task asked it before and the answer
@@ -1417,6 +1849,12 @@ pub fn absolute(p: &Task, dirfd: u64, name: &[u8]) -> Result<(Vec<u8>, bool), i6
     if out.is_empty() {
         out.push(b'/');
     }
+    // Hito N12: /dev/shm, where shm_open makes its files, is in /tmp, the layer's.
+    if let Some(rest) = out.strip_prefix(b"/dev/shm/") {
+        let mut moved = b"/tmp/.shm-".to_vec();
+        moved.extend(rest.iter().map(|&c| if c == b'/' { b'-' } else { c }));
+        out = moved;
+    }
     Ok((out, name.last() == Some(&b'/')))
 }
 
@@ -1439,6 +1877,38 @@ fn open(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, flags
         Ok(f) => f,
         Err(e) => return Step::Done(e),
     };
+    open_path(p, id, program, full, folder, flags, mode)
+}
+
+/// Hito N12: /dev/fb0 and /dev/input/eventN, the personality's own, as /dev/null is; and hito
+/// N13's /dev/urandom and /dev/random.
+fn device(path: &[u8]) -> Option<What> {
+    // Hito N13: the random devices, as WebKit's random device and GLib read them.
+    if path == b"/dev/urandom" || path == b"/dev/random" {
+        return Some(What::Random);
+    }
+    if path == b"/dev/fb0" {
+        return screen::framebuffer().map(|_| What::Framebuffer);
+    }
+    let n: usize = core::str::from_utf8(path.strip_prefix(b"/dev/input/event")?).ok()?.parse().ok()?;
+    (n < input::count()).then_some(What::Event(n))
+}
+
+/// memfd_create (hito N12): a file of the layer with no name, in /tmp (O_TMPFILE), to read and
+/// write. Its seals are taken and not kept (F_ADD_SEALS).
+fn memfd(p: &mut Task, id: u64, program: &'static str, name: u64, flags: u64) -> Step {
+    if let Err(e) = path(name) {
+        return Step::Done(e);
+    }
+    if flags & !3 != 0 {
+        return Step::Done(-EINVAL); // MFD_HUGETLB and the rest: not here
+    }
+    let cloexec = if flags & 1 != 0 { O_CLOEXEC } else { 0 }; // MFD_CLOEXEC
+    open_path(p, id, program, b"/tmp".to_vec(), false, 2 | O_TMPFILE | cloexec, 0o600)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_path(p: &mut Task, id: u64, program: &'static str, full: Vec<u8>, folder: bool, flags: u64, mode: u64) -> Step {
     // Writing: opened to write, or to create or empty it.
     let writes = flags & 3 != 0 || flags & (O_CREAT | O_TRUNC) != 0;
     if let Ok(path) = core::str::from_utf8(&full)
@@ -1446,6 +1916,29 @@ fn open(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, flags
         && !immune::law_allows_file(id, program, path, writes)
     {
         return Step::Done(-EACCES);
+    }
+    if let Some(what) = device(&full) {
+        let Some(fd) = p.free_fd(0) else { return Step::Done(-EMFILE) };
+        if matches!(what, What::Framebuffer) {
+            screen::give_away(); // the kernel's bars end: the screen is the program's now
+        }
+        let open = Open::new(what);
+        open.nonblocking.set(flags & O_NONBLOCK != 0);
+        p.put(fd, Fd { open, cloexec: flags & O_CLOEXEC != 0 });
+        return Step::Done(fd as i64);
+    }
+    // Hito N13: what the personality makes of /proc (procfs.rs).
+    if let Some(made) = crate::procfs::open(p, &full, writes) {
+        let what = match made {
+            Ok(what) => what,
+            Err(e) => return Step::Done(e),
+        };
+        if matches!(what, What::Made(_)) && (folder || flags & O_DIRECTORY != 0) {
+            return Step::Done(-ENOTDIR);
+        }
+        let Some(fd) = p.free_fd(0) else { return Step::Done(-EMFILE) };
+        p.put(fd, Fd { open: Open::new(what), cloexec: flags & O_CLOEXEC != 0 });
+        return Step::Done(fd as i64);
     }
     let Some(disk_path) = on_disk(&full) else { return Step::Done(-ENOENT) };
     // /dev/null, as every Linux program expects it to be there (BusyBox's sh gives it to the
@@ -1464,7 +1957,7 @@ fn open(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, flags
     }
     let Some(fd) = p.free_fd(0) else { return Step::Done(-EMFILE) };
     let asked = if writes {
-        let kept = flags & (3 | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_DIRECTORY | O_NOFOLLOW);
+        let kept = flags & (3 | O_CREAT | O_EXCL | O_TRUNC | O_APPEND | O_DIRECTORY | O_NOFOLLOW | O_TMPFILE);
         request(op::CREATE, 0, mode & 0o7777 & !p.umask, kept)
     } else {
         request(op::OPEN, 0, 0, (flags & O_DIRECTORY != 0 || folder) as u64)
@@ -1694,6 +2187,10 @@ fn seek(p: &mut Task, id: u64, handle: u64, offset: u64, whence: u64) -> Step {
 /// getdents64: the folder's next entries, in the server's records (the same layout).
 #[inline(never)]
 fn entries(p: &mut Task, id: u64, fd: u64, at: u64, count: u64) -> Step {
+    // Hito N13: a folder of /proc the personality made.
+    if let Some(What::MadeFolder(made)) = p.what(fd) {
+        return Step::Done(crate::procfs::entries(made, at, count));
+    }
     let handle = match p.disk(fd) {
         Some((handle, true)) => handle,
         Some((_, false)) => return Step::Done(-ENOTDIR),
@@ -1778,6 +2275,20 @@ fn look_up_as(p: &mut Task, id: u64, dirfd: u64, name: &[u8], follow: bool, why:
 /// of a link itself).
 #[inline(never)]
 fn stat_path(p: &mut Task, id: u64, dirfd: u64, at: u64, out: u64, follow: bool) -> Step {
+    // Hito N13: a file or folder of /proc the personality makes.
+    if let Ok(name) = path(at)
+        && let Ok((full, _)) = absolute(p, dirfd, &name)
+        && let Some(mode) = crate::procfs::mode(p, &full)
+    {
+        let mut st = [0u8; 144];
+        st[8..16].copy_from_slice(&(0x9000 + full.len() as u64).to_le_bytes()); // st_ino
+        st[16..24].copy_from_slice(&1u64.to_le_bytes()); // st_nlink
+        st[24..28].copy_from_slice(&mode.to_le_bytes()); // st_mode
+        st[28..32].copy_from_slice(&(UID as u32).to_le_bytes());
+        st[32..36].copy_from_slice(&(UID as u32).to_le_bytes());
+        st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
+        return Step::Done(if copy_to_user(out, &st) { 0 } else { -EFAULT });
+    }
     match look_up(p, id, dirfd, at, follow) {
         Ok(a) => Step::Done(if copy_to_user(out, &stat_of(&a)) { 0 } else { -EFAULT }),
         Err(step) => step,
@@ -1801,19 +2312,38 @@ fn fstat(p: &mut Task, id: u64, fd: u64, at: u64) -> Step {
         return Step::Done(if copy_to_user(at, &stat_of(&attributes)) { 0 } else { -EFAULT });
     }
     let Some(what) = p.what(fd) else { return Step::Done(-EBADF) };
-    if let What::Null(_) = what {
-        // A character device, rw-rw-rw-, number 1:3, as Linux's /dev/null.
+    if let What::Null(_) | What::Random = what {
+        // A character device, rw-rw-rw-, number 1:3, as Linux's /dev/null (1:9, /dev/urandom).
+        let rdev: u64 = if matches!(what, What::Random) { 0x109 } else { 0x103 };
         let mut st = [0u8; 144];
-        st[8..16].copy_from_slice(&4u64.to_le_bytes()); // st_ino
+        st[8..16].copy_from_slice(&(rdev & 0xff).to_le_bytes()); // st_ino
         st[16..24].copy_from_slice(&1u64.to_le_bytes()); // st_nlink
         st[24..28].copy_from_slice(&0o020666u32.to_le_bytes()); // st_mode
-        st[40..48].copy_from_slice(&0x103u64.to_le_bytes()); // st_rdev
+        st[40..48].copy_from_slice(&rdev.to_le_bytes()); // st_rdev
+        st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
+        return Step::Done(if copy_to_user(at, &st) { 0 } else { -EFAULT });
+    }
+    if let What::Framebuffer | What::Event(_) = what {
+        let rdev: u64 = match what {
+            What::Event(n) => 13 << 8 | (64 + *n as u64),
+            _ => 29 << 8,
+        };
+        let mut st = [0u8; 144];
+        st[8..16].copy_from_slice(&(rdev + 0x1000).to_le_bytes()); // st_ino
+        st[16..24].copy_from_slice(&1u64.to_le_bytes()); // st_nlink
+        st[24..28].copy_from_slice(&0o020660u32.to_le_bytes()); // st_mode
+        st[40..48].copy_from_slice(&rdev.to_le_bytes()); // st_rdev
         st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
         return Step::Done(if copy_to_user(at, &st) { 0 } else { -EFAULT });
     }
     let (inode, mode) = match what {
         What::Reads(pipe) | What::Writes(pipe) => (pipe.borrow().number, 0o010600u32),
         What::Socket(socket) => (socket.borrow().number, 0o140777), // a socket, rwxrwxrwx
+        // Hito N13: a file of /proc is r--r--r--, and says it is empty, as Linux's; a folder r-xr-xr-x;
+        // an eventfd and a timerfd, rw------- with no kind, as Linux's anonymous inodes.
+        What::Made(_) => (fd + 1, 0o100444),
+        What::MadeFolder(_) => (fd + 1, 0o040555),
+        What::Counter(_) | What::Timer(_) => (fd + 1, 0o600),
         _ => (fd + 1, 0o010600),
     };
     let mut st = [0u8; 144];
@@ -1991,6 +2521,23 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
             Some(_) => Step::Done(-ESPIPE),
             None => Step::Done(-EBADF),
         },
+        // fallocate (hito N12): only to make a file at least that long (mode 0), as a file of
+        // the layer has no blocks to set aside.
+        FALLOCATE if b != 0 => Step::Done(-EOPNOTSUPP),
+        FALLOCATE if (c as i64) < 0 || (d as i64) <= 0 || c.checked_add(d).is_none_or(|e| e as i64 <= 0) => {
+            Step::Done(-EINVAL)
+        }
+        FALLOCATE => match p.what(a) {
+            Some(What::Disk { handle, directory: false, access, .. }) if *access != 0 => {
+                let handle = *handle;
+                done(p, id, request(op::TRUNCATE, handle, c + d, 1), None)
+            }
+            Some(What::Disk { directory: false, .. }) => Step::Done(-EBADF),
+            Some(What::Disk { .. }) => Step::Done(-EISDIR),
+            Some(What::Reads(_) | What::Writes(_)) => Step::Done(-ESPIPE),
+            Some(_) => Step::Done(-ENODEV),
+            None => Step::Done(-EBADF),
+        },
         FTRUNCATE if (b as i64) < 0 => Step::Done(-EINVAL),
         FTRUNCATE => match p.what(a) {
             Some(What::Disk { handle, directory: false, access, .. }) if *access != 0 => {
@@ -2166,7 +2713,7 @@ fn poll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
             } else if f.rdx == 0 {
                 None
             } else {
-                match deadline(f.rdx, false) {
+                match deadline(f.rdx, false, false) {
                     Ok(until) => Some(until),
                     Err(e) => return signals::done(frame, e),
                 }
@@ -2200,8 +2747,9 @@ fn poll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
         p.poll_until = None;
         return signals::interrupted(frame, false);
     }
-    // Woken by any of them when it changes.
+    // Woken by any of them when it changes, or by the first timerfd's alarm (hito N13).
     let id = sched::current_task().0;
+    let mut until = until;
     for i in 0..count.min(1024) {
         let mut pfd = [0u8; 8];
         if !copy_from_user(at + i * 8, &mut pfd) {
@@ -2210,7 +2758,16 @@ fn poll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
         let fd = i32::from_le_bytes(pfd[..4].try_into().unwrap());
         match p.what(fd as u64) {
             Some(What::Reads(pipe) | What::Writes(pipe)) => pipe.borrow_mut().wait(id),
-            Some(What::Socket(socket)) => socket.borrow_mut().wait(id),
+            Some(What::Socket(socket)) => sockets::register_poll(socket, id),
+            Some(What::Event(n)) => input::wait(*n, id),
+            Some(What::Counter(c)) => c.borrow_mut().wait(id),
+            Some(What::Timer(t)) => {
+                let mut t = t.borrow_mut();
+                t.wait(id);
+                if let Some(next) = t.next() {
+                    until = Some(until.map_or(next, |u| u.min(next)));
+                }
+            }
             _ => {}
         }
     }
@@ -2232,25 +2789,7 @@ fn poll(p: &Task, at: u64, count: u64) -> i64 {
         }
         let fd = i32::from_le_bytes(pfd[..4].try_into().unwrap());
         let events = u16::from_le_bytes(pfd[4..6].try_into().unwrap());
-        let revents: u16 = match p.what(fd as u64) {
-            _ if fd < 0 => 0,
-            None => 0x20,                          // POLLNVAL
-            Some(What::Input(_)) => events & 1,    // POLLIN: what is left, or its end, is always there
-            Some(What::Disk { .. }) => events & 5, // a file is always ready, as on Linux
-            Some(What::Output(_)) => events & 4,   // POLLOUT
-            Some(What::Null(_)) => events & 5,     // always ready, as on Linux
-            Some(What::Socket(socket)) => socket.borrow().events(events),
-            // A pipe, as Linux says: POLLIN with bytes, POLLHUP with no writers; POLLOUT with
-            // room, POLLERR with no readers.
-            Some(What::Reads(pipe)) => {
-                let pipe = pipe.borrow();
-                (if pipe.len() > 0 { events & 1 } else { 0 }) | if pipe.writers() == 0 { 0x10 } else { 0 }
-            }
-            Some(What::Writes(pipe)) => {
-                let pipe = pipe.borrow();
-                (if pipe.len() < crate::pipes::SIZE { events & 4 } else { 0 }) | if pipe.readers() == 0 { 8 } else { 0 }
-            }
-        };
+        let revents = fd_revents(p, fd, events);
         pfd[6..8].copy_from_slice(&revents.to_le_bytes());
         if !copy_to_user(at + i * 8, &pfd) {
             return -EFAULT;
@@ -2258,6 +2797,386 @@ fn poll(p: &Task, at: u64, count: u64) -> i64 {
         ready += (revents != 0) as i64;
     }
     ready
+}
+
+/// What is ready now on descriptor `fd`, of the events `events` asks for (and POLLNVAL,
+/// POLLHUP, POLLERR whatever they are): poll's per-fd answer, shared with epoll (hito N15).
+fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
+    match p.what(fd as u64) {
+        _ if fd < 0 => 0,
+        None => 0x20,                          // POLLNVAL
+        Some(What::Input(_)) => events & 1,    // POLLIN: what is left, or its end, is always there
+        Some(What::Disk { .. }) => events & 5, // a file is always ready, as on Linux
+        Some(What::Output(_)) => events & 4,   // POLLOUT
+        Some(What::Null(_)) => events & 5,     // always ready, as on Linux
+        Some(What::Socket(socket)) => socket.borrow().events(events),
+        // A pipe, as Linux says: POLLIN with bytes, POLLHUP with no writers; POLLOUT with
+        // room, POLLERR with no readers.
+        Some(What::Reads(pipe)) => {
+            let pipe = pipe.borrow();
+            (if pipe.len() > 0 { events & 1 } else { 0 }) | if pipe.writers() == 0 { 0x10 } else { 0 }
+        }
+        Some(What::Writes(pipe)) => {
+            let pipe = pipe.borrow();
+            (if pipe.len() < crate::pipes::SIZE { events & 4 } else { 0 }) | if pipe.readers() == 0 { 8 } else { 0 }
+        }
+        Some(What::Framebuffer) => events & 5,
+        Some(What::Made(_) | What::MadeFolder(_) | What::Random) => events & 5,
+        Some(What::Counter(c)) => c.borrow().events(events),
+        Some(What::Timer(t)) => t.borrow_mut().events(events),
+        Some(What::Event(n)) => {
+            if input::ready(*n) {
+                events & 1
+            } else {
+                0
+            }
+        }
+        // Hito N15: an epoll fd is readable (POLLIN) when any of what it watches is ready.
+        Some(What::Epoll(e)) => {
+            if e.borrow().interest.iter().any(|it| fd_revents(p, it.fd as i32, epoll_to_poll(it.events)) != 0) {
+                events & 1
+            } else {
+                0
+            }
+        }
+    }
+}
+
+// --- epoll (hito N15) ---------------------------------------------------------------------
+//
+// epoll over every descriptor poll handles (sockets of both kinds, pipes, files, eventfd and
+// timerfd). Level-triggered: epoll_wait reports whatever is ready each time it is called, as
+// poll does; EPOLLET is accepted and treated as level. The poll bits and the epoll bits are the
+// same values for IN/OUT/PRI/ERR/HUP/RDHUP, so the two translate by keeping the low 16 bits.
+
+const EPOLL_CTL_ADD: u64 = 1;
+const EPOLL_CTL_DEL: u64 = 2;
+const EPOLL_CTL_MOD: u64 = 3;
+const EPOLLERR: u32 = 8;
+const EPOLLHUP: u32 = 0x10;
+/// One epoll_event: a u32 of events and a u64 of the caller's data, packed (12 bytes).
+const EPOLL_EVENT: u64 = 12;
+
+/// The poll events an epoll interest asks for (its low 16 bits; EPOLLET and EPOLLONESHOT are
+/// above bit 16 and drop out).
+fn epoll_to_poll(events: u32) -> u16 {
+    (events & 0xffff) as u16
+}
+
+/// epoll_create (its size is ignored, must be positive) and epoll_create1 (only EPOLL_CLOEXEC).
+fn epoll_create(p: &mut Task, nr: u64, arg: u64) -> i64 {
+    let cloexec = if nr == EPOLL_CREATE1 {
+        if arg & !O_CLOEXEC != 0 {
+            return -EINVAL;
+        }
+        arg & O_CLOEXEC != 0
+    } else {
+        if (arg as i64) <= 0 {
+            return -EINVAL;
+        }
+        false
+    };
+    let Some(fd) = p.free_fd(0) else { return -EMFILE };
+    let open = Open::new(What::Epoll(RefCell::new(Epoll { interest: Vec::new() })));
+    p.put(fd, Fd { open, cloexec });
+    fd as i64
+}
+
+/// epoll_ctl(epfd, op, fd, event): add, change or drop what `epfd` watches on `fd`.
+fn epoll_ctl(p: &mut Task, epfd: u64, op: u64, fd: u64, ev: u64) -> i64 {
+    let Some(open) = p.file(epfd) else { return -EBADF };
+    let What::Epoll(epoll) = &open.what else { return -EINVAL };
+    if !p.open(fd) {
+        return -EBADF;
+    }
+    if fd == epfd {
+        return -EINVAL; // an epoll fd cannot watch itself
+    }
+    let (events, data) = if op == EPOLL_CTL_DEL {
+        (0, 0)
+    } else {
+        let mut e = [0u8; EPOLL_EVENT as usize];
+        if !copy_from_user(ev, &mut e) {
+            return -EFAULT;
+        }
+        (u32::from_le_bytes(e[..4].try_into().unwrap()), u64::from_le_bytes(e[4..12].try_into().unwrap()))
+    };
+    let mut ep = epoll.borrow_mut();
+    let pos = ep.interest.iter().position(|it| it.fd == fd);
+    match op {
+        EPOLL_CTL_ADD if pos.is_some() => -EEXIST,
+        EPOLL_CTL_ADD => {
+            ep.interest.push(EpollItem { fd, events, data });
+            0
+        }
+        EPOLL_CTL_MOD => match pos {
+            Some(i) => {
+                ep.interest[i].events = events;
+                ep.interest[i].data = data;
+                0
+            }
+            None => -ENOENT,
+        },
+        EPOLL_CTL_DEL => match pos {
+            Some(i) => {
+                ep.interest.remove(i);
+                0
+            }
+            None => -ENOENT,
+        },
+        _ => -EINVAL,
+    }
+}
+
+/// epoll_wait(epfd, events, maxevents, timeout) and epoll_pwait (with a mask while it waits):
+/// what is ready now; if nothing, the thread waits as poll does, until something is, the time
+/// runs out, or a signal cuts it short.
+#[inline(never)]
+fn epoll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
+    let f = unsafe { &mut *frame };
+    let (epfd, out, maxevents) = (f.rdi, f.rsi, f.rdx as i64);
+    if maxevents <= 0 {
+        return signals::done(frame, -EINVAL);
+    }
+    let Some(open) = p.file(epfd) else { return signals::done(frame, -EBADF) };
+    let What::Epoll(epoll) = &open.what else { return signals::done(frame, -EINVAL) };
+    let now = TICKS.load(Ordering::Relaxed);
+    let masked = nr == EPOLL_PWAIT && f.r8 != 0;
+    let until = match p.poll_until {
+        Some(until) => until,
+        None => {
+            let ms = f.r10 as i32;
+            let until = (ms >= 0).then(|| now + (ms as u64 * 1_000_000).div_ceil(NS_PER_TICK));
+            if masked {
+                if f.r9 != 8 {
+                    return signals::done(frame, -EINVAL);
+                }
+                let mut m = [0u8; 8];
+                if !copy_from_user(f.r8, &mut m) {
+                    return signals::done(frame, -EFAULT);
+                }
+                signals::swap_mask(p, u64::from_le_bytes(m));
+            }
+            p.poll_until = Some(until);
+            until
+        }
+    };
+    // What it watches, copied out so no borrow is held while readiness is computed.
+    let items: Vec<(u64, u32, u64)> = epoll.borrow().interest.iter().map(|it| (it.fd, it.events, it.data)).collect();
+    let finish_wait = |p: &mut Task, frame: *mut TrapFrame, result: i64| {
+        p.poll_until = None;
+        if masked {
+            signals::restore_mask(p);
+        }
+        signals::done(frame, result)
+    };
+    let mut out_events: Vec<(u32, u64)> = Vec::new();
+    for &(fd, events, data) in &items {
+        let revents = fd_revents(p, fd as i32, epoll_to_poll(events));
+        if revents != 0 {
+            let ready = (revents as u32) & (events | EPOLLERR | EPOLLHUP);
+            if ready != 0 {
+                out_events.push((ready, data));
+                if out_events.len() as i64 >= maxevents {
+                    break;
+                }
+            }
+        }
+    }
+    if !out_events.is_empty() || until.is_some_and(|u| now >= u) {
+        for (i, &(ev, data)) in out_events.iter().enumerate() {
+            let mut rec = [0u8; EPOLL_EVENT as usize];
+            rec[..4].copy_from_slice(&ev.to_le_bytes());
+            rec[4..12].copy_from_slice(&data.to_le_bytes());
+            if !copy_to_user(out + i as u64 * EPOLL_EVENT, &rec) {
+                return finish_wait(p, frame, -EFAULT);
+            }
+        }
+        return finish_wait(p, frame, out_events.len() as i64);
+    }
+    if signals::cut_short() {
+        p.poll_until = None;
+        return signals::interrupted(frame, false);
+    }
+    // Woken by any watched fd when it changes, or by the first timerfd's alarm (as poll does).
+    let id = sched::current_task().0;
+    let mut until = until;
+    for &(fd, _, _) in &items {
+        match p.what(fd) {
+            Some(What::Reads(pipe) | What::Writes(pipe)) => pipe.borrow_mut().wait(id),
+            Some(What::Socket(socket)) => sockets::register_poll(socket, id),
+            Some(What::Event(n)) => input::wait(*n, id),
+            Some(What::Counter(c)) => c.borrow_mut().wait(id),
+            Some(What::Timer(t)) => {
+                let mut t = t.borrow_mut();
+                t.wait(id);
+                if let Some(next) = t.next() {
+                    until = Some(until.map_or(next, |u| u.min(next)));
+                }
+            }
+            _ => {}
+        }
+    }
+    match until {
+        Some(until) => sched::wait_until(until, frame),
+        None => sched::wait_for_answer(frame),
+    }
+}
+
+// --- sendmmsg and recvmmsg (hito N15) -----------------------------------------------------
+//
+// sendmmsg is repeated sendmsg (glibc's resolver sends its A and AAAA queries with it); a call
+// that waits is made again and resumes at `p.mmsg_done`, so a message is never sent twice.
+// recvmmsg receives one message (vlen >= 1) and returns 1: enough for glibc, which can cope.
+
+/// The stride of one mmsghdr: a msghdr (56 bytes) and its msg_len (u32), padded to 8.
+const MMSGHDR: u64 = 64;
+
+fn sendmmsg(p: &mut Task, id: u64, f: &TrapFrame) -> Step {
+    let (fd, vec, vlen, flags) = (f.rdi, f.rsi, (f.rdx as u32).min(1024), f.r10);
+    let Some(open) = p.file(fd) else { return Step::Done(-EBADF) };
+    let What::Socket(socket) = &open.what else { return Step::Done(-ENOTSOCK) };
+    let (socket, is_net, nonblocking) = (socket.clone(), sockets::backs_network(socket), open.nonblocking.get());
+    if vlen == 0 {
+        return Step::Done(0);
+    }
+    while p.mmsg_done < vlen {
+        let base = vec + p.mmsg_done as u64 * MMSGHDR;
+        match send_one(p, id, &socket, is_net, nonblocking, base, flags) {
+            Step::Done(n) if n >= 0 => {
+                if !copy_to_user(base + 56, &(n as u32).to_le_bytes()) {
+                    let done = core::mem::replace(&mut p.mmsg_done, 0);
+                    return Step::Done(if done > 0 { done as i64 } else { -EFAULT });
+                }
+                p.mmsg_done += 1;
+            }
+            Step::Done(e) => {
+                let done = core::mem::replace(&mut p.mmsg_done, 0);
+                return Step::Done(if done > 0 { done as i64 } else { e });
+            }
+            // Waiting for the stack or for room: the call is made again, resuming here.
+            step => return step,
+        }
+    }
+    let n = core::mem::replace(&mut p.mmsg_done, 0);
+    Step::Done(n as i64)
+}
+
+/// One message of a sendmmsg (or a sendmsg), on a network or a local socket.
+fn send_one(
+    p: &mut Task,
+    id: u64,
+    socket: &Rc<RefCell<Socket>>,
+    is_net: bool,
+    nonblocking: bool,
+    msghdr: u64,
+    flags: u64,
+) -> Step {
+    let h = match sockets::header(msghdr) {
+        Ok(h) => h,
+        Err(e) => return Step::Done(e),
+    };
+    let buffers = match iovecs(h.iov, h.iov_len) {
+        Ok(v) => v,
+        Err(e) => return Step::Done(e),
+    };
+    if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, false, |_, _, _| {})) {
+        return Step::Done(-EFAULT);
+    }
+    if is_net {
+        let to = match sockets::inet_dest(h.name, h.name_len) {
+            Ok(t) => t,
+            Err(e) => return Step::Done(e),
+        };
+        sockets::net_send(p, id, socket, nonblocking, &buffers, flags, to)
+    } else {
+        let to = match sockets::destination(h.name, h.name_len) {
+            Ok(t) => t,
+            Err(e) => return Step::Done(e),
+        };
+        let fds = match sockets::rights(p, &h) {
+            Ok(f) => f,
+            Err(e) => return Step::Done(e),
+        };
+        let done = p.written;
+        match sockets::send(p, id, socket, nonblocking, &buffers, flags, Extra { to, fds }, done) {
+            Step::Done(n) => {
+                p.written = 0;
+                Step::Done(n)
+            }
+            step => step,
+        }
+    }
+}
+
+fn recvmmsg(p: &mut Task, id: u64, f: &TrapFrame) -> Step {
+    let (fd, vec, vlen, flags) = (f.rdi, f.rsi, f.rdx as u32, f.r10);
+    if vlen == 0 {
+        return Step::Done(0);
+    }
+    let Some(open) = p.file(fd) else { return Step::Done(-EBADF) };
+    let What::Socket(socket) = &open.what else { return Step::Done(-ENOTSOCK) };
+    let (socket, is_net, nonblocking) = (socket.clone(), sockets::backs_network(socket), open.nonblocking.get());
+    match recv_one(p, id, &socket, is_net, nonblocking, vec, flags) {
+        Step::Done(n) if n >= 0 => {
+            if !copy_to_user(vec + 56, &(n as u32).to_le_bytes()) {
+                return Step::Done(-EFAULT);
+            }
+            Step::Done(1)
+        }
+        step => step,
+    }
+}
+
+/// One message of a recvmmsg (or a recvmsg), on a network or a local socket.
+fn recv_one(
+    p: &mut Task,
+    id: u64,
+    socket: &Rc<RefCell<Socket>>,
+    is_net: bool,
+    nonblocking: bool,
+    msghdr: u64,
+    flags: u64,
+) -> Step {
+    let h = match sockets::header(msghdr) {
+        Ok(h) => h,
+        Err(e) => return Step::Done(e),
+    };
+    let buffers = match iovecs(h.iov, h.iov_len) {
+        Ok(v) => v,
+        Err(e) => return Step::Done(e),
+    };
+    if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
+        return Step::Done(-EFAULT);
+    }
+    if is_net {
+        let mut got = sockets::NetGot { from: None, truncated: false };
+        let step = sockets::net_recv(p, id, socket, nonblocking, &buffers, flags, &mut got);
+        if let Step::Done(n) = step
+            && n >= 0
+        {
+            if h.name != 0 {
+                let (ip, port) = got.from.unwrap_or(([0; 4], 0));
+                let addr = sockets::inet_sockaddr(ip, port);
+                let k = (h.name_len as usize).min(addr.len());
+                copy_to_user(h.name, &addr[..k]);
+                copy_to_user(msghdr + 8, &(addr.len() as u32).to_le_bytes());
+            }
+            copy_to_user(msghdr + 40, &0u64.to_le_bytes());
+            let msg_flags: u32 = if got.truncated { 0x20 } else { 0 };
+            copy_to_user(msghdr + 48, &msg_flags.to_le_bytes());
+        }
+        step
+    } else {
+        let mut got = Got { from: None, fds: Vec::new(), truncated: false, inet: false };
+        match sockets::recv(id, socket, nonblocking, &buffers, flags, &mut got) {
+            Step::Done(n) if n >= 0 => match sockets::finish_recvmsg(p, msghdr, &h, got, flags) {
+                Ok(()) => Step::Done(n),
+                Err(e) => Step::Done(e),
+            },
+            step => step,
+        }
+    }
 }
 
 #[inline(never)]
@@ -2279,6 +3198,8 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
         }
         // F_GETFD and F_SETFD: FD_CLOEXEC.
         1 => p.fds[fd as usize].as_ref().is_some_and(|f| f.cloexec) as i64,
+        // F_ADD_SEALS and F_GET_SEALS (hito N12: Wayland's buffers): taken, and none kept.
+        1033 | 1034 if matches!(open.what, What::Disk { .. }) => 0,
         2 => {
             if let Some(f) = p.fds[fd as usize].as_mut() {
                 f.cloexec = arg & 1 != 0;
@@ -2293,7 +3214,8 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
                 What::Input(_) | What::Reads(_) => 0,
                 What::Disk { access, .. } => 0o100000 | *access as i64,
                 What::Null(access) => (*access as i64) | 0o100000,
-                What::Socket(_) => 2, // O_RDWR
+                What::Socket(_) | What::Framebuffer | What::Counter(_) | What::Random => 2, // O_RDWR
+                What::Event(_) | What::Timer(_) | What::Made(_) | What::MadeFolder(_) | What::Epoll(_) => 0,
                 What::Output(_) | What::Writes(_) => 1,
             };
             mode | if open.nonblocking.get() { O_NONBLOCK as i64 } else { 0 }
@@ -2480,9 +3402,31 @@ fn random(at: u64, len: u64) -> i64 {
     len as i64
 }
 
-/// Time since boot. There is no real-time clock yet: the wall clock starts at 1970 too.
+/// Time since boot (the wall clock is it and the firmware's time at boot, below: hito N13).
 fn now_ns() -> u64 {
     TICKS.load(Ordering::Relaxed) * NS_PER_TICK
+}
+
+/// Hito N13: the wall clock when the kernel started counting its ticks, as the firmware said it
+/// to helix-boot (UEFI's GetTime), in nanoseconds since 1970; 0 if it said nothing.
+static REALTIME_BASE: AtomicU64 = AtomicU64::new(0);
+
+pub fn set_realtime_base(seconds: u64) {
+    REALTIME_BASE.store(seconds.saturating_mul(1_000_000_000), Ordering::Relaxed);
+}
+
+pub(crate) fn realtime_base_ns() -> u64 {
+    REALTIME_BASE.load(Ordering::Relaxed)
+}
+
+/// CLOCK_REALTIME and the clocks that are it (_COARSE, _ALARM, and TAI, with no leap seconds).
+fn realtime(clock: u64) -> bool {
+    matches!(clock, 0 | 5 | 8 | 11)
+}
+
+/// The wall clock now, in nanoseconds since 1970.
+fn realtime_ns() -> u64 {
+    realtime_base_ns() + now_ns()
 }
 
 fn timespec(seconds: u64, fraction: u64) -> [u8; 16] {
@@ -2492,12 +3436,233 @@ fn timespec(seconds: u64, fraction: u64) -> [u8; 16] {
     t
 }
 
+const ITIMER_REAL: u64 = 0;
+
+/// A struct itimerval: its interval, then its value, each a timeval (seconds, microseconds).
+fn itimerval(interval_ns: u64, value_ns: u64) -> [u8; 32] {
+    let mut v = [0u8; 32];
+    v[..16].copy_from_slice(&timespec(interval_ns / 1_000_000_000, interval_ns % 1_000_000_000 / 1000));
+    v[16..].copy_from_slice(&timespec(value_ns / 1_000_000_000, value_ns % 1_000_000_000 / 1000));
+    v
+}
+
+/// getitimer(which, curr): ITIMER_REAL only (hito N15); the virtual and profiling timers are not
+/// kept, and say EINVAL.
+fn itimer_get(pid: u64, which: u64, curr: u64) -> i64 {
+    if which != ITIMER_REAL {
+        return -EINVAL;
+    }
+    let (left, interval) = crate::alarms::get(pid);
+    if copy_to_user(curr, &itimerval(interval, left)) { 0 } else { -EFAULT }
+}
+
+/// setitimer(which, new, old): ITIMER_REAL only, as getitimer.
+fn itimer_set(pid: u64, which: u64, new: u64, old: u64) -> i64 {
+    if which != ITIMER_REAL {
+        return -EINVAL;
+    }
+    let mut v = [0u8; 32];
+    if new == 0 || !copy_from_user(new, &mut v) {
+        return -EFAULT;
+    }
+    let word = |at: usize| u64::from_le_bytes(v[at..at + 8].try_into().unwrap());
+    let (isec, iusec, vsec, vusec) = (word(0), word(8), word(16), word(24));
+    if iusec >= 1_000_000 || vusec >= 1_000_000 || isec >> 62 != 0 || vsec >> 62 != 0 {
+        return -EINVAL;
+    }
+    let ns = |s: u64, us: u64| s.saturating_mul(1_000_000_000).saturating_add(us * 1000);
+    let (left, interval) = crate::alarms::set(pid, ns(vsec, vusec), ns(isec, iusec));
+    if old != 0 && !copy_to_user(old, &itimerval(interval, left)) {
+        return -EFAULT;
+    }
+    0
+}
+
 fn clock(clock: u64, at: u64, resolution: bool) -> i64 {
     if clock > 11 {
         return -EINVAL;
     }
-    let ns = if resolution { NS_PER_TICK } else { now_ns() };
+    let ns = if resolution {
+        NS_PER_TICK
+    } else if realtime(clock) {
+        realtime_ns()
+    } else {
+        now_ns()
+    };
     if at != 0 && !copy_to_user(at, &timespec(ns / 1_000_000_000, ns % 1_000_000_000)) { -EFAULT } else { 0 }
+}
+
+/// statx (hito N13): what stat says, in statx's form. The struct stat is made first where the
+/// statx goes (it is bigger), then made into it.
+#[inline(never)]
+fn statx(p: &mut Task, id: u64, dirfd: u64, at: u64, flags: u64, out: u64) -> Step {
+    if !copy_user(out, 256, true, |_, _, _| {}) {
+        return Step::Done(-EFAULT);
+    }
+    let step = match path(at) {
+        Ok(path) if path.is_empty() && flags & AT_EMPTY_PATH != 0 => fstat(p, id, dirfd, out),
+        Ok(_) => stat_path(p, id, dirfd, at, out, flags & AT_SYMLINK_NOFOLLOW == 0),
+        Err(e) => Step::Done(e),
+    };
+    if !matches!(step, Step::Done(0)) {
+        return step;
+    }
+    let mut st = [0u8; 144];
+    if !copy_from_user(out, &mut st) {
+        return Step::Done(-EFAULT);
+    }
+    let w = |i: usize| u64::from_le_bytes(st[i..i + 8].try_into().unwrap());
+    let h = |i: usize| u32::from_le_bytes(st[i..i + 4].try_into().unwrap());
+    let (dev, rdev) = (w(0), w(40));
+    let mut x = [0u8; 256];
+    x[0..4].copy_from_slice(&0x7ffu32.to_le_bytes()); // STATX_BASIC_STATS
+    x[4..8].copy_from_slice(&(w(56) as u32).to_le_bytes()); // stx_blksize
+    x[16..20].copy_from_slice(&(w(16) as u32).to_le_bytes()); // stx_nlink
+    x[20..24].copy_from_slice(&h(28).to_le_bytes()); // stx_uid
+    x[24..28].copy_from_slice(&h(32).to_le_bytes()); // stx_gid
+    x[28..30].copy_from_slice(&(h(24) as u16).to_le_bytes()); // stx_mode
+    x[32..40].copy_from_slice(&w(8).to_le_bytes()); // stx_ino
+    x[40..48].copy_from_slice(&w(48).to_le_bytes()); // stx_size
+    x[48..56].copy_from_slice(&w(64).to_le_bytes()); // stx_blocks
+    // stx_atime, stx_btime (none: the change's), stx_ctime and stx_mtime: seconds and nanoseconds.
+    for (to, from) in [(64, 72), (80, 104), (96, 104), (112, 88)] {
+        x[to..to + 8].copy_from_slice(&w(from).to_le_bytes());
+        x[to + 8..to + 12].copy_from_slice(&(w(from + 8) as u32).to_le_bytes());
+    }
+    // A device number's major and minor, as Linux's MAJOR and MINOR.
+    let split = |d: u64| -> (u32, u32) {
+        (((d >> 8) & 0xfff | (d >> 32) & !0xfff) as u32, ((d & 0xff) | ((d >> 12) & !0xff)) as u32)
+    };
+    let (rmaj, rmin) = split(rdev);
+    let (dmaj, dmin) = split(dev);
+    x[128..132].copy_from_slice(&rmaj.to_le_bytes());
+    x[132..136].copy_from_slice(&rmin.to_le_bytes());
+    x[136..140].copy_from_slice(&dmaj.to_le_bytes());
+    x[140..144].copy_from_slice(&dmin.to_le_bytes());
+    Step::Done(if copy_to_user(out, &x) { 0 } else { -EFAULT })
+}
+
+/// statfs and fstatfs (hito N13): one file system for every path, 1 GiB of 4 KiB blocks, half of
+/// them free, and Hélix's own type ("HELX").
+fn statfs(out: u64) -> i64 {
+    let mut f = [0u8; 120];
+    let put = |f: &mut [u8; 120], i: usize, v: u64| f[i..i + 8].copy_from_slice(&v.to_le_bytes());
+    put(&mut f, 0, 0x4845_4c58); // f_type
+    put(&mut f, 8, PAGE); // f_bsize
+    put(&mut f, 16, 1 << 18); // f_blocks: 1 GiB
+    put(&mut f, 24, 1 << 17); // f_bfree
+    put(&mut f, 32, 1 << 17); // f_bavail
+    put(&mut f, 40, 1 << 16); // f_files
+    put(&mut f, 48, 1 << 15); // f_ffree
+    put(&mut f, 64, 255); // f_namelen
+    put(&mut f, 72, PAGE); // f_frsize
+    if copy_to_user(out, &f) { 0 } else { -EFAULT }
+}
+
+/// sysinfo (hito N13): the time since boot, the memory (in bytes), and how many processes.
+fn sysinfo(out: u64) -> i64 {
+    let (free, total) = memory::frame_counts();
+    let mut info = [0u8; 112];
+    let put = |info: &mut [u8; 112], i: usize, v: u64| info[i..i + 8].copy_from_slice(&v.to_le_bytes());
+    put(&mut info, 0, now_ns() / 1_000_000_000); // uptime
+    put(&mut info, 32, total as u64 * PAGE); // totalram
+    put(&mut info, 40, free as u64 * PAGE); // freeram
+    info[80..82].copy_from_slice(&(processes::count() as u16).to_le_bytes()); // procs
+    info[104..108].copy_from_slice(&1u32.to_le_bytes()); // mem_unit
+    if copy_to_user(out, &info) { 0 } else { -EFAULT }
+}
+
+/// prctl (hito N13): a thread's name (PR_SET_NAME and PR_GET_NAME, /proc's comm), and the
+/// options programs set and read that change nothing here.
+fn prctl(p: &mut Task, id: u64, option: u64, arg: u64) -> i64 {
+    match option {
+        // PR_SET_NAME: 16 bytes at most, with its ending 0, as Linux keeps it.
+        15 => {
+            let mut name = [0u8; 16];
+            for (i, b) in name.iter_mut().enumerate().take(15) {
+                let mut c = [0u8; 1];
+                if !copy_from_user(arg + i as u64, &mut c) {
+                    return -EFAULT;
+                }
+                if c[0] == 0 {
+                    break;
+                }
+                *b = c[0];
+            }
+            let len = name.iter().position(|&c| c == 0).unwrap_or(15);
+            p.thread_name = Some(name[..len].to_vec());
+            let _ = id;
+            0
+        }
+        // PR_GET_NAME.
+        16 => {
+            let mut name = [0u8; 16];
+            let own = crate::procfs::comm_of(p);
+            name[..own.len().min(15)].copy_from_slice(&own[..own.len().min(15)]);
+            if copy_to_user(arg, &name) { 0 } else { -EFAULT }
+        }
+        // PR_SET_PDEATHSIG, PR_SET_DUMPABLE, PR_SET_TIMERSLACK, PR_SET_CHILD_SUBREAPER and
+        // PR_SET_NO_NEW_PRIVS: taken.
+        1 | 4 | 29 | 36 | 38 => 0,
+        // PR_GET_PDEATHSIG: none.
+        2 => {
+            if copy_to_user(arg, &0u32.to_le_bytes()) {
+                0
+            } else {
+                -EFAULT
+            }
+        }
+        // PR_GET_DUMPABLE: yes. PR_GET_NO_NEW_PRIVS: no. PR_CAPBSET_READ: no capability is
+        // anyone's (there is no root).
+        3 => 1,
+        39 | 23 => 0,
+        _ => -EINVAL,
+    }
+}
+
+/// close_range (hito N13): the descriptors from `first` to `last`, closed, or with
+/// CLOSE_RANGE_CLOEXEC, closed when the process runs another program.
+fn close_range(p: &mut Task, first: u64, last: u64, flags: u64) -> i64 {
+    if first > last || flags & !(2 | 4) != 0 {
+        return -EINVAL;
+    }
+    let end = last.min(p.fds.len() as u64 - 1);
+    for fd in first..=end {
+        if flags & 4 != 0 {
+            if let Some(f) = p.fds[fd as usize].as_mut() {
+                f.cloexec = true;
+            }
+        } else {
+            p.close_fd(fd);
+        }
+    }
+    0
+}
+
+/// madvise: MADV_DONTNEED and MADV_FREE give back the pages of anonymous private memory, which
+/// is zero when touched next, as on Linux (glibc's calloc counts on it); any other advice, or
+/// memory of a file, is taken and changes nothing.
+fn madvise(p: &mut Task, at: u64, len: u64, advice: u64) -> i64 {
+    if at % PAGE != 0 {
+        return -EINVAL;
+    }
+    if advice != 4 && advice != 8 || len == 0 {
+        return 0;
+    }
+    let Some((start, end)) = span(at, len) else { return -EINVAL };
+    let root = sched::current_root();
+    let anonymous: Vec<(u64, u64)> = p
+        .regions
+        .iter()
+        .filter(|&&(s, e, prot)| s < end && e > start && prot & ANONYMOUS != 0)
+        .map(|&(s, e, _)| (s.max(start), e.min(end)))
+        .collect();
+    for (s, e) in anonymous {
+        for a in memory::mapped_in(root, s, e) {
+            release(root, a);
+        }
+    }
+    0
 }
 
 // --- Memory --------------------------------------------------------------------------------------
@@ -2533,6 +3698,36 @@ pub static BOTH_AT_ONCE: AtomicU64 = AtomicU64::new(0);
 /// Mappings and mprotects asked for writable and executable at once, given (with leave to
 /// alternate) as pages that are one or the other.
 pub static BOTH_ASKED: AtomicU64 = AtomicU64::new(0);
+/// Hito N13: mappings and mprotects asked for writable and executable at once, and refused (W^X).
+pub static BOTH_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// Hito N13: what the kernel refused to the programs, so far: memory writable and executable at
+/// once (W^X), and code that is not of a file of the sealed disk (seal.rs).
+#[derive(Clone, Copy)]
+pub struct Refused {
+    pub writable_executable: u64,
+    pub unsealed_code: u64,
+}
+
+impl Refused {
+    pub fn since(&self, before: &Refused) -> Refused {
+        Refused {
+            writable_executable: self.writable_executable - before.writable_executable,
+            unsealed_code: self.unsealed_code - before.unsealed_code,
+        }
+    }
+
+    pub fn none(&self) -> bool {
+        self.writable_executable == 0 && self.unsealed_code == 0
+    }
+}
+
+pub fn refused() -> Refused {
+    Refused {
+        writable_executable: BOTH_REFUSED.load(Ordering::Relaxed),
+        unsealed_code: crate::seal::REFUSED.load(Ordering::Relaxed),
+    }
+}
 
 /// W^X, with leave to alternate (hito N9). A page of a region asked for writable and
 /// executable, of a program on MAY_ALTERNATE, is one or the other, never both: running it
@@ -2634,7 +3829,7 @@ fn set_prot(p: &mut Task, start: u64, end: u64, prot: u64) {
         .regions
         .iter()
         .filter(|&&(s, e, _)| s < end && e > start)
-        .map(|&(s, e, old)| (s.max(start), e.min(end), old & FROM_LAYER))
+        .map(|&(s, e, old)| (s.max(start), e.min(end), old & (FROM_LAYER | ANONYMOUS)))
         .collect();
     for (s, e, kept) in inside {
         forget(p, s, e);
@@ -2703,6 +3898,7 @@ fn mmap(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, fd: u
     }
     if prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 {
         if !may_alternate(p) {
+            BOTH_REFUSED.fetch_add(1, Ordering::Relaxed);
             return Step::Done(-EACCES); // W^X
         }
         BOTH_ASKED.fetch_add(1, Ordering::Relaxed);
@@ -2714,7 +3910,35 @@ fn mmap(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, fd: u
         Ok(start) => start,
         Err(e) => return Step::Done(e),
     };
-    Step::Done(reserve(p, start, len, prot))
+    let anonymous = if flags & MAP_SHARED == 0 { ANONYMOUS } else { 0 };
+    Step::Done(reserve(p, start, len, prot | anonymous))
+}
+
+/// mmap of /dev/fb0 (hito N12): the framebuffer's own pages, borrowed (they are not the task's,
+/// and are never freed with it), shared with whoever else maps them.
+fn map_framebuffer(p: &mut Task, hint: u64, len: u64, prot: u64, flags: u64, offset: u64) -> Step {
+    let Some(fb) = screen::framebuffer() else { return Step::Done(-ENODEV) };
+    let size = fb.size.div_ceil(PAGE) * PAGE;
+    if flags & MAP_SHARED == 0
+        || prot & PROT_EXEC != 0
+        || offset % PAGE != 0
+        || offset.checked_add(len).is_none_or(|e| e > size)
+    {
+        return Step::Done(-EINVAL);
+    }
+    let start = match place(p, hint, len, flags) {
+        Ok(start) => start,
+        Err(e) => return Step::Done(e),
+    };
+    let r = reserve(p, start, len, prot);
+    if r < 0 {
+        return Step::Done(r);
+    }
+    let root = sched::current_root();
+    for i in 0..len.div_ceil(PAGE) {
+        memory::map(root, start + i * PAGE, fb.base + offset + i * PAGE, page_flags(prot) | memory::BORROWED);
+    }
+    Step::Done(start as i64)
 }
 
 /// Where a mapping of `len` bytes goes, as `flags` say: at `hint` (fixed; what was there goes),
@@ -2767,6 +3991,9 @@ fn reserve(p: &mut Task, start: u64, len: u64, prot: u64) -> i64 {
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn map_file(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, fd: u64, offset: u64) -> Step {
+    if matches!(p.what(fd), Some(What::Framebuffer)) {
+        return map_framebuffer(p, hint, len, prot, flags, offset);
+    }
     let (handle, inode, file_size, access, path) = match p.what(fd) {
         Some(What::Disk { handle, directory: false, inode, size, access, path }) => {
             (*handle, *inode, *size, *access, path.clone())
@@ -2889,6 +4116,8 @@ fn map_kept(p: &mut Task, fill: Fill, prot: u64, inode: u64, first: u64, in_file
 /// In a region's protection: a mapping of a file of the writable layer, which with a seal can
 /// never become executable (hito N11). Above Linux's PROT_ bits.
 const FROM_LAYER: u64 = 1 << 32;
+/// In a region's protection: anonymous private memory, which madvise can give back (hito N13).
+const ANONYMOUS: u64 = 1 << 33;
 
 /// mmap of a file of the writable layer (hito N9): the server says where its pages are, made
 /// if missing (PAGES), and a shared mapping maps those very pages, so that what one process
@@ -2964,6 +4193,7 @@ fn mprotect(p: &mut Task, at: u64, len: u64, prot: u64) -> i64 {
     }
     if prot & PROT_WRITE != 0 && prot & PROT_EXEC != 0 {
         if !may_alternate(p) {
+            BOTH_REFUSED.fetch_add(1, Ordering::Relaxed);
             return -EACCES; // W^X
         }
         BOTH_ASKED.fetch_add(1, Ordering::Relaxed);

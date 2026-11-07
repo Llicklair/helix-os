@@ -12,7 +12,7 @@ andamio, la vía que el whitepaper da para la fase 1. A partir de aquí:
 
 | El whitepaper | En el núcleo |
 |---|---|
-| Microkernel en Rust: el núcleo solo gestiona memoria, planificación, interrupciones y comunicación entre procesos | Eso y nada más. Drivers, sistemas de ficheros y red, fuera, como procesos (hitos posteriores) |
+| Microkernel en Rust: el núcleo solo gestiona memoria, planificación, interrupciones y comunicación entre procesos | Eso, y la traducción de las llamadas de cada personalidad a esas cuatro cosas. Drivers, sistemas de ficheros y red, fuera, como procesos (la línea exacta, en «Qué entra en el anillo 0», abajo) |
 | Unos pocos miles de líneas, para poder verificarlo | Se cuenta en cada hito. **Ninguna dependencia de fuera del repositorio**: todo lo que se ejecuta en el anillo 0 está aquí y se puede leer |
 | Capacidades no falsificables; no hay root | Cada tarea solo puede usar lo que su tabla de capacidades le da (hito N3) |
 | La capa inmune observa los eventos del núcleo | El motor (`helix-immune`, ya `no_std`) ve las llamadas al sistema directamente, sin eBPF (hito N3) |
@@ -53,7 +53,7 @@ Lo que se unifica:
 
 Piezas sueltas ya hay: Linux con Wine y Darling ejecuta algunos programas de los tres. Lo
 que no existe es un núcleo propio con las tres personalidades nativas, los drivers de los
-tres y un solo modelo de seguridad. El último hito (N16) lo demuestra.
+tres y un solo modelo de seguridad. El último hito (N17) lo demuestra.
 
 ### macOS: sus ideas, no sus programas (decidido el 2026-11-02)
 
@@ -75,6 +75,55 @@ Lo que Hélix toma de macOS:
 
 La unificación queda en Linux y Windows: sus programas y sus drivers, sobre un solo núcleo y un
 solo modelo de seguridad, con lo mejor de macOS dentro.
+
+## Qué entra en el anillo 0 (decidido el 2026-11-04)
+
+Al contar el núcleo durante N12 salió algo que no estaba escrito: la personalidad Linux vive en el
+anillo 0, y es la mitad del núcleo. De unas 12 150 líneas, sin las pruebas de arranque, unas 6 100
+son suyas: la traducción de las llamadas (`linux.rs`), los procesos, las señales, las tuberías, los
+sockets `AF_UNIX` y `futex`. En un microkernel estricto, esa capa sería un proceso más. Marcos dejó
+la decisión a esta sesión, y la personalidad se queda dentro, con esta línea:
+
+- **En el anillo 0**:
+  - memoria, planificación, interrupciones y comunicación entre procesos;
+  - la traducción de las llamadas de cada personalidad a esas cuatro cosas. Los procesos, los
+    hilos, las señales, las tuberías, los sockets locales y `futex` de Linux son planificación y
+    comunicación, con la forma de Linux;
+  - las páginas de los ficheros que el núcleo guarda (mejora 6), que son memoria;
+  - la ley y el sistema inmune, que juzgan cada llamada, como pide el whitepaper.
+- **Fuera, siempre**:
+  - todo lo que habla con un dispositivo (los drivers);
+  - todo formato de disco y la lógica de los ficheros (`fs`);
+  - las pilas de red;
+  - el servidor de pantalla (el núcleo solo pinta sus barras de arranque, hasta que alguien abre
+    `/dev/fb0`);
+  - y todo código que no esté escrito en este repositorio. Los drivers ajenos de N16 son procesos
+    aislados.
+
+**Por qué**:
+- **Sacarla convertiría cada llamada de Linux en un mensaje de ida y vuelta** a otro proceso. En
+  la misma máquina emulada, una llamada de Linux cuesta hoy unos 650 ciclos en Hélix y 2087 en
+  Linux (N4.6, N8). Un mensaje de ida y vuelta entre dos tareas cuesta unos 90 000 (N3.6). Con eso,
+  `getppid` pasaría de costar tres veces menos que en Linux a costar unas 40 veces más. Wine, que
+  hace miles de llamadas, lo notaría entero.
+- **Lo que el microkernel protege, para la unificación, sigue fuera**: el código ajeno y los
+  drivers. Es ahí donde entran los millones de líneas.
+- **No es un diseño nuevo.** XNU lleva su capa BSD dentro del núcleo, junto a Mach, y WSL1
+  traducía las llamadas de Linux dentro del núcleo de Windows (`lxcore.sys`). NT 4.0 metió la parte
+  gráfica de Win32 en el núcleo por lo mismo: el coste de los mensajes.
+
+**Lo que cuesta, dicho**:
+- **La personalidad es la mayor superficie del anillo 0.** Todo programa de Linux entra por ella,
+  y Wine con él, y un fallo suyo es un fallo del núcleo.
+- **Lo que la contiene**:
+  - está escrita aquí, en Rust, desde lo publicado y sin código de fuera;
+  - la ley y el sistema inmune ven cada llamada;
+  - sus líneas se cuentan en cada hito.
+- **Hélix es, por tanto, un núcleo híbrido**: microkernel en lo que lleva fuera, y con las
+  personalidades dentro.
+
+**Se vuelve a mirar** cuando un mensaje de ida y vuelta cueste del orden de una llamada de Linux en
+Linux.
 
 ### Cómo se conoce lo cerrado
 
@@ -125,10 +174,11 @@ derecho.
 | N10 | Personalidad Windows: programas PE de consola de Windows, sin tocar, sobre Wine y la personalidad Linux | **cumplido** (2026-11-02) |
 | N11 | Lo mejor de macOS (1), **el sistema sellado**: el disco del sistema, sellado y comprobado al leerlo, de solo lectura, y solo corren sus programas | **cumplido** (2026-11-03) |
 | N12 | Pantalla, teclado y ratón, fuera del núcleo, y un servidor de pantalla propio que habla Wayland: programas de Wayland de Ubuntu, sin tocar, se ven y reciben la entrada como en Linux | — |
-| N13 | El escritorio de Hélix sobre el núcleo propio: el `ui/` de hoy, en el WebKit de Ubuntu sin tocar, sobre ese servidor. **Se retira el andamio**: Hélix Live deja de necesitar Linux | — |
-| N14 | La red: un driver de red fuera del núcleo, y los programas de Linux hablan por ella | — |
-| N15 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
-| N16 | **La unificación**: un programa de Linux y uno de Windows, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, en el sistema sellado, y medidos frente a cada sistema original | — |
+| N13 | El escritorio de Hélix sobre el núcleo propio: el `ui/` de hoy y su servidor, en el WebKit y el Python de Ubuntu sin tocar, sobre ese servidor de pantalla, igual que en Linux | — |
+| N14 | **Se retira el andamio**: Hélix Live sobre su núcleo, sin Linux debajo: arranca en el escritorio, se instala, se apaga, aprende en su primer arranque, y el escritorio enseña el sistema inmune del núcleo | — |
+| N15 | La red: un driver de red fuera del núcleo, y los programas de Linux hablan por ella | — |
+| N16 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
+| N17 | **La unificación**: un programa de Linux y uno de Windows, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, en el sistema sellado, y medidos frente a cada sistema original | — |
 
 El 2026-11-02, antes de empezarlo, el antiguo N2 se partió en dos (N2 y N3): era
 demasiado para un solo paso, y cada mitad se puede comprobar sola. Ese mismo día, con N3
@@ -151,6 +201,10 @@ del núcleo, a cero), y se cumplieron juntas, también el 2026-11-03. Ese día, 
 («pantalla, teclado, ratón y red: el escritorio») se partió en tres, como N2 y N5: la pantalla y la
 entrada con un servidor de Wayland (N12), el escritorio (N13) y la red (N14). Los dos últimos hitos
 corrieron dos números (N15 y N16). Donde una sección anterior dice «la red: N12», es ahora N14.
+El 2026-11-04, antes de empezarlo, N13 se partió en dos: el escritorio (N13) y retirar el andamio
+(N14), que es mucho más que el escritorio. Los tres últimos corrieron un número: la red es N15, los
+drivers ajenos N16 y la unificación N17. Donde una sección anterior dice N14, N15 o N16 para esos,
+es ahora N15, N16 y N17.
 
 ## Hito N1 · el núcleo arranca y se gobierna solo (fijado el 2026-11-01, antes de construirlo)
 
@@ -2662,6 +2716,39 @@ sus casos dan lo mismo que en Linux y en Windows:
 | Q5 | **Lo demás, igual.** N1 a N11 y las mejoras 6 a 12 pasan en los 3 arranques normales |
 | Q6 | **Medido**, en la misma máquina emulada, con el mismo servidor en Hélix y en Linux: los cuadros por segundo de `weston-simple-shm` y lo que tarda el servidor en componer y copiar la pantalla entera |
 
+**Cómo quedó, y lo que difiere del diseño fijado (antes de medir).** Cinco arranques de desarrollo
+(`ONLY=N12`, que nunca cuentan) llevaron a lo que se mide. En el último, Q1 a Q4 se cumplieron.
+- **El núcleo.**
+  - `/dev/fb0` y `/dev/input/eventN` son dos clases nuevas de descriptor de la personalidad Linux,
+    como `/dev/null`.
+  - `memfd_create` es abrir `/tmp` con `O_TMPFILE`: `fs` hace un fichero de la capa sin nombre,
+    que dura mientras alguien lo tiene abierto. `fallocate` es un `TRUNCATE` que solo alarga.
+  - `F_ADD_SEALS` se acepta y no se guarda.
+  - `/dev/shm/X` es `/tmp/.shm-X`.
+  - Los drivers de entrada duermen entre mirada y mirada con una llamada nativa nueva, `SLEEP`.
+    Sin ella, un driver que sondea siempre se habría quedado la CPU.
+- **Lo que no se esperaba.**
+  - libxkbcommon 1.6 no arranca si no hay ninguna de sus carpetas por defecto, y `wev` se caía. En
+    los dos sistemas hay `/usr/share/X11/xkb` con una nota (`kernel/xkb-note.txt`). El mapa llega
+    entero del servidor, y de la carpeta no se lee nada.
+  - QEMU 8.2 se cae (`abort`) con el `device` de `input-send-event` y `-display none`. La entrada
+    va sin él: QEMU la da al dispositivo activo de cada clase, que es el de virtio.
+  - El Linux de Ubuntu deja la consola del framebuffer para cuando alguien escriba en ella. Hasta
+    entonces nadie pone el modo, y lo que se escribe en `/dev/fb0` no llega a la pantalla. Por eso
+    arranca con `fbcon=nodefer` y sin cursor (`vt.global_cursor_default=0`). Es la configuración del
+    Linux con el que se compara, no de Hélix.
+  - `wev` escribe el número de serie de `modifiers` mal (es el grupo), por un fallo suyo de
+    `printf`. Sale igual en los dos sistemas.
+- **La entrada lleva una tecla más que la fijada**: F12 al final. Dice que la entrada ha
+  terminado: el arranque espera a que el servidor la suelte.
+- **Lo que no se compara**, y por qué:
+  - **los tiempos** (`time:`);
+  - **cuántos dispositivos de entrada hay**: Linux tiene además el teclado y el ratón PS/2 de la
+    máquina, a los que no llega nada;
+  - **por qué se fue cada cliente**: al matar a `weston-simple-shm`, Linux puede decir
+    `ECONNRESET` donde Hélix dice `EPIPE`;
+  - **el orden en que se van los dos `wev`** cuando se cierran a la vez.
+
 **Lo que N12 no cubre, y se dice**:
 - **Otra resolución** que la que deja el firmware, y la aceleración: se pinta con la CPU.
 - **El portapapeles y arrastrar**: `wl_data_device_manager` está, pero vacío.
@@ -2669,3 +2756,406 @@ sus casos dan lo mismo que en Linux y en Windows:
 - **Ventanas que se mueven o se apilan con el ratón**: el servidor las pone, una tras otra, en
   sitios fijos.
 - **El sonido.**
+
+**Primera tanda medida (2026-11-03, de 22:09 a 23:21): no cumplida.** Se pasó
+`bash kernel/run.sh` con el código de `d4327f2`. Antes de empezar, el PC estaba al 8 % de CPU, y la
+otra sesión, parada.
+- **Lo que se cumplió, en el arranque de `kernel/n12.sh`:**
+  - Q1: las dos fotos, iguales byte a byte, y la trama de `wev`, 306 991 de 306 991 píxeles;
+  - Q2: 118 de 118 líneas iguales;
+  - Q3 y Q4;
+  - Q6, medido:
+
+    | | `weston-simple-shm` | La pantalla entera, compuesta y copiada (mediana) |
+    |---|---|---|
+    | Hélix | 701 cuadros en 3,18 s | 3146 µs |
+    | Linux 6.8 | 271 cuadros en 3,08 s | 3208 µs |
+
+  También pasaron los arranques de N11, las cadenas de las mejoras 7 y 8 y `kernel/m11.sh`.
+- **Lo que falló: Q5. Pasó 1 de los 3 arranques normales.**
+  - **El arranque 1**, por M11.1, la C1 de la mejora 11: 532 222 ciclos por vuelta, y el máximo es
+    450 000. M12.3 cae con ella, porque pide que todo lo anterior pase. El arranque 3 dio 396 220.
+  - **El arranque 2** se colgó en N7.3, en `linux-check signal`, hasta que el límite de una hora lo
+    cortó (exit 124). Por eso los casos de N8, N9 y N10 salen iguales a Linux «en 2 de 3
+    arranques»: al 2 le faltan.
+
+Los brutos están en [`evidence/n12/primera-tanda/`](evidence/n12/primera-tanda/). El
+`serial-1.log` lo pisó el primer arranque de diagnóstico, pero sus líneas `HELIX-` están en
+`run.log`.
+
+**Qué era el cuelgue: un proceso que empezaba con pid 0.**
+- **Cómo se encontró.** Se hicieron arranques de diagnóstico con `ONLY=D7`, un parche que no se
+  sube (está en `diagnostico/`). Cada uno repite `linux-check signal` 320 veces, con pausas
+  distintas antes del `kill` del hijo, y tiene un vigilante que vuelca la tabla del planificador
+  si una vuelta tarda demasiado.
+  - De los cuatro, tres se colgaron, en las vueltas 27, 42 y 26. El padre giraba en su bucle sin
+    ninguna señal pendiente, y el hijo ya había terminado.
+  - El tercero escribía cada llamada en el puerto serie, y no se colgó en 320 vueltas: escribir
+    cambia los tiempos.
+  - El cuarto usó un anillo de eventos en memoria, que no escribe nada mientras corre: cada entrada
+    y salida de trampa de `linux-check`, y cada `kill`. Ahí estaba la causa (`d7-4-anillo-serial.log`).
+- **Lo que pasó.**
+  - El `getpid` del padre devolvió 0.
+  - El hijo hizo `kill(0, SIGUSR1)` y recibió ESRCH: en Hélix no hay grupos de procesos.
+  - El padre se quedó esperando la señal para siempre.
+- **Por qué 0.**
+  - `spawn_linux` metía la tarea en el planificador y le ponía el pid después. Se llama desde un
+    hilo del núcleo con las interrupciones abiertas.
+  - La entrada en el planificador se hace con las interrupciones cerradas. Un tic del reloj que
+    llegue mientras tanto se atiende nada más abrirlas, y el proceso nuevo puede correr antes de
+    tener su pid. `linux-check` hace sus 22 llamadas, `getpid` incluida, dentro del mismo tic.
+- **Viene de N8** (`cf003f3`), cuando el pid pasó a ser del proceso y a ponerse después de
+  crearlo. No es de N12. Es la primera vez que sale en una tanda medida.
+
+**Lo que cambia, antes de la segunda tanda.**
+- El pid se pone dentro de la entrada en el planificador (`sched.rs`, `insert_at`), en la misma
+  sección sin interrupciones: un proceso nuevo ya no corre nunca sin él.
+- Se quitan las tres asignaciones que venían después: dos en `task.rs` y la de `fork` en
+  `processes.rs`. La de `fork` no tenía carrera, porque corre dentro de una llamada con las
+  interrupciones cerradas.
+- Con el arreglo, el mismo diagnóstico, anillo incluido: 320 vueltas y ningún cuelgue
+  (`d7-5-arreglado-serial.log`).
+
+**M11.1 en el arranque 1, sin explicar.** Ese arranque también fue más lento en N8.6 (crear y
+esperar un hilo: 836 601 ciclos, frente a 512 899 en el arranque 3) y en N9.5 (1,14 veces). Lo
+demás que se mide salió igual, con un ±5 %, salvo la segunda medida de N5.6, que en el 1 fue
+más rápida (0,71 veces). N8.6 ya dio 885 192 una vez en la tercera tanda de la
+mejora 11. No se ha encontrado por qué. Si la segunda tanda lo repite, se investiga antes de nada.
+
+**Segunda tanda medida (2026-11-03 y 04, de 23:54 a 00:11): no cumplida.** Se pasó
+`bash kernel/run.sh` con el código de `99d85fc`, el arreglo del pid incluido. Windows se vigiló a
+la vez (`kernel/out/perfdiag/win.ps1`), como en la mejora 11. Antes de empezar, el PC estaba al 14 %
+de CPU.
+- **Lo que se cumplió:**
+  - el cuelgue no volvió;
+  - en el arranque de `kernel/n12.sh`, Q1 a Q4: las fotos, iguales byte a byte; la trama de `wev`,
+    306 991 de 306 991 píxeles; 118 de 118 líneas iguales;
+  - los arranques 1 y 2: M11.1 en 395 210 y 421 893 ciclos; el 3, en 414 165;
+  - los arranques de N11, las cadenas de las mejoras 7 y 8 y `kernel/m11.sh`.
+- **Lo que falló: Q5, por el arranque 3. M12.2**, la K2 de la mejora 12: de 50 `abre 1000`, cada
+  uno un proceso nuevo, la mediana fue de 434 673 ciclos y el peor de 958 135. Son 2,2 veces la
+  mediana, y el máximo son 2.
+- **Lo que vio Windows en ese momento.** Por el tamaño de `serial-3.log`, M12.2 corrió de 00:05:11 a
+  00:05:21.
+  - A las 00:04:44 arrancó en el PC el cliente de un juego (Riot Client, y luego League of
+    Legends).
+  - De 00:05:09 a 00:05:15, las 12 CPU lógicas estuvieron al 76–100 %, y `RiotClientServices`
+    llegó a gastar casi 3 CPU.
+  - Antes de las 00:04, la carga media fue del 10 al 14 % (21 % en el primer minuto, el de la
+    compilación); después, del 37 al 58 %.
+  - Los arranques 1 y 2 (de 23:54 a 00:01) corrieron con el PC tranquilo, y pasaron.
+  - Bajo TCG, el reloj de ciclos del invitado sigue al del anfitrión: si al hilo de QEMU le quitan
+    la CPU, la medida crece.
+- **También salió distinto, y es de Linux: N7.2, el caso 5.** Linux escribió «Terminated» y los tres
+  arranques de Hélix no. Es la carrera del lado de Linux que describe N7, y que ya salió en N9 y N11.
+  Como en N11, se repetirá solo el arranque de Linux. Aún no se ha hecho, porque el PC está ocupado.
+- **Q6** se midió con el juego ya en marcha: `weston-simple-shm` hizo 467 cuadros en Hélix y 138 en
+  Linux (701 y 271 en la primera tanda), y la composición tardó 4194 µs y 6052 µs. No vale como
+  medida.
+
+Los brutos están en [`evidence/n12/segunda-tanda/`](evidence/n12/segunda-tanda/), con lo que vio
+Windows en `windows.log`.
+
+**Estado (2026-11-04, 00:20): no cumplido.** Ninguna de las dos tandas cumplió, y los criterios no se
+mueven. La tercera tanda se pasa cuando el PC esté libre: con un juego en marcha, la medida no vale y
+además le quita CPU.
+
+## Hito N13 · el escritorio de Hélix sobre su núcleo (fijado el 2026-11-04, antes de construirlo)
+
+El escritorio de Hélix Live es hoy `ui/`, una página que sirve `ui/serve.py` en 127.0.0.1:8090.
+La enseña WebKitGTK, en una ventana a pantalla completa (`os/rootfs/usr/lib/helix/desktop/kiosk.py`),
+dentro de `cage` y sobre el Linux de Ubuntu. N13 lo lleva al núcleo de Hélix: el mismo `ui/` y el
+mismo `serve.py`, sobre `helix-display` (N12), con el WebKit y el Python de Ubuntu sin tocar sobre
+la personalidad Linux. Retirar el andamio entero, con el arranque, la instalación y el sistema
+inmune en el escritorio, es N14 (se partió antes de empezar, en la sección de los hitos).
+
+**Antes de fijar esto se miró lo que piden los programas**, en Linux como herramienta de
+desarrollo. La sesión de Hélix Live corrió bajo `cage` sin pantalla, en un contenedor de Ubuntu
+24.04, con `strace` y `WAYLAND_DEBUG`. Los paquetes de ese día: WebKitGTK 2.52.6, GTK 3.24.41,
+GLib 2.80.0, Mesa 25.2.8 y Python 3.12.3.
+- **Procesos.**
+  - El quiosco, `WebKitNetworkProcess` y `WebKitWebProcess`, con unos 40 hilos entre los tres, y
+    una vez `gst-plugin-scanner`, de GStreamer.
+  - Unos 470 MB de memoria residente entre los tres.
+  - Sin `bubblewrap` (la API 4.1 de WebKitGTK no aísla por defecto) y sin D-Bus (lo busca y
+    sigue sin él).
+- **Wayland.** GTK 3 se ata a `wl_compositor`, `wl_shm`, `wl_subcompositor`, `wl_seat`,
+  `wl_output`, `wl_data_device_manager` y `xdg_wm_base`, y a dos opcionales
+  (`zxdg_output_manager_v1` y la decoración de KDE). `helix-display` no tiene `wl_subcompositor`.
+- **La red.**
+  - El quiosco habla con `serve.py` por TCP a 127.0.0.1:8090: 27 conexiones al cargar.
+  - GLib pide además dos sockets `AF_NETLINK`, para saber si hay red, que pueden fallar.
+- **Llamadas que faltan en la personalidad.**
+  - Sin alternativa:
+    - `timerfd_create` y `timerfd_settime`, que WebKit usa en sus tres procesos;
+    - `eventfd2`, `prctl`, `statx`, `statfs`, `fstatfs` y `sysinfo`;
+    - las de prioridad (`sched_setscheduler` y sus vecinas), `getresuid` y `getresgid`;
+    - `close_range`, `mremap`, `mlock`, `fadvise64`, `flock` y `fchown`.
+  - Con alternativa: glibc o GLib la usan si reciben `ENOSYS`.
+    - `rseq`, `clone3`, `pidfd_open` e `inotify_init1`;
+    - `epoll_create1`: Python solo lo prueba al importar `selectors`, y si no está usa `poll`.
+- **`/proc` y `/sys`.**
+  - `/proc/self/maps`: glibc lo lee para saber dónde está la pila del hilo principal, y
+    JavaScriptCore se lo pide.
+  - Además `statm`, `status`, `cmdline`, `mounts` y `meminfo`, y `/sys/devices/system/cpu`.
+  - Hélix no tiene un `/proc` propio, solo los enlaces de N10.
+- **Dos cosas que chocan con las reglas de Hélix**, y está bien que choquen:
+  - **JavaScriptCore reserva 1 GiB escribible y ejecutable a la vez** para su JIT, y Mesa compila
+    sus *shaders* con LLVM (llvmpipe). Sin EGL, WebKit 2.52 no arranca («Could not create default
+    EGL display»).
+  - **`kiosk.py`**: los *callbacks* de PyGObject pasan por libffi, que pide una página
+    escribible y ejecutable. Si se le niega, mapea dos veces un memfd, una para escribir y otra
+    para ejecutar. Hélix niega las dos cosas: W^X (N4 y N9), y que solo corra código del disco
+    sellado (N11).
+- **Las dos tienen salida sin tocar WebKit ni Mesa.**
+  - JavaScriptCore sin JIT (`JSC_useJIT=0`), con su intérprete.
+  - Mesa con `softpipe`, que interpreta en vez de compilar (`GALLIUM_DRIVER=softpipe`,
+    `DRAW_USE_LLVM=0`).
+  - Skia dibujando en la CPU (`WEBKIT_SKIA_ENABLE_CPU_RENDERING=1`).
+  - El quiosco, en C: `kernel/helix-kiosk/kiosk.c` hace lo mismo que `kiosk.py`.
+
+  Con eso, en la traza no queda ninguna página escribible y ejecutable, ni código que no venga de
+  un fichero. El escritorio se ve igual. La sonda del quiosco sigue parada dos veces: por la CSP
+  de la página y por el propio quiosco.
+- **Las fotos pueden ser iguales.**
+  - Las animaciones se paran y la hora de la página se fija.
+  - Si Skia pinta en un solo hilo (`WEBKIT_SKIA_CPU_PAINTING_THREADS=0`), dos arranques dan la
+    misma foto, byte a byte.
+  - Con varios hilos, difieren 10 píxeles, en un punto, en las esquinas redondeadas.
+
+**Diseño**:
+- **Los programas.**
+  - `helix-display` (N12).
+  - `serve.py`, en el Python de Ubuntu.
+  - `helix-kiosk`, en C y nuestro, sobre el WebKitGTK de Ubuntu.
+  - Los paquetes de Ubuntu, con su SHA-256, en `kernel/n13-debs.txt`, en el disco sellado.
+  - Lo que los paquetes generan al instalarse (la caché de fontconfig, los cargadores de
+    gdk-pixbuf, los esquemas de GLib y los módulos de GIO) se genera al hacer el disco, con las
+    herramientas de Ubuntu en el ordenador de desarrollo, y se lista.
+- **La configuración**, igual en Hélix y en Linux:
+  - sin JIT, con `softpipe` y Skia en un hilo de la CPU;
+  - sin *dmabuf* ni modo compuesto, como en Hélix Live.
+
+  Es lo que piden las reglas de Hélix, no un arreglo para la prueba.
+- **127.0.0.1 en la personalidad Linux.**
+  - `AF_INET` con `SOCK_STREAM` a 127.0.0.1 es comunicación entre procesos, como un socket
+    `AF_UNIX`, sin paquetes, sin IP y sin TCP. Por eso entra en el anillo 0, dentro de la línea
+    fijada arriba («Qué entra en el anillo 0»). La red de verdad, con su pila, sigue fuera (N15).
+  - Cualquier otra dirección da `ENETUNREACH`, y `AF_INET6` y `AF_NETLINK`, `EAFNOSUPPORT`.
+- **Lo que falta de la personalidad.** Entran las llamadas de la lista que no tienen
+  alternativa, cada una como dice su página de manual. Las que la tienen siguen dando `ENOSYS`.
+- **`/proc`.** Lo que haga falta de `/proc/self` y de `/proc/<pid>` lo genera la personalidad con
+  lo que sabe el núcleo, como `/dev/fb0`. Lo demás sigue sin estar.
+- **`helix-display`**: `wl_subcompositor`, si GTK la pide de verdad, y pantalla completa para la
+  ventana que la pida (`xdg_toplevel.set_fullscreen`).
+- **La hora.**
+  - Hoy los relojes de Hélix empiezan en el arranque, y el escritorio diría 1970.
+  - `helix-boot` pide la hora al firmware (`GetTime`, de UEFI) antes de salir de él, y el núcleo
+    la da como `CLOCK_REALTIME`.
+  - No es un driver: la hora la da el firmware, como el mapa de memoria.
+- **Se mide en un arranque aparte, `kernel/n13.sh`**, como `n12.sh`.
+  - Arranca Hélix y luego el Linux 6.8 de Ubuntu con OVMF. Los dos llevan 2 GiB, el mismo
+    servidor de pantalla, los mismos programas y la misma configuración.
+  - La página va en modo de prueba (`HELIX_DESKTOP_TEST=1`, en `kiosk.c`): sin animaciones y con la
+    hora fija.
+  - Cuando el escritorio ha cargado, el host toma la foto. Luego manda la misma entrada a los dos:
+    un clic en la nota rápida, las teclas `h`, `o`, `l` y `a`, y un doble clic en el icono
+    «Archivos». Después, otra foto.
+  - Los arranques normales no cambian.
+
+En QEMU con OVMF:
+
+| # | Criterio |
+|---|---|
+| E1 | **El escritorio, igual.** Con `helix-display`, `serve.py` y `helix-kiosk` en marcha, la foto de la pantalla de Hélix es igual, byte a byte, a la de Linux |
+| E2 | **Se usa igual.** Tras la misma entrada, la segunda foto es igual, byte a byte, en los dos, y en ella está abierta la ventana de Archivos. Lo escrito en la nota llega a `serve.py`: en los dos, su carpeta de estado guarda «hola» en `Documentos/Nota rápida.txt` |
+| E3 | **Programas de Ubuntu, sin tocar.** WebKitGTK, GTK, GLib, Mesa, Python y sus bibliotecas son los ficheros de los paquetes de `kernel/n13-debs.txt`, cada uno con su SHA-256 comprobado. Lo nuestro es `helix-kiosk`, `helix-display` y `ui/` |
+| E4 | **Las reglas de Hélix, sin excepciones.** Ninguno de estos programas puede alternar (no están en `MAY_ALTERNATE`). Durante la sesión, el núcleo no da ninguna página escribible y ejecutable, ni ningún mapeo ejecutable que no sea de un fichero del disco sellado. Los rechazos se cuentan y salen en el puerto serie. La página no sale de la máquina: la sonda del quiosco (`HELIX_DESKTOP_PROBE=1`) dice «refused by the page's CSP» y «refused to leave the machine» |
+| E5 | **Aislado.** Si `WebKitWebProcess` muere de golpe (`SIGKILL`), `helix-display` y `serve.py` siguen, el quiosco vuelve a cargar el escritorio, y la foto vuelve a ser la de E1 |
+| E6 | **La hora de la máquina.** Con el reloj de QEMU a una hora fija, `date` en Hélix da esa hora más lo que lleva arrancado, con 5 s de margen por el firmware y el cargador. En Linux, igual |
+| E7 | **Lo demás, igual.** N1 a N12 y las mejoras 6 a 12 pasan en los 3 arranques normales |
+| E8 | **Medido**, en la misma máquina emulada, en Hélix y en Linux: lo que tarda el escritorio en cargar desde que arranca el quiosco, y la memoria que usa la sesión |
+
+**Lo que N13 no cubre, y se dice**:
+- **El sistema inmune del núcleo en el escritorio**, instalar, apagar y el primer arranque: es
+  N14. Hasta entonces, el escritorio dice «No estoy conectado».
+- **La red** (N15).
+- **El JIT de JavaScript y la aceleración gráfica.**
+- **Más de una ventana movida con el ratón, y el sonido.**
+
+**Estado (2026-11-04, 13:00): en construcción.** Ocho arranques de desarrollo (`ONLY=N13`, que nunca
+cuentan), solo de Hélix. Llegan a esto: `helix-display` a pantalla completa, `serve.py` en el Python
+de Ubuntu sirviendo en 127.0.0.1, GTK abriendo la ventana del quiosco y WebKit lanzando su proceso
+de red, que se para con una comprobación suya (un `int3`) por una causa aún sin ver. Lo que salió
+por el camino, y difiere del diseño fijado o no se esperaba:
+- **La configuración**, igual en los dos: además de lo fijado, GStreamer sin plugins
+  (`GST_PLUGIN_SYSTEM_PATH_1_0` a una carpeta que no existe). WebKit arranca igual, y la sesión
+  abre 441 ficheros en vez de 593.
+- **El modo de prueba del quiosco**, además de lo fijado: con `SIGUSR1` para los temporizadores de
+  la página y la pinta entera otra vez («settled»). Sin eso, cada temporizador repinta una parte, y
+  10 píxeles de las esquinas de las tarjetas salen ±1 según cuál fue la última (en un mismo
+  arranque, A, A, B, A, A, B, A). Con eso, 14 fotos de dos arranques, iguales.
+- **La lista de paquetes** (`kernel/n13-debs.sh`): los dueños de lo que la sesión abrió en la sonda,
+  más `python3.12-minimal` (la sonda lanzó `python3`, un enlace de otro paquete) y
+  `shared-mime-info`. gdk-pixbuf sabe el formato de una imagen por la detección MIME de GIO, y GTK
+  carga así los iconos de su barra de título; bajo `cage`, con decoraciones del servidor, no cargó
+  ninguna.
+- **`/sys`**: las CPUs que hay (`online` y `possible`), que leen glibc, GLib y WebKit, como los
+  ficheros de `/proc`.
+- **Lo que no se esperaba**:
+  - **`/dev/urandom`**: el generador aleatorio de WebKit lo abre, y se para con `CRASH()` (escribe
+    en 0xbbadbeef) si no está. La personalidad lo da, como `/dev/null`, con lo que da `getrandom`.
+  - **AVX**: libatomic elige sus operaciones atómicas de 16 bytes con AVX si CPUID dice que la CPU lo
+    tiene, sin mirar si el sistema guarda sus registros (OSXSAVE). Hélix no lo activaba, y la
+    instrucción daba `#UD`. Ahora el núcleo activa AVX y guarda sus registros con XSAVE (x87, SSE y
+    AVX), como Linux. Así glibc, Skia y los demás van por el mismo camino de código en los dos
+    sistemas.
+  - **Un fallo en un hilo de un proceso de Linux paraba solo ese hilo**, y los demás seguían: el
+    proceso no terminaba nunca. Ahora termina entero, como con la señal en Linux sin manejador.
+  - **`madvise` no hacía nada.** `MADV_DONTNEED` y `MADV_FREE` devuelven ya las páginas de la memoria
+    anónima privada, que vuelve a cero al tocarla, como en Linux (el `calloc` de glibc cuenta con
+    ello en las arenas de sus hilos).
+
+Los criterios no se mueven. Falta que el escritorio cargue, el lado de Linux de `kernel/n13.sh`, y
+después la tanda medida, con el PC libre.
+
+## Hito N15 · la red: un driver y una pila propios, fuera del núcleo (fijado el 2026-11-06, antes de construirlo)
+
+El 2026-11-06 Marcos pidió avanzar con lo que más le falta al núcleo para ser un sistema operativo
+de verdad (la red, los drivers y los gráficos), en paralelo. N12 y N13 siguen abiertos: a N12 le
+falta su tercera tanda medida, y N13 se para en el proceso de red de WebKit. N14 va después de N13.
+La red no depende de ellos, y se empieza ahora.
+
+Hoy el núcleo no tiene red: `AF_INET` es solo 127.0.0.1, una tubería dentro del núcleo (N13), y
+cualquier otra dirección da `ENETUNREACH`.
+
+**Antes de fijar esto se miró lo que piden los programas**
+([`evidence/n15/sonda/`](evidence/n15/sonda/)): con `strace`, en Ubuntu 24.04, contra un servidor
+de la misma máquina.
+- El `wget` de BusyBox 1.36.1: un socket `AF_INET` de flujo, `connect` y `fcntl` para
+  `O_NONBLOCK`. Después lee y escribe con `read` y `write`.
+- `nslookup`: un socket de datagramas, `bind` a 0.0.0.0:0 y `connect` al puerto 53.
+- `ping`: un socket `SOCK_RAW` de ICMP, `SO_BROADCAST` y `SO_RCVBUF`, `sendto` y `recvfrom` con la
+  cabecera IP, y `SIGALRM` para el intervalo.
+- El `urllib` de Python 3.12: `epoll_create1`, que Hélix no tiene, `SOCK_CLOEXEC`, `TCP_NODELAY`,
+  y `sendto` y `recvfrom` sin dirección.
+- El `udhcpc` de BusyBox necesita `AF_PACKET` e `ioctl` de interfaces. La pila pedirá su dirección
+  ella misma.
+- El resolutor de glibc manda sus preguntas con `sendmmsg`.
+
+**Diseño**:
+- **El driver**, `virtio-net`: una tarea del anillo 3 con solo su dispositivo, como `virtio-blk`
+  (N5).
+  - Sus dos colas, recibir y enviar, en memoria DMA.
+  - Sondea, sin interrupciones: el núcleo aún no entrega interrupciones a ningún driver. Es otro
+    paso, también para el disco.
+- **La pila**, `net`: otra tarea del anillo 3, escrita aquí.
+  - Ethernet, ARP, IPv4, ICMP, UDP, TCP y el cliente de DHCP.
+  - El driver y ella se pasan las tramas por páginas compartidas, como `virtio-blk` y `fs`.
+- **El núcleo traduce a peticiones a `net`** los sockets `AF_INET` de Linux que no son de
+  127.0.0.1, como traduce los ficheros a peticiones a `fs`.
+  - De flujo (TCP), de datagramas (UDP) y `SOCK_RAW` de ICMP.
+  - 127.0.0.1 se queda dentro del núcleo, como en N13.
+  - Añade lo que piden los programas y no hay: `sendmmsg`, y `epoll` (crear, añadir y esperar)
+    para sockets, tuberías y ficheros.
+- **Nada sale sin pedirlo** (R9 del whitepaper).
+  - La red está apagada hasta que se enciende: en la prueba, con un fichero de arranque.
+  - Encendida, la pila solo manda DHCP y ARP hasta que un programa la usa.
+  - No hay NTP, ni un DNS propio, ni nada más que salga solo.
+- **La ley y el sistema inmune ven cada llamada de red**, como las demás.
+  - Conectar es el hecho `connect` de la ley, con el puerto de destino: la regla de la política
+    del laboratorio «no process can connect to port 25» se aplica ya a los programas de Linux.
+  - Una conexión prohibida da `EACCES`, como un fichero prohibido. Mientras vigila, el sistema
+    inmune aísla el proceso.
+- **La prueba**, `kernel/n15.sh`, como `n12.sh`:
+  - QEMU con `virtio-net` y su red de usuario: Hélix es 10.0.2.15, y la máquina de fuera, 10.0.2.2.
+  - Fuera, en el contenedor: un servidor HTTP con un fichero de 64 MiB al azar; un servidor de DNS
+    que responde un nombre de prueba (`helix-prueba.lan`, 10.0.2.2), al que apunta
+    `/etc/resolv.conf`; y los clientes que piden a Hélix.
+  - Lo que pasa por el cable se graba fuera (`filter-dump` de QEMU), para R5.
+  - Los mismos programas, con la misma red, en el Linux 6.8 de Ubuntu, el mismo día.
+
+En QEMU con OVMF:
+
+| # | Criterio |
+|---|---|
+| R1 | **El driver, fuera y con solo su dispositivo.** `virtio-net` es una tarea del anillo 3. Si lee fuera de sus registros, se para. Si se para a mitad de una descarga, el núcleo lo arranca de nuevo y la red vuelve: una descarga nueva acaba bien |
+| R2 | **La pila, propia y fuera.** `net` pide su dirección por DHCP y obtiene 10.0.2.15, con la puerta 10.0.2.2 y el DNS que da QEMU. Contesta al ARP y al `ping` de fuera |
+| R3 | **Programas de Linux, sin tocar, hablan por ella.** El `wget`, el `nslookup` y el `ping` de BusyBox, y el `urllib` del Python 3.12 de Ubuntu. `wget` y `urllib` bajan el fichero de 64 MiB del servidor de fuera, por su nombre, con el SHA-256 correcto. `nslookup` resuelve el nombre de prueba, y `ping` recibe 3 respuestas de 10.0.2.2. Lo que escriben es igual que en Linux, salvo los tiempos |
+| R4 | **Un servidor en Hélix.** El `httpd` de BusyBox, en Hélix, sirve un fichero a tres clientes de fuera a la vez (por la redirección de puertos de QEMU), los tres con el SHA-256 correcto |
+| R5 | **Nada sale sin pedirlo.** Grabado fuera: con la red apagada, ni una trama. Encendida y sin programas, solo DHCP y ARP. Con los programas, solo lo suyo |
+| R6 | **Bajo la ley.** Con la regla «no process can connect to port 25», el `nc` de BusyBox no conecta al puerto 25 de fuera: recibe `EACCES`, el núcleo dice qué regla lo bloqueó, y el sistema inmune aísla el proceso. Al puerto 8000, sí conecta |
+| R7 | **Lo demás, igual.** N1 a N11 y las mejoras 6 a 12 pasan en los 3 arranques normales, y 127.0.0.1 sigue dentro del núcleo. Cambia, y se fija aquí, N8.4 (c): pedía `EAFNOSUPPORT` para un socket `AF_INET` porque no había red; ahora pide lo que da Linux |
+| R8 | **Medido**, en la misma máquina emulada, frente a Linux: lo que tarda en bajar los 64 MiB, el tiempo de ida y vuelta de `ping`, y cuántas peticiones pequeñas por segundo sirve `httpd` |
+
+**Lo que N15 no cubre, y se dice**:
+- **Interrupciones.** El driver sondea: gasta CPU sin tráfico y añade espera. Es el paso siguiente,
+  también para el disco.
+- **IPv6, `AF_PACKET`, `netlink` y los `ioctl` de interfaces.** Siguen dando el error de hoy. glibc
+  y GLib saben vivir sin ellos.
+- **Hardware de verdad.** Solo `virtio-net`, la tarjeta de QEMU. Una tarjeta Intel o Realtek es
+  otro driver.
+- **Cifrado.** Ni TLS ni HTTPS: eso lo ponen los programas, no la red.
+- **Más de una tarjeta, rutas, cortafuegos y fragmentos de IP.** Una sola tarjeta, una sola puerta,
+  y los paquetes que llegan partidos se descartan.
+
+## Mejora 13 · varios núcleos de la CPU, con un cerrojo grande (fijada el 2026-11-06, antes de escribir el código)
+
+Hoy el núcleo corre en una sola CPU, y está hecho para eso:
+- **Nada es de cada CPU.** Hay una sola GDT y un solo TSS, con sus pilas de excepción, y la entrada
+  de las llamadas al sistema guarda la pila del usuario en dos variables globales antes de que corra
+  una línea de Rust.
+- **La exclusión mutua es apagar las interrupciones** (`without_interrupts`, en 116 sitios). No hay
+  ningún cerrojo.
+- **El planificador tiene un solo «hilo en marcha»**, la FPU un solo dueño, y la TLB se invalida solo
+  en la CPU que cambia la memoria.
+- **El cargador no le pasa al núcleo las tablas ACPI**, y nadie lee la MADT, que dice qué CPUs hay.
+- **A los programas de Linux se les dice que hay una CPU**, y QEMU nunca recibe `-smp`.
+
+Se hace como mejora, no como hito, para no volver a correr los números de N16 y N17.
+
+**Diseño**: primero un cerrojo grande, como hicieron Linux 2.0 y FreeBSD 5. Dentro del núcleo, una
+sola CPU a la vez; el código de los programas, en todas a la vez. Así, todo lo que hoy protege
+`without_interrupts` sigue protegido, y cada sitio que lo necesite se cambia después por un cerrojo
+fino.
+- **El cargador** pasa la RSDP de las tablas ACPI (de la tabla de configuración de UEFI) y reserva
+  una página por debajo de 1 MiB, para el código con el que arranca cada CPU.
+- **El núcleo**:
+  - Lee la MADT y arranca las demás CPUs (INIT, SIPI, SIPI).
+  - Cada CPU tiene lo suyo: su bloque (al que apunta su GS, con `swapgs` al entrar desde el anillo
+    3), su GDT y su TSS con sus pilas de excepción, su pila para las llamadas al sistema y su
+    temporizador. Solo la CPU de arranque cuenta el tiempo (`TICKS`).
+- **El cerrojo grande**:
+  - Lo toma cada entrada al núcleo: una llamada al sistema, una interrupción o una excepción.
+  - Lo suelta la vuelta al anillo 3.
+  - Un hilo del núcleo lo tiene mientras corre. El hilo ocioso lo suelta mientras espera.
+- **El planificador**:
+  - Un hilo corre en una sola CPU a la vez.
+  - Una CPU sin trabajo se para, y otra la despierta con una interrupción entre procesadores (IPI)
+    cuando hay un hilo listo.
+- **La memoria**:
+  - Cuando cambia un espacio de direcciones que otra CPU está usando, esa CPU lo sabe por un IPI e
+    invalida su TLB antes de que la llamada vuelva.
+  - Una pila del núcleo se suelta solo cuando su hilo no está en ninguna CPU.
+- **La FPU** se guarda y se recupera en cada cambio de hilo, no al primer uso.
+- **Linux**: `/sys/devices/system/cpu/online` y `possible` dicen las CPUs que hay, y
+  `sched_getaffinity` y `sched_setaffinity` las cuentan y se respetan.
+- **La prueba**: QEMU con `-smp 4` y con `-smp 1`, y el Linux de Ubuntu con lo mismo, el mismo día.
+
+En QEMU con OVMF, sin KVM (cada CPU emulada es un hilo de QEMU):
+
+| # | Criterio |
+|---|---|
+| S1 | **Arrancan todas.** Con `-smp 4`, el núcleo encuentra 4 CPUs en la MADT, las arranca, y cada una dice su identificador de APIC. Con `-smp 1`, una, como hoy |
+| S2 | **Los programas corren a la vez.** Un programa de Linux con 4 hilos de cálculo puro (`linux-check`, sin llamadas al sistema en el bucle) tarda al menos 2,5 veces menos con 4 CPUs que con 1. El `sort` de coreutils de Ubuntu, sin tocar, con `--parallel=4`, tarda menos con 4 CPUs que con 1, y lo que escribe es lo mismo que en Linux |
+| S3 | **La memoria compartida, sin restos.** Con 4 hilos en 4 CPUs, uno quita una página (`munmap`) que los otros tres están leyendo. Desde que la llamada vuelve, cada lectura de los otros falla (`SIGSEGV`): ninguno lee lo que había. Igual con `mprotect` y una escritura |
+| S4 | **La ley y el sistema inmune, en todas.** Un hilo fijado a la CPU 3 (`sched_setaffinity`) intenta leer `/etc/shadow`: el núcleo lo bloquea, y el sistema inmune lo ve y actúa como en la CPU 0 (A3, N3) |
+| S5 | **Lo demás, igual.** N1 a N11, las mejoras 6 a 12 y N15 pasan en los 3 arranques normales con `-smp 4`, y en uno con `-smp 1` |
+| S6 | **Medido**, en la misma máquina emulada, en Hélix y en Linux: lo que tardan S2 con 1, 2 y 4 CPUs, y cuánto tiempo espera cada CPU por el cerrojo grande durante S2 y durante los casos de N4 |
+
+**Lo que la mejora 13 no cubre, y se dice**:
+- **Las llamadas al sistema no corren a la vez**: con el cerrojo grande, un programa que pasa el
+  tiempo en el núcleo no va más rápido con más CPUs. Los cerrojos finos son el paso siguiente.
+- **Hardware de verdad**: solo la MADT y las CPUs de QEMU, sin x2APIC, sin NUMA, y sin quitar o
+  poner CPUs en marcha.
+- **Hélix Live** no cambia: corre sobre Linux, que ya usa todas las CPUs.

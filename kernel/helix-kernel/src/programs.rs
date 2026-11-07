@@ -25,6 +25,12 @@ program!(ROGUE, "rogue");
 program!(FPU, "fpu");
 // Hito N5: the disk's driver and file server, and two tasks that share pages.
 program!(VIRTIO_BLK, "virtio-blk");
+// Hito N12: the keyboard's and the mouse's driver.
+program!(VIRTIO_INPUT, "virtio-input");
 program!(FS, "fs");
 program!(LENDER, "lender");
 program!(BORROWER, "borrower");
+// Hito N15: the network's driver and stack, outside the kernel (net.rs). Until the merge
+// these are placeholder bins that only exit (helix-user/src/bin/{virtio-net,net}.rs).
+program!(VIRTIO_NET, "virtio-net");
+program!(NET, "net");

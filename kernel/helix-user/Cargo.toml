@@ -8,3 +8,6 @@ license.workspace = true
 # They are built apart from the kernel (kernel/run.sh): for the lower half, at fixed
 # addresses, not with the kernel's code model.
 [dependencies]
+
+# Hito N15: the network stack written here, for the `net` task.
+helix-net = { path = "../helix-net" }

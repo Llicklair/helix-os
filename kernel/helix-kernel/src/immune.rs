@@ -164,6 +164,14 @@ pub fn law_allows(id: u64, name: &'static str, channel: u16) -> bool {
     )
 }
 
+/// Whether the law lets the Linux task `id` (`name`) connect to `port` (hito N15: a TCP
+/// connect, or the first datagram to a destination port). As on Linux, a forbidden connection
+/// is told and, while watching, the engine isolates the task (R6). The law's `Fact::Connect`
+/// carries the destination port, as `law_allows_file` carries the path.
+pub fn law_allows_connect(id: u64, name: &'static str, port: u16) -> bool {
+    law(id, &Fact::Connect { program: name, port }, Personality::Linux, format_args!("connecting to port {port}"))
+}
+
 /// Whether the law lets the Linux task `id` (`name`) open `path`, to read or to write.
 pub fn law_allows_file(id: u64, name: &'static str, path: &str, write: bool) -> bool {
     let (fact, verb) = if write {

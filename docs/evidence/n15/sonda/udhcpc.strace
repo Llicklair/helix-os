@@ -1,0 +1,33 @@
+424   openat(AT_FDCWD, "/dev/null", O_RDWR) = 3
+424   fcntl(3, F_SETFD, FD_CLOEXEC)     = 0
+424   fcntl(4, F_SETFD, FD_CLOEXEC)     = 0
+424   fcntl(3, F_GETFL)                 = 0 (flags O_RDONLY)
+424   fcntl(3, F_SETFL, O_RDONLY|O_NONBLOCK) = 0
+424   fcntl(4, F_GETFL)                 = 0x1 (flags O_WRONLY)
+424   fcntl(4, F_SETFL, O_WRONLY|O_NONBLOCK) = 0
+424   socket(AF_INET, SOCK_RAW, IPPROTO_RAW) = 5
+424   ioctl(5, SIOCGIFINDEX, {ifr_name="eth0", ifr_ifindex=2}) = 0
+424   ioctl(5, SIOCGIFHWADDR, {ifr_name="eth0", ifr_hwaddr={sa_family=ARPHRD_ETHER, sa_data=7a:a6:75:92:f7:75}}) = 0
+425   openat(AT_FDCWD, "/etc/ld.so.cache", O_RDONLY|O_CLOEXEC) = 3
+425   openat(AT_FDCWD, "/lib/x86_64-linux-gnu/libc.so.6", O_RDONLY|O_CLOEXEC) = 3
+424   --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=425, si_uid=0, si_status=0, si_utime=0, si_stime=0} ---
+424   socket(AF_INET, SOCK_RAW, IPPROTO_RAW) = 5
+424   ioctl(5, SIOCGIFINDEX, {ifr_name="eth0", ifr_ifindex=2}) = 0
+424   ioctl(5, SIOCGIFHWADDR, {ifr_name="eth0", ifr_hwaddr={sa_family=ARPHRD_ETHER, sa_data=7a:a6:75:92:f7:75}}) = 0
+424   socket(AF_PACKET, SOCK_DGRAM, htons(ETH_P_IP)) = 5
+424   bind(5, {sa_family=AF_PACKET, sll_protocol=htons(ETH_P_IP), sll_ifindex=if_nametoindex("eth0"), sll_hatype=ARPHRD_NETROM, sll_pkttype=PACKET_HOST, sll_halen=0}, 20) = 0
+424   setsockopt(5, SOL_PACKET, PACKET_AUXDATA, [1], 4) = 0
+424   socket(AF_PACKET, SOCK_DGRAM, htons(ETH_P_IP)) = 6
+424   bind(6, {sa_family=AF_PACKET, sll_protocol=htons(ETH_P_IP), sll_ifindex=if_nametoindex("eth0"), sll_hatype=ARPHRD_NETROM, sll_pkttype=PACKET_HOST, sll_halen=6, sll_addr=[0xff, 0xff, 0xff, 0xff, 0xff, 0xff]}, 20) = 0
+424   sendto(6, "E\0\1H\0\0\0\0@\21y\246\0\0\0\0\377\377\377\377\0D\0C\0014\\\32\1\1\6\0"..., 328, 0, {sa_family=AF_PACKET, sll_protocol=htons(ETH_P_IP), sll_ifindex=if_nametoindex("eth0"), sll_hatype=ARPHRD_NETROM, sll_pkttype=PACKET_HOST, sll_halen=6, sll_addr=[0xff, 0xff, 0xff, 0xff, 0xff, 0xff]}, 20) = 328
+424   fcntl(5, F_SETFD, FD_CLOEXEC)     = 0
+424   poll([{fd=3, events=POLLIN}, {fd=5, events=POLLIN}], 2, 3000) = 1 ([{fd=5, revents=POLLIN}])
+424   recvmsg(5, {msg_name=NULL, msg_namelen=0, msg_iov=[{iov_base="E\0\1H\0\0\0\0@\21y\246\0\0\0\0\377\377\377\377\0D\0C\0014\\\32\1\1\6\0"..., iov_len=656}], msg_iovlen=1, msg_control=[{cmsg_len=36, cmsg_level=SOL_PACKET, cmsg_type=0x8, cmsg_data="\x81\x00\x00\x00\x48\x01\x00\x00\x48\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"}], msg_controllen=36, msg_flags=0}, 0) = 328
+424   fcntl(5, F_SETFD, FD_CLOEXEC)     = 0
+424   poll([{fd=3, events=POLLIN}, {fd=5, events=POLLIN}], 2, 3000) = 0 (Timeout)
+424   socket(AF_INET, SOCK_RAW, IPPROTO_RAW) = 6
+424   ioctl(6, SIOCGIFINDEX, {ifr_name="eth0", ifr_ifindex=2}) = 0
+424   ioctl(6, SIOCGIFHWADDR, {ifr_name="eth0", ifr_hwaddr={sa_family=ARPHRD_ETHER, sa_data=7a:a6:75:92:f7:75}}) = 0
+426   openat(AT_FDCWD, "/etc/ld.so.cache", O_RDONLY|O_CLOEXEC) = 3
+426   openat(AT_FDCWD, "/lib/x86_64-linux-gnu/libc.so.6", O_RDONLY|O_CLOEXEC) = 3
+424   --- SIGCHLD {si_signo=SIGCHLD, si_code=CLD_EXITED, si_pid=426, si_uid=0, si_status=0, si_utime=0, si_stime=0} ---

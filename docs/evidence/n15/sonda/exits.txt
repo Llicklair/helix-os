@@ -1,0 +1,5 @@
+wget exit 0
+nslookup exit 1
+ping exit 0
+urllib exit 0
+udhcpc exit 1

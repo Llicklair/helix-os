@@ -1,0 +1,2 @@
+busybox-static 1:1.36.1-6ubuntu3.1
+python3.12-minimal 3.12.3-1ubuntu0.17

@@ -1,0 +1,12 @@
+helix-desktop: session started, showing http://127.0.0.1:8090/?unlock&open=security
+Could not create default EGL display: EGL_BAD_PARAMETER. Aborting...
+helix-desktop: could not read the page: Unsupported result type
+helix-desktop: could not read the page: Unsupported result type
+helix-desktop: could not read the page: Unsupported result type
+helix-desktop: could not read the page: Unsupported result type
+helix-desktop: could not read the page: Unsupported result type
+helix-desktop: could not read the page: Unsupported result type
+helix-desktop: could not read the page: Unsupported result type
+helix-desktop: could not read the page: Unsupported result type
+helix-desktop: could not read the page: Unsupported result type
+cage: ../src/wayland-server.c:1483: wl_display_terminate: Assertion `ret >= 0 || errno == EAGAIN' failed.

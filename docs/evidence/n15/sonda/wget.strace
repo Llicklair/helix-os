@@ -1,0 +1,10 @@
+406   socket(AF_INET, SOCK_STREAM, IPPROTO_IP) = 3
+406   connect(3, {sa_family=AF_INET, sin_port=htons(8000), sin_addr=inet_addr("127.0.0.1")}, 16) = 0
+406   fcntl(3, F_GETFL)                 = 0x2 (flags O_RDWR)
+406   openat(AT_FDCWD, "/tmp/got", O_WRONLY|O_CREAT|O_TRUNC, 0666) = 4
+406   fcntl(3, F_GETFL)                 = 0x2 (flags O_RDWR)
+406   fcntl(3, F_SETFL, O_RDWR|O_NONBLOCK) = 0
+406   fcntl(3, F_GETFL)                 = 0x802 (flags O_RDWR|O_NONBLOCK)
+406   fcntl(3, F_SETFL, O_RDWR)         = 0
+406   ioctl(2, TCGETS, 0x7ffcec4e27f0)  = -1 ENOTTY (Inappropriate ioctl for device)
+406   ioctl(2, TIOCGWINSZ, 0x7ffcec4e2820) = -1 ENOTTY (Inappropriate ioctl for device)

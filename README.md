@@ -50,8 +50,10 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >   **Si ninguna versión arranca, arranca el rescate**: dice qué le pasa a cada una y escribe una
 >   versión firmada desde un disco de actualización, sin tocar lo tuyo.
 >   Probado en una máquina virtual (hitos A-D y G-M).
-> - **El núcleo de Hélix** (`kernel/`, `docs/nucleo.md`): un microkernel propio en Rust,
->   con su propio cargador UEFI y **ningún paquete de fuera**. Hitos N1 a N11 cumplidos:
+> - **El núcleo de Hélix** (`kernel/`, `docs/nucleo.md`): un núcleo propio en Rust, con su
+>   propio cargador UEFI y **ningún paquete de fuera**. Es híbrido: los drivers, los ficheros y
+>   el servidor de pantalla van fuera, como procesos, y la personalidad Linux, dentro (decidido el
+>   2026-11-04). Hitos N1 a N11 cumplidos:
 >   - memoria, interrupciones y planificación con desalojo;
 >   - tareas aisladas en el anillo 3, con llamadas al sistema;
 >   - mensajes con capacidades, y la ley y el sistema inmune dentro del núcleo;
@@ -96,7 +98,7 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >
 >   En 16 095 líneas. Su objetivo es **la unificación**: los programas y los drivers de
 >   Linux y de Windows sobre un solo núcleo y un solo modelo de seguridad, con lo mejor de macOS
->   dentro (hitos N4 a N16). De macOS se toman sus ideas, no sus programas: sin un Mac no se
+>   dentro (hitos N4 a N17). De macOS se toman sus ideas, no sus programas: sin un Mac no se
 >   pueden hacer ni comparar (decidido el 2026-11-02).
 >
 > - Puerta 1a″ (LID-DS 2021, con un modelo por programa, como trabaja en vivo):

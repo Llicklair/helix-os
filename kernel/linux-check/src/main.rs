@@ -26,11 +26,13 @@
 //! - mejora 10 (m10.rs), profiles: `caja <act>...`, `escucha <path> <seconds>`,
 //!   `abre <n> <path>`, and on Linux `landlock <place> abre <n> <path>`.
 //! - mejora 11 (m11.rs), the block cache: `reescribe <file>`.
+//! - hito N12, on kernel/n12.sh's Linux: `modulo <file>`, a compressed kernel module loaded.
 
 mod m10;
 mod m11;
 mod m7;
 mod m9;
+mod n13;
 mod n8;
 mod n9;
 
@@ -55,6 +57,22 @@ fn cycles() -> u64 {
 
 const ENOSYS: i64 = -38;
 const EACCES: i64 = -13;
+
+/// Hito N12, on kernel/n12.sh's Linux only: loads the kernel module at `path`, compressed as
+/// Ubuntu keeps them, and Linux takes it out (finit_module, MODULE_INIT_COMPRESSED_FILE).
+fn modulo(path: &str) -> ! {
+    use std::os::fd::AsRawFd;
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) => {
+            println!("modulo {path}: {e}");
+            std::process::exit(1);
+        }
+    };
+    let r = unsafe { syscall(313, file.as_raw_fd() as u64, c"".as_ptr() as u64, 4, 0, 0, 0) };
+    println!("modulo {path}: {}", if r == 0 { "loaded".to_string() } else { format!("error {}", -r) });
+    std::process::exit(if r == 0 { 0 } else { 1 });
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -110,6 +128,9 @@ fn main() {
             args.get(5).map_or("/disk/dir/a.txt", |s| s),
         ),
         Some("reescribe") => m11::reescribe(args.get(2).map_or("/tmp/m11.txt", |s| s)),
+        Some("modulo") => modulo(args.get(2).map_or("", |s| s)),
+        Some("now") => n13::now(),
+        Some("kill-named") => n13::kill_named(args.get(2).map_or("", |s| s)),
         Some("commit") => {
             m7::commit(args.get(2).map_or("/tmp", |s| s), args.get(3).and_then(|n| n.parse().ok()).unwrap_or(20))
         }
@@ -147,10 +168,14 @@ fn plain(args: &[String]) -> ! {
 }
 
 /// Every number from 335 to 511, and one no system has: each one Hélix does not have has
-/// to be ENOSYS. (faccessat2, 439, is one it has: with no path, it is an error of its own.)
+/// to be ENOSYS. Two it has: faccessat2 (439), which with no path is an error of its own, and
+/// close_range (436, hito N13), which with fds 0..0 closes fd 0 here and says 0.
 fn odd() {
     let mut wrong = 0;
     for nr in (335..=511).chain([u64::MAX - 7]) {
+        if nr == 436 {
+            continue; // close_range(0, 0, 0) would close this program's standard input
+        }
         let r = unsafe { syscall(nr, 0, 0, 0, 0, 0, 0) };
         if nr != 439 && r != ENOSYS {
             println!("call {nr}: {r}");

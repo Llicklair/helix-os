@@ -1,0 +1,7 @@
+411   openat(AT_FDCWD, "/etc/host.conf", O_RDONLY|O_CLOEXEC) = 3
+411   openat(AT_FDCWD, "/etc/resolv.conf", O_RDONLY|O_CLOEXEC) = 3
+411   socket(AF_INET, SOCK_DGRAM, IPPROTO_IP) = 3
+411   bind(3, {sa_family=AF_INET, sin_port=htons(0), sin_addr=inet_addr("0.0.0.0")}, 16) = 0
+411   connect(3, {sa_family=AF_INET, sin_port=htons(53), sin_addr=inet_addr("127.0.0.11")}, 16) = 0
+411   fcntl(3, F_GETFL)                 = 0x2 (flags O_RDWR)
+411   fcntl(3, F_SETFL, O_RDWR|O_NONBLOCK) = 0

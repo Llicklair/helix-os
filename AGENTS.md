@@ -50,6 +50,10 @@ ONLY=N10 RUNS=1 bash kernel/run.sh              # desarrollo: un arranque que so
 ONLY=N11 RUNS=1 bash kernel/run.sh              # lo mismo con N11, y los arranques T1 y T2 de kernel/n11.sh
 BOOT_TIMEOUT=900 ONLY=M9 RUNS=1 bash kernel/run.sh   # lo mismo con la mejora 9 (o M10, M11, M12), y cada arranque cortado a los 900 s (3600 por defecto)
 TRACE=1 ONLY=N10 RUNS=1 bash kernel/run.sh      # lo mismo, y el núcleo escribe por el puerto serie cada llamada que le falla a Wine
+ONLY=N12 RUNS=0 bash kernel/run.sh              # solo el arranque de N12 (kernel/n12.sh): Hélix y luego Linux, con la misma entrada
+ONLY=N13 RUNS=0 N13_HELIX_ONLY=1 bash kernel/run.sh   # solo el arranque del escritorio (kernel/n13.sh), y sin el de Linux
+ONLY=N15 RUNS=0 bash kernel/run.sh              # solo el arranque de la red (kernel/n15.sh): Hélix y luego Linux, con la misma red y los mismos programas
+MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" ubuntu:24.04 bash /src/kernel/n13-debs.sh > kernel/n13-debs.txt   # rehace la lista de paquetes de N13
 MSYS_NO_PATHCONV=1 python kernel/helixfs.py disk.img --tree out/   # la imagen helixfs (docs/helixfs.md) y su árbol; con --file DESTINO=ORIGEN, programas (N6)
 
 # helix-sensor (sensor/) y helix-enforcer (enforcer/), C + libbpf, se compilan en Linux
@@ -123,6 +127,9 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     manda las de Linux directas a `linux::dispatch`. Ese `dispatch` lleva solo lo más común;
     lo demás va en `linux::other`, fuera de línea. Con las llamadas de N8 dentro, `getppid`
     pasó de ~735 a 816 ciclos; sacarlas sin fijar el orden, a 989; con las dos cosas, 648.
+  - Antes de meter algo en el anillo 0, mira la línea de `docs/nucleo.md` («Qué entra en el
+    anillo 0»): drivers, formatos de disco, lógica de ficheros, pilas de red, servidor de pantalla y código
+    de fuera van siempre en el anillo 3.
   - La personalidad Linux (N4) está en `helix-kernel/src/linux.rs`. Los programas de Linux
     llegan como ficheros de la partición de arranque (`\HELIX\PROGRAMS`, `files.rs`), no
     dentro del núcleo. Sus páginas de solo lectura son las del fichero, prestadas
@@ -290,7 +297,9 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `libz-mingw-w64`, y `wine-tree.sh` lo repite.
   - La glibc y su cargador están una sola vez en el disco (los de N6, en
     `/lib/x86_64-linux-gnu` y `/lib64`): una regla de la ley sobre una ruta tiene que nombrar la
-    única copia. No metas otra en `wine-files.txt`.
+    única copia. No metas otra en `wine-files.txt`. Los paquetes de Ubuntu traen las suyas en
+    `/usr/lib/x86_64-linux-gnu`: `n13-tree.sh` y `n15-tree.sh` las quitan o las mueven (N6.4
+    falló por la de N13 hasta el hito N15).
   - En Wine, los ficheros no los abre el programa de Windows (`wine64`) sino `wineserver64` en
     su nombre, que le pasa el descriptor por el socket (`SCM_RIGHTS`). Y los abre por
     `dosdevices/z:`, un enlace a `/`: por eso `fs` devuelve, tras los atributos de OPEN y
