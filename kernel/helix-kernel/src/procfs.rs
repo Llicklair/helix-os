@@ -12,6 +12,10 @@
 //! - and of /sys, the CPUs there are (/sys/devices/system/cpu/online and possible: one, the
 //!   first), which glibc, GLib and WebKit read to know how many threads to start.
 //!
+//! - and /proc/helix (docs/ampliacion.md, A1): what Hélix's kernel knows, one thing a line,
+//!   for a program or a person to read: its tasks, the law, the immune system, the profiles, the
+//!   seal, the disk, the network and the system (procfs's `helix_file`).
+//!
 //! The links of N10 (/proc/self, /proc/<pid>/exe) are still linux.rs's (`proc_link`), and
 //! anything else of /proc is still not there.
 
@@ -37,15 +41,24 @@ enum Place<'a> {
     Top,
     Process(u64, &'a [u8]),
     File(&'a [u8]),
+    /// /proc/helix (empty) or one of its files (A1).
+    Helix(&'a [u8]),
 }
 
 const PROCESS_FILES: [&[u8]; 6] = [b"cmdline", b"comm", b"maps", b"stat", b"statm", b"status"];
 const TOP_FILES: [&[u8]; 2] = [b"meminfo", b"uptime"];
+const HELIX_FILES: [&[u8]; 8] = [b"tasks", b"law", b"immune", b"profiles", b"seal", b"disk", b"net", b"system"];
 const CPUS: [&[u8]; 2] = [b"/sys/devices/system/cpu/online", b"/sys/devices/system/cpu/possible"];
 
 fn place<'a>(p: &Task, path: &'a [u8]) -> Option<Place<'a>> {
     if path == b"/proc" {
         return Some(Place::Top);
+    }
+    if path == b"/proc/helix" {
+        return Some(Place::Helix(b""));
+    }
+    if let Some(file) = path.strip_prefix(b"/proc/helix/") {
+        return HELIX_FILES.contains(&file).then_some(Place::Helix(file));
     }
     let rest = path.strip_prefix(b"/proc/")?;
     let (first, more) = match rest.iter().position(|&c| c == b'/') {
@@ -98,6 +111,7 @@ pub fn open(p: &Task, path: &[u8], writes: bool) -> Option<Result<What, i64>> {
             let mut entries: Vec<(Vec<u8>, u8)> =
                 alloc::vec![(b".".to_vec(), DT_DIR), (b"..".to_vec(), DT_DIR), (b"self".to_vec(), DT_LNK)];
             entries.push((b"thread-self".to_vec(), DT_LNK));
+            entries.push((b"helix".to_vec(), DT_DIR));
             entries.extend(TOP_FILES.iter().map(|f| (f.to_vec(), DT_REG)));
             entries.extend(processes::pids().into_iter().map(|pid| (format!("{pid}").into_bytes(), DT_DIR)));
             return Some(if writes { Err(-EACCES) } else { Ok(folder(entries)) });
@@ -113,6 +127,12 @@ pub fn open(p: &Task, path: &[u8], writes: bool) -> Option<Result<What, i64>> {
             process_file(t, pid, file)
         }
         Place::Process(..) => return None,
+        Place::Helix(b"") => {
+            let mut entries: Vec<(Vec<u8>, u8)> = alloc::vec![(b".".to_vec(), DT_DIR), (b"..".to_vec(), DT_DIR)];
+            entries.extend(HELIX_FILES.iter().map(|f| (f.to_vec(), DT_REG)));
+            return Some(if writes { Err(-EACCES) } else { Ok(folder(entries)) });
+        }
+        Place::Helix(file) => helix_file(file),
         Place::File(b"meminfo") => meminfo(),
         Place::File(_) => uptime(),
     };
@@ -125,7 +145,8 @@ pub fn mode(p: &Task, path: &[u8]) -> Option<u32> {
         return Some(0o100444);
     }
     match place(p, path)? {
-        Place::Top | Place::Process(_, b"") => Some(0o040555),
+        Place::Top | Place::Process(_, b"") | Place::Helix(b"") => Some(0o040555),
+        Place::Helix(_) => Some(0o100444),
         Place::Process(_, file) if PROCESS_FILES.contains(&file) => Some(0o100444),
         Place::Process(..) => None,
         Place::File(_) => Some(0o100444),
@@ -174,6 +195,101 @@ fn process_file(t: &Task, pid: u64, file: &[u8]) -> Vec<u8> {
         )
         .into_bytes(),
     }
+}
+
+/// A file of /proc/helix (A1): a line a thing, its words parted by spaces; a list's lines first
+/// say, after a `#`, what each word is.
+fn helix_file(file: &[u8]) -> Vec<u8> {
+    use crate::sched::Personality;
+    let personality = |p: Personality| match p {
+        Personality::Helix => "helix",
+        Personality::Linux => "linux",
+    };
+    let yes = |b: bool| if b { "yes" } else { "no" };
+    let path = |p: &[u8]| String::from_utf8_lossy(p).into_owned();
+    let mut out = String::new();
+    match file {
+        b"tasks" => {
+            out += "# id name personality kind state syscalls\n";
+            for t in sched::tasks() {
+                let kind = if t.user { "user" } else { "kernel" };
+                let state = match (t.ended, t.frozen, t.limited) {
+                    (true, ..) => "ended",
+                    (_, true, _) => "frozen",
+                    (_, _, true) => "limited",
+                    _ => "running",
+                };
+                out += &format!("{} {} {} {kind} {state} {}\n", t.id, t.name, personality(t.personality), t.syscalls);
+            }
+        }
+        b"law" => {
+            out += &format!("blocks {}\n", crate::immune::LAW_BLOCKS.load(core::sync::atomic::Ordering::Relaxed));
+            for rule in crate::immune::law_rules() {
+                out += &format!("rule {rule}\n");
+            }
+        }
+        b"immune" => {
+            out += &format!("linux {}\n", crate::immune::mode_name(Personality::Linux));
+            out += &format!("helix {}\n", crate::immune::mode_name(Personality::Helix));
+            out += "# level id name level\n";
+            for (id, level) in crate::immune::levels() {
+                let name = sched::name_of(id).unwrap_or("-");
+                out += &format!("level {id} {name} {level:?}\n");
+            }
+        }
+        b"profiles" => {
+            out += &format!("denied {}\n", crate::profiles::DENIED.load(core::sync::atomic::Ordering::Relaxed));
+            for program in crate::profiles::programs() {
+                out += &format!("profile {}\n", path(&program));
+            }
+        }
+        b"seal" => {
+            out += &format!("sealed {}\n", yes(crate::seal::sealed()));
+            if let Some(seal) = crate::seal::SEAL {
+                let hex: String = seal.iter().map(|b| format!("{b:02x}")).collect();
+                out += &format!("seal {hex}\n");
+            }
+            out += &format!("refused {}\n", crate::seal::REFUSED.load(core::sync::atomic::Ordering::Relaxed));
+            for broken in crate::seal::broken_paths() {
+                out += &format!("broken {}\n", path(&broken));
+            }
+        }
+        b"disk" => {
+            let (restarts, _) = crate::storage::restarts();
+            out += &format!("started {}\n", yes(crate::storage::started()));
+            out += &format!("driver {}\n", crate::storage::driver_name().unwrap_or("-"));
+            out += &format!("bytes {}\n", crate::storage::disk_bytes());
+            out += &format!("restarts {restarts}\n");
+        }
+        b"net" => {
+            out += &format!("started {}\n", yes(crate::net::started()));
+            out += &format!("driver {}\n", crate::net::driver_name().unwrap_or("-"));
+            if crate::net::started() {
+                out += &format!("restarts {}\n", crate::net::restarts().0);
+            }
+            if let Some((address, mask, gateway, dns, lease)) = crate::net::last_config() {
+                let ip = |a: [u8; 4]| format!("{}.{}.{}.{}", a[0], a[1], a[2], a[3]);
+                out += &format!(
+                    "address {}\nmask {}\ngateway {}\ndns {}\nlease {lease}\n",
+                    ip(address),
+                    ip(mask),
+                    ip(gateway),
+                    ip(dns)
+                );
+            }
+        }
+        _ => {
+            let (free, total) = memory::frame_counts();
+            let ns = crate::trap::TICKS.load(core::sync::atomic::Ordering::Relaxed) * linux::NS_PER_TICK;
+            let (manager, starts) = crate::system::manager();
+            out += &format!("kernel Hélix {}\n", env!("CARGO_PKG_VERSION"));
+            out += &format!("uptime_ms {}\n", ns / 1_000_000);
+            out += &format!("memory_kib {} {}\n", free as u64 * 4, total as u64 * 4);
+            out += &format!("tasks {}\n", sched::tasks().len());
+            out += &format!("manager {manager}\nmanager_starts {starts}\n");
+        }
+    }
+    out.into_bytes()
 }
 
 fn meminfo() -> Vec<u8> {

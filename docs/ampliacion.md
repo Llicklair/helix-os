@@ -22,9 +22,9 @@ desarrollo) o **cumplida** (pasó su tanda).
 | D1 | Driver NVMe: el disco de los PCs de hoy | construida |
 | D2 | Driver e1000: la tarjeta de red de Intel, la que QEMU pone por defecto | construida |
 | S1 | `helix-launch` como gestor del sistema, con `helix-launchctl` | construida |
-| A1 | `/proc/helix`: lo que sabe el núcleo, para leerlo | por construir |
-| A2 | `helix-api`: la API local del sistema, en HTTP y JSON | por construir |
-| M1 | `helix-mcp`: un servidor MCP, para que un agente de IA vea y proponga | por construir |
+| A1 | `/proc/helix`: lo que sabe el núcleo, para leerlo | construida |
+| A2 | `helix-api`: la API local del sistema, en HTTP y JSON | construida |
+| M1 | `helix-mcp`: un servidor MCP, para que un agente de IA vea y proponga | construida |
 | D3 | Interrupciones para los drivers (MSI-X), en lugar de sondear | después de la mejora 13 |
 | D4 | Sonido: `virtio-snd` y un servidor de sonido | por construir |
 | D5 | USB (xHCI): teclado y ratón de verdad | por construir |
@@ -132,6 +132,14 @@ por cosa y campos separados por espacios (fáciles de leer para un programa y pa
 **Cómo se probará**: cada fichero se lee con el `cat` de BusyBox y dice lo mismo que el núcleo por el
 puerto serie.
 
+Se añadió también `system`: la versión, lo que lleva en marcha, la memoria, las tareas y el gestor de
+servicios.
+
+**Construida (2026-11-07)**: en `helix-kernel/src/procfs.rs` (`helix_file`). En el arranque de
+desarrollo del sistema (SYS.5), `ls /proc/helix` dio sus 8 ficheros, y cada uno lo que el núcleo
+sabía: el gestor y su proceso, la tarea `helix-launch`, el driver del disco, el sello, el perfil de
+`caja`, la ley, el sistema inmune parado y la red apagada. No cuenta: falta su tanda.
+
 ## A2 · `helix-api`
 
 **Diseño**:
@@ -150,11 +158,20 @@ puerto serie.
 **Cómo se probará**: desde Hélix, con el `wget` de BusyBox, cada ruta da su JSON; desde fuera de la
 máquina no se llega.
 
+**Construida (2026-11-07)**: `kernel/helix-api` (`src/main.rs`, con `json.rs`, `http.rs` y
+`system.rs`, sin nada de fuera), y sus servicios en `kernel/services.d/sistema`. En el arranque de
+desarrollo (SYS.6), la primera conexión a 127.0.0.1:7070 la arrancó; `/v1/system`, `/v1/tasks` y
+`/v1/services` dieron su JSON, `POST /v1/services/saludo/start` arrancó el servicio, su registro se
+leyó por `/v1/logs/saludo`, y una ruta que no hay dio 404. Que desde fuera no se llega aún no se ha
+probado: ese arranque no tiene red. No cuenta: falta su tanda.
+
 ## M1 · `helix-mcp`
 
 **Diseño**:
-- Un servidor MCP (Model Context Protocol: JSON-RPC 2.0), en Rust, sobre `helix-api`. Por la entrada
-  y la salida estándar (un agente que corre en Hélix) y por HTTP en 127.0.0.1:7071.
+- Un servidor MCP (Model Context Protocol: JSON-RPC 2.0), en Rust, ~~sobre `helix-api`~~ **con la
+  misma biblioteca que `helix-api`** (cambiado antes de construirlo: así no habla HTTP consigo
+  mismo). Por la entrada y la salida estándar (un agente que corre en Hélix) y por HTTP en
+  127.0.0.1:7071 (y en `/tmp/helix/mcp.sock`), un mensaje por `POST /mcp`.
 - Herramientas que leen: el estado del sistema, las tareas, los servicios, la ley, lo que hace el
   sistema inmune, los perfiles, el sello y los registros.
 - Herramientas que actúan: arrancar y parar servicios.
@@ -165,6 +182,14 @@ máquina no se llega.
 **Cómo se probará**: un cliente MCP de prueba hace `initialize`, `tools/list` y una llamada a cada
 herramienta, y cada respuesta dice lo mismo que `helix-api`; una propuesta no cambia nada hasta que
 se aprueba.
+
+**Construida (2026-11-07)**: `kernel/helix-api/src/bin/helix-mcp.rs`, con 15 herramientas (13 que
+leen o actúan sobre servicios, y `propose_change` y `list_proposals`). En el arranque de desarrollo
+(SYS.7), por la entrada y la salida estándar: `initialize` (versión 2025-06-18), `tools/list` con
+las 15, `list_services`, una propuesta de ley que quedó pendiente sin que la ley cambiara, y una
+herramienta que no hay, rechazada; y por HTTP en 127.0.0.1:7071, `system_status`. Aún no se ha
+llamado a cada herramienta una por una, ni se ha comparado con `helix-api`. Aprobar una propuesta
+todavía no se puede: falta el canal de la persona. No cuenta: falta su tanda.
 
 ## D4 y D5
 

@@ -1,0 +1,6 @@
+# docs/ampliacion.md, A2 and M1: the system's API and its MCP server, at /etc/helix/services.d/sistema.
+# On demand, at a path and at 127.0.0.1 (never another address).
+api      on-demand /tmp/helix/api.sock    /usr/bin/helix-api
+api-tcp  on-demand tcp:127.0.0.1:7070     /usr/bin/helix-api
+mcp      on-demand /tmp/helix/mcp.sock    /usr/bin/helix-mcp --http
+mcp-tcp  on-demand tcp:127.0.0.1:7071     /usr/bin/helix-mcp --http

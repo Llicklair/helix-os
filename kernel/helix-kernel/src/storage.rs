@@ -326,6 +326,11 @@ pub fn report() -> Option<block::Report> {
     Some(report)
 }
 
+/// The disk's driver's name, once the disk is started (ampliacion.md, A1).
+pub fn driver_name() -> Option<&'static str> {
+    disk().map(|d| driver_program(d.device).0)
+}
+
 /// The disk's size in bytes, once the driver's self-test has reported.
 pub fn disk_bytes() -> u64 {
     disk().map_or(0, |d| d.disk_bytes)

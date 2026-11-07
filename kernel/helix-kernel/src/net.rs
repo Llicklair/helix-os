@@ -287,6 +287,18 @@ pub fn started() -> bool {
     net().is_some()
 }
 
+/// The network card's driver's name, once the network is started (ampliacion.md, A1).
+pub fn driver_name() -> Option<&'static str> {
+    net().map(|n| driver_program(n.device).0)
+}
+
+/// What `config` said last (ampliacion.md, A1: /proc/helix/net, read where nothing may wait).
+static LAST_CONFIG: Global<Option<Config>> = Global::new(None);
+
+pub fn last_config() -> Option<Config> {
+    without_interrupts(|| unsafe { *LAST_CONFIG.get() })
+}
+
 /// (times the driver was started again, how the last one ended).
 pub fn restarts() -> (u64, Option<Ending>) {
     without_interrupts(|| net().map_or((0, None), |n| (n.restarts, n.stopped)))
@@ -330,7 +342,9 @@ pub fn config() -> Option<Config> {
     data(slot, &mut cfg);
     free(slot);
     let four = |i: usize| [cfg[i], cfg[i + 1], cfg[i + 2], cfg[i + 3]];
-    Some((four(0), four(4), four(8), four(12), u32::from_le_bytes([cfg[16], cfg[17], cfg[18], cfg[19]])))
+    let config = (four(0), four(4), four(8), four(12), u32::from_le_bytes([cfg[16], cfg[17], cfg[18], cfg[19]]));
+    without_interrupts(|| unsafe { *LAST_CONFIG.get() = Some(config) });
+    Some(config)
 }
 
 /// Whether the kernel takes the messages sent to `channel` (the stack's answers). In line, on

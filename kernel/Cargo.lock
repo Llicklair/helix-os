@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "helix-api"
+version = "0.1.0"
+
+[[package]]
 name = "helix-boot"
 version = "0.1.0"
 dependencies = [

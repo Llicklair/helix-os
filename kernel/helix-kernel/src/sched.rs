@@ -303,6 +303,40 @@ fn find(id: u64) -> Option<&'static mut Thread> {
     sched().slots.iter_mut().flatten().find(|t| t.id == id)
 }
 
+/// What a task is, as /proc/helix/tasks says it (ampliacion.md, A1).
+pub struct TaskInfo {
+    pub id: u64,
+    pub name: &'static str,
+    pub personality: Personality,
+    pub user: bool,
+    pub ended: bool,
+    pub frozen: bool,
+    pub limited: bool,
+    pub syscalls: u64,
+}
+
+/// Every task there is now (not the idle thread), in the order of the slots.
+pub fn tasks() -> Vec<TaskInfo> {
+    without_interrupts(|| {
+        sched()
+            .slots
+            .iter()
+            .flatten()
+            .filter(|t| !t.idle)
+            .map(|t| TaskInfo {
+                id: t.id,
+                name: t.name,
+                personality: t.personality,
+                user: t.user,
+                ended: t.ending.is_some(),
+                frozen: t.frozen,
+                limited: t.limited,
+                syscalls: t.syscalls,
+            })
+            .collect()
+    })
+}
+
 /// The name of task `id`, if it is there.
 pub fn name_of(id: u64) -> Option<&'static str> {
     without_interrupts(|| find(id).map(|t| t.name))

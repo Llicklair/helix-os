@@ -378,6 +378,21 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     cero al darlo: las pilas del núcleo, desde la mejora 12. Una orden que va varias veces más
     lenta solo en arranques completos se mira con `perf` junto a QEMU, con los símbolos de su
     versión (`tb_invalidate_phys_page_range`, `notdirty_write`): así se encontró en la mejora 11.
+  - Desde el 2026-11-07 (docs/ampliacion.md) se construye primero y las tandas van después. Un
+    arranque del sistema es `ONLY=SYS RUNS=1 bash kernel/run.sh`: el núcleo arranca `helix-launch`
+    (`system.rs`, con su guardián) y `tests_sys.rs` lo usa como una persona en la consola. Los
+    arranques de prueba no lo arrancan: cuentan las tareas de Linux que quedan.
+  - `helix-launch` lee también `/etc/helix/services.d/*` (`kernel/services.d/`). Lo que escribe cada
+    servicio va a `/tmp/helix/log/NOMBRE.log`, y `helix-launchctl` le pregunta por
+    `/tmp/helix/launch.sock`. Todo en `/tmp/helix` porque el sistema sellado solo escribe en sus
+    sitios de datos. Un servicio bajo demanda puede escuchar en `tcp:127.0.0.1:PUERTO`, nunca en otra
+    dirección.
+  - `helix-api` y `helix-mcp` (`kernel/helix-api`) llevan su propio JSON y su propio HTTP: el
+    espacio de trabajo del núcleo no toma nada de fuera (N1.6). Leen `/proc/helix` (`procfs.rs`,
+    `helix_file`) y hablan con el gestor por su socket. Ninguno cambia la ley, el sistema inmune ni
+    los perfiles: eso solo se propone (`/tmp/helix/proposals`), y lo aprueba una persona (R3).
+  - El disco puede ir en un NVMe (`DISK=nvme`) y la red en una e1000 (`NIC=e1000`), solo para
+    desarrollo: los arranques que cuentan siguen con virtio.
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).

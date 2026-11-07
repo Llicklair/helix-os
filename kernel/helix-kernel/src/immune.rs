@@ -197,6 +197,28 @@ fn apply(e: Option<Escalation>, p: Personality) {
     }
 }
 
+/// The law's rules, as they were written (ampliacion.md, A1); none without a law.
+pub fn law_rules() -> Vec<alloc::string::String> {
+    without_interrupts(|| match unsafe { &*LAW.get() } {
+        Some(policy) => policy.rules().iter().map(|r| r.text.clone()).collect(),
+        None => Vec::new(),
+    })
+}
+
+/// What the engine of personality `p` is doing: "off", "learning" or "watching".
+pub fn mode_name(p: Personality) -> &'static str {
+    without_interrupts(|| match mode(p) {
+        Mode::Off => "off",
+        Mode::Learning { .. } => "learning",
+        Mode::Watching(_) => "watching",
+    })
+}
+
+/// Every task the engine took above normal, and how far.
+pub fn levels() -> Vec<(u64, Level)> {
+    without_interrupts(|| unsafe { (*LEVELS.get()).iter().map(|(&id, &l)| (id, l)).collect() })
+}
+
 /// The highest level task `id` reached.
 pub fn level(id: u64) -> Level {
     without_interrupts(|| unsafe { (*LEVELS.get()).get(&id).copied().unwrap_or(Level::Normal) })
