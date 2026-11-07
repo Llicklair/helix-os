@@ -30,7 +30,10 @@
 //! - hito N12, on kernel/n12.sh's Linux: `modulo <file>`, a compressed kernel module loaded.
 //! - ampliacion.md, D5 (d5.rs): `teclas <n>`, the events of the USB input devices (said the same
 //!   on Hélix and Linux).
+//! - ampliacion.md, D4 (d4.rs): `sonido`, ALSA's device to play (said the same on Hélix and
+//!   Linux), and `onda <a|b> <file>`, a WAV of a fixed signal.
 
+mod d4;
 mod d5;
 mod m10;
 mod m11;
@@ -136,6 +139,8 @@ fn main() {
         Some("reescribe") => m11::reescribe(args.get(2).map_or("/tmp/m11.txt", |s| s)),
         Some("modulo") => modulo(args.get(2).map_or("", |s| s)),
         Some("teclas") => d5::teclas(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(3)),
+        Some("sonido") => d4::sonido(),
+        Some("onda") => std::process::exit(d4::onda(args.get(2).map_or("", |s| s), args.get(3).map_or("", |s| s))),
         Some("now") => n13::now(),
         Some("kill-named") => n13::kill_named(args.get(2).map_or("", |s| s)),
         Some("commit") => {

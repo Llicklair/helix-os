@@ -409,6 +409,24 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
   - En la prueba de D5 el núcleo lee `/tmp/d5.log` de `linux-check teclas` cada cuarto de segundo
     y lo pasa al puerto serie, para que el host vea «D5 ready» y «D5 device d» mientras corre. No uses
     `tests_m7::text` para eso: recorta el final y la última línea esperaría a la siguiente.
+  - D4, sonido: el driver `virtio-snd` (`helix-user/src/bin/virtio-snd.rs`) comparte su búfer con
+    el **núcleo** (`kernel/sound-protocol.rs`): es el único canal en el que el núcleo toma páginas
+    (`sound::deliver` se queda la concesión) y escribe en ellas por el mapa directo. Hasta dónde
+    llegan las muestras va en la página de control (GIVEN), no en mensajes: la cola de órdenes del
+    driver tiene 16 sitios.
+  - `sound.rs` sigue los estados de ALSA. Las llamadas que esperan (HW_PARAMS, PREPARE, DRAIN y
+    WRITEI_FRAMES) se repiten al despertar: HW_PARAMS vuelve a elegir con la misma estructura, las
+    órdenes al driver recuerdan `pending` y `answer`, y WRITEI guarda lo escrito en `p.written`,
+    el mismo campo que las tuberías.
+  - Al driver solo van periodos enteros, como el `virtio_snd` de Linux 6.8, y DRAIN completa el
+    último con silencio. Por eso un *xrun* solo se ve cuando lo tocado alcanza a lo escrito.
+  - `linux-check sonido` y `helix-sound` usan el mismo `helix-sound/src/alsa.rs` (`#[path]`), las
+    llamadas de ALSA sin `alsa-lib`. Las señales de `linux-check/src/d4.rs` y de `kernel/d4.py`
+    tienen que ser las mismas. Se prueba con `ONLY=D4 RUNS=0 bash kernel/run.sh`.
+  - El `virtio_snd` de Linux está en `linux-modules-extra` (113 MB): `run.sh` lo baja solo con
+    `ONLY=D4`. QEMU graba lo que suena con `-audiodev wav` a 48000 Hz: con su frecuencia por defecto,
+    44100, remuestrearía y las muestras no cuadrarían. El aviso «Could not create a backend for
+    voice virtio-sound.in» es del WAV, que no graba.
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).

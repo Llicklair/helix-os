@@ -26,7 +26,7 @@ desarrollo) o **cumplida** (pasó su tanda).
 | A2 | `helix-api`: la API local del sistema, en HTTP y JSON | construida |
 | M1 | `helix-mcp`: un servidor MCP, para que un agente de IA vea y proponga | construida |
 | D3 | Interrupciones para los drivers (MSI-X), en lugar de sondear | después de la mejora 13 |
-| D4 | Sonido: `virtio-snd` y un servidor de sonido | por construir |
+| D4 | Sonido: `virtio-snd` y un servidor de sonido | construida |
 | D5 | USB (xHCI): teclado y ratón de verdad | construida |
 
 La mejora 13 (varias CPUs, en la rama `m13`) cambia el APIC, las interrupciones y el planificador.
@@ -320,3 +320,31 @@ Hoy Hélix no suena. QEMU tiene `virtio-sound` desde la versión 8.2, y Linux lo
   con el primero ya sonando. Los dos terminan bien, y en el WAV está, muestra a muestra, el primero
   solo, luego la suma de los dos, y luego el segundo solo.
 - El driver, como los demás (N5.1): si lee fuera de sus registros, se para.
+
+**Construida (2026-11-08)**:
+- El driver está en `kernel/helix-user/src/bin/virtio-snd.rs`, y lo que se dicen el driver y el
+  núcleo, en `kernel/sound-protocol.rs`. El dispositivo de ALSA es `helix-kernel/src/sound.rs`.
+- `kernel/helix-sound` tiene el servidor, `helix-play` y `alsa.rs`, que usa también
+  `linux-check sonido`; el servicio está en `kernel/services.d/sonido`.
+- La prueba es `tests_d4.rs`, `kernel/d4.sh`, `d4.py` y `d4-init.sh`
+  (`ONLY=D4 RUNS=0 bash kernel/run.sh`).
+
+En el segundo arranque de desarrollo pasó todo:
+- las tres comprobaciones de Hélix: el driver en el anillo 3, y el que leyó fuera de sus
+  registros, parado; lo que hizo `linux-check sonido`; y el servidor con dos `helix-play` a la vez,
+  que terminaron bien, sin ningún vaciado del dispositivo;
+- las 14 líneas «D4 ...» de Hélix y de Linux fueron las mismas. Son la apertura, el `EBUSY` de la
+  segunda, la versión 2.0.17, el nombre, lo que ofrece, los parámetros, la señal escrita, `DRAIN`,
+  y el `EPIPE` tras quedarse sin nada;
+- en el WAV de cada uno está la señal entera, muestra a muestra;
+- en el de Hélix, el primer cliente solo, la suma de los dos desde 52224 muestras después, y el
+  segundo solo hasta su final, muestra a muestra.
+
+No cuenta: falta su tanda. Arrancar `helix-sound` como servicio bajo demanda no se ha probado: la
+prueba lo arranca a mano.
+
+Por el camino, en el primer arranque, una línea fue distinta. Linux ofrecía frecuencias hasta
+384000 Hz, y Hélix hasta 192000. El diseño decía «de 5512 a 192000 Hz» porque lo saqué del código
+de la 6.8 de kernel.org. Pero el Linux con el que se compara, el 6.8.0-149 de Ubuntu, también usa
+la de 384000 del dispositivo. Hélix ofrece ahora lo mismo que ese Linux, que es lo que pedía el
+diseño.

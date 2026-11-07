@@ -34,6 +34,11 @@ pub mod input {
     include!("../../input-protocol.rs");
 }
 
+/// How the sound driver and the kernel talk (ampliacion.md, D4).
+pub mod sound {
+    include!("../../sound-protocol.rs");
+}
+
 pub mod call {
     pub const WRITE: u64 = 0;
     pub const YIELD: u64 = 1;

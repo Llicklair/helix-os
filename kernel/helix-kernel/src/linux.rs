@@ -116,6 +116,8 @@ pub(crate) enum What {
     Framebuffer,
     /// /dev/input/eventN: a keyboard's or a mouse's events, as Linux's evdev (input.rs).
     Event(usize),
+    /// /dev/snd/pcmC0D0p: ALSA's device to play sound (sound.rs, ampliacion.md D4).
+    Sound,
     /// /dev/urandom and /dev/random (hito N13): what getrandom gives.
     Random,
     /// An eventfd, and a timerfd (timers.rs, hito N13).
@@ -156,6 +158,7 @@ impl Drop for Open {
             What::Disk { handle, .. } => storage::close_handle(*handle),
             What::Reads(pipe) => pipe.borrow_mut().close_reader(),
             What::Writes(pipe) => pipe.borrow_mut().close_writer(),
+            What::Sound => crate::sound::close(),
             _ => {}
         }
     }
@@ -1057,6 +1060,15 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
                     copy_to_user(c, &screen::fixed_info())
                 };
                 if copied { 0 } else { -EFAULT }
+            }
+            // ampliacion.md, D4: ALSA's calls, to play sound. They may wait (for the device, for
+            // room in the buffer, for the end of a drain) and are made again.
+            (Some(open), _) if matches!(open.what, What::Sound) => {
+                let step = crate::sound::ioctl(id, b, c, open.nonblocking.get(), p.written);
+                if let Step::Done(_) = step {
+                    p.written = 0;
+                }
+                return finish(p, frame, step);
             }
             // ampliacion.md, D5: what an input device is, as Linux's evdev says it.
             (Some(open), _) if matches!(open.what, What::Event(_)) => match &open.what {
@@ -1995,6 +2007,23 @@ fn open_path(p: &mut Task, id: u64, program: &'static str, full: Vec<u8>, folder
     {
         return Step::Done(-EACCES);
     }
+    // ampliacion.md, D4: ALSA's device to play, one at a time: a second open with O_NONBLOCK
+    // gives EBUSY, and without it waits for the first to close it, as snd_pcm_open.
+    if full == b"/dev/snd/pcmC0D0p" && crate::sound::present() {
+        if p.free_fd(0).is_none() {
+            return Step::Done(-EMFILE);
+        }
+        match crate::sound::open(id, flags & O_NONBLOCK != 0) {
+            Err(e) => return Step::Done(e),
+            Ok(false) => return Step::Block,
+            Ok(true) => {}
+        }
+        let fd = p.free_fd(0).expect("checked above");
+        let open = Open::new(What::Sound);
+        open.nonblocking.set(flags & O_NONBLOCK != 0);
+        p.put(fd, Fd { open, cloexec: flags & O_CLOEXEC != 0 });
+        return Step::Done(fd as i64);
+    }
     if let Some(what) = device(&full) {
         let Some(fd) = p.free_fd(0) else { return Step::Done(-EMFILE) };
         if matches!(what, What::Framebuffer) {
@@ -2401,9 +2430,10 @@ fn fstat(p: &mut Task, id: u64, fd: u64, at: u64) -> Step {
         st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
         return Step::Done(if copy_to_user(at, &st) { 0 } else { -EFAULT });
     }
-    if let What::Framebuffer | What::Event(_) = what {
+    if let What::Framebuffer | What::Event(_) | What::Sound = what {
         let rdev: u64 = match what {
             What::Event(n) => 13 << 8 | (64 + *n as u64),
+            What::Sound => 116 << 8 | 16,
             _ => 29 << 8,
         };
         let mut st = [0u8; 144];
@@ -2899,6 +2929,8 @@ fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
             (if pipe.len() < crate::pipes::SIZE { events & 4 } else { 0 }) | if pipe.readers() == 0 { 8 } else { 0 }
         }
         Some(What::Framebuffer) => events & 5,
+        // ampliacion.md, D4: POLLOUT with room in the buffer, POLLERR when it ran dry.
+        Some(What::Sound) => crate::sound::poll(events),
         Some(What::Made(_) | What::MadeFolder(_) | What::Random) => events & 5,
         Some(What::Counter(c)) => c.borrow().events(events),
         Some(What::Timer(t)) => t.borrow_mut().events(events),
@@ -3294,7 +3326,7 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
                 What::Input(_) | What::Reads(_) => 0,
                 What::Disk { access, .. } => 0o100000 | *access as i64,
                 What::Null(access) => (*access as i64) | 0o100000,
-                What::Socket(_) | What::Framebuffer | What::Counter(_) | What::Random => 2, // O_RDWR
+                What::Socket(_) | What::Framebuffer | What::Counter(_) | What::Random | What::Sound => 2, // O_RDWR
                 What::Event(_) | What::Timer(_) | What::Made(_) | What::MadeFolder(_) | What::Epoll(_) => 0,
                 What::Output(_) | What::Writes(_) => 1,
             };

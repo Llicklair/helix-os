@@ -11,7 +11,7 @@ use crate::ipc::{self, Cap, DEVICE, GRANT, GRANT_PAGES, Grant, MESSAGE, Message,
 use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, RECEIVED, SHARED, USER, USER_END, WRITABLE};
 use crate::sched::{self, Personality};
 use crate::trap::{TICKS, TrapFrame};
-use crate::{immune, input, linux, net, pci, storage};
+use crate::{immune, input, linux, net, pci, sound, storage};
 
 const WRITE: u64 = 0;
 const YIELD: u64 = 1;
@@ -200,6 +200,11 @@ fn deliver(channel: u16, message: Message) -> i64 {
     }
     if input::listens(channel) {
         input::deliver(channel, &message);
+        return 0;
+    }
+    // ampliacion.md, D4: the sound card's driver: its pages, its answers, what it played.
+    if sound::listens(channel) {
+        sound::deliver(&message);
         return 0;
     }
     // Hito N15: the network stack's answers fill their slot, and its events update the

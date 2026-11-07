@@ -31,6 +31,8 @@ program!(NVME, "nvme");
 program!(VIRTIO_INPUT, "virtio-input");
 // ampliacion.md, D5: the driver of an xHCI controller, for the keyboards and mice on its ports.
 program!(XHCI, "xhci");
+// ampliacion.md, D4: the sound card's driver.
+program!(VIRTIO_SND, "virtio-snd");
 program!(FS, "fs");
 program!(LENDER, "lender");
 program!(BORROWER, "borrower");
