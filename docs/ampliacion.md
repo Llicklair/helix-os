@@ -191,6 +191,48 @@ herramienta que no hay, rechazada; y por HTTP en 127.0.0.1:7071, `system_status`
 llamado a cada herramienta una por una, ni se ha comparado con `helix-api`. Aprobar una propuesta
 todavía no se puede: falta el canal de la persona. No cuenta: falta su tanda.
 
-## D4 y D5
+## D5 · USB (xHCI): teclado y ratón
 
-Se fijan antes de empezarlos.
+Hoy el teclado y el ratón de Hélix son los virtio de QEMU (N12). Los PCs llevan USB, y su
+controlador, desde hace años, es xHCI.
+
+**Diseño** (fijado el 2026-11-07, antes de construirlo):
+- `xhci`, un driver del anillo 3 por cada controlador xHCI (clase 0C, subclase 03, interfaz 30),
+  con solo su dispositivo, como los demás. Sondea hasta D3.
+- Por la especificación xHCI 1.2: toma el controlador del firmware (*USB Legacy Support*), lo
+  resetea, y le da su anillo de órdenes, un anillo de eventos y los *scratchpads* que pida.
+- Los puertos raíz: cada dispositivo conectado se resetea, recibe su ranura y su dirección, se
+  leen sus descriptores y se configura. Lo que se conecta después se configura al aparecer, y lo
+  que se desconecta se olvida.
+- HID por el protocolo de informes y su descriptor (un intérprete pequeño de HID 1.11), no por el
+  de arranque: así lo hace Linux, y por el mismo camino van teclados, ratones y la tableta de QEMU
+  (posiciones absolutas).
+- Lo que dicen llega al núcleo como eventos de evdev, como los da Linux (`hid-input` y su núcleo
+  de entrada): `MSC_SCAN` antes de cada tecla o botón que cambia, los mismos códigos, la rueda
+  también en alta resolución, nada de lo que no cambió, y un `SYN_REPORT` tras cada informe que
+  dijo algo. `input.rs` y los programas (`helix-display`) no saben si el teclado es virtio o USB.
+- `input.rs`: un driver puede tener varios dispositivos, y dice de cada uno qué es al aparecer (su
+  nombre, sus números de USB, qué eventos da) y cuándo se va. `/dev/input/eventN` sigue numerado
+  como en N12 (virtio primero), y los USB detrás, según aparecen. Las llamadas de evdev que
+  preguntan qué es un dispositivo (`EVIOCGVERSION`, `EVIOCGID`, `EVIOCGNAME`, `EVIOCGBIT`,
+  `EVIOCGKEY`, `EVIOCGABS`) contestan para los USB; para los virtio siguen dando `ENOTTY`, como
+  en N12. Leer uno que se fue da `ENODEV`.
+- Fuera de D5: los concentradores (*hubs*: solo los puertos raíz), el almacenamiento USB, las
+  transferencias isócronas, los LED del teclado y la repetición de teclas (la hace el compositor;
+  Linux la hace en el núcleo, y la prueba no deja una tecla pulsada el tiempo de verla). A lo sumo
+  8 dispositivos, con 3 interfaces HID cada uno.
+
+**Cómo se probará** (`kernel/d5.sh`, como N12):
+- En QEMU, `qemu-xhci` con `usb-kbd`, `usb-mouse` y `usb-tablet`. Por QMP, la misma entrada a
+  Hélix y a Linux (el 6.8 de Ubuntu, con sus `xhci-pci`, `usbhid` y `hid-generic`): teclas, con
+  mayúsculas; el ratón movido, sus botones y su rueda; la tableta a tres sitios y un clic.
+- `linux-check teclas`, el mismo programa en los dos, abre los dispositivos USB de `/dev/input` y
+  escribe cada evento (el dispositivo por su nombre, y el tipo, el código y el valor, sin la
+  hora): las mismas líneas en los dos, en el mismo orden.
+- Conectar en marcha: por QMP, un segundo teclado (`device_add`) aparece en los dos y sus teclas
+  llegan; quitado (`device_del`), se va en los dos.
+- El driver, como los demás (N5.1): si lee fuera de sus registros, se para, y el resto sigue.
+
+## D4
+
+Se fija antes de empezarlo.
