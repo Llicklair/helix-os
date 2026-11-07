@@ -252,6 +252,71 @@ Por el camino, en esos arranques:
 - Lo que escribe `linux-check teclas` lo pasa el núcleo al puerto serie leyendo su fichero; recortar
   el final de lo leído dejaba la última línea esperando a la siguiente, y el host no veía «D5 ready».
 
-## D4
+## D4 · Sonido: `virtio-snd` y un servidor de sonido
 
-Se fija antes de empezarlo.
+Hoy Hélix no suena. QEMU tiene `virtio-sound` desde la versión 8.2, y Linux lo lleva desde el 5.13
+(`virtio_snd`).
+
+**Diseño** (fijado el 2026-11-08, antes de construirlo):
+- `virtio-snd`, un driver del anillo 3 con solo su dispositivo (virtio 1.2, 5.14), como los demás.
+  Sondea hasta D3. Lee cuántos *streams* hay, pregunta qué sabe hacer cada uno (`PCM_INFO`) y usa
+  el primero de salida. Grabar (los de entrada) queda fuera.
+- El búfer del sonido son páginas de DMA del driver que comparte con el núcleo, como `virtio-net` las
+  comparte con `net`: una página de control y hasta 64 KiB de muestras. El núcleo copia ahí lo que
+  escribe el programa y apunta en la página de control hasta dónde llega. El driver manda al
+  dispositivo cada periodo entero en cuanto lo tiene, como el `virtio_snd` de Linux, y le dice al
+  núcleo por mensajes cuánto se ha tocado ya.
+- Lo que hace el dispositivo lo pide el núcleo con mensajes: fijar los parámetros, preparar (antes,
+  soltar lo que quedara si hacía falta), arrancar y parar.
+- El núcleo (`sound.rs`) da a la personalidad Linux el dispositivo PCM de ALSA,
+  `/dev/snd/pcmC0D0p`, con las llamadas de `asound.h` para reproducir escribiendo (no por `mmap`):
+  `PVERSION`, `INFO`, `HW_REFINE`, `HW_PARAMS`, `HW_FREE`, `SW_PARAMS`, `PREPARE`, `START`, `DROP`,
+  `DRAIN`, `DELAY`, `HWSYNC` y `WRITEI_FRAMES`. Sigue los estados de ALSA y lo que hace en cada uno:
+  - arranca al pasar el umbral de `SW_PARAMS` (por defecto, con la primera muestra);
+  - un `write` cuando el dispositivo se quedó sin nada que tocar da `EPIPE`, hasta otro `PREPARE`;
+  - `DRAIN` espera a que suene todo, y completa con silencio el último periodo, como Linux 6.8;
+  - `DROP` para en el acto.
+- Lo que ofrece el dispositivo es lo que pondría el `virtio_snd` de Linux con lo que dice el
+  dispositivo: sus formatos, sus frecuencias (de las de ALSA, de 5512 a 192000 Hz), sus canales, de 2
+  a 16 periodos y los mismos tamaños de periodo. El búfer de Hélix es de 64 KiB como mucho.
+- Se abre de uno en uno, como en Linux: con `O_NONBLOCK`, el segundo que lo abre recibe `EBUSY`, y sin
+  él espera a que el primero lo cierre.
+- `helix-sound`, el servidor de sonido, en Rust con la biblioteca estándar, sobre la personalidad
+  Linux:
+  - escucha en `/tmp/helix/sound.sock`. Es un servicio de `helix-launch` bajo demanda
+    (`/etc/helix/services.d/sonido`), con el mismo arranque bajo demanda que `helix-api`; también
+    se puede arrancar a mano;
+  - cada cliente manda una cabecera (frecuencia, canales y bits) y luego sus muestras. El servidor
+    acepta 48000 Hz, 16 bits, 1 o 2 canales, y no remuestrea;
+  - las mezcla (suma con saturación) en estéreo y las escribe en el dispositivo, que abre cuando
+    llega el primer cliente y suelta, tras `DRAIN`, cuando no queda ninguno;
+  - a un cliente que se retrasa le falta lo suyo, que suena a silencio, y los demás siguen.
+- `helix-play FICHERO.wav` reproduce un WAV (PCM de 16 bits, 48000 Hz, 1 o 2 canales) por el
+  servidor, y termina cuando el servidor ha escrito todo lo suyo en el dispositivo.
+- Fuera de D4:
+  - grabar, el `mmap` del búfer y el control (`/dev/snd/controlC0`, el volumen);
+  - `alsa-lib`, y con ella `aplay` y el sonido de Wine, que necesitan todo lo anterior;
+  - remuestrear y otros formatos en el servidor;
+  - más de un dispositivo de sonido.
+
+**Cómo se probará** (`kernel/d4.sh`, como D5):
+- En QEMU, `virtio-sound-pci` con su salida a un fichero WAV (`-audiodev wav` a 48000 Hz, estéreo
+  y 16 bits, para que QEMU no remuestree). Primero Hélix, y luego Linux en la misma máquina. Linux
+  es el 6.8 de Ubuntu, con `snd-pcm` y `virtio_snd`; éste viene en el paquete
+  `linux-modules-extra`, que se baja con su SHA-256 fijado.
+- `linux-check sonido`, el mismo programa en los dos, que habla con ALSA directamente, sin
+  `alsa-lib`:
+  - abre el dispositivo, y una segunda vez con `O_NONBLOCK`, que da `EBUSY`;
+  - pregunta qué ofrece (formatos, frecuencias y canales) y la versión del protocolo;
+  - fija S16_LE, 48000 Hz, 2 canales, un periodo de 1024 muestras y un búfer de 4096;
+  - toca una señal fija de 98304 muestras, unos 2 s (pseudoaleatoria y sin ceros), y espera con
+    `DRAIN`;
+  - escribe dos periodos, deja que el dispositivo se quede sin nada, escribe otra vez (`EPIPE`) y
+    hace `PREPARE`.
+
+  Las líneas «D4 ...» que escribe son las mismas en los dos.
+- En el WAV de cada uno está la señal entera, muestra a muestra y seguida: sin huecos ni cambios.
+- El servidor, en Hélix: `helix-sound`, y dos `helix-play` con dos señales fijas; el segundo empieza
+  con el primero ya sonando. Los dos terminan bien, y en el WAV está, muestra a muestra, el primero
+  solo, luego la suma de los dos, y luego el segundo solo.
+- El driver, como los demás (N5.1): si lee fuera de sus registros, se para.
