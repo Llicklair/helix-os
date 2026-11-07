@@ -21,7 +21,7 @@ desarrollo) o **cumplida** (pasó su tanda).
 |---|---|---|
 | D1 | Driver NVMe: el disco de los PCs de hoy | construida |
 | D2 | Driver e1000: la tarjeta de red de Intel, la que QEMU pone por defecto | construida |
-| S1 | `helix-launch` como gestor del sistema, con `helix-launchctl` | por construir |
+| S1 | `helix-launch` como gestor del sistema, con `helix-launchctl` | construida |
 | A1 | `/proc/helix`: lo que sabe el núcleo, para leerlo | por construir |
 | A2 | `helix-api`: la API local del sistema, en HTTP y JSON | por construir |
 | M1 | `helix-mcp`: un servidor MCP, para que un agente de IA vea y proponga | por construir |
@@ -109,6 +109,14 @@ Por qué `/tmp/helix`: en el sistema sellado (N11) solo se escribe en sus sitios
 **Cómo se probará**: en un arranque de sistema, sin que la prueba lance nada, `helix-launchctl list`
 da los servicios del disco; `stop` para uno y `start` lo vuelve a arrancar; y su registro tiene lo
 que escribió.
+
+**Construida (2026-11-07)**: `kernel/helix-launch` (el gestor, y `src/bin/helix-launchctl.rs`), el
+arranque del sistema en el núcleo (`helix-kernel/src/system.rs`, con su guardián) y la prueba
+`tests_sys.rs` (`ONLY=SYS RUNS=1 bash kernel/run.sh`). En el primer arranque de desarrollo pasaron
+las cuatro comprobaciones: el núcleo arrancó el gestor y `list` dio los cinco servicios del disco;
+`start saludo` lo arrancó y su registro tenía su línea; `stop latido` lo paró sin que volviera
+(código 143, `SIGTERM`) y `start latido` lo devolvió; y, muerto el gestor con `SIGKILL`, el núcleo lo
+arrancó otra vez y contestó. No cuenta: falta su tanda.
 
 ## A1 · `/proc/helix`
 

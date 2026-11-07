@@ -31,6 +31,7 @@
 #   BOOT_TIMEOUT=900 ONLY=M9 RUNS=1 bash kernel/run.sh   the same, each boot of Hélix cut at 900 s (3600 by default)
 #   DISK=nvme ONLY=N11 RUNS=1 bash kernel/run.sh   the same, with the disk an NVMe controller (ampliacion.md, D1)
 #   NIC=e1000 ONLY=N15 RUNS=0 bash kernel/run.sh   kernel/n15.sh with Intel's e1000 instead of virtio-net (D2)
+#   ONLY=SYS RUNS=1 bash kernel/run.sh   a boot of the system: helix-launch started by the kernel (S1 and after)
 #   ONLY=N15 RUNS=0 bash kernel/run.sh   kernel/n15.sh alone, without the normal boots (N15_TIMEOUT=1800 s a boot)
 #   bash kernel/run.sh        RUNS=1 bash kernel/run.sh        M7_ONLY=1 bash kernel/run.sh        M8_ONLY=1 bash kernel/run.sh
 set -euo pipefail
@@ -63,6 +64,7 @@ cargo build -q --release -p linux-bench -p linux-check -p helix-launch -p helix-
 mkdir -p out/esp/EFI/BOOT out/esp/HELIX/PROGRAMS out/busybox out/packages
 cp target/x86_64-unknown-linux-musl/release/linux-bench out/linux-bench
 cp target/x86_64-unknown-linux-musl/release/helix-launch out/helix-launch
+cp target/x86_64-unknown-linux-musl/release/helix-launchctl out/helix-launchctl
 cp target/x86_64-unknown-linux-musl/release/helix-display out/helix-display
 cp target/x86_64-unknown-linux-musl/release/linux-check out/esp/HELIX/PROGRAMS/linux-check
 if [ ! -f "out/busybox/$BUSYBOX_DEB" ]; then
@@ -190,6 +192,9 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   mkdir -p /out/n12-root/usr/share/X11/xkb && cp /k/xkb-note.txt /out/n12-root/usr/share/X11/xkb/README.helix
   # Mejora 9: the service manager, and its services.
   files+=(--file /usr/bin/helix-launch=/out/helix-launch --text /etc/helix/services=/k/services.txt)
+  # ampliacion.md, S1: helix-launchctl, and the services of /etc/helix/services.d.
+  files+=(--file /usr/bin/helix-launchctl=/out/helix-launchctl)
+  for f in /k/services.d/*; do files+=(--text "/etc/helix/services.d/$(basename "$f")=$f"); done
   # Mejora 10: the profiles, and caja, linux-check by another name, with one.
   files+=(--file /usr/bin/caja=/out/esp/HELIX/PROGRAMS/linux-check --text /etc/helix/profiles=/k/profiles.txt)
   # Hito N10: Wine and its prefix, and the Windows programs and their folder (kernel/wine-tree.sh).

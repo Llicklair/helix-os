@@ -37,6 +37,7 @@ mod signals;
 mod sockets;
 mod storage;
 mod syscall;
+mod system;
 mod task;
 mod tests;
 mod tests10;
@@ -58,6 +59,7 @@ mod tests_m9;
 mod tests_n12;
 mod tests_n13;
 mod tests_n15;
+mod tests_sys;
 mod timers;
 #[cfg(feature = "trace")]
 mod trace;

@@ -213,10 +213,12 @@ pub fn run(info: &BootInfo) -> ! {
     screen::passed(5);
 
     SPIN.store(false, Ordering::Relaxed);
-    // A run for one hito while it is built (kernel/run.sh with ONLY=N10, N11, M9, M10, M11 or M12, a
+    // A run for one hito while it is built (kernel/run.sh with ONLY=N10, N11, M9, M10, M11, M12 or SYS (the
+    // system, docs/ampliacion.md), a
     // boot file `only`): the disk, then that hito alone (for M11, after N11's checks, its C4). It
     // is never a pass.
     if let Some((only, _)) = crate::files::get("only") {
+        let sys = only.starts_with(b"SYS");
         let (n11, m9, m10, m11, m12) = (
             only.starts_with(b"N11"),
             only.starts_with(b"M9"),
@@ -234,6 +236,8 @@ pub fn run(info: &BootInfo) -> ! {
             "M11"
         } else if m12 {
             "M12"
+        } else if sys {
+            "SYS"
         } else {
             "N10"
         };
@@ -247,6 +251,7 @@ pub fn run(info: &BootInfo) -> ! {
                 crate::tests_m11::run(&mut r, n11)
             }
             Ok(()) if m12 => crate::tests_m12::run(&mut r),
+            Ok(()) if sys => crate::tests_sys::run(&mut r),
             Ok(()) => crate::tests10::run(&mut r),
             Err(why) => kprintln!("HELIX-KERNEL: the disk did not start: {why}"),
         }

@@ -26,6 +26,7 @@
 //! - mejora 10 (m10.rs), profiles: `caja <act>...`, `escucha <path> <seconds>`,
 //!   `abre <n> <path>`, and on Linux `landlock <place> abre <n> <path>`.
 //! - mejora 11 (m11.rs), the block cache: `reescribe <file>`.
+//! - ampliacion.md (sys.rs): `saludo`, a service of the system boot test.
 //! - hito N12, on kernel/n12.sh's Linux: `modulo <file>`, a compressed kernel module loaded.
 
 mod m10;
@@ -35,6 +36,7 @@ mod m9;
 mod n13;
 mod n8;
 mod n9;
+mod sys;
 
 use std::arch::asm;
 use std::collections::BTreeMap;
@@ -114,6 +116,7 @@ fn main() {
         Some("cae") => m9::cae(),
         Some("pide") => m9::pide(args.get(2).map_or("", |s| s), args.get(3).map_or("hola", |s| s)),
         Some("caja") => m10::caja(&args[2..]),
+        Some("saludo") => sys::saludo(),
         Some("escucha") => m10::escucha(
             args.get(2).map_or("/tmp/fuera.sock", |s| s),
             args.get(3).and_then(|n| n.parse().ok()).unwrap_or(10),
