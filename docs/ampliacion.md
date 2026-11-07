@@ -1,0 +1,138 @@
+# Ampliar el sistema: drivers, servicios, API y MCP (desde el 2026-11-07)
+
+El 2026-11-07 Marcos pidió dejar las tandas medidas para después y **construir**: drivers,
+servicios, una API y un servidor MCP. Las tandas de `bash kernel/run.sh` tardan horas, y cada
+hito esperaba la suya antes de pasar al siguiente.
+
+Así se trabaja desde entonces:
+- Cada pieza dice aquí, antes de construirla, **qué tiene que hacer y cómo se probará**. Lo que
+  se escribe antes de construir no se mueve después, como hasta ahora.
+- Se construye con `bash check.sh` en verde y, cuando hace falta para saber que algo funciona, un
+  arranque corto de desarrollo. Un arranque de desarrollo **no cuenta**: ninguna pieza se da por
+  cumplida hasta su tanda.
+- Las tandas se pasan juntas, más adelante, cuando Marcos lo pida y con el PC libre.
+
+Cada pieza tiene su estado: **por construir**, **construida** (compila y, si se dice, arrancó en
+desarrollo) o **cumplida** (pasó su tanda).
+
+## El orden
+
+| Pieza | Qué es | Estado |
+|---|---|---|
+| D1 | Driver NVMe: el disco de los PCs de hoy | por construir |
+| D2 | Driver e1000: la tarjeta de red de Intel, la que QEMU pone por defecto | por construir |
+| S1 | `helix-launch` como gestor del sistema, con `helix-launchctl` | por construir |
+| A1 | `/proc/helix`: lo que sabe el núcleo, para leerlo | por construir |
+| A2 | `helix-api`: la API local del sistema, en HTTP y JSON | por construir |
+| M1 | `helix-mcp`: un servidor MCP, para que un agente de IA vea y proponga | por construir |
+| D3 | Interrupciones para los drivers (MSI-X), en lugar de sondear | después de la mejora 13 |
+| D4 | Sonido: `virtio-snd` y un servidor de sonido | por construir |
+| D5 | USB (xHCI): teclado y ratón de verdad | por construir |
+
+La mejora 13 (varias CPUs, en la rama `m13`) cambia el APIC, las interrupciones y el planificador.
+Por eso D3 va después, y las demás piezas no tocan esas partes.
+
+## D1 · NVMe
+
+Hoy el único disco que conoce Hélix es `virtio-blk`, el de las máquinas virtuales. Los PCs de hoy
+llevan discos NVMe.
+
+**Diseño**:
+- `nvme`, un driver del anillo 3 con solo su dispositivo, como `virtio-blk` (N5). Habla con `fs`
+  el mismo protocolo (`block-protocol.rs`): `fs` no sabe qué disco tiene debajo.
+- Por la especificación NVMe 1.4: la cola de administración, *Identify* del controlador y del
+  espacio de nombres 1, y una cola de E/S. Lee, escribe y vacía la caché del disco (*Flush*), con
+  sectores de 512 o de 4096 bytes.
+- Sondea, como los demás drivers, hasta D3.
+- El núcleo busca primero `virtio-blk`, y si no está, un controlador NVMe (clase 01, subclase 08,
+  interfaz 02).
+
+**Cómo se probará**:
+- El disco de N5 a N11, en un NVMe de QEMU en lugar de `virtio-blk`: `fs` lo monta, el sello cuadra,
+  `VERIFY` da todos los ficheros por buenos, y los casos de N5 a N9 dan lo mismo que con
+  `virtio-blk`.
+- El disco escribible de la mejora 7, en un NVMe: escribir, `fsync`, y lo escrito está tras
+  arrancar otra vez.
+- El driver, como `virtio-blk` en N5.1: si lee fuera de sus registros, se para; si se para a mitad
+  de una lectura, el núcleo lo arranca otra vez y la lectura acaba bien.
+- Medido frente a `virtio-blk` y frente a Linux con el mismo NVMe: leer el disco entero.
+
+## D2 · e1000
+
+**Diseño**:
+- `e1000`, un driver del anillo 3, para la tarjeta Intel 82540EM (la de QEMU por defecto) y sus
+  hermanas de la misma familia. Habla con `net` el mismo protocolo que `virtio-net`
+  (`net-protocol.rs`): la pila no sabe qué tarjeta tiene.
+- Sus anillos de recibir y enviar, en memoria DMA. Sondea hasta D3.
+- El núcleo busca primero `virtio-net`, y si no está, una e1000.
+
+**Cómo se probará**: los criterios de N15 que no son del driver (R2 a R5), con `-device e1000` en
+lugar de `virtio-net`, y lo de R1 para el driver nuevo.
+
+## S1 · El gestor del sistema
+
+Hoy `helix-launch` (mejora 9) lo lanza la prueba de arranque.
+
+**Diseño**:
+- El núcleo lo arranca cuando el disco está listo, como el primer proceso de Linux del sistema, si
+  el disco sellado tiene `/etc/helix/services`. Los servicios propios del núcleo (el driver del
+  disco y `fs`) siguen siendo del núcleo.
+- `helix-launchctl`, para pedirle cosas: `list` (cada servicio, cómo está, su proceso y cuántas
+  veces arrancó), `start NOMBRE`, `stop NOMBRE` y `status NOMBRE`. Habla con el gestor por un
+  socket de control, `/run/helix/launch.sock`.
+- Lo que digan los servicios por su salida estándar y su error va a `/var/log/helix/NOMBRE.log`.
+
+**Cómo se probará**: en un arranque, sin que la prueba lance nada, `helix-launchctl list` da los
+servicios del disco; `stop` para uno y `start` lo vuelve a arrancar; y su registro tiene lo que
+escribió.
+
+## A1 · `/proc/helix`
+
+**Diseño**: ficheros de texto, de solo lectura, que da la personalidad como `/proc/self`, una línea
+por cosa y campos separados por espacios (fáciles de leer para un programa y para una persona):
+- `tasks`: cada tarea, su número, su nombre, su personalidad y su estado;
+- `law`: las reglas de la ley, y cuántos actos ha bloqueado;
+- `immune`: lo que hace el sistema inmune (parado, aprendiendo o vigilando), y lo que ha decidido;
+- `profiles`: los perfiles de la mejora 10, y cuántos actos han negado;
+- `seal`: el sello y lo que se ha comprobado (N11);
+- `disk` y `net`: el disco y la red.
+
+**Cómo se probará**: cada fichero se lee con el `cat` de BusyBox y dice lo mismo que el núcleo por el
+puerto serie.
+
+## A2 · `helix-api`
+
+**Diseño**:
+- Un servicio de `helix-launch`, bajo demanda, en Rust (biblioteca estándar, nada de fuera), sobre
+  la personalidad Linux.
+- HTTP/1.1 y JSON, solo en un socket local (`/run/helix/api.sock`) y en 127.0.0.1:7070. **Nunca en
+  otra dirección**, y no sale a ninguna parte (R9).
+- Lee: `GET /v1/system`, `/v1/tasks`, `/v1/services`, `/v1/law`, `/v1/immune`, `/v1/profiles`,
+  `/v1/seal`, `/v1/disk`, `/v1/net`, `/v1/logs/NOMBRE`.
+- Cambia, solo los servicios: `POST /v1/services/NOMBRE/start` y `.../stop`, por `helix-launchctl`.
+- Lo que relajaría la seguridad (la ley, el sistema inmune, los perfiles) **no se cambia por la
+  API**: se propone (`POST /v1/proposals`) y lo aprueba la persona. Es R3: relajar exige a una
+  persona.
+
+**Cómo se probará**: desde Hélix, con el `wget` de BusyBox, cada ruta da su JSON; desde fuera de la
+máquina no se llega.
+
+## M1 · `helix-mcp`
+
+**Diseño**:
+- Un servidor MCP (Model Context Protocol: JSON-RPC 2.0), en Rust, sobre `helix-api`. Por la entrada
+  y la salida estándar (un agente que corre en Hélix) y por HTTP en 127.0.0.1:7071.
+- Herramientas que leen: el estado del sistema, las tareas, los servicios, la ley, lo que hace el
+  sistema inmune, los perfiles, el sello y los registros.
+- Herramientas que actúan: arrancar y parar servicios.
+- Herramientas que proponen: cambiar la ley o un perfil, aislar o soltar una tarea. Lo que proponen
+  queda pendiente hasta que la persona lo aprueba. **Ningún agente puede relajar nada por sí
+  solo.**
+
+**Cómo se probará**: un cliente MCP de prueba hace `initialize`, `tools/list` y una llamada a cada
+herramienta, y cada respuesta dice lo mismo que `helix-api`; una propuesta no cambia nada hasta que
+se aprueba.
+
+## D4 y D5
+
+Se fijan antes de empezarlos.
