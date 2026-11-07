@@ -20,7 +20,7 @@ desarrollo) o **cumplida** (pasó su tanda).
 | Pieza | Qué es | Estado |
 |---|---|---|
 | D1 | Driver NVMe: el disco de los PCs de hoy | construida |
-| D2 | Driver e1000: la tarjeta de red de Intel, la que QEMU pone por defecto | por construir |
+| D2 | Driver e1000: la tarjeta de red de Intel, la que QEMU pone por defecto | construida |
 | S1 | `helix-launch` como gestor del sistema, con `helix-launchctl` | por construir |
 | A1 | `/proc/helix`: lo que sabe el núcleo, para leerlo | por construir |
 | A2 | `helix-api`: la API local del sistema, en HTTP y JSON | por construir |
@@ -75,22 +75,40 @@ su tanda.
 **Cómo se probará**: los criterios de N15 que no son del driver (R2 a R5), con `-device e1000` en
 lugar de `virtio-net`, y lo de R1 para el driver nuevo.
 
+**Construida (2026-11-07)**: `helix-user/src/bin/e1000.rs`, para la 82540EM, la 82545EM y la 82574L,
+con los descriptores de siempre. El núcleo la arranca si no hay `virtio-net` (`net::find_device`).
+En un arranque de desarrollo de N15 con `NIC=e1000` (`NIC=e1000 ONLY=N15 RUNS=0 bash kernel/run.sh`),
+en Hélix pasaron N15.1 (el driver que lee fuera de sus registros, parado; parado a mitad de una
+descarga, arrancado otra vez), N15.3 y N15.6, y desde fuera R2, R4 y R5. `wget` bajó los 64 MiB a
+25,9 MiB/s, y `urllib` a 12,7. R3 y R8 fallaron por el lado de Linux, que no cargó el driver de la
+e1000 en ese arranque: no hubo con qué comparar. No cuenta: falta su tanda, con Linux.
+
 ## S1 · El gestor del sistema
 
 Hoy `helix-launch` (mejora 9) lo lanza la prueba de arranque.
 
-**Diseño**:
-- El núcleo lo arranca cuando el disco está listo, como el primer proceso de Linux del sistema, si
-  el disco sellado tiene `/etc/helix/services`. Los servicios propios del núcleo (el driver del
-  disco y `fs`) siguen siendo del núcleo.
+**Diseño** (cambiado el 2026-11-07, antes de construirlo: lo de abajo, tachado en lo que cambió):
+- El núcleo lo arranca cuando el disco está listo, como el primer proceso de Linux del sistema,
+  **en un arranque de sistema** (el fichero de arranque `system`), no en los de prueba: estos
+  cuentan las tareas de Linux que quedan, y un gestor en marcha las cambiaría. Si termina, el núcleo
+  lo arranca otra vez. Los servicios propios del núcleo (el driver del disco y `fs`) siguen siendo
+  del núcleo.
+- Lee `/etc/helix/services` y, además, cada fichero de `/etc/helix/services.d/`. Los servicios del
+  sistema (A2 y M1) van ahí, y el fichero de la mejora 9 no cambia.
 - `helix-launchctl`, para pedirle cosas: `list` (cada servicio, cómo está, su proceso y cuántas
   veces arrancó), `start NOMBRE`, `stop NOMBRE` y `status NOMBRE`. Habla con el gestor por un
-  socket de control, `/run/helix/launch.sock`.
-- Lo que digan los servicios por su salida estándar y su error va a `/var/log/helix/NOMBRE.log`.
+  socket de control, ~~`/run/helix/launch.sock`~~ **`/tmp/helix/launch.sock`**.
+- Lo que digan los servicios por su salida estándar y su error va a ~~`/var/log/helix/NOMBRE.log`~~
+  **`/tmp/helix/log/NOMBRE.log`**.
+- Un servicio bajo demanda puede escuchar también en TCP, solo en 127.0.0.1 (`on-demand
+  tcp:127.0.0.1:PUERTO`), con el mismo contrato de systemd.
 
-**Cómo se probará**: en un arranque, sin que la prueba lance nada, `helix-launchctl list` da los
-servicios del disco; `stop` para uno y `start` lo vuelve a arrancar; y su registro tiene lo que
-escribió.
+Por qué `/tmp/helix`: en el sistema sellado (N11) solo se escribe en sus sitios de datos (`/tmp`,
+`/w` y `/wine`). `/run` y `/var` no lo son, y hacerlos sitios de datos cambiaría lo que N11 fijó.
+
+**Cómo se probará**: en un arranque de sistema, sin que la prueba lance nada, `helix-launchctl list`
+da los servicios del disco; `stop` para uno y `start` lo vuelve a arrancar; y su registro tiene lo
+que escribió.
 
 ## A1 · `/proc/helix`
 
@@ -111,8 +129,9 @@ puerto serie.
 **Diseño**:
 - Un servicio de `helix-launch`, bajo demanda, en Rust (biblioteca estándar, nada de fuera), sobre
   la personalidad Linux.
-- HTTP/1.1 y JSON, solo en un socket local (`/run/helix/api.sock`) y en 127.0.0.1:7070. **Nunca en
-  otra dirección**, y no sale a ninguna parte (R9).
+- HTTP/1.1 y JSON, solo en un socket local (~~`/run/helix/api.sock`~~ **`/tmp/helix/api.sock`**,
+  por lo mismo que S1) y en 127.0.0.1:7070. **Nunca en otra dirección**, y no sale a ninguna parte
+  (R9).
 - Lee: `GET /v1/system`, `/v1/tasks`, `/v1/services`, `/v1/law`, `/v1/immune`, `/v1/profiles`,
   `/v1/seal`, `/v1/disk`, `/v1/net`, `/v1/logs/NOMBRE`.
 - Cambia, solo los servicios: `POST /v1/services/NOMBRE/start` y `.../stop`, por `helix-launchctl`.

@@ -36,3 +36,5 @@ program!(BORROWER, "borrower");
 // these are placeholder bins that only exit (helix-user/src/bin/{virtio-net,net}.rs).
 program!(VIRTIO_NET, "virtio-net");
 program!(NET, "net");
+// ampliacion.md, D2: the driver of Intel's e1000 cards, which speaks to `net` as virtio-net does.
+program!(E1000, "e1000");

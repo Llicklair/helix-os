@@ -16,7 +16,8 @@
 //!   cut finishes on a fresh one). The stack keeps running and gets a new READY.
 //!
 //! The network is off until `up()` is called (R5: nothing leaves before). The normal boots
-//! have no virtio-net and never start any of this; the N15 test boot does (tests_n15.rs).
+//! never start any of this; the N15 test boot does (tests_n15.rs). The driver is `virtio-net`,
+//! or `e1000` for a card of Intel's e1000 family (ampliacion.md, D2).
 //!
 //! Who the kernel sees: the slot table (Waiting/Answered/Abandoned) is storage.rs's, and so is
 //! how an answer wakes the one thread that waited for it. On top of it a readiness table keeps
@@ -44,6 +45,18 @@ use protocol::{Answer, Request, SLOT_BYTES, SLOT_PAGES, SLOTS, op};
 /// QEMU's virtio-net, the modern (virtio 1.0) one.
 const VIRTIO_VENDOR: u16 = 0x1af4;
 const VIRTIO_NET: u16 = 0x1041;
+/// ampliacion.md, D2: Intel's e1000 family, the cards its driver knows (82540EM, 82545EM and
+/// 82574L).
+const INTEL: u16 = 0x8086;
+const E1000_CARDS: [u16; 3] = [0x100e, 0x100f, 0x10d3];
+
+/// The driver of network card `device`: its task's name and its program.
+fn driver_program(device: u16) -> (&'static str, &'static [u8]) {
+    match pci::get(device) {
+        Some(d) if d.vendor == INTEL && E1000_CARDS.contains(&d.device) => ("e1000", programs::E1000),
+        _ => ("virtio-net", programs::VIRTIO_NET),
+    }
+}
 
 /// A request's slot, as storage.rs's: free, a thread waiting for the answer, its answer there,
 /// or abandoned (the thread ended first, so the answer only frees the slot).
@@ -98,10 +111,11 @@ fn channel() -> Result<u16, &'static str> {
     ipc::create().ok_or("no room for another channel")
 }
 
-/// The NIC on the PCI bus; None when there is none (the normal boots).
+/// The NIC on the PCI bus: a virtio-net, or else a card of the e1000 family (D2); None when
+/// there is none (the normal boots).
 pub fn find_device() -> Option<u16> {
     pci::init();
-    pci::find(VIRTIO_VENDOR, VIRTIO_NET)
+    pci::find(VIRTIO_VENDOR, VIRTIO_NET).or_else(|| E1000_CARDS.iter().find_map(|&card| pci::find(INTEL, card)))
 }
 
 fn spawn_driver(n: &Net, arg: u64) -> Result<u64, &'static str> {
@@ -109,9 +123,10 @@ fn spawn_driver(n: &Net, arg: u64) -> Result<u64, &'static str> {
 }
 
 fn spawn_driver_with(to_stack: u16, device: u16, control: u16, arg: u64) -> Result<u64, &'static str> {
+    let (name, program) = driver_program(device);
     task::spawn(
-        "virtio-net",
-        programs::VIRTIO_NET,
+        name,
+        program,
         arg,
         false,
         &[
@@ -125,7 +140,7 @@ fn spawn_driver_with(to_stack: u16, device: u16, control: u16, arg: u64) -> Resu
 /// R1, before the network starts: a driver started with ROGUE touches the byte after its
 /// device's registers, and must be stopped there. How it ended, or why it could not be tried.
 pub fn rogue() -> Result<Option<Ending>, &'static str> {
-    let device = find_device().ok_or("no virtio-net device")?;
+    let device = find_device().ok_or("no network card (virtio-net or e1000)")?;
     let scratch = channel()?;
     let id = spawn_driver_with(scratch, device, scratch, protocol::start::ROGUE)?;
     for _ in 0..2000 {
@@ -165,7 +180,7 @@ pub fn start() -> Result<(), &'static str> {
         return Err("started already");
     }
     let Some(device) = find_device() else {
-        kprintln!("HELIX-KERNEL: net: no virtio-net device on the PCI bus; no network");
+        kprintln!("HELIX-KERNEL: net: no network card (virtio-net or e1000) on the PCI bus; no network");
         return Ok(());
     };
     let mut frames = [[0u64; SLOT_PAGES as usize]; SLOTS];
