@@ -19,7 +19,7 @@ desarrollo) o **cumplida** (pasó su tanda).
 
 | Pieza | Qué es | Estado |
 |---|---|---|
-| D1 | Driver NVMe: el disco de los PCs de hoy | por construir |
+| D1 | Driver NVMe: el disco de los PCs de hoy | construida |
 | D2 | Driver e1000: la tarjeta de red de Intel, la que QEMU pone por defecto | por construir |
 | S1 | `helix-launch` como gestor del sistema, con `helix-launchctl` | por construir |
 | A1 | `/proc/helix`: lo que sabe el núcleo, para leerlo | por construir |
@@ -56,6 +56,12 @@ llevan discos NVMe.
 - El driver, como `virtio-blk` en N5.1: si lee fuera de sus registros, se para; si se para a mitad
   de una lectura, el núcleo lo arranca otra vez y la lectura acaba bien.
 - Medido frente a `virtio-blk` y frente a Linux con el mismo NVMe: leer el disco entero.
+
+**Construida (2026-11-07)**: `helix-user/src/bin/nvme.rs`, y el núcleo la arranca si no hay
+`virtio-blk` (`storage::find_device`, por la clase PCI). En un arranque de desarrollo
+(`DISK=nvme ONLY=M10 RUNS=1 bash kernel/run.sh`), con el disco sellado en un NVMe de QEMU, `fs` lo
+montó, el sello cuadró y la mejora 10 pasó entera, leyendo y escribiendo por él. No cuenta: falta
+su tanda.
 
 ## D2 · e1000
 

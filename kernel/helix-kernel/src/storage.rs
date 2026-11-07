@@ -2,8 +2,9 @@
 //! disk or file code: it starts two tasks and passes messages between them and the Linux
 //! personality.
 //!
-//! - `virtio-blk`, the driver, gets the disk's device by a capability (pci.rs) and serves
-//!   reads of sectors into its window, pages it shares with the file server.
+//! - `virtio-blk` (or `nvme`, ampliacion.md D1), the driver, gets the disk's device by a
+//!   capability (pci.rs) and serves reads of sectors into its window, pages it shares with the
+//!   file server.
 //! - `fs`, the file server, reads helixfs (docs/helixfs.md) by asking the driver for
 //!   sectors, and answers requests about files (fs-protocol.rs).
 //! - A Linux task's file calls on /disk come here (linux.rs): the request goes to `fs`
@@ -59,6 +60,17 @@ use protocol::{
 /// The disk of hito N5: QEMU's virtio-blk, the modern (virtio 1.0) one.
 const VIRTIO_VENDOR: u16 = 0x1af4;
 const VIRTIO_BLOCK: u16 = 0x1042;
+/// ampliacion.md, D1: an NVMe controller, by its class code (mass storage, non-volatile
+/// memory, NVM Express), whoever made it.
+const NVME_CLASS: [u8; 3] = [0x01, 0x08, 0x02];
+
+/// The driver of disk device `device`: its task's name and its program.
+fn driver_program(device: u16) -> (&'static str, &'static [u8]) {
+    match pci::get(device) {
+        Some(d) if d.vendor == VIRTIO_VENDOR && d.device == VIRTIO_BLOCK => ("virtio-blk", programs::VIRTIO_BLK),
+        _ => ("nvme", programs::NVME),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Slot {
@@ -147,9 +159,10 @@ fn channel() -> Result<u16, &'static str> {
 }
 
 fn spawn_driver(d: &Disk, arg: u64) -> Result<u64, &'static str> {
+    let (name, program) = driver_program(d.device);
     task::spawn(
-        "virtio-blk",
-        programs::VIRTIO_BLK,
+        name,
+        program,
         arg,
         false,
         &[
@@ -161,10 +174,12 @@ fn spawn_driver(d: &Disk, arg: u64) -> Result<u64, &'static str> {
     )
 }
 
-/// The disk's device on the PCI bus.
+/// The disk's device on the PCI bus: a virtio-blk, or else an NVMe controller (D1).
 pub fn find_device() -> Result<u16, &'static str> {
     pci::init();
-    pci::find(VIRTIO_VENDOR, VIRTIO_BLOCK).ok_or("no virtio-blk device (modern) on the PCI bus")
+    pci::find(VIRTIO_VENDOR, VIRTIO_BLOCK)
+        .or_else(|| pci::find_class(NVME_CLASS))
+        .ok_or("no disk on the PCI bus (neither a modern virtio-blk nor an NVMe controller)")
 }
 
 /// The driver started to misbehave (N5.1): with its device and nothing else, it touches the
@@ -172,13 +187,8 @@ pub fn find_device() -> Result<u16, &'static str> {
 pub fn rogue_driver() -> Result<u64, &'static str> {
     let device = find_device()?;
     let none = Cap { channel: 0, rights: 0 };
-    task::spawn(
-        "virtio-blk",
-        programs::VIRTIO_BLK,
-        block::start::ROGUE,
-        false,
-        &[none, none, Cap { channel: device, rights: DEVICE }],
-    )
+    let (name, program) = driver_program(device);
+    task::spawn(name, program, block::start::ROGUE, false, &[none, none, Cap { channel: device, rights: DEVICE }])
 }
 
 /// Where the driver maps BAR `bar` of its device (virtio-blk.rs, DEVICE_AT).
@@ -220,6 +230,9 @@ pub fn start() -> Result<(), &'static str> {
         next_tag: 1,
     };
     d.driver = spawn_driver(&d, block::start::SELF_TEST)?;
+    if let Some(p) = pci::get(device) {
+        kprintln!("HELIX-KERNEL: disk: {} for {:04x}:{:04x}", driver_program(device).0, p.vendor, p.device);
+    }
     // The transfer slots, the kernel's pages, in the server's half: it reads paths there and
     // writes what it answers. Borrowed: they are not the server's to free.
     let mut pages = Vec::new();

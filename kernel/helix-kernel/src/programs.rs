@@ -25,6 +25,8 @@ program!(ROGUE, "rogue");
 program!(FPU, "fpu");
 // Hito N5: the disk's driver and file server, and two tasks that share pages.
 program!(VIRTIO_BLK, "virtio-blk");
+// ampliacion.md, D1: the driver of an NVMe disk, which speaks to `fs` as virtio-blk does.
+program!(NVME, "nvme");
 // Hito N12: the keyboard's and the mouse's driver.
 program!(VIRTIO_INPUT, "virtio-input");
 program!(FS, "fs");

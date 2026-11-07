@@ -34,6 +34,9 @@ pub struct Device {
     pub function: u8,
     pub vendor: u16,
     pub device: u16,
+    /// Its class code: class, subclass and programming interface (ampliacion.md, D1: an NVMe
+    /// controller is 01 08 02, whoever made it).
+    pub class: [u8; 3],
     /// Each memory BAR: (physical address, size); (0, 0) for none or an I/O one.
     pub bars: [(u64, u64); 6],
     /// The frames given for its DMA, and the task each was given to.
@@ -113,6 +116,7 @@ pub fn init() {
                     continue;
                 }
                 let header = (read(bus, slot, function, 0x0c) >> 16) & 0xff;
+                let class = read(bus, slot, function, 0x08);
                 let bars = if header & 0x7f == 0 { bars(bus, slot, function) } else { [(0, 0); 6] };
                 found.push(Device {
                     bus,
@@ -120,6 +124,7 @@ pub fn init() {
                     function,
                     vendor: id as u16,
                     device: (id >> 16) as u16,
+                    class: [(class >> 24) as u8, (class >> 16) as u8, (class >> 8) as u8],
                     bars,
                     dma: Vec::new(),
                 });
@@ -139,6 +144,11 @@ fn devices() -> &'static mut Vec<Device> {
 /// The number of the first device with this vendor and device id.
 pub fn find(vendor: u16, device: u16) -> Option<u16> {
     devices().iter().position(|d| d.vendor == vendor && d.device == device).map(|i| i as u16)
+}
+
+/// The number of the first device of this class code (class, subclass and interface).
+pub fn find_class(class: [u8; 3]) -> Option<u16> {
+    devices().iter().position(|d| d.class == class).map(|i| i as u16)
 }
 
 /// The numbers of every device with this vendor and device id, in the bus's order (hito N12:
