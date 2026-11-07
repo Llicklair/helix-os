@@ -50,6 +50,7 @@ mod tests6;
 mod tests7;
 mod tests8;
 mod tests9;
+mod tests_d5;
 mod tests_m10;
 mod tests_m11;
 mod tests_m12;

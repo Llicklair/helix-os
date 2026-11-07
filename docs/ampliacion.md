@@ -27,7 +27,7 @@ desarrollo) o **cumplida** (pasó su tanda).
 | M1 | `helix-mcp`: un servidor MCP, para que un agente de IA vea y proponga | construida |
 | D3 | Interrupciones para los drivers (MSI-X), en lugar de sondear | después de la mejora 13 |
 | D4 | Sonido: `virtio-snd` y un servidor de sonido | por construir |
-| D5 | USB (xHCI): teclado y ratón de verdad | por construir |
+| D5 | USB (xHCI): teclado y ratón de verdad | construida |
 
 La mejora 13 (varias CPUs, en la rama `m13`) cambia el APIC, las interrupciones y el planificador.
 Por eso D3 va después, y las demás piezas no tocan esas partes.
@@ -232,6 +232,25 @@ controlador, desde hace años, es xHCI.
 - Conectar en marcha: por QMP, un segundo teclado (`device_add`) aparece en los dos y sus teclas
   llegan; quitado (`device_del`), se va en los dos.
 - El driver, como los demás (N5.1): si lee fuera de sus registros, se para, y el resto sigue.
+
+**Construida (2026-11-07)**: `kernel/helix-user/src/bin/xhci.rs` (el driver) y `xhci/hid.rs` (el
+intérprete de HID), lo que se dicen el driver y el núcleo en `kernel/input-protocol.rs`, y la
+prueba: `tests_d5.rs`, `linux-check teclas`, `kernel/d5.sh`, `d5.py` y `d5-init.sh`
+(`ONLY=D5 RUNS=0 bash kernel/run.sh`). En el tercer arranque de desarrollo pasaron las cuatro
+comprobaciones de Hélix: el driver en el anillo 3, y el que leyó fuera de sus registros, parado; el
+teclado, el ratón y la tableta, configurados al arrancar; la entrada llegó, y el segundo teclado
+apareció como el dispositivo d y se fue. Las 104 líneas «D5 ...» de Hélix y de Linux fueron las
+mismas, en el mismo orden: los nombres y los números de cada dispositivo, cada tecla con su
+`MSC_SCAN`, los movimientos, los botones, la rueda en clics y en alta resolución, y el teclado que
+se enchufó y se quitó. No cuenta: falta su tanda.
+
+Por el camino, en esos arranques:
+- El nombre y la versión de cada dispositivo son los que da `usbhid`: el fabricante y el producto,
+  sin el sufijo de su aplicación, y la versión es el `bcdHID` de su descriptor HID.
+- Con un solo puerto libre, QEMU enchufa un *hub* suyo, y el teclado que se enchufa en marcha cuelga
+  de él (D5 no lleva hubs). La prueba da al controlador ocho puertos de cada clase.
+- Lo que escribe `linux-check teclas` lo pasa el núcleo al puerto serie leyendo su fichero; recortar
+  el final de lo leído dejaba la última línea esperando a la siguiente, y el host no veía «D5 ready».
 
 ## D4
 

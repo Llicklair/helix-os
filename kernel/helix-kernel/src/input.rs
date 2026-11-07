@@ -1,45 +1,96 @@
-//! The keyboard and the mouse (hito N12). Each virtio-input device on the PCI bus gets its own
-//! driver, a task in ring 3 (helix-user's virtio-input), which sends what its device says on a
-//! channel only the kernel listens to. The kernel keeps it, as Linux's evdev does, for the Linux
-//! personality's /dev/input/eventN, N the device's place on the bus among them.
+//! The keyboard and the mouse (hito N12; docs/ampliacion.md, D5). Each virtio-input device on
+//! the PCI bus gets its own driver, and each xHCI controller one for all its USB devices: tasks
+//! in ring 3 (helix-user's virtio-input and xhci), which send what their devices say on a
+//! channel only the kernel listens to (input-protocol.rs). The kernel keeps it, as Linux's evdev
+//! does, for the Linux personality's /dev/input/eventN: the virtio devices first, in their order
+//! on the bus, then the USB ones as they appear.
 
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::{Global, without_interrupts};
 use crate::ipc::{Cap, DEVICE, Message, SEND};
 use crate::{ipc, pci, programs, sched, task, trap};
 
+// Both sides include the same file, each using its half.
+#[allow(dead_code)]
+pub mod protocol {
+    include!("../../input-protocol.rs");
+}
+
+use protocol::{HEADER, Identity, KEY_BITS, KEYS_PART, kind};
+
 /// virtio-input (virtio 1.0, a modern device): QEMU's keyboard and tablet alike.
 const VENDOR: u16 = 0x1af4;
 const DEVICE_ID: u16 = 0x1052;
+/// An xHCI controller: class 0C (serial bus), subclass 03 (USB), interface 30 (xHCI).
+const XHCI_CLASS: [u8; 3] = [0x0c, 0x03, 0x30];
 /// Events kept for a device nobody reads, at most: the oldest go first.
 const MOST: usize = 1024;
 /// A `struct input_event` of x86_64 Linux: the time (seconds, microseconds), type, code, value.
 pub const EVENT: usize = 24;
 /// What a timer tick lasts.
 const NS_PER_TICK: u64 = 524_288;
+const EV_KEY: u16 = 1;
+const EV_ABS: u16 = 3;
 
 struct Device {
     channel: u16,
+    /// Which of its driver's devices it is.
+    number: u8,
     driver: u64,
     events: VecDeque<[u8; EVENT]>,
     waiting: Vec<u64>,
+    /// It is there: a virtio one always, a USB one from its HELLO until it goes.
+    present: bool,
+    /// What its driver said it is (a USB one's): none for virtio-input's.
+    identity: Option<Identity>,
+    name: Vec<u8>,
+    keys: [u8; KEY_BITS],
+    /// The keys down now, and each absolute axis's last value, as its events said.
+    down: [u8; KEY_BITS],
+    abs: [i32; 64],
+}
+
+impl Device {
+    fn new(channel: u16, number: u8, driver: u64, present: bool) -> Device {
+        Device {
+            channel,
+            number,
+            driver,
+            events: VecDeque::new(),
+            waiting: Vec::new(),
+            present,
+            identity: None,
+            name: Vec::new(),
+            keys: [0; KEY_BITS],
+            down: [0; KEY_BITS],
+            abs: [0; 64],
+        }
+    }
 }
 
 static DEVICES: Global<Vec<Device>> = Global::new(Vec::new());
+/// The xHCI controllers' drivers: (channel, task).
+static CONTROLLERS: Global<Vec<(u16, u64)>> = Global::new(Vec::new());
 /// The drivers' channels, a bit each (there are 64 channels at most, ipc.rs).
 static CHANNELS: AtomicU64 = AtomicU64::new(0);
+static STARTED: AtomicBool = AtomicBool::new(false);
 
 fn devices() -> &'static mut Vec<Device> {
     unsafe { &mut *DEVICES.get() }
 }
 
-/// Starts a driver for every virtio-input device there is, once: how many there are.
+fn controllers() -> &'static mut Vec<(u16, u64)> {
+    unsafe { &mut *CONTROLLERS.get() }
+}
+
+/// Starts a driver for every virtio-input device and every xHCI controller there is, once: how
+/// many virtio-input devices there are (the USB ones come when their driver finds them).
 pub fn start() -> Result<usize, &'static str> {
-    if !devices().is_empty() {
-        return Ok(devices().len());
+    if STARTED.swap(true, Ordering::Relaxed) {
+        return Ok(drivers().len());
     }
     for n in pci::find_all(VENDOR, DEVICE_ID) {
         let channel = ipc::create().ok_or("no room for another channel")?;
@@ -50,19 +101,82 @@ pub fn start() -> Result<usize, &'static str> {
             false,
             &[Cap { channel, rights: SEND }, Cap { channel: n, rights: DEVICE }],
         )?;
-        without_interrupts(|| devices().push(Device { channel, driver, events: VecDeque::new(), waiting: Vec::new() }));
+        without_interrupts(|| devices().push(Device::new(channel, 0, driver, true)));
         CHANNELS.fetch_or(1 << (channel % 64), Ordering::Relaxed);
     }
-    Ok(devices().len())
+    for n in pci::find_all_class(XHCI_CLASS) {
+        let channel = ipc::create().ok_or("no room for another channel")?;
+        CHANNELS.fetch_or(1 << (channel % 64), Ordering::Relaxed);
+        let driver = task::spawn(
+            "xhci",
+            programs::XHCI,
+            0,
+            false,
+            &[Cap { channel, rights: SEND }, Cap { channel: n, rights: DEVICE }],
+        )?;
+        without_interrupts(|| controllers().push((channel, driver)));
+    }
+    Ok(drivers().len())
 }
 
-pub fn count() -> usize {
-    without_interrupts(|| devices().len())
+/// An xHCI driver started to misbehave (as N5.1): with its controller and nothing else, it
+/// touches the first byte after its registers.
+pub fn rogue_usb() -> Result<u64, &'static str> {
+    let n = pci::find_class(XHCI_CLASS).ok_or("no xHCI controller")?;
+    let none = Cap { channel: 0, rights: 0 };
+    task::spawn("xhci", programs::XHCI, protocol::start::ROGUE, false, &[none, Cap { channel: n, rights: DEVICE }])
 }
 
-/// The drivers' tasks.
+/// The virtio-input drivers' tasks.
 pub fn drivers() -> Vec<u64> {
-    without_interrupts(|| devices().iter().map(|d| d.driver).collect())
+    without_interrupts(|| devices().iter().filter(|d| d.identity.is_none() && d.present).map(|d| d.driver).collect())
+}
+
+/// The xHCI drivers' tasks.
+pub fn usb_drivers() -> Vec<u64> {
+    without_interrupts(|| controllers().iter().map(|c| c.1).collect())
+}
+
+/// Whether device `n` is there (/dev/input/eventN opens).
+pub fn exists(n: usize) -> bool {
+    without_interrupts(|| devices().get(n).is_some_and(|d| d.present))
+}
+
+/// Whether device `n` was there and went (its reads give ENODEV).
+pub fn gone(n: usize) -> bool {
+    without_interrupts(|| devices().get(n).is_some_and(|d| !d.present))
+}
+
+/// The USB devices there now: (their number, name), in their order.
+pub fn usb_devices() -> Vec<(usize, Vec<u8>)> {
+    without_interrupts(|| {
+        devices()
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.present && d.identity.is_some())
+            .map(|(n, d)| (n, d.name.clone()))
+            .collect()
+    })
+}
+
+/// What device `n` is, if its driver said it: its identity and its name.
+pub fn identity(n: usize) -> Option<(Identity, Vec<u8>)> {
+    without_interrupts(|| devices().get(n).and_then(|d| Some((d.identity?, d.name.clone()))))
+}
+
+/// Device `n`'s keys (EVIOCGBIT of EV_KEY), or its keys down now (EVIOCGKEY).
+pub fn keys(n: usize, down: bool) -> [u8; KEY_BITS] {
+    without_interrupts(|| devices().get(n).map_or([0; KEY_BITS], |d| if down { d.down } else { d.keys }))
+}
+
+/// The last value of device `n`'s absolute axis `code`.
+pub fn abs_value(n: usize, code: u16) -> i32 {
+    without_interrupts(|| devices().get(n).and_then(|d| d.abs.get(code as usize).copied()).unwrap_or(0))
+}
+
+/// Each device's events kept and nobody has read, and the tasks that wait for them.
+pub fn queued() -> Vec<(usize, usize)> {
+    without_interrupts(|| devices().iter().map(|d| (d.events.len(), d.waiting.len())).collect())
 }
 
 /// Whether the kernel takes the messages sent to `channel`: a driver's events. In line, on
@@ -72,24 +186,69 @@ pub fn listens(channel: u16) -> bool {
     CHANNELS.load(Ordering::Relaxed) & (1 << (channel % 64)) != 0
 }
 
-/// A driver's message: its first byte says how many events follow, each 8 bytes as virtio
-/// gives them (type, code, value). They get the time now, and whoever waits runs.
+/// A driver's message (input-protocol.rs): events, which get the time now and wake whoever
+/// waits, or what one of its devices is, or that it went.
 pub fn deliver(channel: u16, m: &Message) {
     let ticks = trap::TICKS.load(Ordering::Relaxed);
     let ns = ticks * NS_PER_TICK;
     let (sec, usec) = (ns / 1_000_000_000, ns % 1_000_000_000 / 1000);
+    let len = m.len.min(m.data.len());
+    if len < HEADER {
+        return;
+    }
+    let (what, number) = (m.data[1], m.data[2]);
     without_interrupts(|| {
-        let Some(d) = devices().iter_mut().find(|d| d.channel == channel) else { return };
-        let n = (m.data[0] as usize).min((m.len.saturating_sub(8)) / 8);
-        for e in m.data[8..8 + n * 8].chunks_exact(8) {
-            let mut record = [0u8; EVENT];
-            record[0..8].copy_from_slice(&sec.to_le_bytes());
-            record[8..16].copy_from_slice(&usec.to_le_bytes());
-            record[16..24].copy_from_slice(e);
-            if d.events.len() == MOST {
-                d.events.pop_front();
+        let found = devices().iter().position(|d| d.channel == channel && d.number == number);
+        let d = match (found, what) {
+            (Some(i), _) => &mut devices()[i],
+            // A USB device says what it is before its first event.
+            (None, kind::NAME | kind::KEYS | kind::HELLO) => {
+                devices().push(Device::new(channel, number, m.from, false));
+                devices().last_mut().unwrap()
             }
-            d.events.push_back(record);
+            (None, _) => return,
+        };
+        match what {
+            kind::EVENTS => {
+                if !d.present {
+                    return;
+                }
+                let n = (m.data[0] as usize).min((len - HEADER) / 8);
+                for e in m.data[HEADER..HEADER + n * 8].chunks_exact(8) {
+                    let (kind, code) = (u16::from_le_bytes([e[0], e[1]]), u16::from_le_bytes([e[2], e[3]]));
+                    let value = i32::from_le_bytes([e[4], e[5], e[6], e[7]]);
+                    if kind == EV_KEY && (code as usize) < KEY_BITS * 8 {
+                        let (byte, bit) = (code as usize / 8, 1 << (code % 8));
+                        if value != 0 { d.down[byte] |= bit } else { d.down[byte] &= !bit }
+                    } else if kind == EV_ABS && code < 64 {
+                        d.abs[code as usize] = value;
+                    }
+                    let mut record = [0u8; EVENT];
+                    record[0..8].copy_from_slice(&sec.to_le_bytes());
+                    record[8..16].copy_from_slice(&usec.to_le_bytes());
+                    record[16..24].copy_from_slice(e);
+                    if d.events.len() == MOST {
+                        d.events.pop_front();
+                    }
+                    d.events.push_back(record);
+                }
+            }
+            kind::NAME => d.name = m.data[HEADER..len].to_vec(),
+            kind::KEYS => {
+                let at = (m.data[3] as usize).min(1) * KEYS_PART;
+                if len >= HEADER + KEYS_PART {
+                    d.keys[at..at + KEYS_PART].copy_from_slice(&m.data[HEADER..HEADER + KEYS_PART]);
+                }
+            }
+            kind::HELLO => {
+                d.identity = protocol::read_hello(&m.data);
+                d.present = d.identity.is_some();
+            }
+            kind::GONE => {
+                d.present = false;
+                d.events.clear();
+            }
+            _ => return,
         }
         for id in d.waiting.drain(..) {
             sched::wake_task(id);
@@ -97,9 +256,9 @@ pub fn deliver(channel: u16, m: &Message) {
     })
 }
 
-/// Whether device `n` has events waiting.
+/// Whether device `n` has events waiting, or went (a read says so at once).
 pub fn ready(n: usize) -> bool {
-    without_interrupts(|| devices().get(n).is_some_and(|d| !d.events.is_empty()))
+    without_interrupts(|| devices().get(n).is_some_and(|d| !d.events.is_empty() || !d.present))
 }
 
 /// Takes up to `most` whole events of device `n`, oldest first.

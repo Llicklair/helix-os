@@ -33,6 +33,7 @@
 #   NIC=e1000 ONLY=N15 RUNS=0 bash kernel/run.sh   kernel/n15.sh with Intel's e1000 instead of virtio-net (D2)
 #   ONLY=SYS RUNS=1 bash kernel/run.sh   a boot of the system: helix-launch started by the kernel (S1 and after)
 #   ONLY=N15 RUNS=0 bash kernel/run.sh   kernel/n15.sh alone, without the normal boots (N15_TIMEOUT=1800 s a boot)
+#   ONLY=D5 RUNS=0 bash kernel/run.sh    kernel/d5.sh alone: USB, keyboard and mouse, on Hélix and Linux (ampliacion.md, D5)
 #   bash kernel/run.sh        RUNS=1 bash kernel/run.sh        M7_ONLY=1 bash kernel/run.sh        M8_ONLY=1 bash kernel/run.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -246,7 +247,7 @@ mkdir -p out/unsealed
 cp target/unsealed/x86_64-unknown-uefi/release/helix-boot.efi out/unsealed/BOOTX64.EFI
 
 status=0
-MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
+MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D5_TRACE="${D5_TRACE:-0}" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
   set -o pipefail
   pass=0
@@ -278,6 +279,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEO
     [ "$ONLY" = N12 ] && bash /k/n12.sh
     [ "$ONLY" = N13 ] && bash /k/n13.sh
     [ "$ONLY" = N15 ] && bash /k/n15.sh
+    [ "$ONLY" = D5 ] && bash /k/d5.sh
     exit 1
   fi
   # Hito N11: the boots of two disks the host changed.

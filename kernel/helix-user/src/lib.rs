@@ -29,6 +29,11 @@ pub mod net {
     include!("../../net-protocol.rs");
 }
 
+/// How an input driver and the kernel talk (hito N12; ampliacion.md, D5).
+pub mod input {
+    include!("../../input-protocol.rs");
+}
+
 pub mod call {
     pub const WRITE: u64 = 0;
     pub const YIELD: u64 = 1;

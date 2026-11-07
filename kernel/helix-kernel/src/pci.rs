@@ -159,6 +159,12 @@ pub fn find_all(vendor: u16, device: u16) -> alloc::vec::Vec<u16> {
         .collect()
 }
 
+/// The numbers of every device of this class code, in the bus's order (ampliacion.md, D5: every
+/// xHCI controller).
+pub fn find_all_class(class: [u8; 3]) -> alloc::vec::Vec<u16> {
+    (0..devices().len() as u16).filter(|&i| devices()[i as usize].class == class).collect()
+}
+
 pub fn get(n: u16) -> Option<&'static Device> {
     devices().get(n as usize).map(|d| &*d)
 }

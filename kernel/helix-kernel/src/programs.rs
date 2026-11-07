@@ -29,6 +29,8 @@ program!(VIRTIO_BLK, "virtio-blk");
 program!(NVME, "nvme");
 // Hito N12: the keyboard's and the mouse's driver.
 program!(VIRTIO_INPUT, "virtio-input");
+// ampliacion.md, D5: the driver of an xHCI controller, for the keyboards and mice on its ports.
+program!(XHCI, "xhci");
 program!(FS, "fs");
 program!(LENDER, "lender");
 program!(BORROWER, "borrower");

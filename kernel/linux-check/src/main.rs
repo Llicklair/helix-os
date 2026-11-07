@@ -28,7 +28,10 @@
 //! - mejora 11 (m11.rs), the block cache: `reescribe <file>`.
 //! - ampliacion.md (sys.rs): `saludo`, a service of the system boot test.
 //! - hito N12, on kernel/n12.sh's Linux: `modulo <file>`, a compressed kernel module loaded.
+//! - ampliacion.md, D5 (d5.rs): `teclas <n>`, the events of the USB input devices (said the same
+//!   on Hélix and Linux).
 
+mod d5;
 mod m10;
 mod m11;
 mod m7;
@@ -132,6 +135,7 @@ fn main() {
         ),
         Some("reescribe") => m11::reescribe(args.get(2).map_or("/tmp/m11.txt", |s| s)),
         Some("modulo") => modulo(args.get(2).map_or("", |s| s)),
+        Some("teclas") => d5::teclas(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(3)),
         Some("now") => n13::now(),
         Some("kill-named") => n13::kill_named(args.get(2).map_or("", |s| s)),
         Some("commit") => {

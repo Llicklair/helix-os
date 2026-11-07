@@ -393,6 +393,22 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     los perfiles: eso solo se propone (`/tmp/helix/proposals`), y lo aprueba una persona (R3).
   - El disco puede ir en un NVMe (`DISK=nvme`) y la red en una e1000 (`NIC=e1000`), solo para
     desarrollo: los arranques que cuentan siguen con virtio.
+  - D5, USB: un driver `xhci` por controlador (`helix-user/src/bin/xhci.rs`) para todo lo HID de
+    sus puertos raíz; dice qué es cada dispositivo con `kernel/input-protocol.rs` (NAME, KEYS, HELLO
+    y GONE), que incluyen el núcleo y los drivers. El núcleo numera `/dev/input/eventN` por orden de
+    aparición, detrás de los virtio (los de N12 no cambian de número). `xhci/hid.rs` imita a
+    `hid-input` de Linux y a su núcleo de entrada (`MSC_SCAN` antes de cada tecla, la rueda en clics
+    y en alta resolución, nada de lo repetido): un cambio ahí se compara con Linux con
+    `ONLY=D5 RUNS=0 bash kernel/run.sh` (`D5_TRACE=1` añade la traza del xHCI de QEMU).
+  - El nombre y la versión de un dispositivo USB son los de `usbhid`: el fabricante y el producto
+    (sin sufijo de aplicación), y la versión es el `bcdHID` del descriptor HID, no `bcdDevice`.
+  - QEMU da cada evento de QMP al dispositivo activo de su clase: un teclado USB se activa al
+    crearse, un ratón o una tableta la primera vez que se le piden informes. Los botones y la rueda
+    van al último que se activó (la tableta en los dos sistemas). Y con un solo puerto libre, QEMU
+    enchufa un hub suyo: por eso `qemu-xhci,p2=8,p3=8`.
+  - En la prueba de D5 el núcleo lee `/tmp/d5.log` de `linux-check teclas` cada cuarto de segundo
+    y lo pasa al puerto serie, para que el host vea «D5 ready» y «D5 device d» mientras corre. No uses
+    `tests_m7::text` para eso: recorta el final y la última línea esperaría a la siguiente.
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).

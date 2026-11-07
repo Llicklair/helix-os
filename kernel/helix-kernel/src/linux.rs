@@ -1058,6 +1058,11 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
                 };
                 if copied { 0 } else { -EFAULT }
             }
+            // ampliacion.md, D5: what an input device is, as Linux's evdev says it.
+            (Some(open), _) if matches!(open.what, What::Event(_)) => match &open.what {
+                What::Event(n) => evdev_ioctl(*n, b, c),
+                _ => -ENOTTY,
+            },
             (Some(_), _) => -ENOTTY, // nothing here is a terminal
         },
         FCNTL => fcntl(p, a, b, c),
@@ -1617,6 +1622,10 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
 /// A read of /dev/input/eventN (hito N12): whole events only, as evdev gives them; with none,
 /// EAGAIN, or the task waits for the next ones.
 fn read_events(id: u64, n: usize, buffers: &[(u64, u64)], nonblocking: bool) -> Step {
+    // ampliacion.md, D5: one that was unplugged, as Linux's evdev says it.
+    if input::gone(n) {
+        return Step::Done(-ENODEV);
+    }
     let room: u64 = buffers.iter().map(|b| b.1).sum();
     let most = (room / input::EVENT as u64) as usize;
     if most == 0 {
@@ -1639,6 +1648,75 @@ fn read_events(id: u64, n: usize, buffers: &[(u64, u64)], nonblocking: bool) -> 
         done += k;
     }
     Step::Done(done as i64)
+}
+
+/// ampliacion.md, D5: evdev's questions of what a device is (linux/input.h, and its answers as
+/// drivers/input/evdev.c gives them), for a device whose driver said it, a USB one. A virtio one
+/// gives ENOTTY, as in N12. Nothing is changed by one of these (no EVIOCGRAB, no EVIOCS*).
+#[inline(never)]
+fn evdev_ioctl(n: usize, request: u64, at: u64) -> i64 {
+    let Some((id, name)) = input::identity(n) else { return -ENOTTY };
+    if input::gone(n) {
+        return -ENODEV;
+    }
+    let (read, size, kind, nr) =
+        (request >> 30 == 2, (request >> 16 & 0x3fff) as usize, request >> 8 & 0xff, request & 0xff);
+    if kind != b'E' as u64 || !read {
+        return -EINVAL;
+    }
+    // What evdev's bits_to_user and str_to_user give: as much as fits, and how much.
+    let give = |bytes: &[u8]| -> i64 {
+        let k = bytes.len().min(size);
+        if copy_to_user(at, &bytes[..k]) { k as i64 } else { -EFAULT }
+    };
+    let long = |bits: u64| bits.to_le_bytes();
+    match nr {
+        // EVIOCGVERSION, EVIOCGID: 0.
+        0x01 if size == 4 => give(&0x0001_0001u32.to_le_bytes()).min(0),
+        0x02 if size == 8 => {
+            let mut v = [0u8; 8];
+            for (i, x) in [id.bus, id.vendor, id.product, id.version].iter().enumerate() {
+                v[i * 2..i * 2 + 2].copy_from_slice(&x.to_le_bytes());
+            }
+            give(&v).min(0)
+        }
+        // EVIOCGNAME, with its ending 0; EVIOCGPHYS and EVIOCGUNIQ: none.
+        0x06 => {
+            let mut v = name.clone();
+            v.push(0);
+            give(&v)
+        }
+        0x07 | 0x08 => -ENOENT,
+        // EVIOCGPROP, EVIOCGLED, EVIOCGSND, EVIOCGSW: none of them.
+        0x09 | 0x19 | 0x1a | 0x1b => give(&[0; 8]),
+        // EVIOCGKEY: the keys down now.
+        0x18 => give(&input::keys(n, true)),
+        // EVIOCGBIT of type nr - 0x20 (0: the types).
+        0x20..=0x3f => match nr - 0x20 {
+            0 => give(&long(id.events as u64)),
+            1 => give(&input::keys(n, false)),
+            2 => give(&long(id.rel as u64)),
+            3 => give(&long(id.abs)),
+            4 => give(&long(id.msc as u64)),
+            0x05 | 0x11 | 0x12 => give(&[0; 8]),
+            0x15 => give(&[0; 16]),
+            _ => -EINVAL,
+        },
+        // EVIOCGABS of axis nr - 0x40: its value, least, most, fuzz, flat and resolution; 0.
+        0x40..=0x7f => {
+            if id.abs == 0 {
+                return -EINVAL;
+            }
+            let code = (nr - 0x40) as u16;
+            let (lo, hi) = id.range(code).unwrap_or((0, 0));
+            let mut v = [0u8; 24];
+            for (i, x) in [input::abs_value(n, code), lo, hi].iter().enumerate() {
+                v[i * 4..i * 4 + 4].copy_from_slice(&x.to_le_bytes());
+            }
+            give(&v).min(0)
+        }
+        _ => -EINVAL,
+    }
 }
 
 /// write and writev: standard output or error, or a pipe.
@@ -1891,7 +1969,7 @@ fn device(path: &[u8]) -> Option<What> {
         return screen::framebuffer().map(|_| What::Framebuffer);
     }
     let n: usize = core::str::from_utf8(path.strip_prefix(b"/dev/input/event")?).ok()?.parse().ok()?;
-    (n < input::count()).then_some(What::Event(n))
+    input::exists(n).then_some(What::Event(n))
 }
 
 /// memfd_create (hito N12): a file of the layer with no name, in /tmp (O_TMPFILE), to read and
@@ -2825,7 +2903,9 @@ fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
         Some(What::Counter(c)) => c.borrow().events(events),
         Some(What::Timer(t)) => t.borrow_mut().events(events),
         Some(What::Event(n)) => {
-            if input::ready(*n) {
+            if input::gone(*n) {
+                0x18 // POLLERR | POLLHUP: unplugged (D5)
+            } else if input::ready(*n) {
                 events & 1
             } else {
                 0
