@@ -449,7 +449,7 @@ diseño y su prueba antes):
 | K1 | `helix-term`: una terminal en la pantalla, y el sistema arranca en ella | construida |
 | E1 | Apagar y reiniciar de verdad (ACPI) | construida |
 | V1 | Un `/home` que se guarda entre arranques | construida |
-| U1 | Usuarios: cuentas, contraseñas, dueños y permisos, e inicio de sesión | por construir |
+| U1 | Usuarios: cuentas, contraseñas, dueños y permisos, e inicio de sesión | por construir (diseño fijado) |
 | D6 | AHCI: los discos SATA | construida |
 | D7 | El teclado PS/2 (i8042), el de los portátiles | construida |
 
@@ -976,3 +976,83 @@ No probado: las confinaciones de la mejora 10 con un volumen de datos (se envía
 pero ninguna prueba confina un programa que use `/home`), y `mmap` de un fichero de `/home`.
 
 No cuenta: falta su tanda.
+
+## U1 · Usuarios: cuentas, contraseñas, dueños y permisos, e inicio de sesión
+
+Hoy todo programa de Linux es el usuario 1000 (`helix`), y no hay nadie más. Todos los ficheros
+son suyos, y `chown` no hace nada. Un sistema de verdad tiene varias personas, cada una con sus
+ficheros, y una puerta para entrar.
+
+**Diseño** (fijado el 2026-11-08, antes de construirlo). Se mantiene lo que fijó N3: no hay root.
+Nadie puede saltarse los permisos, y ningún proceso puede hacerse otro usuario por su cuenta: solo
+el núcleo, cuando alguien da su contraseña.
+- **Las cuentas** están en el sistema sellado, y las hace el anfitrión, como un instalador:
+  - `/etc/passwd` y `/etc/group`: `helix` (1000, la de N10, con su casa en `/wine`) y `ana`
+    (1001, con su casa en `/home/ana`). Las dos con su grupo del mismo número.
+  - `/etc/shadow`: la contraseña de cada una, en un formato de Hélix,
+    `$helix-pbkdf2-sha256$<vueltas>$<sal>$<clave>`: PBKDF2 con HMAC-SHA256 (RFC 8018 y RFC 2104),
+    100 000 vueltas y 16 bytes de sal. Es del usuario 0, que no es nadie, con permisos 0600: ningún
+    proceso la lee.
+  - La casa de `ana`, `/ana` en el volumen de datos de V1, es suya y con permisos 0700. La hace el
+    anfitrión al hacer `home.img`. `helixfs.py` aprende a dar dueño y permisos a una ruta.
+- **Las credenciales de cada proceso**, como las de Linux: los uid real, efectivo, guardado y de
+  ficheros; los mismos gid; y los grupos suplementarios, cuatro como mucho.
+  - `fork` las copia, y `execve` las mantiene (con el guardado igual al efectivo). Los programas
+    setuid y setgid no existen: el bit se ignora, como en un disco montado `nosuid`.
+  - Las llamadas de Linux para verlas y cambiarlas, con las reglas de Linux para un proceso sin
+    `CAP_SETUID` ni `CAP_SETGID`, porque nadie las tiene: `setuid`, `setgid`, `setreuid`,
+    `setregid`, `setresuid`, `setresgid`, `setfsuid`, `setfsgid`, `getgroups` y `setgroups`, y las
+    `get` que faltan.
+  - Los procesos que arranca el núcleo, y los servicios, son `helix`, como hoy.
+  - `/proc/<pid>/status` dice las suyas.
+- **Entrar**: `/dev/helix/login`. Un proceso escribe «usuario», un salto de línea y la contraseña:
+  - si la contraseña cuadra, el proceso pasa a ser ese usuario: sus seis ids y los grupos que le
+    da `/etc/group`. Es lo que hace el `login` de Linux siendo root, pero aquí lo hace el núcleo;
+  - si no cuadra, o el usuario no existe, da `EACCES` a los 2 segundos, como `login`. Las
+    credenciales no cambian;
+  - las cuentas y la contraseña las mira un hilo del núcleo, que lee las tres de `/etc`. El proceso
+    espera sin ocupar el procesador.
+- **Los permisos**, los de Linux para quien no es root, sin ACL. Los mira cada `fs`, con las
+  credenciales que lleva cada petición:
+  - el núcleo le pasa a cada `fs` cada juego de credenciales, con un número (`CREDENTIALS`, antes
+    de la primera petición que lo lleva, como las confinaciones de la mejora 10). El 0 es el propio
+    núcleo, que no mira nada;
+  - `x` en cada carpeta del camino. `r` para leer y `w` para escribir. `w` y `x` en la carpeta para
+    hacer, quitar o renombrar algo en ella. Con el bit pegajoso (`/tmp`), solo quita o renombra el
+    dueño del fichero o de la carpeta;
+  - lo nuevo es del uid y el gid de ficheros del proceso (el gid, el de la carpeta si tiene
+    setgid), y se guarda así en el disco (mejora 7);
+  - `chmod`, solo el dueño. `chown` a otro dueño, nunca, porque en Linux solo root puede. El grupo,
+    el dueño puede cambiarlo a uno de sus grupos (`CHOWN`, nueva);
+  - en el núcleo: `execve` pide `x`, y `access` y `faccessat` miran con el uid y el gid reales.
+- **`helix-term`** pide entrar: «login:» y «Password:» (sin eco). Si la contraseña cuadra, el hijo
+  que lo pidió ejecuta el intérprete de `/etc/passwd`, en su casa, con `HOME`, `USER`, `LOGNAME` y
+  `SHELL`. Si no, «Login incorrect». Cuando el intérprete acaba, vuelve a pedirlo.
+  - La prueba de K1 (`kernel/k1.py`) entra como `helix` antes de lo que mira, y su segunda
+    comprobación espera el «login:» otra vez.
+- Fuera de U1: los programas setuid, `passwd` y `su` (necesitan root), hacer cuentas con el
+  sistema en marcha, las ACL y las cuotas.
+
+**Cómo se probará** (`kernel/u1.sh`, `ONLY=U1`):
+- `linux-check usuarios`, en el arranque común de `both.sh`, en Hélix y en Linux: las mismas
+  líneas. En Linux empieza siendo root y baja a 1000 antes de empezar a decir nada; en Hélix ya es
+  1000. Luego, como 1000:
+  - `getresuid` y `getresgid`, y `setuid` a 0 y a 1001: `EPERM`; `setresuid(-1, 1000, -1)`: bien;
+    `setgroups`: `EPERM`;
+  - un fichero suyo 0000: abrirlo, `EACCES`; tras `chmod` 0600, bien. Una carpeta sin `x`:
+    pasar por ella, `EACCES`. Sin `w`: hacer algo en ella, `EACCES`;
+  - lo que hace es de 1000:1000. `chown` a 1001: `EPERM`. `chgrp` a un grupo que no es suyo:
+    `EPERM`;
+  - `access` de un fichero sin `x`, `EACCES`, y ejecutarlo, `EACCES`.
+- En la pantalla, con QMP y las capturas, como K1:
+  - una contraseña mal: «Login incorrect»;
+  - `ana` con la suya: `id` dice `uid=1001(ana) gid=1001(ana) groups=1001(ana)`;
+  - `cat /etc/shadow`: `Permission denied`. `cat /tmp/de-helix`, un fichero 0600 de `helix` que
+    hizo el arranque: `Permission denied`. `ls -ld /home/ana`: `drwx------` de `ana`;
+  - un fichero que hace en su casa sigue ahí, y suyo, tras otro arranque (con V1);
+  - tras `exit`, otra vez «login:».
+- El arranque mira lo suyo (`tests_u1.rs`):
+  - con una contraseña mal, `/dev/helix/login` da `EACCES`, y las credenciales no cambian;
+  - con la buena, son las de `ana`;
+  - un proceso de `ana` no puede leer un fichero 0600 de `helix`, y `helix` no puede leer la casa
+    de `ana`.
