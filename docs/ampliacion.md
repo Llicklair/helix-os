@@ -453,6 +453,9 @@ diseño y su prueba antes):
 | D6 | AHCI: los discos SATA | por construir |
 | D7 | El teclado PS/2 (i8042), el de los portátiles | por construir |
 
+El orden cambió el 2026-11-08, antes de construirlos: D7 y D6 van antes que V1 y U1. Son drivers
+como los de la primera tanda, y V1 y U1 piden antes decidir cómo se monta un segundo disco.
+
 Lo que sigue a esta lista (un instalador, más tarjetas de red, el sonido de Wine) se fija cuando
 llegue. Los nombres no son los de N11, cuyos arranques T1 y T2 son otra cosa.
 
@@ -737,3 +740,33 @@ En el primer arranque de desarrollo pasó todo:
   `guest-reset`.
 
 No cuenta: falta su tanda. Y en QEMU nada más: una máquina de verdad tiene otras tablas.
+
+## D7 · El teclado PS/2 (i8042)
+
+Los portátiles llevan casi siempre su teclado en el controlador i8042 de los PC, no por USB. Hélix
+solo conoce los teclados virtio (N12) y los USB (D5).
+
+**Diseño** (fijado el 2026-11-08, antes de construirlo):
+- `i8042`, un driver del anillo 3, como los demás, para el controlador de los puertos 0x60 y 0x64,
+  que no es de PCI:
+  - el núcleo le da una capacidad de dispositivo «heredado» con solo esos dos puertos, y dos
+    llamadas nuevas para leer y escribir un puerto suyo (`port_in` y `port_out`);
+  - pedir otro puerto da `NO_RIGHT`. Una instrucción `in` u `out` directa es un fallo de
+    protección, y la tarea se para: ninguna tarea del anillo 3 toca puertos por su cuenta;
+  - sondea, como los demás, hasta D3.
+- Prepara el controlador como lo deja Linux (`i8042` y `atkbd`): la traducción al juego 1 puesta,
+  y el teclado reiniciado en el juego 2.
+- Lo que dice llega por `input-protocol.rs`, como un teclado USB de D5: el nombre y los números de
+  Linux ("AT Translated Set 2 keyboard", el bus 0x11, 0001:0001, la versión 0xab41), y cada tecla
+  con su `MSC_SCAN` antes, con los códigos de `atkbd`, también los que llevan el prefijo E0.
+- El núcleo arranca el driver si el controlador está: el puerto 0x64 no da 0xff.
+- Fuera de D7: el ratón PS/2 (el puerto auxiliar), los LED y la repetición de teclas (la hace quien
+  lee, como en D5).
+
+**Cómo se probará** (`kernel/d7.sh`, como D5):
+- QEMU con su teclado PS/2 (el de q35) como único teclado. Por QMP, las mismas teclas a Hélix y a
+  Linux (con sus `i8042` y `atkbd`): letras, con Mayús y con Ctrl, cifras, Intro, las flechas,
+  Inicio y Fin, y F12 para acabar.
+- `linux-check teclas`, para los teclados del bus 0x11, en los dos: las mismas líneas.
+- El driver, como los demás: si lee un puerto con `in`, se para; si pide un puerto que no es suyo,
+  `NO_RIGHT`.
