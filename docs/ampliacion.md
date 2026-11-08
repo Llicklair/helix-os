@@ -489,7 +489,7 @@ control de trabajos (Ctrl+Z, `fg`, `bg`), ni terminales (Y1).
 - Un grupo huérfano no se para con `SIGTSTP`, `SIGTTIN` ni `SIGTTOU`: se descartan, como en Linux.
   Un grupo es huérfano si ninguno de sus procesos tiene el padre en otro grupo de la misma sesión.
 - `/proc/<pid>/stat` dice su grupo, su sesión, y `T` si está parado.
-- Fuera de T1: `SIGHUP` y `SIGCONT` al grupo que se queda huérfano con procesos parados; y los
+- Fuera de G1: `SIGHUP` y `SIGCONT` al grupo que se queda huérfano con procesos parados; y los
   terminales de control (Y1).
 
 **Cómo se probará**: `linux-check grupos`, el mismo programa en Hélix y en Linux, por
