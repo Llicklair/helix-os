@@ -82,6 +82,8 @@ struct Thread {
     passed_over: u8,
     /// The immune system isolated it: no turns, kept as it is (the evidence).
     frozen: bool,
+    /// G1: a signal stopped its process (SIGSTOP, SIGTSTP...): no turns until SIGCONT.
+    stopped: bool,
     personality: Personality,
     /// Its thread pointer (arch_prctl).
     fs_base: u64,
@@ -125,6 +127,7 @@ impl Thread {
             limited: false,
             passed_over: 0,
             frozen: false,
+            stopped: false,
             personality: Personality::Helix,
             fs_base: 0,
             gs_base: 0,
@@ -388,6 +391,11 @@ fn insert_at(mut thread: Thread) -> Option<(u64, usize)> {
             && l.pid == 0
         {
             l.pid = id;
+            // G1: one the kernel starts leads its own group and session; fork's child has its
+            // parent's.
+            if l.pgid == 0 {
+                (l.pgid, l.sid) = (id, id);
+            }
         }
         s.slots[free] = Some(thread);
         Some((id, free))
@@ -572,7 +580,7 @@ fn switch_once() -> *mut TrapFrame {
     for step in 1..=MAX_THREADS {
         let i = (from + step) % MAX_THREADS;
         let Some(t) = s.slots[i].as_mut() else { continue };
-        if t.ending.is_some() || t.idle || t.wake_at > now || t.frozen || (held && t.linux.is_some()) {
+        if t.ending.is_some() || t.idle || t.wake_at > now || t.frozen || t.stopped || (held && t.linux.is_some()) {
             continue;
         }
         if t.blocked_on.is_some() {
@@ -936,6 +944,15 @@ fn each_of_process(id: u64, mut f: impl FnMut(&mut Thread)) {
             f(t);
         }
     }
+}
+
+/// G1: Linux thread `id` stops (its process was stopped by a signal), or goes on (SIGCONT).
+pub fn set_stopped(id: u64, stopped: bool) {
+    without_interrupts(|| {
+        if let Some(t) = find(id) {
+            t.stopped = stopped;
+        }
+    })
 }
 
 pub fn frozen(id: u64) -> bool {

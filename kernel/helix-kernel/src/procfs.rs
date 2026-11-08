@@ -165,7 +165,10 @@ fn process_file(t: &Task, pid: u64, file: &[u8]) -> Vec<u8> {
     let comm = String::from_utf8_lossy(&comm_of(t)).into_owned();
     // Hito N15: a process the immune system froze is stopped, as Linux says of a stopped one.
     let frozen = processes::threads(pid).iter().any(|&id| crate::sched::frozen(id));
-    let (state, state_long) = if frozen { ('T', "T (stopped)") } else { ('R', "R (running)") };
+    // G1: and so is one a signal stopped.
+    let stopped = frozen || t.stop.stopped.is_some();
+    let (state, state_long) = if stopped { ('T', "T (stopped)") } else { ('R', "R (running)") };
+    let (pgid, sid) = (t.pgid, t.sid);
     match file {
         b"cmdline" => t.cmdline.clone(),
         b"comm" => format!("{comm}\n").into_bytes(),
@@ -182,7 +185,7 @@ fn process_file(t: &Task, pid: u64, file: &[u8]) -> Vec<u8> {
         }
         b"statm" => format!("{pages} {pages} 0 0 0 {pages} 0\n").into_bytes(),
         b"stat" => format!(
-            "{pid} ({comm}) {state} {ppid} {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 {threads} 0 0 {} {pages} 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+            "{pid} ({comm}) {state} {ppid} {pgid} {sid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 {threads} 0 0 {} {pages} 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
             pages * memory::PAGE
         )
         .into_bytes(),

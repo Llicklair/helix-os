@@ -444,7 +444,7 @@ diseño y su prueba antes):
 
 | Pieza | Qué es | Estado |
 |---|---|---|
-| G1 | Grupos de procesos y sesiones, y procesos parados y reanudados | por construir |
+| G1 | Grupos de procesos y sesiones, y procesos parados y reanudados | construida |
 | Y1 | Pseudoterminales (`/dev/ptmx`) y la disciplina de línea de Linux | por construir |
 | K1 | `helix-term`: una terminal en la pantalla, y el sistema arranca en ella | por construir |
 | E1 | Apagar y reiniciar de verdad (ACPI) | por construir |
@@ -506,3 +506,23 @@ control de trabajos (Ctrl+Z, `fg`, `bg`), ni terminales (Y1).
   - `SIGTSTP` lo para igual; con un manejador, en cambio, corre el manejador y no se para;
   - con `SIGKILL` estando parado, muere por la 9.
 - Un proceso de un grupo huérfano no se para con `SIGTSTP`: sigue escribiendo.
+
+**Construida (2026-11-08)**:
+- Los grupos, las sesiones y las llamadas están en `processes.rs` (`setpgid`, `setsid`,
+  `group_of`, y `wait4` con `WUNTRACED` y `WCONTINUED`). Parar, reanudar y `kill` a un grupo, en
+  `signals.rs` (`stop_group`, `continue_group`, `orphaned`, `kill_many`).
+- Un proceso parado no recibe turno (`sched.rs`, `stopped`).
+- El arranque común: `kernel/both.sh`, `both.py` y `tests_both.rs`. La prueba: `linux-check
+  grupos` (`linux-check/src/g1.rs`).
+
+En el primer arranque de desarrollo, las 25 líneas «G1 ...» de Hélix fueron las de Linux, todas
+(`ONLY=BOTH PIECE=G1 RUN="/usr/bin/linux-check grupos" RUNS=0 bash kernel/run.sh`). No cuenta:
+falta su tanda, y la del resto de la personalidad (N7 sobre todo), que G1 toca.
+
+Por el camino:
+- La primera versión de la prueba se paraba en `SIGTSTP`, también en el Linux de Docker. El
+  líder de la prueba hace su propia sesión, y entonces su grupo es huérfano: su padre está en
+  otra sesión. Linux, como manda POSIX, descarta ahí `SIGTSTP`. El hijo que se para va ahora en
+  un grupo suyo, como haría una shell.
+- OVMF escribe por el puerto serie los códigos que borran su pantalla, y caían delante de la
+  primera línea de Linux. `both.py` los quita antes de comparar.

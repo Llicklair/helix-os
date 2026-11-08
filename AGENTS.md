@@ -437,6 +437,19 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `ONLY=D4`. QEMU graba lo que suena con `-audiodev wav` a 48000 Hz: con su frecuencia por defecto,
     44100, remuestrearía y las muestras no cuadrarían. El aviso «Could not create a backend for
     voice virtio-sound.in» es del WAV, que no graba.
+  - La segunda tanda (docs/ampliacion.md, «un sistema de verdad») compara con Linux por
+    `kernel/both.sh`: `ONLY=BOTH PIECE=G1 RUN="/usr/bin/linux-check grupos" RUNS=0 bash
+    kernel/run.sh`. Hélix corre la orden desde el fichero de arranque `both.boot`
+    (`tests_both.rs`), y Linux, desde su init. `both.py` compara las líneas «PIECE ...» y quita
+    antes los códigos de terminal que OVMF escribe por el puerto serie.
+  - G1: cada proceso que arranca el núcleo lidera su grupo y su sesión (`sched.rs`, al darle su
+    pid), y `fork` los hereda. Las señales de parar paran todo el proceso en el acto, como un
+    final (`signals::stop_group`): un hilo parado no recibe turno (`stopped`, aparte del
+    `frozen` del sistema inmune). `SIGCONT` lo reanuda al mandarse, antes de mirar qué hace con
+    él.
+  - Un proceso que hace `setsid` deja su grupo huérfano (su padre está en otra sesión): ahí
+    `SIGTSTP`, `SIGTTIN` y `SIGTTOU` se descartan, como en Linux. Una prueba que quiera parar
+    con ellas pone al hijo en un grupo suyo.
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).

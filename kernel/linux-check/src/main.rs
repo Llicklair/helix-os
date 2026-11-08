@@ -33,9 +33,12 @@
 //! - ampliacion.md, D4 (d4.rs): `sonido`, ALSA's device to play (said the same on Hélix and
 //!   Linux), and `onda <a|b> <file>`, a WAV of a fixed signal.
 //! - ampliacion.md, P1 (p1.rs): `reloj <file>`, `pulsadas <device> <file>` and `intenta`.
+//! - ampliacion.md, G1 (g1.rs): `grupos`, process groups, sessions, stop and continue (said the same
+//!   on Hélix and Linux).
 
 mod d4;
 mod d5;
+mod g1;
 mod m10;
 mod m11;
 mod m7;
@@ -147,6 +150,7 @@ fn main() {
             p1::pulsadas(args.get(2).map_or("/dev/input/event0", |s| s), args.get(3).map_or("/tmp/pulsadas", |s| s))
         }
         Some("intenta") => p1::intenta(),
+        Some("grupos") => g1::grupos(),
         Some("onda") => std::process::exit(d4::onda(args.get(2).map_or("", |s| s), args.get(3).map_or("", |s| s))),
         Some("now") => n13::now(),
         Some("kill-named") => n13::kill_named(args.get(2).map_or("", |s| s)),

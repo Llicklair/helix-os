@@ -221,6 +221,22 @@ pub struct Process {
     /// Mejora 10: what its profiles let it do (none: everything), kept through fork, clone and
     /// execve; only a program with a profile of its own adds to it.
     pub confinement: Option<Rc<crate::profiles::Confinement>>,
+    /// G1 (docs/ampliacion.md): its process group and its session (0 until it has its pid: then
+    /// both are it, for one the kernel started); whether it has run execve (setpgid on it, from
+    /// its parent, gives EACCES then); and whether it is stopped.
+    pub pgid: u64,
+    pub sid: u64,
+    pub execed: bool,
+    pub stop: StopState,
+}
+
+/// G1: a process stopped by a signal, and what its parent's wait4 has not seen yet: that it
+/// stopped (WUNTRACED), or that it went on (WCONTINUED).
+#[derive(Clone, Copy, Default)]
+pub struct StopState {
+    pub stopped: Option<u8>,
+    pub unseen_stop: bool,
+    pub unseen_continue: bool,
 }
 
 /// In /proc/<pid>/maps (procfs.rs): the program break's part.
@@ -355,6 +371,10 @@ impl Task {
             borrowed_root: false,
             vfork_parent: None,
             confinement: None,
+            pgid: 0,
+            sid: 0,
+            execed: false,
+            stop: StopState::default(),
         };
         process.start_image(program_end, stack_low);
         Task::of(Rc::new(UnsafeCell::new(process)), Mask::new())
@@ -410,6 +430,10 @@ impl Task {
             borrowed_root: false,
             vfork_parent: None,
             confinement: p.confinement.clone(),
+            pgid: p.pgid,
+            sid: p.sid,
+            execed: false,
+            stop: StopState::default(),
         };
         Task::of(Rc::new(UnsafeCell::new(process)), self.signals.forked())
     }
@@ -562,6 +586,12 @@ const GETGID: u64 = 104;
 const GETEUID: u64 = 107;
 const GETEGID: u64 = 108;
 const GETPPID: u64 = 110;
+// G1: process groups and sessions.
+const SETPGID: u64 = 109;
+const GETPGRP: u64 = 111;
+const SETSID: u64 = 112;
+const GETPGID: u64 = 121;
+const GETSID: u64 = 124;
 const RT_SIGPENDING: u64 = 127;
 const RT_SIGSUSPEND: u64 = 130;
 const SIGALTSTACK: u64 = 131;
@@ -825,6 +855,12 @@ pub const IMPLEMENTED: &[u64] = &[
     EPOLL_PWAIT,
     SENDMMSG,
     RECVMMSG,
+    // G1 (docs/ampliacion.md): process groups and sessions.
+    SETPGID,
+    GETPGRP,
+    SETSID,
+    GETPGID,
+    GETSID,
 ];
 
 // Linux's error numbers, returned negated.
@@ -1098,6 +1134,11 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         RT_SIGSUSPEND => return signals::suspend(frame),
         RT_SIGRETURN => return signals::sigreturn(frame),
         KILL => return signals::kill(frame, id, a, b),
+        SETPGID => processes::setpgid(p, a, b),
+        GETPGRP => p.pgid as i64,
+        SETSID => processes::setsid(p),
+        GETPGID => processes::group_of(p, a, false),
+        GETSID => processes::group_of(p, a, true),
         TKILL => return signals::tgkill(frame, id, None, a, b),
         TGKILL => return signals::tgkill(frame, id, Some(a), b, c),
         CLONE | FORK | VFORK => match processes::fork(p, f, nr == CLONE) {

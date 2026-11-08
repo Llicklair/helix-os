@@ -52,8 +52,11 @@ const CLONE_DETACHED: u64 = 0x40_0000;
 const CLONE_CHILD_SETTID: u64 = 0x100_0000;
 
 const WNOHANG: u64 = 1;
-/// The options of wait4 taken: WNOHANG, and those that change nothing without stopped
-/// processes (WUNTRACED, WCONTINUED, __WNOTHREAD, __WALL, __WCLONE).
+/// G1: a child that stopped, and one that went on, are seen too.
+const WUNTRACED: u64 = 2;
+const WCONTINUED: u64 = 8;
+/// The options of wait4 taken: those, and __WNOTHREAD, __WALL and __WCLONE, which change
+/// nothing here.
 const WAIT_OPTIONS: u64 = 1 | 2 | 8 | 0x2000_0000 | 0x4000_0000 | 0x8000_0000;
 
 const E2BIG: i64 = 7;
@@ -65,6 +68,8 @@ const EACCES: i64 = 13;
 const EFAULT: i64 = 14;
 const EINVAL: i64 = 22;
 const ENOSYS: i64 = 38;
+const EPERM: i64 = 1;
+const ESRCH: i64 = 3;
 
 /// Threads made by clone with CLONE_THREAD so far (hito N8.1).
 pub static THREADS_MADE: AtomicU64 = AtomicU64::new(0);
@@ -396,6 +401,7 @@ pub fn execve(frame: *mut TrapFrame) -> *mut TrapFrame {
     p.signals.altstack = None;
     p.exe = image.exe;
     p.cmdline = image.cmdline;
+    p.execed = true; // G1: its parent may not change its group any more
     p.confinement = image.confinement; // mejora 10: its profiles, and the new program's
     p.exec_path = Vec::new();
     p.clear_tid = 0;
@@ -493,12 +499,13 @@ extern "sysv64" fn keeper(_: u64) -> ! {
     }
 }
 
-/// wait4(pid, status, options, rusage): a child process that ended (any, for a pid of -1, 0
-/// or a group's: there are no groups), freed with all its threads, and how it ended; or the
-/// thread waits for one.
+/// wait4(pid, status, options, rusage): a child process that ended (pid, or any for -1, of the
+/// waiter's group for 0, of group -pid below that), freed with all its threads, and how it ended;
+/// with WUNTRACED, one that stopped, and with WCONTINUED, one that went on (G1), each seen once;
+/// or the thread waits for one.
 pub fn wait4(frame: *mut TrapFrame) -> *mut TrapFrame {
     let f = unsafe { &mut *frame };
-    let Some(me) = sched::linux_task().map(|t| t.pid) else { return frame };
+    let Some((me, my_group)) = sched::linux_task().map(|t| (t.pid, t.pgid)) else { return frame };
     let (pid, status_at, options, usage_at) = (f.rdi as i64, f.rsi, f.rdx, f.r10);
     if options & !WAIT_OPTIONS != 0 {
         return signals::done(frame, -EINVAL);
@@ -506,7 +513,13 @@ pub fn wait4(frame: *mut TrapFrame) -> *mut TrapFrame {
     let mut children = Vec::new();
     without_interrupts(|| {
         sched::each_linux(|id, _, c| {
-            if id == c.pid && c.parent == me && (pid <= 0 || id == pid as u64) {
+            let wanted = match pid {
+                -1 => true,
+                0 => c.pgid == my_group,
+                p if p < -1 => c.pgid == (-p) as u64,
+                p => id == p as u64,
+            };
+            if id == c.pid && c.parent == me && wanted {
                 children.push(id);
             }
         })
@@ -514,8 +527,37 @@ pub fn wait4(frame: *mut TrapFrame) -> *mut TrapFrame {
     if children.is_empty() {
         return signals::done(frame, -ECHILD);
     }
-    // The oldest that ended, as Linux takes them.
-    let Some(child) = children.iter().copied().filter(|&c| sched::ended(c) && threads(c).is_empty()).min() else {
+    children.sort_unstable();
+    // The oldest that ended, as Linux takes them; else one that stopped or went on, if asked.
+    let ended = children.iter().copied().find(|&c| sched::ended(c) && threads(c).is_empty());
+    let changed = || {
+        children.iter().copied().find_map(|c| {
+            let t = sched::linux_of(c)?;
+            if options & WUNTRACED != 0
+                && t.stop.unseen_stop
+                && let Some(sig) = t.stop.stopped
+            {
+                return Some((c, (sig as i32) << 8 | 0x7f, true));
+            }
+            (options & WCONTINUED != 0 && t.stop.unseen_continue).then_some((c, 0xffff, false))
+        })
+    };
+    let Some(child) = ended else {
+        if let Some((c, status, stop)) = changed() {
+            if (status_at != 0 && !copy_to_user(status_at, &status.to_le_bytes()))
+                || (usage_at != 0 && !copy_to_user(usage_at, &[0; 144]))
+            {
+                return signals::done(frame, -EFAULT);
+            }
+            if let Some(t) = sched::linux_of(c) {
+                if stop {
+                    t.stop.unseen_stop = false;
+                } else {
+                    t.stop.unseen_continue = false;
+                }
+            }
+            return signals::done(frame, c as i64);
+        }
         if options & WNOHANG != 0 {
             return signals::done(frame, 0);
         }
@@ -539,6 +581,64 @@ pub fn wait4(frame: *mut TrapFrame) -> *mut TrapFrame {
         copy_to_user(usage_at, &[0; 144]);
     }
     signals::done(frame, child as i64)
+}
+
+/// G1: setpgid(pid, pgid), as Linux: for the caller (0) or a child of its session that has not
+/// run execve; not for a session's leader; and into a group of the same session, or a new one
+/// as the process's own number (0).
+pub fn setpgid(p: &mut Task, pid: u64, pgid: u64) -> i64 {
+    if (pgid as i64) < 0 {
+        return -EINVAL;
+    }
+    let me = p.pid;
+    let target = if pid == 0 { me } else { pid };
+    let pgid = if pgid == 0 { target } else { pgid };
+    let Some(t) = sched::linux_of(target).filter(|t| t.pid == target && !sched::ended(target)) else { return -ESRCH };
+    if target != me && t.parent != me {
+        return -ESRCH;
+    }
+    if t.sid != p.sid {
+        return -EPERM;
+    }
+    if target != me && t.execed {
+        return -EACCES;
+    }
+    if t.sid == target {
+        return -EPERM;
+    }
+    let session = t.sid;
+    if pgid != target {
+        let mut there = false;
+        sched::each_linux(|id, ended, o| there |= !ended && id == o.pid && o.pgid == pgid && o.sid == session);
+        if !there {
+            return -EPERM;
+        }
+    }
+    t.pgid = pgid;
+    0
+}
+
+/// G1: getpgid(pid) and getsid(pid): the group, or the session, of process `pid` (0: the
+/// caller's).
+pub fn group_of(p: &Task, pid: u64, session: bool) -> i64 {
+    let target = if pid == 0 { p.pid } else { pid };
+    match sched::linux_of(target).filter(|t| t.pid == target && !sched::ended(target)) {
+        Some(t) => (if session { t.sid } else { t.pgid }) as i64,
+        None => -ESRCH,
+    }
+}
+
+/// G1: setsid(): a new session and group, both the caller's number; EPERM if it leads a group
+/// already (some process is in the group of its number).
+pub fn setsid(p: &mut Task) -> i64 {
+    let me = p.pid;
+    let mut leads = false;
+    sched::each_linux(|id, ended, o| leads |= !ended && id == o.pid && o.pgid == me);
+    if leads {
+        return -EPERM;
+    }
+    (p.pgid, p.sid) = (me, me);
+    me as i64
 }
 
 /// The signal Linux ends a process with for what the CPU said (a fault the kernel stopped
