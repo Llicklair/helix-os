@@ -130,6 +130,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_d5::run(&mut r);
         verdict(r)
     }
+    // ampliacion.md, D6: the boot of a SATA disk on AHCI (kernel/d6.sh).
+    if crate::tests_d6::boot() {
+        arch::enable_interrupts();
+        crate::tests_d6::run(&mut r);
+        verdict(r)
+    }
     // ampliacion.md, D7: the boot of the PS/2 keyboard (kernel/d7.sh).
     if crate::tests_d7::boot() {
         arch::enable_interrupts();

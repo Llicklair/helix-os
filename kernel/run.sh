@@ -30,11 +30,13 @@
 #   TRACE=1 ONLY=N10 RUNS=1 bash kernel/run.sh   the same, with the kernel's trace of Wine's calls
 #   BOOT_TIMEOUT=900 ONLY=M9 RUNS=1 bash kernel/run.sh   the same, each boot of Hélix cut at 900 s (3600 by default)
 #   DISK=nvme ONLY=N11 RUNS=1 bash kernel/run.sh   the same, with the disk an NVMe controller (ampliacion.md, D1)
+#   DISK=ahci ONLY=N11 RUNS=1 bash kernel/run.sh   the same, with the disk a SATA one on AHCI (ampliacion.md, D6)
 #   NIC=e1000 ONLY=N15 RUNS=0 bash kernel/run.sh   kernel/n15.sh with Intel's e1000 instead of virtio-net (D2)
 #   ONLY=SYS RUNS=1 bash kernel/run.sh   a boot of the system: helix-launch started by the kernel (S1 and after)
 #   ONLY=N15 RUNS=0 bash kernel/run.sh   kernel/n15.sh alone, without the normal boots (N15_TIMEOUT=1800 s a boot)
 #   ONLY=D5 RUNS=0 bash kernel/run.sh    kernel/d5.sh alone: USB, keyboard and mouse, on Hélix and Linux (ampliacion.md, D5)
 #   ONLY=D7 RUNS=0 bash kernel/run.sh    kernel/d7.sh alone: the PS/2 keyboard, on Hélix and Linux (ampliacion.md, D7)
+#   ONLY=D6 RUNS=0 bash kernel/run.sh    kernel/d6.sh alone: a SATA disk on AHCI, and mejora 7 on it (ampliacion.md, D6)
 #   ONLY=D4 RUNS=0 bash kernel/run.sh    kernel/d4.sh alone: sound, on Hélix and Linux (ampliacion.md, D4)
 #   ONLY=P1 RUNS=0 bash kernel/run.sh    kernel/p1.sh alone: the person's channel, QMP as the person (ampliacion.md, P1)
 #   ONLY=BOTH PIECE=G1 RUN="/usr/bin/linux-check grupos" RUNS=0 bash kernel/run.sh   kernel/both.sh: one order on Hélix and on Linux
@@ -268,7 +270,7 @@ mkdir -p out/unsealed
 cp target/unsealed/x86_64-unknown-uefi/release/helix-boot.efi out/unsealed/BOOTX64.EFI
 
 status=0
-MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D7_TIMEOUT="${D7_TIMEOUT:-1800}" -e D5_TRACE="${D5_TRACE:-0}" -e D4_TIMEOUT="${D4_TIMEOUT:-1800}" -e P1_TIMEOUT="${P1_TIMEOUT:-1800}" -e PIECE="${PIECE:-}" -e RUN="${RUN:-}" -e K1_TIMEOUT="${K1_TIMEOUT:-1800}" -e E1_TIMEOUT="${E1_TIMEOUT:-1800}" -e SOUND_DEB="$SOUND_DEB" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
+MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D7_TIMEOUT="${D7_TIMEOUT:-1800}" -e D6_TIMEOUT="${D6_TIMEOUT:-1800}" -e D5_TRACE="${D5_TRACE:-0}" -e D4_TIMEOUT="${D4_TIMEOUT:-1800}" -e P1_TIMEOUT="${P1_TIMEOUT:-1800}" -e PIECE="${PIECE:-}" -e RUN="${RUN:-}" -e K1_TIMEOUT="${K1_TIMEOUT:-1800}" -e E1_TIMEOUT="${E1_TIMEOUT:-1800}" -e SOUND_DEB="$SOUND_DEB" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
   set -o pipefail
   pass=0
@@ -277,6 +279,10 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEO
   # development; the counted boots use virtio-blk).
   disk_device="virtio-blk-pci,drive=disk,disable-legacy=on"
   [ "$DISK" = nvme ] && disk_device="nvme,serial=helix0,drive=disk"
+  # D6: on port 2 of the AHCI controller of q35, whose port 0 has the boot partition. QEMU has
+  # no read-only IDE disk: with snapshot=on, what is written goes to a file of its own.
+  disk_mode=readonly=on
+  [ "$DISK" = ahci ] && disk_device="ide-hd,drive=disk,bus=ide.2" && disk_mode=snapshot=on
   for i in $(seq "$RUNS"); do
     cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/vars.fd
     # The boot test ends QEMU itself through isa-debug-exit: 33 is a pass, 35 a fail.
@@ -284,7 +290,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEO
       -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
       -drive if=pflash,format=raw,file=/tmp/vars.fd \
       -drive format=raw,file=fat:rw:/out/esp \
-      -drive if=none,id=disk,format=raw,readonly=on,file=/out/disk.img \
+      -drive if=none,id=disk,format=raw,$disk_mode,file=/out/disk.img \
       -device "$disk_device" \
       -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
       -display none -vga std -serial file:/out/serial-$i.log -monitor none
@@ -302,6 +308,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEO
     [ "$ONLY" = N15 ] && bash /k/n15.sh
     [ "$ONLY" = D5 ] && bash /k/d5.sh
     [ "$ONLY" = D7 ] && bash /k/d7.sh
+    [ "$ONLY" = D6 ] && bash /k/d6.sh
     [ "$ONLY" = D4 ] && bash /k/d4.sh
     [ "$ONLY" = P1 ] && bash /k/p1.sh
     [ "$ONLY" = BOTH ] && bash /k/both.sh

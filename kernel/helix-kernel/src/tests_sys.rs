@@ -112,7 +112,7 @@ fn a1(r: &mut Report) {
     let checks = [
         ("system", sys.contains(&alloc::format!("manager {manager}\n"))),
         ("tasks", tasks.lines().any(|l| l.starts_with(&alloc::format!("{manager} helix-launch linux user running ")))),
-        ("disk", disk.contains("driver virtio-blk") || disk.contains("driver nvme")),
+        ("disk", disk.contains("driver virtio-blk") || disk.contains("driver nvme") || disk.contains("driver ahci")),
         ("seal", seal.starts_with("sealed yes")),
         ("profiles", profiles.contains("profile /usr/bin/caja")),
         ("law", law.starts_with("blocks ")),

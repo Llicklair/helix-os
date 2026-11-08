@@ -450,7 +450,7 @@ diseño y su prueba antes):
 | E1 | Apagar y reiniciar de verdad (ACPI) | construida |
 | V1 | Un `/home` que se guarda entre arranques | por construir |
 | U1 | Usuarios: cuentas, contraseñas, dueños y permisos, e inicio de sesión | por construir |
-| D6 | AHCI: los discos SATA | por construir (diseño fijado) |
+| D6 | AHCI: los discos SATA | construida |
 | D7 | El teclado PS/2 (i8042), el de los portátiles | construida |
 
 El orden cambió el 2026-11-08, antes de construirlos: D7 y D6 van antes que V1 y U1. Son drivers
@@ -854,3 +854,32 @@ portátiles llevan todavía un disco SATA, en un controlador AHCI.
   `virtio-blk`.
 - Medido frente a `virtio-blk` y a Linux con el mismo disco SATA (leer el disco entero): en su
   tanda.
+
+**Construida (2026-11-08)**:
+- El driver es `kernel/helix-user/src/bin/ahci.rs`. El núcleo lo elige en
+  `storage::find_device` y `driver_program`, por la clase PCI.
+- `run.sh` acepta `DISK=ahci`, como `DISK=nvme`, para los arranques de desarrollo. `m7.sh`
+  acepta también `DISK=ahci` (y `DISK=nvme`).
+- La prueba es `tests_d6.rs` y `kernel/d6.sh` (`ONLY=D6 RUNS=0 bash kernel/run.sh`). D6.1 mira que
+  el disco esté en un controlador AHCI, y luego corre `tests5::run` tal cual.
+
+En el primer arranque de desarrollo pasó todo:
+- el driver dijo «AHCI 1.0, ports with an ATA disk: 0 2; serving port 2 (helixfs on it)»: el
+  disco de QEMU, 1.278.136 sectores de 512 bytes, con la caché de escritura puesta;
+- D6.1, y N5.1 a N5.6 con el disco por SATA:
+  - leyó la imagen entera (654.405.632 bytes) con el SHA-256 del anfitrión;
+  - los 4594 ficheros cuadraron con el manifiesto;
+  - las 10 líneas `HELIX-DISK`, las mismas que las de Linux;
+  - el driver que toca fuera de sus registros se paró ahí, y el parado a mitad de una lectura
+    volvió a arrancar, con la lectura bien;
+- la cadena de la mejora 7 en el AHCI: 3 de 3 arranques, M7.1 a M7.6, y lo que el anfitrión
+  encuentra en la imagen entre arranque y arranque. En M7.3 el driver se paró 17 veces a mitad
+  de un *commit*, y volvió a arrancar reiniciando el controlador; el disco quedó siempre como
+  antes o como después, nunca mezclado.
+
+Después del arranque, solo texto: el mensaje de N5.1 decía siempre `virtio-blk`, y ahora dice el
+driver que de verdad lleva el disco (`storage::driver_name`). Un segundo arranque igual, con ese
+mensaje, también pasó.
+
+No cuenta: falta su tanda. Y solo en QEMU: un disco SATA de verdad tarda más en dar el enlace,
+puede no tener caché o tener sectores de 4096 bytes, y su controlador puede no ser el de Intel.

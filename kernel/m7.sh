@@ -10,6 +10,8 @@
 # tests only mejora 7 (tests_m7.rs). Last, it compares each boot with the one before, and with
 # what the host finds in the image.
 #   bash /k/m7.sh
+#   DISK=ahci bash /k/m7.sh           the same, the disk on port 2 of the AHCI controller (ampliacion.md,
+#                                     D6); DISK=nvme, an NVMe controller (D1)
 set -uo pipefail
 OUT=/out
 PROGRAMS=$OUT/esp/HELIX/PROGRAMS
@@ -22,6 +24,9 @@ bad() {
   echo "[m7] $*"
   fail=1
 }
+DEVICE=(-device virtio-blk-pci,drive=disk,disable-legacy=on)
+[ "${DISK:-virtio}" = ahci ] && DEVICE=(-device ide-hd,drive=disk,bus=ide.2)
+[ "${DISK:-virtio}" = nvme ] && DEVICE=(-device nvme,serial=helix0,drive=disk)
 
 python3 /k/helixfs.py "$IMG" --version 2 --free-mib 32 --file /usr/bin/busybox="$PROGRAMS/busybox" \
   --link /bin/sh=/usr/bin/busybox --file /usr/bin/linux-check="$PROGRAMS/linux-check" || exit 1
@@ -70,7 +75,7 @@ for boot in 1 2 3; do
     -drive if=pflash,format=raw,file=/tmp/vars-m7.fd \
     -drive format=raw,file=fat:rw:$ESP \
     -drive if=none,id=disk,format=raw,file=$IMG \
-    -device virtio-blk-pci,drive=disk,disable-legacy=on \
+    "${DEVICE[@]}" \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
     -display none -vga std -serial file:$OUT/m7-serial-$boot.log -monitor none
   code=$?

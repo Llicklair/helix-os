@@ -468,6 +468,10 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     cuya sesión tiene terminal de control (`tty::has_control`). Un servicio o un agente, no.
     `power.rs` lee de AML solo el paquete detrás de `_S5_`. Un arranque que apaga no llega a su
     veredicto: `kernel/e1.sh` mira la salida de QEMU y el evento `SHUTDOWN` de QMP.
+  - D6, AHCI: el driver de un disco SATA elige el puerto por lo que hay en el disco (el primero
+    con la marca de helixfs en el bloque 0 o 1). En QEMU, la partición de arranque va siempre en
+    el puerto 0 del AHCI de q35, y el disco de Hélix en el 2 (`DISK=ahci`). QEMU no deja un disco
+    IDE de solo lectura: el sellado va con `snapshot=on`.
   - D7, el teclado PS/2: el único driver que toca puertos, y solo 0x60 y 0x64, por `port_in` y
     `port_out` con la capacidad `pci::LEGACY_I8042`. Ninguna otra tarea del anillo 3 debe tocar
     puertos: no le des a nadie `IOPL` ni un mapa de E/S en la TSS. Lo que una tarea escribe sale

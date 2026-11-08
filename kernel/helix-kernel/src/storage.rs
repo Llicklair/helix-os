@@ -2,7 +2,7 @@
 //! disk or file code: it starts two tasks and passes messages between them and the Linux
 //! personality.
 //!
-//! - `virtio-blk` (or `nvme`, ampliacion.md D1), the driver, gets the disk's device by a
+//! - `virtio-blk` (or `nvme`, ampliacion.md D1, or `ahci`, D6), the driver, gets the disk's device by a
 //!   capability (pci.rs) and serves reads of sectors into its window, pages it shares with the
 //!   file server.
 //! - `fs`, the file server, reads helixfs (docs/helixfs.md) by asking the driver for
@@ -63,11 +63,14 @@ const VIRTIO_BLOCK: u16 = 0x1042;
 /// ampliacion.md, D1: an NVMe controller, by its class code (mass storage, non-volatile
 /// memory, NVM Express), whoever made it.
 const NVME_CLASS: [u8; 3] = [0x01, 0x08, 0x02];
+/// ampliacion.md, D6: an AHCI controller, for SATA disks (mass storage, SATA, AHCI 1.0).
+const AHCI_CLASS: [u8; 3] = [0x01, 0x06, 0x01];
 
 /// The driver of disk device `device`: its task's name and its program.
 fn driver_program(device: u16) -> (&'static str, &'static [u8]) {
     match pci::get(device) {
         Some(d) if d.vendor == VIRTIO_VENDOR && d.device == VIRTIO_BLOCK => ("virtio-blk", programs::VIRTIO_BLK),
+        Some(d) if d.class == AHCI_CLASS => ("ahci", programs::AHCI),
         _ => ("nvme", programs::NVME),
     }
 }
@@ -174,12 +177,14 @@ fn spawn_driver(d: &Disk, arg: u64) -> Result<u64, &'static str> {
     )
 }
 
-/// The disk's device on the PCI bus: a virtio-blk, or else an NVMe controller (D1).
+/// The disk's device on the PCI bus: a virtio-blk, or else an NVMe controller (D1), or else an
+/// AHCI controller (D6).
 pub fn find_device() -> Result<u16, &'static str> {
     pci::init();
     pci::find(VIRTIO_VENDOR, VIRTIO_BLOCK)
         .or_else(|| pci::find_class(NVME_CLASS))
-        .ok_or("no disk on the PCI bus (neither a modern virtio-blk nor an NVMe controller)")
+        .or_else(|| pci::find_class(AHCI_CLASS))
+        .ok_or("no disk on the PCI bus (neither a modern virtio-blk, nor an NVMe or AHCI controller)")
 }
 
 /// The driver started to misbehave (N5.1): with its device and nothing else, it touches the

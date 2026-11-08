@@ -27,6 +27,9 @@ program!(FPU, "fpu");
 program!(VIRTIO_BLK, "virtio-blk");
 // ampliacion.md, D1: the driver of an NVMe disk, which speaks to `fs` as virtio-blk does.
 program!(NVME, "nvme");
+// ampliacion.md, D6: the driver of an AHCI controller's SATA disk, which speaks to `fs` as
+// virtio-blk does.
+program!(AHCI, "ahci");
 // Hito N12: the keyboard's and the mouse's driver.
 program!(VIRTIO_INPUT, "virtio-input");
 // ampliacion.md, D5: the driver of an xHCI controller, for the keyboards and mice on its ports.
