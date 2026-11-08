@@ -21,8 +21,10 @@ fn main() {
     let request = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["list"] => String::from("list\n"),
         [verb @ ("status" | "start" | "stop"), name] => format!("{verb} {name}\n"),
+        // ampliacion.md, E1: every service stopped, then the machine powers off or starts again.
+        [verb @ ("poweroff" | "reboot")] => format!("{verb}\n"),
         _ => {
-            eprintln!("helix-launchctl: list, status NAME, start NAME or stop NAME");
+            eprintln!("helix-launchctl: list, status NAME, start NAME, stop NAME, poweroff or reboot");
             std::process::exit(2);
         }
     };

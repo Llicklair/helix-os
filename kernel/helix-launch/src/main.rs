@@ -294,8 +294,24 @@ fn reap(services: &mut [Service]) -> bool {
     }
 }
 
-/// SIGTERM: every service stopped, its socket gone, and the end.
-fn stop(services: &mut [Service], began: Instant) -> ! {
+/// What comes after every service is stopped: the end of helix-launch, or (E1) the machine's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Then {
+    End,
+    PowerOff,
+    Reboot,
+}
+
+/// Linux's reboot(2): its magic numbers and its orders (E1: the kernel lets the system's manager).
+const REBOOT: u64 = 169;
+const MAGIC1: u64 = 0xfee1_dead;
+const MAGIC2: u64 = 672_274_793;
+const POWER_OFF: u64 = 0x4321_fedc;
+const RESTART: u64 = 0x0123_4567;
+
+/// SIGTERM: every service stopped, its socket gone, and the end; or, for `helix-launchctl
+/// poweroff` and `reboot` (E1), the machine powers off or starts again.
+fn stop(services: &mut [Service], began: Instant, then: Then) -> ! {
     for s in services.iter() {
         if let Some(pid) = s.pid {
             unsafe { syscall(KILL, pid as u64, SIGTERM, 0, 0) };
@@ -320,8 +336,15 @@ fn stop(services: &mut [Service], began: Instant) -> ! {
     }
     let _ = std::fs::remove_file(CONTROL);
     write_state(services, began);
-    println!("helix-launch: stopped");
-    std::process::exit(0);
+    if then == Then::End {
+        println!("helix-launch: stopped");
+        std::process::exit(0);
+    }
+    let (order, what) = if then == Then::PowerOff { (POWER_OFF, "powering off") } else { (RESTART, "rebooting") };
+    println!("helix-launch: every service stopped; {what}");
+    let r = unsafe { syscall(REBOOT, MAGIC1, MAGIC2, order, 0) };
+    eprintln!("helix-launch: reboot: error {r}");
+    std::process::exit(1);
 }
 
 /// One service, as `list` and `status` say it: its name, its state, its process, its starts,
@@ -357,7 +380,16 @@ fn control(mut stream: UnixStream, services: &mut [Service], began: Instant) -> 
     let words: Vec<&str> = line.split_whitespace().collect();
     let now = Instant::now();
     let mut changed = false;
+    let mut then = None;
     let answer = match words.as_slice() {
+        ["poweroff"] => {
+            then = Some(Then::PowerOff);
+            String::from("ok: every service stops, then the machine powers off\n")
+        }
+        ["reboot"] => {
+            then = Some(Then::Reboot);
+            String::from("ok: every service stops, then the machine starts again\n")
+        }
         ["list"] => services.iter().map(describe).collect::<String>(),
         ["status", name] => match services.iter().find(|s| s.name == *name) {
             Some(s) => describe(s),
@@ -390,9 +422,13 @@ fn control(mut stream: UnixStream, services: &mut [Service], began: Instant) -> 
             }
             None => format!("error: no service {name}\n"),
         },
-        _ => String::from("error: list, status NAME, start NAME or stop NAME\n"),
+        _ => String::from("error: list, status NAME, start NAME, stop NAME, poweroff or reboot\n"),
     };
     let _ = stream.write_all(answer.as_bytes());
+    if let Some(then) = then {
+        drop(stream);
+        stop(services, began, then);
+    }
     if changed {
         write_state(services, began);
     }
@@ -425,7 +461,7 @@ fn main() {
     write_state(&services, began);
     loop {
         if TERM.load(Ordering::SeqCst) {
-            stop(&mut services, began);
+            stop(&mut services, began, Then::End);
         }
         let mut changed = reap(&mut services);
         let now = Instant::now();

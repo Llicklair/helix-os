@@ -27,6 +27,7 @@ mod net;
 mod pci;
 mod person;
 mod pipes;
+mod power;
 mod processes;
 mod procfs;
 mod profiles;
@@ -55,6 +56,7 @@ mod tests9;
 mod tests_both;
 mod tests_d4;
 mod tests_d5;
+mod tests_e1;
 mod tests_k1;
 mod tests_m10;
 mod tests_m11;
@@ -97,6 +99,7 @@ extern "sysv64" fn _start(info: &'static BootInfo) -> ! {
     apic::init();
     sched::init();
     linux::set_realtime_base(info.time); // hito N13: the wall clock, from the firmware
+    power::init(info.acpi); // ampliacion.md, E1: the ACPI tables
     tests::run(info)
 }
 

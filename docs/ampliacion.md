@@ -447,7 +447,7 @@ diseño y su prueba antes):
 | G1 | Grupos de procesos y sesiones, y procesos parados y reanudados | construida |
 | Y1 | Pseudoterminales (`/dev/ptmx`) y la disciplina de línea de Linux | construida |
 | K1 | `helix-term`: una terminal en la pantalla, y el sistema arranca en ella | construida |
-| E1 | Apagar y reiniciar de verdad (ACPI) | por construir |
+| E1 | Apagar y reiniciar de verdad (ACPI) | construida |
 | V1 | Un `/home` que se guarda entre arranques | por construir |
 | U1 | Usuarios: cuentas, contraseñas, dueños y permisos, e inicio de sesión | por construir |
 | D6 | AHCI: los discos SATA | por construir |
@@ -675,8 +675,8 @@ En el primer arranque de desarrollo pasó todo:
 - las dos del núcleo: la shell lidera su sesión con el terminal como suyo, antes y después de
   `exit`.
 
-No cuenta: falta su tanda. Y falta ver que el arranque del sistema (SYS) sigue pasando con la
-consola en marcha.
+No cuenta: falta su tanda. Con la consola en marcha, el arranque del sistema (`ONLY=SYS RUNS=1`)
+volvió a pasar SYS.1 a SYS.7.
 
 Por el camino:
 - Una shell nueva no podía hacer suyo el terminal: la sesión de la que acabó seguía apuntada en
@@ -720,3 +720,20 @@ la máquina):
   evento `SHUTDOWN` de QMP con la razón `guest-shutdown`.
 - En el segundo, `helix-launchctl reboot`: QEMU (con `-no-reboot`) sale, y el evento es
   `guest-reset`.
+
+**Construida (2026-11-08)**:
+- `helix-boot` busca el RSDP en la tabla de configuración de UEFI (`BootInfo::acpi`). El núcleo
+  lee las tablas en `power.rs`, y `reboot` es de `linux.rs`.
+- `helix-launch` tiene sus órdenes `poweroff` y `reboot`, y `helix-launchctl`, las suyas.
+- La prueba es `tests_e1.rs`, `kernel/e1.sh`, `e1.py` y `linux-check apaga`
+  (`ONLY=E1 RUNS=0 bash kernel/run.sh`).
+
+En el primer arranque de desarrollo pasó todo:
+- sin terminal, `EPERM`; con un terminal de Y1, 0; sin los números mágicos, `EINVAL`;
+- `helix-launchctl poweroff`: al pedirlo `helix-launch`, ya solo quedaba él de los procesos de
+  Linux. El núcleo apagó por ACPI S5 (PM1a_CNT 0x604, SLP_TYP 0), y QEMU salió con 0 y con
+  `guest-shutdown`;
+- `helix-launchctl reboot`: el registro de reinicio de la FADT (el puerto 0xCF9), y QEMU salió con
+  `guest-reset`.
+
+No cuenta: falta su tanda. Y en QEMU nada más: una máquina de verdad tiene otras tablas.

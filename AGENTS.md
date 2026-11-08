@@ -464,6 +464,10 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     tamaño de la celda (12 por 18), cambia los dos.
   - El servicio `consola` (`kernel/services.d/consola`) se mantiene vivo en todo arranque del
     sistema: sin pantalla, `helix-term` espera sin hacer nada.
+  - E1: `reboot` (169) lo pueden pedir el gestor (`system::manager`) y una persona, un proceso
+    cuya sesión tiene terminal de control (`tty::has_control`). Un servicio o un agente, no.
+    `power.rs` lee de AML solo el paquete detrás de `_S5_`. Un arranque que apaga no llega a su
+    veredicto: `kernel/e1.sh` mira la salida de QEMU y el evento `SHUTDOWN` de QMP.
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).

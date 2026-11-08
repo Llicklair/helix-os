@@ -81,6 +81,9 @@ pub struct BootInfo {
     /// Hito N13: the wall clock as the firmware said it before the kernel started (UEFI's
     /// GetTime), in seconds since 1970, UTC; 0 if it said nothing.
     pub time: u64,
+    /// ampliacion.md, E1: where the ACPI tables start (the RSDP, from UEFI's configuration
+    /// table), physical; 0 if the firmware has none.
+    pub acpi: u64,
 }
 
 /// One UEFI memory descriptor.

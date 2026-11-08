@@ -591,6 +591,8 @@ const GETGID: u64 = 104;
 const GETEUID: u64 = 107;
 const GETEGID: u64 = 108;
 const GETPPID: u64 = 110;
+// E1: powering off and rebooting.
+const REBOOT: u64 = 169;
 // G1: process groups and sessions.
 const SETPGID: u64 = 109;
 const GETPGRP: u64 = 111;
@@ -860,6 +862,8 @@ pub const IMPLEMENTED: &[u64] = &[
     EPOLL_PWAIT,
     SENDMMSG,
     RECVMMSG,
+    // E1: powering off and rebooting.
+    REBOOT,
     // G1 (docs/ampliacion.md): process groups and sessions.
     SETPGID,
     GETPGRP,
@@ -1162,6 +1166,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         RT_SIGSUSPEND => return signals::suspend(frame),
         RT_SIGRETURN => return signals::sigreturn(frame),
         KILL => return signals::kill(frame, id, a, b),
+        REBOOT => reboot(p, a, b, c),
         SETPGID => processes::setpgid(p, a, b),
         GETPGRP => p.pgid as i64,
         SETSID => processes::setsid(p),
@@ -1308,6 +1313,37 @@ fn written_so_far(p: &mut Task, frame: *mut TrapFrame, n: u64) -> *mut TrapFrame
         return signals::done(frame, n as i64);
     }
     signals::block(frame, true)
+}
+
+/// E1 (docs/ampliacion.md): reboot(magic1, magic2, cmd): POWER_OFF, RESTART and HALT, for the
+/// system's manager (helix-launch) and for a person, a process whose session has a terminal of
+/// control (Hélix has no root: as Linux's CAP_SYS_BOOT, EPERM comes first); CAD_ON and CAD_OFF do
+/// nothing. Before it goes, the kernel says which Linux processes are left.
+#[inline(never)]
+fn reboot(p: &Task, magic1: u64, magic2: u64, cmd: u64) -> i64 {
+    if p.pid != crate::system::manager().0 && !crate::tty::has_control(p.sid) {
+        return -EPERM;
+    }
+    if magic1 as u32 != 0xfee1_dead || ![672_274_793, 85_072_278, 369_367_448, 537_993_216].contains(&(magic2 as u32)) {
+        return -EINVAL;
+    }
+    let order = cmd as u32;
+    if matches!(order, 0x4321_fedc | 0x0123_4567 | 0xcdef_0123) {
+        let mut left = Vec::new();
+        sched::each_linux(|id, ended, t| {
+            if !ended && id == t.pid {
+                left.push(alloc::format!("{id} {}", sched::name_of(id).unwrap_or("?")));
+            }
+        });
+        kprintln!("HELIX-KERNEL: power: asked by process {}; the Linux processes left: {}", p.pid, left.join(", "));
+    }
+    match order {
+        0x4321_fedc => crate::power::power_off(),
+        0x0123_4567 => crate::power::reboot(),
+        0xcdef_0123 => crate::power::halt(),
+        0x89ab_cdef | 0 => 0,
+        _ => -EINVAL,
+    }
 }
 
 /// nanosleep and clock_nanosleep: until the time asked for, or a signal (EINTR, and what was
