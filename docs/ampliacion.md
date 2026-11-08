@@ -28,6 +28,7 @@ desarrollo) o **cumplida** (pasó su tanda).
 | D3 | Interrupciones para los drivers (MSI-X), en lugar de sondear | después de la mejora 13 |
 | D4 | Sonido: `virtio-snd` y un servidor de sonido | construida |
 | D5 | USB (xHCI): teclado y ratón de verdad | construida |
+| P1 | El canal de la persona: aprobar lo que propone un agente (R3) | por construir |
 
 La mejora 13 (varias CPUs, en la rama `m13`) cambia el APIC, las interrupciones y el planificador.
 Por eso D3 va después, y las demás piezas no tocan esas partes.
@@ -348,3 +349,64 @@ Por el camino, en el primer arranque, una línea fue distinta. Linux ofrecía fr
 de la 6.8 de kernel.org. Pero el Linux con el que se compara, el 6.8.0-149 de Ubuntu, también usa
 la de 384000 del dispositivo. Hélix ofrece ahora lo mismo que ese Linux, que es lo que pedía el
 diseño.
+
+## P1 · El canal de la persona
+
+Hoy un agente puede proponer por `helix-api` o `helix-mcp` (A2, M1), pero nadie puede aprobar: lo
+propuesto se queda en `/tmp/helix/proposals` para siempre. Es R3, «relajar exige a una persona»,
+llevado al sistema: hace falta un camino por el que llegue la persona, y por el que no pueda llegar
+ningún programa, tampoco el agente.
+
+**Diseño** (fijado el 2026-11-08, antes de construirlo):
+- Las propuestas van al núcleo, por `/dev/helix/proposals`, de la personalidad como `/dev/fb0`:
+  - un `write` hace una propuesta: su tipo, su objetivo, por qué y su texto;
+  - leer el fichero da todas, con su estado.
+
+  Quién la hace (el proceso y su programa) lo anota el núcleo, no quien escribe. `helix-api` y
+  `helix-mcp` proponen y leen por ahí, no por `/tmp/helix/proposals` (cambia A2 y M1).
+- Lo que hace cada tipo si la persona lo aprueba:
+  - `law`: la ley entera, nueva. Si no se entiende, se rechaza al proponerla;
+  - `isolate N`: aísla la tarea N;
+  - `release N`: la suelta, deshaciendo las medidas del sistema inmune (`Engine::revert`, con la
+    `HumanAuthorization` de R3);
+  - `profile` y `other`: se anotan aprobadas o rechazadas, y nada más (los perfiles aún no cambian
+    en marcha).
+- La persona llega por la consola de la persona, del núcleo. Solo se abre con Ctrl+Alt+H en un
+  teclado: el núcleo lo ve en lo que le dan los drivers, antes que ningún programa. Mientras está
+  abierta:
+  - el núcleo dibuja en la pantalla su recuadro, con su propia letra, y al cerrar devuelve lo que
+    tapó;
+  - no corre ningún programa de Linux, así que nadie puede taparla ni imitarla;
+  - sus teclas no llegan a ningún programa.
+- La consola muestra la propuesta pendiente más antigua: quién la hizo, por qué y qué cambiaría.
+  De una ley, las reglas que se van y las que llegan; de una tarea, cuál es y cómo está. A aprueba,
+  R rechaza, N pasa a la siguiente y Esc cierra. El puerto serie dice lo mismo.
+- Ningún programa puede aprobar: no hay llamada para eso, y un programa no puede escribir en
+  `/dev/input`.
+- R3 en el núcleo: solo `helix-kernel/src/person.rs` crea una `HumanAuthorization`. `check.sh` lo
+  busca también en `kernel/`.
+- Fuera de P1: una consola de texto para todo, aprobar desde otra máquina, y saber quién es la
+  persona (no hay usuarios ni contraseñas: es quien tiene el teclado).
+
+**Cómo se probará** (`kernel/p1.sh`, en Hélix: Linux no tiene nada igual):
+- En QEMU, con su teclado virtio, la pantalla y QMP. El arranque pone una ley de dos reglas y deja
+  corriendo dos programas que apuntan la hora cada 50 ms: uno será el objetivo y el otro, el
+  testigo. Un tercero lee el teclado.
+- Un agente, `helix-mcp` por su entrada estándar, propone:
+  1. la ley sin una de sus reglas;
+  2. aislar el objetivo;
+  3. una ley con una regla más.
+
+  Un programa intenta aprobar escribiendo en `/dev/helix/proposals`, y escribir en
+  `/dev/input/event0`; las dos cosas se rechazan. Hasta aquí no cambia nada: la ley es la misma y
+  el objetivo sigue apuntando.
+- Por QMP, la persona pulsa Ctrl+Alt+H, A, A, R y Esc. Después:
+  - la ley es la de la propuesta 1, regla a regla;
+  - el objetivo está aislado: no apunta nada más;
+  - la propuesta 3 está rechazada y no cambió nada;
+  - el testigo no apuntó nada mientras la consola estuvo abierta;
+  - el lector del teclado no vio ni la H, ni la A, ni la R, ni el Esc.
+- El agente propone soltar el objetivo, y la persona lo aprueba (Ctrl+Alt+H, A, Esc). El objetivo
+  vuelve a apuntar, y su nivel en el sistema inmune vuelve a ser normal.
+- La pantalla, con capturas de QMP: con la consola abierta se ve su recuadro, y al cerrarla queda
+  como estaba antes, píxel a píxel.
