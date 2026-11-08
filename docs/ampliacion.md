@@ -450,7 +450,7 @@ diseño y su prueba antes):
 | E1 | Apagar y reiniciar de verdad (ACPI) | construida |
 | V1 | Un `/home` que se guarda entre arranques | por construir |
 | U1 | Usuarios: cuentas, contraseñas, dueños y permisos, e inicio de sesión | por construir |
-| D6 | AHCI: los discos SATA | por construir |
+| D6 | AHCI: los discos SATA | por construir (diseño fijado) |
 | D7 | El teclado PS/2 (i8042), el de los portátiles | construida |
 
 El orden cambió el 2026-11-08, antes de construirlos: D7 y D6 van antes que V1 y U1. Son drivers
@@ -806,3 +806,51 @@ K1.1 y K1.2.
 
 No cuenta: falta su tanda. Y solo en QEMU: un portátil de verdad puede tener otro controlador, o
 uno que solo responde tras pedírselo a ACPI.
+
+## D6 · AHCI: los discos SATA
+
+Hélix conoce dos discos: `virtio-blk`, el de las máquinas virtuales (N5), y NVMe (D1). Muchos PCs y
+portátiles llevan todavía un disco SATA, en un controlador AHCI.
+
+**Diseño** (fijado el 2026-11-08, antes de construirlo):
+- `ahci` es un driver del anillo 3 con solo su controlador, como `nvme`:
+  - habla con `fs` el mismo protocolo (`block-protocol.rs`), y `fs` no sabe qué disco tiene
+    debajo;
+  - sigue la especificación AHCI 1.3.1 y los comandos de ATA (ACS-3): reinicia el controlador,
+    pone en marcha cada puerto con un disco ATA (no los ATAPI) y le pregunta qué es
+    (*IDENTIFY DEVICE*);
+  - lee y escribe con *READ DMA EXT* y *WRITE DMA EXT* (LBA de 48 bits), con sectores de 512 o de
+    4096 bytes, y vacía la caché de escritura con *FLUSH CACHE EXT* si el disco la tiene;
+  - un comando a la vez, en la ranura 0 del puerto. La ventana va en una entrada de la tabla de
+    DMA (PRDT) por página: sus páginas no tienen por qué estar seguidas;
+  - sondea, como los demás drivers, hasta D3.
+- Un controlador AHCI puede llevar varios discos (en QEMU, la partición de arranque va en el
+  puerto 0). El driver sirve el primero, por número de puerto, cuyo bloque 0 o 1 (los dos
+  superbloques de helixfs) empieza por `HELIXFS\0`; si ninguno, el primero. Es como busca Linux su
+  raíz: por lo que hay en el disco (`root=UUID=...`). El driver dice en su primera línea qué
+  puertos tienen disco y cuál sirve.
+- Antes de pedir memoria para DMA, reinicia el controlador entero (`GHC.HR`), como `nvme` lo
+  apaga: así un driver arrancado otra vez no deja al anterior escribiendo en páginas que el
+  núcleo ya ha soltado.
+- El núcleo busca primero `virtio-blk`, luego NVMe, y si no está ninguno, un controlador AHCI
+  (clase 01, subclase 06, interfaz 01).
+- Fuera de D6: NCQ, los multiplicadores de puertos, los discos ATAPI, el ahorro de energía de los
+  enlaces y cambiar discos en marcha.
+
+**Cómo se probará** (`kernel/d6.sh`, `ONLY=D6`):
+- Arranque 1, el disco sellado en el AHCI de q35, en el puerto 2 (la partición de arranque sigue en
+  el 0). QEMU no deja un disco IDE de solo lectura, así que va con `snapshot=on`: lo escrito no
+  llega a la imagen. El arranque (`d6.boot`) pasa por lo mismo que N5, con el disco por AHCI:
+  - N5.1: un driver que toca el byte siguiente a sus registros se para ahí, y el driver lee el
+    disco entero y da el mismo SHA-256 que el anfitrión;
+  - N5.2: los ficheros, con los SHA-256 del manifiesto;
+  - N5.3: los programas de Linux con ficheros. `d6.sh` compara sus líneas `HELIX-DISK` con las de
+    Linux (`out/linux.log`, el de `linux-bench`);
+  - N5.4: la memoria compartida;
+  - N5.5: un driver parado a mitad de una lectura vuelve a arrancar, y la lectura acaba bien.
+- El driver dice que sirve el puerto 2, y que en el 0 hay otro disco.
+- Arranques 2 a 4: la cadena de la mejora 7 (`kernel/m7.sh`) con su disco escribible en el AHCI:
+  escribir, `fsync`, y lo escrito sigue tras arrancar otra vez. Sus comprobaciones, como con
+  `virtio-blk`.
+- Medido frente a `virtio-blk` y a Linux con el mismo disco SATA (leer el disco entero): en su
+  tanda.
