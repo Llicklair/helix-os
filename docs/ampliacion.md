@@ -435,3 +435,74 @@ núcleo. No cuenta: falta su tanda.
 
 Por el camino: en el primer arranque, la g, la p, la q y la y no bajaban de la línea y se leían
 como mayúsculas pequeñas. En `font.txt`, un `+2` las baja dos puntos.
+
+## La segunda tanda: un sistema de verdad (desde el 2026-11-08)
+
+El 2026-11-08 Marcos pidió seguir «hasta que esté a la altura de un sistema operativo real». Lo que
+le falta a Hélix para eso, en el orden en que se construye (cada pieza, como las de arriba, con su
+diseño y su prueba antes):
+
+| Pieza | Qué es | Estado |
+|---|---|---|
+| G1 | Grupos de procesos y sesiones, y procesos parados y reanudados | por construir |
+| Y1 | Pseudoterminales (`/dev/ptmx`) y la disciplina de línea de Linux | por construir |
+| K1 | `helix-term`: una terminal en la pantalla, y el sistema arranca en ella | por construir |
+| E1 | Apagar y reiniciar de verdad (ACPI) | por construir |
+| V1 | Un `/home` que se guarda entre arranques | por construir |
+| U1 | Usuarios: cuentas, contraseñas, dueños y permisos, e inicio de sesión | por construir |
+| D6 | AHCI: los discos SATA | por construir |
+| D7 | El teclado PS/2 (i8042), el de los portátiles | por construir |
+
+Lo que sigue a esta lista (un instalador, más tarjetas de red, el sonido de Wine) se fija cuando
+llegue. Los nombres no son los de N11, cuyos arranques T1 y T2 son otra cosa.
+
+Las piezas que se comparan con Linux usan un arranque común, `kernel/both.sh PIEZA ORDEN`: Hélix
+corre la orden en un arranque con el fichero `both.boot`, y Linux (el 6.8 de Ubuntu, con un init
+de BusyBox) la misma. Las líneas que empiezan por «PIEZA » tienen que ser las mismas en los dos
+(`ONLY=BOTH PIECE=G1 RUN="linux-check grupos" RUNS=0 bash kernel/run.sh`).
+
+## G1 · Grupos de procesos, sesiones, y parar y reanudar
+
+Hoy cada proceso de Linux está solo: no hay grupos ni sesiones (`setpgid` da `ENOSYS`), `kill`
+solo llega a un proceso, y `SIGSTOP` y las demás señales de parar no hacen nada. Sin eso no hay
+control de trabajos (Ctrl+Z, `fg`, `bg`), ni terminales (Y1).
+
+**Diseño** (fijado el 2026-11-08, antes de construirlo):
+- Cada proceso tiene su grupo y su sesión, como en Linux. Uno que arranca el núcleo empieza con
+  los dos iguales a su número. `fork` los hereda, y `execve` los conserva.
+- Las llamadas, con las reglas de Linux y sus errores:
+  - `setpgid`: solo para sí mismo o para un hijo que no ha hecho `execve` (`EACCES`), de su misma
+    sesión; no a un líder de sesión (`EPERM`); y el grupo, de su sesión (`EPERM`);
+  - `getpgid`, `getpgrp`, `setsid` (`EPERM` si ya lidera un grupo) y `getsid`.
+- `kill` a un grupo: `kill(0, s)` al grupo propio, `kill(-g, s)` al grupo g y `kill(-1, s)` a
+  todos los procesos menos a sí mismo. Si no hay nadie, `ESRCH`.
+- Parar y reanudar:
+  - `SIGSTOP`, y `SIGTSTP`, `SIGTTIN` y `SIGTTOU` sin manejador, paran el proceso entero, todos
+    sus hilos. El padre recibe `SIGCHLD` (con `CLD_STOPPED`, salvo `SA_NOCLDSTOP`), y `wait4`
+    con `WUNTRACED` lo ve parado, una vez;
+  - `SIGCONT` lo reanuda aunque lo ignore o lo maneje. El padre recibe `SIGCHLD` (con
+    `CLD_CONTINUED`), y `wait4` con `WCONTINUED` lo ve reanudado, una vez;
+  - una señal de parar descarta un `SIGCONT` pendiente, y al revés. `SIGKILL` mata también a un
+    proceso parado;
+  - un proceso parado no recibe turno. Si estaba esperando dentro de una llamada, la sigue al
+    reanudarse.
+- Un grupo huérfano no se para con `SIGTSTP`, `SIGTTIN` ni `SIGTTOU`: se descartan, como en Linux.
+  Un grupo es huérfano si ninguno de sus procesos tiene el padre en otro grupo de la misma sesión.
+- `/proc/<pid>/stat` dice su grupo, su sesión, y `T` si está parado.
+- Fuera de T1: `SIGHUP` y `SIGCONT` al grupo que se queda huérfano con procesos parados; y los
+  terminales de control (Y1).
+
+**Cómo se probará**: `linux-check grupos`, el mismo programa en Hélix y en Linux, por
+`kernel/both.sh`, con las líneas «G1 ...» comparadas:
+- Tras `setsid`, la sesión y el grupo son su número, y un segundo `setsid` da `EPERM`.
+- Un hijo hereda el grupo, se hace el suyo con `setpgid`, y `setpgid` a un grupo que no hay da
+  `EPERM`. Tras su `execve`, cambiarle el grupo da `EACCES`.
+- `kill(-g, SIGUSR1)` llega al hijo del grupo g, y `kill(0, SIGUSR2)` a todo el grupo propio.
+- Un hijo que escribe sin parar en una tubería:
+  - con `SIGSTOP`, `wait4(WUNTRACED)` lo ve parado por la 19, el padre recibe `CLD_STOPPED`, y en
+    300 ms no escribe nada;
+  - con `SIGCONT`, `wait4(WCONTINUED)` lo ve reanudado, recibe `CLD_CONTINUED`, y vuelve a
+    escribir;
+  - `SIGTSTP` lo para igual; con un manejador, en cambio, corre el manejador y no se para;
+  - con `SIGKILL` estando parado, muere por la 9.
+- Un proceso de un grupo huérfano no se para con `SIGTSTP`: sigue escribiendo.
