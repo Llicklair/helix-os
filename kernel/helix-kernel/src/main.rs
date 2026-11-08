@@ -25,6 +25,7 @@ mod linux;
 mod memory;
 mod net;
 mod pci;
+mod person;
 mod pipes;
 mod processes;
 mod procfs;
@@ -62,6 +63,7 @@ mod tests_m9;
 mod tests_n12;
 mod tests_n13;
 mod tests_n15;
+mod tests_p1;
 mod tests_sys;
 mod timers;
 #[cfg(feature = "trace")]

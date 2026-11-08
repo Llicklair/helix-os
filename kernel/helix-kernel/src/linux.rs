@@ -118,6 +118,9 @@ pub(crate) enum What {
     Event(usize),
     /// /dev/snd/pcmC0D0p: ALSA's device to play sound (sound.rs, ampliacion.md D4).
     Sound,
+    /// /dev/helix/proposals (person.rs, ampliacion.md P1): what reading it gives (every
+    /// proposal when it was opened, or the last one this descriptor made), and how much was read.
+    Proposals(RefCell<(Vec<u8>, usize)>),
     /// /dev/urandom and /dev/random (hito N13): what getrandom gives.
     Random,
     /// An eventfd, and a timerfd (timers.rs, hito N13).
@@ -1560,7 +1563,13 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
     let Some(open) = p.file(fd) else { return Step::Done(-EBADF) };
     let input = match &open.what {
         What::Null(access) if access & 3 != 1 => return Step::Done(0),
-        What::Input(_) | What::Reads(_) | What::Socket(_) | What::Counter(_) | What::Timer(_) | What::Made(_)
+        What::Input(_)
+        | What::Reads(_)
+        | What::Socket(_)
+        | What::Counter(_)
+        | What::Timer(_)
+        | What::Made(_)
+        | What::Proposals(_)
             if at.is_some() =>
         {
             return Step::Done(-ESPIPE);
@@ -1573,7 +1582,7 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
             let (ptr, len) = buffers.first().copied().unwrap_or((0, 0));
             return crate::timers::read_timer(t, id, open.nonblocking.get(), ptr, len);
         }
-        What::Made(made) => made,
+        What::Made(made) | What::Proposals(made) => made,
         What::Socket(socket) => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
                 return Step::Done(-EFAULT);
@@ -1774,6 +1783,30 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
                 return Step::Done(-EFAULT);
             }
             Step::Done(buffers.iter().map(|&(_, len)| len as i64).sum())
+        }
+        // ampliacion.md, P1: a proposal, all of it in one write; reading the same descriptor then
+        // gives what the kernel kept of it. Who made it is the kernel's to say.
+        What::Proposals(made) => {
+            let total: u64 = buffers.iter().map(|b| b.1).sum();
+            if total > 8192 {
+                return Step::Done(-EINVAL);
+            }
+            let mut bytes = alloc::vec![0u8; total as usize];
+            let mut at = 0;
+            for &(ptr, len) in buffers {
+                if !copy_from_user(ptr, &mut bytes[at..at + len as usize]) {
+                    return Step::Done(-EFAULT);
+                }
+                at += len as usize;
+            }
+            let by = alloc::string::String::from_utf8_lossy(&crate::procfs::comm_of(p)).into_owned();
+            match crate::person::propose(&bytes, p.pid, &by) {
+                Ok(kept) => {
+                    *made.borrow_mut() = (kept, 0);
+                    Step::Done(total as i64)
+                }
+                Err(e) => Step::Done(e),
+            }
         }
         What::Writes(pipe) => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, false, |_, _, _| {})) {
@@ -1979,6 +2012,10 @@ fn device(path: &[u8]) -> Option<What> {
     }
     if path == b"/dev/fb0" {
         return screen::framebuffer().map(|_| What::Framebuffer);
+    }
+    // ampliacion.md, P1: proposals for the person to approve, anyone's to make and read.
+    if path == b"/dev/helix/proposals" {
+        return Some(What::Proposals(RefCell::new((crate::person::listing(), 0))));
     }
     let n: usize = core::str::from_utf8(path.strip_prefix(b"/dev/input/event")?).ok()?.parse().ok()?;
     input::exists(n).then_some(What::Event(n))
@@ -2450,6 +2487,7 @@ fn fstat(p: &mut Task, id: u64, fd: u64, at: u64) -> Step {
         // Hito N13: a file of /proc is r--r--r--, and says it is empty, as Linux's; a folder r-xr-xr-x;
         // an eventfd and a timerfd, rw------- with no kind, as Linux's anonymous inodes.
         What::Made(_) => (fd + 1, 0o100444),
+        What::Proposals(_) => (fd + 1, 0o100666),
         What::MadeFolder(_) => (fd + 1, 0o040555),
         What::Counter(_) | What::Timer(_) => (fd + 1, 0o600),
         _ => (fd + 1, 0o010600),
@@ -2931,7 +2969,7 @@ fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
         Some(What::Framebuffer) => events & 5,
         // ampliacion.md, D4: POLLOUT with room in the buffer, POLLERR when it ran dry.
         Some(What::Sound) => crate::sound::poll(events),
-        Some(What::Made(_) | What::MadeFolder(_) | What::Random) => events & 5,
+        Some(What::Made(_) | What::MadeFolder(_) | What::Random | What::Proposals(_)) => events & 5,
         Some(What::Counter(c)) => c.borrow().events(events),
         Some(What::Timer(t)) => t.borrow_mut().events(events),
         Some(What::Event(n)) => {
@@ -3326,7 +3364,14 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
                 What::Input(_) | What::Reads(_) => 0,
                 What::Disk { access, .. } => 0o100000 | *access as i64,
                 What::Null(access) => (*access as i64) | 0o100000,
-                What::Socket(_) | What::Framebuffer | What::Counter(_) | What::Random | What::Sound => 2, // O_RDWR
+                What::Socket(_)
+                | What::Framebuffer
+                | What::Counter(_)
+                | What::Random
+                | What::Sound
+                | What::Proposals(_) => {
+                    2 // O_RDWR
+                }
                 What::Event(_) | What::Timer(_) | What::Made(_) | What::MadeFolder(_) | What::Epoll(_) => 0,
                 What::Output(_) | What::Writes(_) => 1,
             };

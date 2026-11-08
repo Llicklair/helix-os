@@ -20,7 +20,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::mem::size_of;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::{self, Global, without_interrupts};
 use crate::gdt::{self, KERNEL_CS, KERNEL_DS};
@@ -567,11 +567,12 @@ fn switch_once() -> *mut TrapFrame {
     let s = sched();
     let from = s.current;
     let now = TICKS.load(Ordering::Relaxed);
+    let held = PERSON.load(Ordering::Relaxed);
     let mut next = None;
     for step in 1..=MAX_THREADS {
         let i = (from + step) % MAX_THREADS;
         let Some(t) = s.slots[i].as_mut() else { continue };
-        if t.ending.is_some() || t.idle || t.wake_at > now || t.frozen {
+        if t.ending.is_some() || t.idle || t.wake_at > now || t.frozen || (held && t.linux.is_some()) {
             continue;
         }
         if t.blocked_on.is_some() {
@@ -907,6 +908,21 @@ pub fn limit(id: u64) {
 pub fn freeze(id: u64) {
     without_interrupts(|| each_of_process(id, |t| t.frozen = true))
 }
+
+/// Only a person undoes them (R3; docs/ampliacion.md, P1): task `id`, and every thread of its
+/// process, runs as any other again.
+pub fn thaw(id: u64) {
+    without_interrupts(|| {
+        each_of_process(id, |t| {
+            t.frozen = false;
+            t.limited = false;
+        })
+    })
+}
+
+/// While the person's console is open (P1), no Linux task runs: nothing can draw over it, or
+/// imitate it.
+pub static PERSON: AtomicBool = AtomicBool::new(false);
 
 /// `f` for thread `id`, and for every other thread of its process if it is a Linux task.
 fn each_of_process(id: u64, mut f: impl FnMut(&mut Thread)) {

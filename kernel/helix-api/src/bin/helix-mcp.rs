@@ -117,14 +117,17 @@ const TOOLS: [Tool; 15] = [
         description: "Proposes a change only a person may make: kind is law, profile, isolate, release or other. It waits for a person's approval and changes nothing by itself.",
         arguments: &[
             ("kind", "law, profile, isolate, release or other."),
-            ("text", "What exactly to change."),
+            (
+                "text",
+                "For law, the whole new law; for isolate and release, the task's number; otherwise, what exactly.",
+            ),
             ("why", "Why."),
         ],
         read_only: false,
     },
     Tool {
         name: "list_proposals",
-        description: "Every proposal, and whether a person approved it.",
+        description: "Every proposal, and whether the person approved it at the person's console.",
         arguments: &[],
         read_only: true,
     },

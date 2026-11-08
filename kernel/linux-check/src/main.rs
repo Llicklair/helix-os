@@ -32,6 +32,7 @@
 //!   on Hélix and Linux).
 //! - ampliacion.md, D4 (d4.rs): `sonido`, ALSA's device to play (said the same on Hélix and
 //!   Linux), and `onda <a|b> <file>`, a WAV of a fixed signal.
+//! - ampliacion.md, P1 (p1.rs): `reloj <file>`, `pulsadas <device> <file>` and `intenta`.
 
 mod d4;
 mod d5;
@@ -42,6 +43,7 @@ mod m9;
 mod n13;
 mod n8;
 mod n9;
+mod p1;
 mod sys;
 
 use std::arch::asm;
@@ -140,6 +142,11 @@ fn main() {
         Some("modulo") => modulo(args.get(2).map_or("", |s| s)),
         Some("teclas") => d5::teclas(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(3)),
         Some("sonido") => d4::sonido(),
+        Some("reloj") => p1::reloj(args.get(2).map_or("/tmp/reloj", |s| s)),
+        Some("pulsadas") => {
+            p1::pulsadas(args.get(2).map_or("/dev/input/event0", |s| s), args.get(3).map_or("/tmp/pulsadas", |s| s))
+        }
+        Some("intenta") => p1::intenta(),
         Some("onda") => std::process::exit(d4::onda(args.get(2).map_or("", |s| s), args.get(3).map_or("", |s| s))),
         Some("now") => n13::now(),
         Some("kill-named") => n13::kill_named(args.get(2).map_or("", |s| s)),

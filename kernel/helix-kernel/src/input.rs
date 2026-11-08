@@ -11,6 +11,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::{Global, without_interrupts};
 use crate::ipc::{Cap, DEVICE, Message, SEND};
+use crate::person::{self, ALT, CTRL, KEY_H};
 use crate::{ipc, pci, programs, sched, task, trap};
 
 // Both sides include the same file, each using its half.
@@ -32,6 +33,7 @@ const MOST: usize = 1024;
 pub const EVENT: usize = 24;
 /// What a timer tick lasts.
 const NS_PER_TICK: u64 = 524_288;
+const EV_SYN: u16 = 0;
 const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
 
@@ -197,6 +199,7 @@ pub fn deliver(channel: u16, m: &Message) {
         return;
     }
     let (what, number) = (m.data[1], m.data[2]);
+    let mut closed = false;
     without_interrupts(|| {
         let found = devices().iter().position(|d| d.channel == channel && d.number == number);
         let d = match (found, what) {
@@ -217,6 +220,19 @@ pub fn deliver(channel: u16, m: &Message) {
                 for e in m.data[HEADER..HEADER + n * 8].chunks_exact(8) {
                     let (kind, code) = (u16::from_le_bytes([e[0], e[1]]), u16::from_le_bytes([e[2], e[3]]));
                     let value = i32::from_le_bytes([e[4], e[5], e[6], e[7]]);
+                    // ampliacion.md, P1: the person's console has every key while it is open, and
+                    // Ctrl+Alt+H opens it; no program sees any of them.
+                    if person::is_open() {
+                        if kind == EV_KEY && value == 1 && person::key(code) {
+                            closed = true;
+                        }
+                        continue;
+                    }
+                    let held = |keys: [u16; 2]| keys.iter().any(|&k| d.down[k as usize / 8] & 1 << (k % 8) != 0);
+                    if kind == EV_KEY && code == KEY_H && value == 1 && held(CTRL) && held(ALT) {
+                        person::open();
+                        continue;
+                    }
                     if kind == EV_KEY && (code as usize) < KEY_BITS * 8 {
                         let (byte, bit) = (code as usize / 8, 1 << (code % 8));
                         if value != 0 { d.down[byte] |= bit } else { d.down[byte] &= !bit }
@@ -253,7 +269,43 @@ pub fn deliver(channel: u16, m: &Message) {
         for id in d.waiting.drain(..) {
             sched::wake_task(id);
         }
+        if closed {
+            let_keys_go(sec, usec);
+        }
     })
+}
+
+/// The person's console closed (P1): every key a program saw go down and not up yet goes up
+/// now, as if let go, so that no program thinks Ctrl or Alt is still held.
+fn let_keys_go(sec: u64, usec: u64) {
+    for d in devices().iter_mut().filter(|d| d.present) {
+        let mut any = false;
+        for code in 0..(KEY_BITS * 8) as u16 {
+            let (byte, bit) = (code as usize / 8, 1 << (code % 8));
+            if d.down[byte] & bit == 0 {
+                continue;
+            }
+            d.down[byte] &= !bit;
+            d.events.push_back(record(sec, usec, EV_KEY, code, 0));
+            any = true;
+        }
+        if any {
+            d.events.push_back(record(sec, usec, EV_SYN, 0, 0));
+            for id in d.waiting.drain(..) {
+                sched::wake_task(id);
+            }
+        }
+    }
+}
+
+fn record(sec: u64, usec: u64, kind: u16, code: u16, value: i32) -> [u8; EVENT] {
+    let mut r = [0u8; EVENT];
+    r[0..8].copy_from_slice(&sec.to_le_bytes());
+    r[8..16].copy_from_slice(&usec.to_le_bytes());
+    r[16..18].copy_from_slice(&kind.to_le_bytes());
+    r[18..20].copy_from_slice(&code.to_le_bytes());
+    r[20..24].copy_from_slice(&value.to_le_bytes());
+    r
 }
 
 /// Whether device `n` has events waiting, or went (a read says so at once).

@@ -28,7 +28,7 @@ desarrollo) o **cumplida** (pasó su tanda).
 | D3 | Interrupciones para los drivers (MSI-X), en lugar de sondear | después de la mejora 13 |
 | D4 | Sonido: `virtio-snd` y un servidor de sonido | construida |
 | D5 | USB (xHCI): teclado y ratón de verdad | construida |
-| P1 | El canal de la persona: aprobar lo que propone un agente (R3) | por construir |
+| P1 | El canal de la persona: aprobar lo que propone un agente (R3) | construida |
 
 La mejora 13 (varias CPUs, en la rama `m13`) cambia el APIC, las interrupciones y el planificador.
 Por eso D3 va después, y las demás piezas no tocan esas partes.
@@ -410,3 +410,28 @@ ningún programa, tampoco el agente.
   vuelve a apuntar, y su nivel en el sistema inmune vuelve a ser normal.
 - La pantalla, con capturas de QMP: con la consola abierta se ve su recuadro, y al cerrarla queda
   como estaba antes, píxel a píxel.
+
+**Construida (2026-11-08)**:
+- Las propuestas y la consola están en `helix-kernel/src/person.rs`, y la letra del núcleo, en
+  `helix-kernel/src/font.txt`: 95 letras de 5 por 7 puntos, dibujadas para Hélix.
+- La consola se abre desde `input.rs`. La pausa de los programas está en `sched.rs`
+  (`sched::PERSON`), y aislar y soltar, en `immune.rs`.
+- `/dev/helix/proposals` es de `linux.rs`, y `helix-api` y `helix-mcp` proponen y leen por ahí.
+- La prueba es `tests_p1.rs`, `kernel/p1.sh` y `p1.py` (`ONLY=P1 RUNS=0 bash kernel/run.sh`).
+
+En los dos arranques de desarrollo pasó todo:
+- las cuatro comprobaciones de Hélix:
+  - las tres propuestas del agente quedaron pendientes, y la ley y el objetivo no cambiaron;
+  - la aprobación que escribió un programa dio `EINVAL`, y su tecla en `/dev/input/event0`,
+    `EBADF`;
+  - con la consola abierta unos 5,5 s, el testigo no apuntó nada, y el lector del teclado vio el
+    Ctrl pero ni la H, ni la A, ni la R, ni el Esc;
+  - la ley pasó a ser la de la propuesta 1, el objetivo quedó aislado y la propuesta 3, rechazada;
+  - al aprobar soltarlo, el objetivo volvió a apuntar y su nivel volvió a ser normal;
+- la pantalla: la consola cambió 225 792 píxeles, y al cerrarse todos volvieron a ser los de antes.
+
+El arranque del sistema (`ONLY=SYS RUNS=1`) volvió a pasar SYS.1 a SYS.7 con las propuestas en el
+núcleo. No cuenta: falta su tanda.
+
+Por el camino: en el primer arranque, la g, la p, la q y la y no bajaban de la línea y se leían
+como mayúsculas pequeñas. En `font.txt`, un `+2` las baja dos puntos.

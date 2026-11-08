@@ -44,16 +44,17 @@ if grep -q '^source = ' kernel/Cargo.lock; then
 fi
 echo "  ok"
 
-step "rule R3: only the control channel creates a HumanAuthorization (tests excepted)"
+step "rule R3: only the control channel creates a HumanAuthorization (tests excepted), and in the kernel only the person's console (ampliacion.md, P1)"
 bad=0
 while IFS=: read -r file line _; do
   [ "$file" = "crates/helix/src/control.rs" ] && continue
+  [ "$file" = "kernel/helix-kernel/src/person.rs" ] && continue
   tests_from=$(grep -n "^mod tests" "$file" | head -1 | cut -d: -f1 || true)
   if [ -z "$tests_from" ] || [ "$line" -lt "$tests_from" ]; then
-    echo "  $file:$line creates a HumanAuthorization outside the control channel"
+    echo "  $file:$line creates a HumanAuthorization outside the control channel or the person's console"
     bad=1
   fi
-done < <(grep -rn "HumanAuthorization::from_person" crates --include=*.rs || true)
+done < <(grep -rn "HumanAuthorization::from_person" crates kernel --include=*.rs --exclude-dir=target --exclude-dir=out || true)
 if [ "$bad" = 0 ]; then echo "  ok"; else exit 1; fi
 
 step "LF line endings (a CR breaks the lab scripts inside Linux)"

@@ -10,7 +10,7 @@ use crate::json::{self, Value, n, obj, s};
 const PROC: &str = "/proc/helix";
 const CONTROL: &str = "/tmp/helix/launch.sock";
 const LOGS: &str = "/tmp/helix/log";
-const PROPOSALS: &str = "/tmp/helix/proposals";
+const PROPOSALS: &str = "/dev/helix/proposals";
 /// The most of a log that is given: its end.
 const LOG_TAIL: usize = 64 << 10;
 
@@ -116,45 +116,79 @@ pub fn log(name: &str) -> Result<Value, String> {
 }
 
 /// What a proposal may be about: what would relax the system's security, which only a person
-/// may do (R3).
+/// may do (R3), and notes.
 pub const PROPOSAL_KINDS: [&str; 5] = ["law", "profile", "isolate", "release", "other"];
 
-/// Records a proposal, pending until a person approves it: its number.
-pub fn propose(kind: &str, text: &str, why: &str, by: &str) -> Result<Value, String> {
+/// Makes a proposal to the kernel (/dev/helix/proposals, ampliacion.md P1), pending until a
+/// person approves it at the person's console: what the kernel kept of it. For `law`, `text` is
+/// the whole new law; for `isolate` and `release`, the task's number. Who proposed is the
+/// kernel's to say (this program), whatever `_by` says.
+pub fn propose(kind: &str, text: &str, why: &str, _by: &str) -> Result<Value, String> {
     if !PROPOSAL_KINDS.contains(&kind) {
         return Err(format!("not a kind of proposal: {kind} (one of {})", PROPOSAL_KINDS.join(", ")));
     }
-    if text.trim().is_empty() || text.len() > 4096 || why.len() > 4096 {
-        return Err(String::from("a proposal says what (at most 4096 bytes) and why"));
+    let why = why.replace('\n', " ");
+    if why.trim().is_empty() {
+        return Err(String::from("a proposal says why"));
     }
-    let _ = std::fs::create_dir_all(PROPOSALS);
-    let id = std::fs::read_dir(PROPOSALS).map(|d| d.count()).unwrap_or(0) + 1;
-    let uptime =
-        proc_file("system").ok().and_then(|t| json::pairs(&t).get("uptime_ms").cloned()).unwrap_or(Value::Null);
-    let proposal = obj([
-        ("id", n(id as f64)),
-        ("kind", s(kind)),
-        ("text", s(text)),
-        ("why", s(why)),
-        ("by", s(by)),
-        ("uptime_ms", uptime),
-        ("state", s("pending: a person has to approve it")),
-    ]);
-    let path = format!("{PROPOSALS}/{id:06}.json");
-    std::fs::write(&path, proposal.text() + "\n").map_err(|e| format!("{path}: {e}"))?;
-    Ok(proposal)
+    let body = match kind {
+        "isolate" | "release" => format!("{kind} {}\n{why}\n", text.trim()),
+        _ => format!("{kind}\n{why}\n{text}"),
+    };
+    let mut f =
+        std::fs::OpenOptions::new().read(true).write(true).open(PROPOSALS).map_err(|e| format!("{PROPOSALS}: {e}"))?;
+    f.write_all(body.as_bytes()).map_err(|e| format!("the kernel did not take it: {e}"))?;
+    let mut kept = String::new();
+    f.read_to_string(&mut kept).map_err(|e| format!("{PROPOSALS}: {e}"))?;
+    read_proposals(&kept).into_iter().next().ok_or_else(|| String::from("the kernel said nothing of it"))
 }
 
-/// Every proposal, the oldest first.
+/// Every proposal, the oldest first, as the kernel keeps them.
 pub fn proposals() -> Value {
-    let mut files: Vec<_> =
-        std::fs::read_dir(PROPOSALS).map(|d| d.flatten().map(|e| e.path()).collect()).unwrap_or_default();
-    files.sort();
-    Value::Array(
-        files
-            .iter()
-            .filter_map(|f| std::fs::read_to_string(f).ok())
-            .filter_map(|t| json::parse(t.trim()).ok())
-            .collect(),
-    )
+    Value::Array(std::fs::read_to_string(PROPOSALS).map(|t| read_proposals(&t)).unwrap_or_default())
+}
+
+/// The kernel's proposals ("proposal ID KIND [TARGET] STATE", "by", "why", "text"..., "decided",
+/// "end"), as JSON.
+fn read_proposals(text: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut fields: Vec<(String, Value)> = Vec::new();
+    let mut body: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let (word, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match word {
+            "proposal" => {
+                let mut w = rest.splitn(3, ' ');
+                let id = w.next().and_then(|i| i.parse::<f64>().ok()).unwrap_or(0.0);
+                let kind = w.next().unwrap_or("");
+                let mut more = w.next().unwrap_or("");
+                fields = vec![(String::from("id"), n(id)), (String::from("kind"), s(kind))];
+                if matches!(kind, "isolate" | "release")
+                    && let Some((target, state)) = more.split_once(' ')
+                {
+                    fields.push((String::from("target"), n(target.parse::<f64>().unwrap_or(0.0))));
+                    more = state;
+                }
+                fields.push((String::from("state"), s(more)));
+                body.clear();
+            }
+            "by" => {
+                let (program, pid) = rest.rsplit_once(' ').unwrap_or((rest, "0"));
+                fields.push((String::from("by"), s(program)));
+                fields.push((String::from("process"), n(pid.parse::<f64>().unwrap_or(0.0))));
+            }
+            "why" => fields.push((String::from("why"), s(rest))),
+            "text" => body.push(rest),
+            "decided" => {
+                let ms = rest.split(' ').next().and_then(|m| m.parse::<f64>().ok()).unwrap_or(0.0);
+                fields.push((String::from("decided_ms"), n(ms)));
+            }
+            "end" => {
+                fields.push((String::from("text"), s(body.join("\n"))));
+                out.push(Value::Object(std::mem::take(&mut fields)));
+            }
+            _ => {}
+        }
+    }
+    out
 }

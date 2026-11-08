@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use helix_immune::explain::explain;
-use helix_immune::{Abi, Engine, Escalation, Event, Level, Memory, Settings, train_and_calibrate};
+use helix_immune::{Abi, Engine, Escalation, Event, HumanAuthorization, Level, Memory, Settings, train_and_calibrate};
 use helix_policy::{Fact, Policy};
 
 use crate::arch::{Global, without_interrupts};
@@ -195,6 +195,29 @@ fn apply(e: Option<Escalation>, p: Personality) {
         Level::Isolate => sched::freeze(id),
         _ => {}
     }
+}
+
+/// A person's order (R3; docs/ampliacion.md, P1, person.rs): task `id` isolated.
+pub fn isolate(id: u64) {
+    without_interrupts(|| {
+        let level = unsafe { (*LEVELS.get()).entry(id).or_insert(Level::Normal) };
+        *level = (*level).max(Level::Isolate);
+    });
+    sched::freeze(id);
+}
+
+/// A person's order (R3): task `id` let go. The engines undo their measures on it
+/// (`Engine::revert`, which asks for the person), and it runs as any other again.
+pub fn release(id: u64, person: &HumanAuthorization) {
+    without_interrupts(|| {
+        for p in [Personality::Helix, Personality::Linux] {
+            if let Mode::Watching(engine) = mode(p) {
+                engine.revert(id as u32, person);
+            }
+        }
+        unsafe { (*LEVELS.get()).remove(&id) };
+    });
+    sched::thaw(id);
 }
 
 /// The law's rules, as they were written (ampliacion.md, A1); none without a law.

@@ -390,7 +390,17 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
   - `helix-api` y `helix-mcp` (`kernel/helix-api`) llevan su propio JSON y su propio HTTP: el
     espacio de trabajo del núcleo no toma nada de fuera (N1.6). Leen `/proc/helix` (`procfs.rs`,
     `helix_file`) y hablan con el gestor por su socket. Ninguno cambia la ley, el sistema inmune ni
-    los perfiles: eso solo se propone (`/tmp/helix/proposals`), y lo aprueba una persona (R3).
+    los perfiles: eso solo se propone (`/dev/helix/proposals`, P1), y lo aprueba una persona (R3).
+  - P1, el canal de la persona (`helix-kernel/src/person.rs`): las propuestas las guarda el núcleo, y
+    quién propone lo anota él. Solo se aprueba en la consola de la persona, que abre Ctrl+Alt+H visto
+    en `input::deliver`, antes que ningún programa.
+    - Mientras está abierta, `sched::PERSON` deja sin turno a todas las tareas de Linux, y sus
+      teclas no llegan a nadie. Al cerrarla, `let_keys_go` suelta las teclas que los programas vieron
+      bajar.
+    - El núcleo dibuja con su propia letra (`helix-kernel/src/font.txt`) y devuelve lo que tapó.
+    - Solo `person.rs` crea una `HumanAuthorization` en el núcleo (`check.sh`).
+    - Se prueba con `ONLY=P1 RUNS=0 bash kernel/run.sh`: QMP hace de persona.
+    - No añadas ficheros a `/proc/helix`: SYS.5 cuenta 8.
   - El disco puede ir en un NVMe (`DISK=nvme`) y la red en una e1000 (`NIC=e1000`), solo para
     desarrollo: los arranques que cuentan siguen con virtio.
   - D5, USB: un driver `xhci` por controlador (`helix-user/src/bin/xhci.rs`) para todo lo HID de

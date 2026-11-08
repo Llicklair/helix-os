@@ -130,6 +130,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_d5::run(&mut r);
         verdict(r)
     }
+    // ampliacion.md, P1: the boot of the person's channel (kernel/p1.sh).
+    if crate::tests_p1::boot() {
+        arch::enable_interrupts();
+        crate::tests_p1::run(&mut r);
+        verdict(r)
+    }
     // ampliacion.md, D4: the boot of sound (kernel/d4.sh).
     if crate::tests_d4::boot() {
         arch::enable_interrupts();
