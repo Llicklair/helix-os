@@ -71,6 +71,7 @@ mod tests_n13;
 mod tests_n15;
 mod tests_p1;
 mod tests_sys;
+mod tests_v1;
 mod timers;
 #[cfg(feature = "trace")]
 mod trace;

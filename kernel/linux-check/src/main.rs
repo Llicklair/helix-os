@@ -33,6 +33,8 @@
 //! - ampliacion.md, Y1 (y1.rs): `tty`, pseudo-terminals and the line discipline (said the same on
 //!   Hélix and Linux).
 //! - ampliacion.md, E1 (e1.rs): `apaga`, who may ask reboot(2).
+//! - ampliacion.md, V1 (v1.rs): `casa <n>`, /home on a volume of its own, kept across boots (said
+//!   the same on Hélix and Linux).
 //! - ampliacion.md, D4 (d4.rs): `sonido`, ALSA's device to play (said the same on Hélix and
 //!   Linux), and `onda <a|b> <file>`, a WAV of a fixed signal.
 //! - ampliacion.md, P1 (p1.rs): `reloj <file>`, `pulsadas <device> <file>` and `intenta`.
@@ -52,6 +54,7 @@ mod n8;
 mod n9;
 mod p1;
 mod sys;
+mod v1;
 mod y1;
 
 use std::arch::asm;
@@ -161,6 +164,7 @@ fn main() {
         Some("grupos") => g1::grupos(),
         Some("tty") => y1::tty(),
         Some("apaga") => e1::apaga(),
+        Some("casa") => v1::casa(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(1)),
         Some("onda") => std::process::exit(d4::onda(args.get(2).map_or("", |s| s), args.get(3).map_or("", |s| s))),
         Some("now") => n13::now(),
         Some("kill-named") => n13::kill_named(args.get(2).map_or("", |s| s)),

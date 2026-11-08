@@ -29,7 +29,7 @@ mod cases {
 
 /// How a program ended and what it wrote, as in tests9.rs (mejora 8's test uses it too).
 pub(crate) struct Ran {
-    ending: Option<Ending>,
+    pub ending: Option<Ending>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
 }

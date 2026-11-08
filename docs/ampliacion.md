@@ -448,7 +448,7 @@ diseño y su prueba antes):
 | Y1 | Pseudoterminales (`/dev/ptmx`) y la disciplina de línea de Linux | construida |
 | K1 | `helix-term`: una terminal en la pantalla, y el sistema arranca en ella | construida |
 | E1 | Apagar y reiniciar de verdad (ACPI) | construida |
-| V1 | Un `/home` que se guarda entre arranques | por construir (diseño fijado) |
+| V1 | Un `/home` que se guarda entre arranques | construida |
 | U1 | Usuarios: cuentas, contraseñas, dueños y permisos, e inicio de sesión | por construir |
 | D6 | AHCI: los discos SATA | construida |
 | D7 | El teclado PS/2 (i8042), el de los portátiles | construida |
@@ -935,3 +935,44 @@ sistema sellado y de solo lectura, y aparte un volumen de datos que se escribe.
 - El sello sigue cuadrando en los tres arranques: el disco del sistema no cambia.
 - Linux, el de las demás piezas, hace lo mismo con `/home` en un segundo disco ext4: tres
   arranques, con las mismas líneas «V1 ...» que Hélix.
+
+**Construida (2026-11-08)**:
+- En el núcleo:
+  - `storage.rs` lleva los dos volúmenes. `route` elige el volumen de cada petición,
+    `inside_data` le quita `/home` a la ruta, y las respuestas marcan los *handles*
+    (`DATA_HANDLE`) y los inodos (`protocol::VOLUME_INODES`) del volumen de datos;
+  - `linux.rs` da `EXDEV` en `rename` y otro `st_dev`, y pasa a `fsync` el *handle* del fichero.
+    Lo que dice si un fichero está en el disco sellado es `Attributes::on_system_disk`, también
+    en `task.rs`.
+- `helixfs.py` tiene `--folder` (el `/home` vacío del disco del sistema) y `--empty` (un volumen
+  de datos sin el árbol fijo).
+- La prueba es `tests_v1.rs`, `kernel/v1.sh`, `v1.py`, `v1-init.sh` y `linux-check casa`
+  (`ONLY=V1 RUNS=0 bash kernel/run.sh`).
+
+Por el camino, antes de la primera ejecución: `tests_m7::Ran::ending` es público, para que
+`tests_v1.rs` vea cómo acabó `linux-check`.
+
+En la primera ejecución de desarrollo pasó todo:
+- en los tres arranques, V1.1 a V1.3. El volumen de datos pasó de la generación 1 a la 4, un
+  *commit* por arranque, y el del sistema siguió sellado y sin escribir;
+- lo que vio cada arranque al empezar fue lo que vio el anterior al acabar;
+- el anfitrión encontró en `home.img`, con su propio código, lo que Hélix dijo al acabar cada
+  arranque;
+- el disco sellado, igual tras los tres;
+- las 7, 9 y 9 líneas «V1 ...», las mismas que las de Linux con `/home` en ext4: `rename` dio
+  `EXDEV` (18), y `/` y `/home` tienen distinto dispositivo.
+
+Como `storage.rs` cambió por dentro para todos los arranques, se volvieron a pasar otros con un
+solo volumen:
+- `ONLY=D6`: N5 entero con el disco por AHCI, y la cadena de la mejora 7 (3 de 3 arranques);
+- `ONLY=M10` (las confinaciones), sus 6 comprobaciones; `ONLY=SYS`, sus 7;
+- `M8_ONLY=1`, la cadena de las instantáneas y la vuelta atrás: 3 de 3 arranques;
+- `ONLY=M11`: N11.1, N11.4 a N11.6 y M11.1 a M11.6. Los arranques T1 y T2 de N11 (`n11.sh`) no
+  llegaron a hacerse: `helixfs.py --tamper` no pudo cambiar `/disk/etc/os-release`, porque
+  comparte sus bloques con `/usr/lib/os-release`, del árbol de N13 y N15, que tiene los mismos
+  bytes. No viene de V1: el disco junta los contenidos iguales desde que lleva esos árboles.
+
+No probado: las confinaciones de la mejora 10 con un volumen de datos (se envían a los dos `fs`,
+pero ninguna prueba confina un programa que use `/home`), y `mmap` de un fichero de `/home`.
+
+No cuenta: falta su tanda.

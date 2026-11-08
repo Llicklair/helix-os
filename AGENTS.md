@@ -468,6 +468,12 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     cuya sesión tiene terminal de control (`tty::has_control`). Un servicio o un agente, no.
     `power.rs` lee de AML solo el paquete detrás de `_S5_`. Un arranque que apaga no llega a su
     veredicto: `kernel/e1.sh` mira la salida de QEMU y el evento `SHUTDOWN` de QMP.
+  - V1, el volumen de datos: `storage.rs` lleva dos volúmenes (`SYSTEM` y `DATA`), y cada
+    petición va al suyo por la ruta (`/home`), por el *handle* (`DATA_HANDLE`, el bit 40) o, si es
+    `SYNC` sin *handle*, al de datos. Los inodos del de datos llevan `VOLUME_INODES` (el bit 60):
+    para saber si un fichero está en el disco sellado, `Attributes::on_system_disk`, no
+    `writable`. Una ranura (`slot`) que da `storage` es la del sistema o, desde `SLOTS`, la del de
+    datos: no la uses como índice de un solo volumen.
   - D6, AHCI: el driver de un disco SATA elige el puerto por lo que hay en el disco (el primero
     con la marca de helixfs en el bloque 0 o 1). En QEMU, la partición de arranque va siempre en
     el puerto 0 del AHCI de q35, y el disco de Hélix en el 2 (`DISK=ahci`). QEMU no deja un disco

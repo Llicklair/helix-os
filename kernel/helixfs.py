@@ -136,13 +136,15 @@ def kind_of(content):
 DATA_PLACES = b"/tmp\n/w\n/wine\n"
 
 
-def tree(extra=(), links=(), texts=()):
+def tree(extra=(), links=(), texts=(), folders=(), empty=False):
     """The fixed tree: {name: bytes} for a file, {name: dict} for a folder. N5's under /disk,
-    each (path, bytes) of `extra` as a program, and each (path, target) of `links` as a
-    symbolic link."""
+    each (path, bytes) of `extra` as a program, each (path, target) of `links` as a symbolic
+    link, and each path of `folders` as an empty folder (ampliacion.md, V1: /home, where the
+    data volume goes). With `empty`, none of the fixed tree: only what the others say (V1: a
+    data volume, as an installer would make it)."""
     assert hashlib.sha256(OS_RELEASE).hexdigest() == OS_RELEASE_SHA256
     assert hashlib.sha256(LINES).hexdigest() == LINES_SHA256
-    root = {
+    root = {} if empty else {
         "disk": {
             "etc": {"os-release": OS_RELEASE},
             "data": {"random.bin": random_bytes(8 << 20)},
@@ -165,6 +167,11 @@ def tree(extra=(), links=(), texts=()):
             assert isinstance(here, dict), f"{path}: a file is in the way"
         assert name not in here, f"{path}: twice"
         here[name] = content
+    for path in folders:
+        here = root
+        for folder in [p for p in path.split("/") if p]:
+            here = here.setdefault(folder, {})
+            assert isinstance(here, dict), f"{path}: a file is in the way"
     return root
 
 
@@ -620,6 +627,8 @@ def main():
     ap.add_argument("--text", action="append", default=[], metavar="DEST=SOURCE")
     ap.add_argument("--link", action="append", default=[], metavar="DEST=TARGET")
     ap.add_argument("--import", dest="imports", action="append", default=[], metavar="DIR")
+    ap.add_argument("--folder", action="append", default=[], metavar="DEST", help="an empty folder (V1: /home)")
+    ap.add_argument("--empty", action="store_true", help="without the fixed tree (V1: a data volume)")
     ap.add_argument("--import-disk", dest="disk_imports", action="append", default=[], metavar="DIR")
     ap.add_argument("--cpio")
     ap.add_argument("--tree")
@@ -658,7 +667,7 @@ def main():
         dest, source = spec.split("=", 1)
         with open(source, "rb") as f:
             texts.append((dest, f.read()))
-    root = tree(extra, [(dest, target.encode()) for dest, target in links], texts)
+    root = tree(extra, [(dest, target.encode()) for dest, target in links], texts, args.folder, args.empty)
     for folder in args.imports:
         import_tree(root, folder)
     before = set(paths_of(root))

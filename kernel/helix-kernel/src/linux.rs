@@ -53,7 +53,9 @@ use crate::sched::{self, Ending, Personality};
 use crate::seal;
 use crate::signals::{self, Actions, Info, Mask, SI_USER, SIGPIPE};
 use crate::sockets::{self, Extra, Got, Socket};
-use crate::storage::protocol::{Attributes, LAYER_INODES, NO_FOLLOW, Request, SLOT_DATA, TO_CONNECT, op};
+use crate::storage::protocol::{
+    Attributes, LAYER_INODES, NO_FOLLOW, Request, SLOT_DATA, TO_CONNECT, VOLUME_INODES, op,
+};
 use crate::storage::{self, NotSent, Pages};
 use crate::syscall::{copy_from_user, copy_to_user, copy_user};
 use crate::task::STACK_TOP;
@@ -895,6 +897,8 @@ const ESPIPE: i64 = 29;
 const EPIPE: i64 = 32;
 const ERANGE: i64 = 34;
 const ENAMETOOLONG: i64 = 36;
+/// V1: a rename from the data volume to the system's, or back.
+const EXDEV: i64 = 18;
 const ENOSYS: i64 = 38;
 const ENOTSOCK: i64 = 88;
 
@@ -1708,7 +1712,11 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
         What::Disk { handle, path, .. } => {
             let step = read_disk(p, id, *handle, buffers, at);
             // Hito N11: a content of the sealed disk that does not match its inode.
-            if seal::sealed() && matches!(step, Step::Done(e) if e == -EIO) && storage::serving() {
+            if seal::sealed()
+                && matches!(step, Step::Done(e) if e == -EIO)
+                && storage::serving()
+                && storage::volume_of(path) == storage::SYSTEM
+            {
                 seal::broken(path);
             }
             return step;
@@ -2512,8 +2520,9 @@ fn entries(p: &mut Task, id: u64, fd: u64, at: u64, count: u64) -> Step {
 fn stat_of(a: &Attributes) -> [u8; 144] {
     let mut st = [0u8; 144];
     let mut put = |at: usize, v: u64| st[at..at + 8].copy_from_slice(&v.to_le_bytes());
-    put(0, DISK_DEVICE); // st_dev
-    put(8, a.inode);
+    // V1: the data volume, /home, is another device, as another file system is on Linux.
+    put(0, DISK_DEVICE + (a.inode & VOLUME_INODES != 0) as u64); // st_dev
+    put(8, a.inode & !VOLUME_INODES);
     put(16, a.links as u64);
     put(40, 0); // st_rdev
     put(48, a.size);
@@ -2871,8 +2880,9 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
         // Mejora 7: a file of the disk (or its folder) asks the server to keep what is written,
         // all of it, as one commit; on a disk it cannot write, that is 0 at once, as on a tmpfs.
         // Anything else is in memory only.
+        // V1: with its handle, so that it goes to the file's volume.
         FSYNC | FDATASYNC | SYNCFS => match p.disk(a) {
-            Some(_) => done(p, id, request(op::SYNC, 0, 0, 0), None),
+            Some((handle, _)) => done(p, id, request(op::SYNC, handle, 0, 0), None),
             None => Step::Done(if p.open(a) { 0 } else { -EBADF }),
         },
         // sync(2) cannot fail: whatever the server says, 0.
@@ -2983,6 +2993,8 @@ fn rename(p: &mut Task, id: u64, program: &'static str, from_dir: u64, from: u64
     let from = path(from).and_then(|name| to_write(p, id, program, from_dir, &name));
     let to = path(to).and_then(|name| to_write(p, id, program, to_dir, &name));
     match (from, to) {
+        // V1: from one volume to the other, as from one file system to another on Linux.
+        (Ok(from), Ok(to)) if storage::volume_of(&from) != storage::volume_of(&to) => Step::Done(-EXDEV),
         (Ok(from), Ok(to)) => match both(&from, &to) {
             Ok(both) => done(p, id, request(op::RENAME, 0, 0, 0), Some(&both)),
             Err(e) => Step::Done(e),
@@ -4353,13 +4365,16 @@ fn map_file(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, f
         }
     };
     if inode >= LAYER_INODES {
-        // Hito N11: with a seal, no code from a file that is not on the sealed disk.
+        // Hito N11: with a seal, no code from a file that is not on the sealed disk: the
+        // writable layer's, or (V1) the data volume's.
         if seal::sealed() && prot & PROT_EXEC != 0 {
             p.filling = None;
             seal::refused("code from", &path);
             return Step::Done(-EACCES);
         }
-        return map_layer(p, id, fill, prot, flags, handle);
+        if inode & !VOLUME_INODES >= LAYER_INODES {
+            return map_layer(p, id, fill, prot, flags, handle);
+        }
     }
     // The answer for the run asked last time.
     if let Some(slot) = p.waiting {
@@ -4368,7 +4383,7 @@ fn map_file(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, f
         storage::free(slot);
         if n < 0 {
             p.filling = None;
-            if n == -EIO && seal::sealed() && storage::serving() {
+            if n == -EIO && seal::sealed() && storage::serving() && inode < LAYER_INODES {
                 seal::broken(&path);
             }
             return Step::Done(errno(n));
@@ -4439,7 +4454,8 @@ fn map_kept(p: &mut Task, fill: Fill, prot: u64, inode: u64, first: u64, in_file
             return -ENOMEM;
         }
     }
-    p.regions.push((fill.start, fill.start + fill.size, prot));
+    // V1: a file of the data volume is not on the sealed disk either.
+    p.regions.push((fill.start, fill.start + fill.size, prot | if inode >= LAYER_INODES { FROM_LAYER } else { 0 }));
     fill.start as i64
 }
 
@@ -4474,13 +4490,15 @@ fn map_layer(p: &mut Task, id: u64, fill: Fill, prot: u64, flags: u64, handle: u
     }
     let mut at = vec![0u8; n as usize * 8];
     storage::data(slot, 0, &mut at);
+    // V1: the pages are in the address space of the server that answered, either volume's.
+    let server = storage::server_root_of(slot);
     storage::free(slot);
     let pages: Vec<u64> = at.chunks(8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).collect();
-    Step::Done(map_pages(p, fill, prot, flags & MAP_SHARED != 0, &pages))
+    let Some(server) = server else { return Step::Done(-EIO) };
+    Step::Done(map_pages(p, fill, prot, flags & MAP_SHARED != 0, server, &pages))
 }
 
-fn map_pages(p: &mut Task, fill: Fill, prot: u64, shared: bool, pages: &[u64]) -> i64 {
-    let Some(server) = storage::server_root() else { return -EIO };
+fn map_pages(p: &mut Task, fill: Fill, prot: u64, shared: bool, server: u64, pages: &[u64]) -> i64 {
     let root = sched::current_root();
     let flags = page_flags(prot);
     for i in 0..fill.size / PAGE {

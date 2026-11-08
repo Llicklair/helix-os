@@ -209,7 +209,7 @@ fn send(f: &TrapFrame) -> i64 {
 #[inline(always)]
 fn deliver(channel: u16, message: Message) -> i64 {
     if storage::listens(channel) {
-        storage::answer(&message);
+        storage::answer(channel, &message);
         return 0;
     }
     if input::listens(channel) {

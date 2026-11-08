@@ -510,11 +510,11 @@ fn program_file(
     script_ok: bool,
 ) -> Result<(Vec<u64>, storage::protocol::Attributes, Vec<u8>), storage::FileError> {
     let (frames, attributes, resolved) = storage::read_file(path).inspect_err(|&(n, _)| {
-        if n == EIO && seal::sealed() && storage::serving() {
+        if n == EIO && seal::sealed() && storage::serving() && storage::volume_of(path) == storage::SYSTEM {
             seal::broken(path);
         }
     })?;
-    if seal::sealed() && attributes.writable() && !script_ok {
+    if seal::sealed() && !attributes.on_system_disk() && !script_ok {
         storage::drop_file(frames);
         seal::refused("the program", path);
         return Err((EACCES, "it is not on the sealed disk"));
@@ -602,7 +602,7 @@ fn load_locked(path: &[u8], argv: &[&[u8]], envp: &[&[u8]]) -> Result<Program, s
             .map(|program| Program { runs: alloc::vec![resolved, interp_resolved], ..program });
     }
     // Not a script: the program itself has to be on the sealed disk (hito N11).
-    if seal::sealed() && attributes.writable() {
+    if seal::sealed() && !attributes.on_system_disk() {
         storage::drop_file(frames);
         seal::refused("the program", path);
         return Err((EACCES, "it is not on the sealed disk"));

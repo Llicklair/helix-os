@@ -136,6 +136,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_d6::run(&mut r);
         verdict(r)
     }
+    // ampliacion.md, V1: the boots of the data volume, /home (kernel/v1.sh).
+    if let Some(boot) = crate::tests_v1::boot() {
+        arch::enable_interrupts();
+        crate::tests_v1::run(&mut r, boot);
+        verdict(r)
+    }
     // ampliacion.md, D7: the boot of the PS/2 keyboard (kernel/d7.sh).
     if crate::tests_d7::boot() {
         arch::enable_interrupts();

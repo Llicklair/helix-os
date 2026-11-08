@@ -294,6 +294,9 @@ pub const NO_FOLLOW: u64 = 1;
 pub const TO_CONNECT: u64 = 2;
 /// Inode numbers of the writable layer start here (the disk's are below).
 pub const LAYER_INODES: u64 = 1 << 32;
+/// ampliacion.md, V1: the kernel marks the inodes of the data volume (/home) with this bit, so
+/// that they are not taken for the system's; a file server never sees it.
+pub const VOLUME_INODES: u64 = 1 << 60;
 
 /// No slot: an answer nobody waits for.
 pub const NO_SLOT: u8 = 0xff;
@@ -433,9 +436,15 @@ impl Attributes {
         self.mode & 0o170000 == MODE_SOCKET
     }
 
-    /// Of the writable layer, so its pages can change (hito N9).
+    /// Of the writable layer, so its pages can change (hito N9); of either volume (V1).
     pub fn writable(&self) -> bool {
-        self.inode >= LAYER_INODES
+        self.inode & !VOLUME_INODES >= LAYER_INODES
+    }
+
+    /// On the sealed disk itself (hito N11): neither the writable layer's nor (V1) the data
+    /// volume's.
+    pub fn on_system_disk(&self) -> bool {
+        self.inode < LAYER_INODES
     }
 
     pub fn encode(&self) -> [u8; ATTRIBUTES] {
