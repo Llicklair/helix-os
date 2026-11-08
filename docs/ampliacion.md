@@ -448,7 +448,7 @@ diseño y su prueba antes):
 | Y1 | Pseudoterminales (`/dev/ptmx`) y la disciplina de línea de Linux | construida |
 | K1 | `helix-term`: una terminal en la pantalla, y el sistema arranca en ella | construida |
 | E1 | Apagar y reiniciar de verdad (ACPI) | construida |
-| V1 | Un `/home` que se guarda entre arranques | por construir |
+| V1 | Un `/home` que se guarda entre arranques | por construir (diseño fijado) |
 | U1 | Usuarios: cuentas, contraseñas, dueños y permisos, e inicio de sesión | por construir |
 | D6 | AHCI: los discos SATA | construida |
 | D7 | El teclado PS/2 (i8042), el de los portátiles | construida |
@@ -883,3 +883,55 @@ mensaje, también pasó.
 
 No cuenta: falta su tanda. Y solo en QEMU: un disco SATA de verdad tarda más en dar el enlace,
 puede no tener caché o tener sectores de 4096 bytes, y su controlador puede no ser el de Intel.
+
+## V1 · Un volumen de datos: `/home` se guarda entre arranques
+
+Hoy el sistema es un disco sellado (N11) que no se escribe. Lo que se escribe va a una capa en
+memoria (N9), y se pierde al apagar: no hay dónde guardar los ficheros de una persona. Un disco
+escribible (mejora 7) se guarda, pero entonces no está sellado.
+
+**Diseño** (fijado el 2026-11-08, antes de construirlo), con la idea de macOS: un volumen del
+sistema sellado y de solo lectura, y aparte un volumen de datos que se escribe.
+- El volumen de datos es un segundo disco `virtio-blk`, en helixfs versión 3 (la de la mejora 8,
+  con instantáneas). El primero, por el orden del bus PCI, es el del sistema; el segundo, el de
+  datos. Con AHCI o NVMe, de momento, no hay volumen de datos.
+- El núcleo arranca para él otro driver y otro `fs`, sin sello, con su guardián: si su driver se
+  para, vuelve a arrancar, como el del sistema.
+- `/home` y todo lo que hay debajo van al volumen de datos, que es su raíz. El disco del sistema
+  lleva una carpeta `/home` vacía, como punto de montaje. Sin segundo disco, todo sigue como hoy.
+- El núcleo reparte las peticiones a los dos `fs`:
+  - las que llevan una ruta, por la ruta;
+  - las que llevan un *handle*, por el *handle*, que el núcleo marca con su volumen;
+  - `sync`, al de datos, porque el del sistema sellado no tiene nada que guardar.
+  Los `fs` no saben nada: cada uno ve rutas desde su raíz.
+- Lo que Linux hace con dos sistemas de ficheros, también aquí:
+  - `rename` de uno a otro da `EXDEV`;
+  - `stat` da otro `st_dev` en `/home`;
+  - `fsync` guarda el volumen del fichero.
+- Las páginas que el núcleo guarda de los ficheros (mejora 6) y los inodos que se olvidan tras un
+  *commit* (mejora 7) llevan también su volumen: los números de inodo de los dos discos no se
+  mezclan.
+- Las confinaciones de la mejora 10 van a los dos `fs`. Al de datos, con las rutas de debajo de
+  `/home` vistas desde su raíz.
+- Con sello (N11), solo es código lo que está en el disco sellado: un programa de `/home` no
+  corre, como uno de la capa.
+- Fuera de V1:
+  - formatear el disco de datos: lo hace el anfitrión con `helixfs.py`, como lo haría un
+    instalador;
+  - los enlaces simbólicos que pasan de un volumen a otro: no se siguen;
+  - `MAP_SHARED` con escritura de un fichero del disco de datos que no esté en la capa;
+  - más de dos volúmenes.
+
+**Cómo se probará** (`kernel/v1.sh`, `ONLY=V1`):
+- El anfitrión hace `home.img`, helixfs versión 3, vacío. Hélix arranca tres veces seguidas con
+  el disco sellado y `home.img`; en cada arranque, `linux-check casa <n>`:
+  - en el 1, hace `/home/ana`, escribe `nota` y la guarda con `fsync`;
+  - en el 2 y el 3, lee lo que dejó el anterior, añade y borra, y guarda con `sync`;
+  - en todos, dice lo que ve al empezar y al acabar. Prueba también que `rename` de `/home` a
+    `/tmp` da `EXDEV`, y que `/` y `/home` tienen distinto `st_dev`.
+- Lo que ve un arranque al empezar tiene que ser lo que vio el anterior al acabar.
+- Entre arranques, el anfitrión lee `home.img` con su propio código (`helixfs.py --check`): está
+  bien, y tiene los ficheros que dijo Hélix.
+- El sello sigue cuadrando en los tres arranques: el disco del sistema no cambia.
+- Linux, el de las demás piezas, hace lo mismo con `/home` en un segundo disco ext4: tres
+  arranques, con las mismas líneas «V1 ...» que Hélix.
