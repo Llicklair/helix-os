@@ -289,11 +289,15 @@ def build(root, version=VERSION, free_blocks=0):
         is_dir = isinstance(node.content, dict)
         blocks = -(-len(node.data) // BLOCK)
         digest = hashlib.sha256(node.data).digest()
-        node.written = blocks and digest not in stored
+        # N5's tree (/disk) shares its blocks with nothing: hito N11's T1 changes a byte of
+        # /disk/etc/os-release, and Ubuntu's /usr/lib/os-release (the trees of N13 and N15)
+        # has the same bytes.
+        key = (digest, node.path) if node.path.startswith("/disk/") else digest
+        node.written = blocks and key not in stored
         if node.written:
-            stored[digest] = next_block
+            stored[key] = next_block
             next_block += blocks
-        first = stored[digest] if blocks else 0
+        first = stored[key] if blocks else 0
         node.first = first
         links = 2 + sum(isinstance(c, dict) for c in node.content.values()) if is_dir else 1
         inode = struct.pack(

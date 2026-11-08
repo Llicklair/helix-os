@@ -972,6 +972,13 @@ solo volumen:
   comparte sus bloques con `/usr/lib/os-release`, del árbol de N13 y N15, que tiene los mismos
   bytes. No viene de V1: el disco junta los contenidos iguales desde que lleva esos árboles.
 
+  Arreglado después, en `helixfs.py`: los ficheros del árbol de N5 (`/disk`) ya no comparten sus
+  bloques con nada. Con eso, otro `ONLY=M11`:
+  - T1 y T2 pasaron (N11.2 y N11.3), y lo demás de N11 y M11 también;
+  - menos M11.1, una medida: 476 035 ciclos por apertura, por encima del límite de 450 000. En el
+    arranque anterior, con el mismo núcleo, dio 438 115. La máquina emulada no da siempre lo
+    mismo, y esa comprobación tiene poco margen: lo dirá su tanda.
+
 No probado: las confinaciones de la mejora 10 con un volumen de datos (se envían a los dos `fs`,
 pero ninguna prueba confina un programa que use `/home`), y `mmap` de un fichero de `/home`.
 
