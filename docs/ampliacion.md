@@ -684,3 +684,39 @@ Por el camino:
   plano recibe `SIGHUP`, como hace el `disassociate_ctty` de Linux al salir (`tty::leader_ended`).
 - A la derecha y abajo de la rejilla quedaba lo que había dibujado el núcleo: `helix-term` borra
   ahora toda la pantalla al empezar.
+
+## E1 · Apagar y reiniciar de verdad
+
+Hoy Hélix solo sabe terminar las pruebas, por el puerto de QEMU (`isa-debug-exit`). En una
+máquina de verdad no hay forma de apagarla ni de reiniciarla.
+
+**Diseño** (fijado el 2026-11-08, antes de construirlo):
+- `helix-boot` le pasa al núcleo dónde están las tablas ACPI (el RSDP de la tabla de configuración
+  de UEFI).
+- El núcleo (`power.rs`) las lee:
+  - de la FADT, el registro de control de PM1a (y PM1b si lo hay), el de reinicio y si lo tiene;
+  - de la DSDT, el `_S5` y sus dos valores de `SLP_TYP`. Es lo único de AML que lee: el paquete
+    justo detrás del nombre.
+- Apagar es escribir `SLP_TYP` con `SLP_EN` en PM1a (y en PM1b). Reiniciar, el registro de
+  reinicio de la FADT; si no lo tiene, el 0xCF9 y luego el controlador del teclado.
+- La personalidad Linux da `reboot` (169), con sus números mágicos y sus órdenes `POWER_OFF`,
+  `RESTART` y `HALT`; `CAD_ON` y `CAD_OFF` se aceptan sin hacer nada. Sin mágicos, `EINVAL`.
+- Quién puede (Hélix no tiene root):
+  - el gestor del sistema (`helix-launch`);
+  - y una persona: un proceso cuya sesión tiene un terminal de control (Y1, como la shell de K1).
+
+  Un servicio sin terminal, o un agente por MCP, recibe `EPERM`.
+- `helix-launchctl poweroff` y `helix-launchctl reboot`: `helix-launch` para todos los servicios,
+  como con `SIGTERM`, y luego apaga o reinicia.
+- `poweroff -f` y `reboot -f` de BusyBox, en una terminal, funcionan. Sin `-f`, BusyBox manda una
+  señal al proceso 1, que en Hélix no es suyo: queda fuera.
+- Fuera de E1: dormir (S3), el botón de encendido, y guardar lo escrito en la capa (V1).
+
+**Cómo se probará** (`kernel/e1.sh`, dos arranques del sistema con QMP, que escucha qué le pasa a
+la máquina):
+- En el primero, un servicio sin terminal pide `reboot(CAD_OFF)` y recibe `EPERM`. Un proceso que
+  lidera una sesión con un terminal de Y1 lo pide y recibe 0. Luego `helix-launchctl poweroff`:
+  `helix-launch` dice que paró sus servicios, el núcleo dice cómo apaga, y QEMU sale con 0 y el
+  evento `SHUTDOWN` de QMP con la razón `guest-shutdown`.
+- En el segundo, `helix-launchctl reboot`: QEMU (con `-no-reboot`) sale, y el evento es
+  `guest-reset`.
