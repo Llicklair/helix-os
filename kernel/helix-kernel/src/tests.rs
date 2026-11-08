@@ -130,6 +130,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_d5::run(&mut r);
         verdict(r)
     }
+    // ampliacion.md, D7: the boot of the PS/2 keyboard (kernel/d7.sh).
+    if crate::tests_d7::boot() {
+        arch::enable_interrupts();
+        crate::tests_d7::run(&mut r);
+        verdict(r)
+    }
     // ampliacion.md, E1: the boots of powering off and rebooting (kernel/e1.sh).
     if crate::tests_e1::boot() {
         arch::enable_interrupts();

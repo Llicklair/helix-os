@@ -468,6 +468,11 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     cuya sesión tiene terminal de control (`tty::has_control`). Un servicio o un agente, no.
     `power.rs` lee de AML solo el paquete detrás de `_S5_`. Un arranque que apaga no llega a su
     veredicto: `kernel/e1.sh` mira la salida de QEMU y el evento `SHUTDOWN` de QMP.
+  - D7, el teclado PS/2: el único driver que toca puertos, y solo 0x60 y 0x64, por `port_in` y
+    `port_out` con la capacidad `pci::LEGACY_I8042`. Ninguna otra tarea del anillo 3 debe tocar
+    puertos: no le des a nadie `IOPL` ni un mapa de E/S en la TSS. Lo que una tarea escribe sale
+    por el puerto serie detrás de `HELIX-TASK <nombre>: `, y las pruebas que lo buscan no lo
+    anclan al principio de la línea.
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).

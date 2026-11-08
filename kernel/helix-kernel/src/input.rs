@@ -1,9 +1,10 @@
-//! The keyboard and the mouse (hito N12; docs/ampliacion.md, D5). Each virtio-input device on
-//! the PCI bus gets its own driver, and each xHCI controller one for all its USB devices: tasks
-//! in ring 3 (helix-user's virtio-input and xhci), which send what their devices say on a
-//! channel only the kernel listens to (input-protocol.rs). The kernel keeps it, as Linux's evdev
-//! does, for the Linux personality's /dev/input/eventN: the virtio devices first, in their order
-//! on the bus, then the USB ones as they appear.
+//! The keyboard and the mouse (hito N12; docs/ampliacion.md, D5 and D7). Each virtio-input device
+//! on the PCI bus gets its own driver, each xHCI controller one for all its USB devices, and the
+//! PC's i8042 controller one for its PS/2 keyboard: tasks in ring 3 (helix-user's virtio-input,
+//! xhci and i8042), which send what their devices say on a channel only the kernel listens to
+//! (input-protocol.rs). The kernel keeps it, as Linux's evdev does, for the Linux personality's
+//! /dev/input/eventN: the virtio devices first, in their order on the bus, then the others as
+//! they appear.
 
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
@@ -36,6 +37,9 @@ const NS_PER_TICK: u64 = 524_288;
 const EV_SYN: u16 = 0;
 const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
+/// The buses of the devices that say what they are (EVIOCGID): USB's (D5) and the i8042's (D7).
+pub const BUS_USB: u16 = 3;
+pub const BUS_I8042: u16 = 0x11;
 
 struct Device {
     channel: u16,
@@ -44,9 +48,9 @@ struct Device {
     driver: u64,
     events: VecDeque<[u8; EVENT]>,
     waiting: Vec<u64>,
-    /// It is there: a virtio one always, a USB one from its HELLO until it goes.
+    /// It is there: a virtio one always, a USB or PS/2 one from its HELLO until it goes.
     present: bool,
-    /// What its driver said it is (a USB one's): none for virtio-input's.
+    /// What its driver said it is (a USB or PS/2 one's): none for virtio-input's.
     identity: Option<Identity>,
     name: Vec<u8>,
     keys: [u8; KEY_BITS],
@@ -79,6 +83,8 @@ static CONTROLLERS: Global<Vec<(u16, u64)>> = Global::new(Vec::new());
 /// The drivers' channels, a bit each (there are 64 channels at most, ipc.rs).
 static CHANNELS: AtomicU64 = AtomicU64::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
+/// D7: the i8042 driver's task.
+static PS2: AtomicU64 = AtomicU64::new(0);
 
 fn devices() -> &'static mut Vec<Device> {
     unsafe { &mut *DEVICES.get() }
@@ -106,6 +112,19 @@ pub fn start() -> Result<usize, &'static str> {
         without_interrupts(|| devices().push(Device::new(channel, 0, driver, true)));
         CHANNELS.fetch_or(1 << (channel % 64), Ordering::Relaxed);
     }
+    // ampliacion.md, D7: the PC's PS/2 keyboard, if its controller is there.
+    if pci::i8042_present() {
+        let channel = ipc::create().ok_or("no room for another channel")?;
+        CHANNELS.fetch_or(1 << (channel % 64), Ordering::Relaxed);
+        let driver = task::spawn(
+            "i8042",
+            programs::I8042,
+            0,
+            false,
+            &[Cap { channel, rights: SEND }, Cap { channel: pci::LEGACY_I8042, rights: DEVICE }],
+        )?;
+        PS2.store(driver, Ordering::Relaxed);
+    }
     for n in pci::find_all_class(XHCI_CLASS) {
         let channel = ipc::create().ok_or("no room for another channel")?;
         CHANNELS.fetch_or(1 << (channel % 64), Ordering::Relaxed);
@@ -127,6 +146,24 @@ pub fn rogue_usb() -> Result<u64, &'static str> {
     let n = pci::find_class(XHCI_CLASS).ok_or("no xHCI controller")?;
     let none = Cap { channel: 0, rights: 0 };
     task::spawn("xhci", programs::XHCI, protocol::start::ROGUE, false, &[none, Cap { channel: n, rights: DEVICE }])
+}
+
+/// D7: an i8042 driver started to misbehave: with its two ports and nothing else, it runs an
+/// `in` of a port itself, which ring 3 may not.
+pub fn rogue_ps2() -> Result<u64, &'static str> {
+    let none = Cap { channel: 0, rights: 0 };
+    task::spawn(
+        "i8042",
+        programs::I8042,
+        protocol::start::ROGUE,
+        false,
+        &[none, Cap { channel: pci::LEGACY_I8042, rights: DEVICE }],
+    )
+}
+
+/// D7: the i8042 driver's task (0: none).
+pub fn ps2_driver() -> u64 {
+    PS2.load(Ordering::Relaxed)
 }
 
 /// The virtio-input drivers' tasks.
@@ -151,11 +188,16 @@ pub fn gone(n: usize) -> bool {
 
 /// The USB devices there now: (their number, name), in their order.
 pub fn usb_devices() -> Vec<(usize, Vec<u8>)> {
+    devices_of(BUS_USB)
+}
+
+/// The devices of `bus` there now (BUS_USB, BUS_I8042): (their number, name), in their order.
+pub fn devices_of(bus: u16) -> Vec<(usize, Vec<u8>)> {
     without_interrupts(|| {
         devices()
             .iter()
             .enumerate()
-            .filter(|(_, d)| d.present && d.identity.is_some())
+            .filter(|(_, d)| d.present && d.identity.is_some_and(|i| i.bus == bus))
             .map(|(n, d)| (n, d.name.clone()))
             .collect()
     })

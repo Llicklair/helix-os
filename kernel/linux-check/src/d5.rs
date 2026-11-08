@@ -1,4 +1,4 @@
-//! D5 (docs/ampliacion.md), on Hélix and on kernel/d5.sh's Linux: `teclas <n>`, every event of
+//! D5 (docs/ampliacion.md), on Hélix and on kernel/d5.sh's Linux: `teclas <n> [bus]`, every event of
 //! the USB input devices of /dev/input, as evdev gives them, one line each, without its time.
 //! The same program on both, and kernel/d5.sh compares what they say.
 //!
@@ -21,6 +21,8 @@ const EVIOCGID: u64 = 0x8008_4502;
 const NAME_ROOM: u64 = 256;
 const EVIOCGNAME: u64 = 0x8000_4506 | NAME_ROOM << 16;
 const BUS_USB: u16 = 3;
+/// D7: a keyboard of the PC's i8042 controller.
+pub const BUS_I8042: u16 = 0x11;
 const EV_KEY: u16 = 1;
 const KEY_F12: u16 = 88;
 const O_NONBLOCK: i32 = 0x800;
@@ -45,7 +47,8 @@ fn usb(n: u32) -> Option<(File, String, [u16; 4])> {
         std::fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(format!("/dev/input/event{n}")).ok()?;
     let fd = file.as_raw_fd() as u64;
     let mut id = [0u16; 4];
-    if unsafe { syscall(IOCTL, fd, EVIOCGID, id.as_mut_ptr() as u64, 0, 0, 0) } != 0 || id[0] != BUS_USB {
+    let bus = BUS.load(std::sync::atomic::Ordering::Relaxed);
+    if unsafe { syscall(IOCTL, fd, EVIOCGID, id.as_mut_ptr() as u64, 0, 0, 0) } != 0 || id[0] != bus {
         return None;
     }
     let mut name = [0u8; NAME_ROOM as usize];
@@ -59,10 +62,18 @@ fn usb(n: u32) -> Option<(File, String, [u16; 4])> {
 }
 
 fn said(letter: char, name: &str, id: [u16; 4]) {
-    println!("D5 device {letter}: {name} {:04x}:{:04x}:{:04x}:{:04x}", id[0], id[1], id[2], id[3]);
+    println!("{} device {letter}: {name} {:04x}:{:04x}:{:04x}:{:04x}", prefix(), id[0], id[1], id[2], id[3]);
 }
 
-pub fn teclas(expected: usize) -> ! {
+/// The bus of the devices it reads (BUS_USB, D5; BUS_I8042, D7), and the prefix of its lines.
+static BUS: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(BUS_USB);
+
+fn prefix() -> &'static str {
+    if BUS.load(std::sync::atomic::Ordering::Relaxed) == BUS_I8042 { "D7" } else { "D5" }
+}
+
+pub fn teclas(expected: usize, bus: u16) -> ! {
+    BUS.store(bus, std::sync::atomic::Ordering::Relaxed);
     let start = Instant::now();
     let mut open: Vec<Device> = Vec::new();
     let mut next = 'a';
@@ -80,11 +91,11 @@ pub fn teclas(expected: usize) -> ! {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    println!("D5 ready");
+    println!("{} ready", prefix());
     let mut buf = [0u8; 24 * 64];
     loop {
         if start.elapsed() > Duration::from_secs(600) {
-            println!("D5 timeout");
+            println!("{} timeout", prefix());
             std::process::exit(1);
         }
         let mut fds: Vec<PollFd> =
@@ -102,16 +113,16 @@ pub fn teclas(expected: usize) -> ! {
                             let kind = u16::from_le_bytes([e[16], e[17]]);
                             let code = u16::from_le_bytes([e[18], e[19]]);
                             let value = i32::from_le_bytes([e[20], e[21], e[22], e[23]]);
-                            println!("D5 {}: {kind} {code} {value}", d.letter);
+                            println!("{} {}: {kind} {code} {value}", prefix(), d.letter);
                             if kind == EV_KEY && code == KEY_F12 && value == 0 {
-                                println!("D5 end");
+                                println!("{} end", prefix());
                                 std::process::exit(0);
                             }
                         }
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => break,
                     Err(_) => {
-                        println!("D5 gone {}", d.letter);
+                        println!("{} gone {}", prefix(), d.letter);
                         gone.push(d.number);
                         break;
                     }

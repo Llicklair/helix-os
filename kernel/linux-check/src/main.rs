@@ -148,7 +148,10 @@ fn main() {
         ),
         Some("reescribe") => m11::reescribe(args.get(2).map_or("/tmp/m11.txt", |s| s)),
         Some("modulo") => modulo(args.get(2).map_or("", |s| s)),
-        Some("teclas") => d5::teclas(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(3)),
+        Some("teclas") => d5::teclas(
+            args.get(2).and_then(|n| n.parse().ok()).unwrap_or(3),
+            args.get(3).and_then(|n| n.parse().ok()).unwrap_or(3),
+        ),
         Some("sonido") => d4::sonido(),
         Some("reloj") => p1::reloj(args.get(2).map_or("/tmp/reloj", |s| s)),
         Some("pulsadas") => {

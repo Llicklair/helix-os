@@ -451,7 +451,7 @@ diseño y su prueba antes):
 | V1 | Un `/home` que se guarda entre arranques | por construir |
 | U1 | Usuarios: cuentas, contraseñas, dueños y permisos, e inicio de sesión | por construir |
 | D6 | AHCI: los discos SATA | por construir |
-| D7 | El teclado PS/2 (i8042), el de los portátiles | por construir |
+| D7 | El teclado PS/2 (i8042), el de los portátiles | construida |
 
 El orden cambió el 2026-11-08, antes de construirlos: D7 y D6 van antes que V1 y U1. Son drivers
 como los de la primera tanda, y V1 y U1 piden antes decidir cómo se monta un segundo disco.
@@ -770,3 +770,39 @@ solo conoce los teclados virtio (N12) y los USB (D5).
 - `linux-check teclas`, para los teclados del bus 0x11, en los dos: las mismas líneas.
 - El driver, como los demás: si lee un puerto con `in`, se para; si pide un puerto que no es suyo,
   `NO_RIGHT`.
+
+**Construida (2026-11-08)**:
+- El driver es `kernel/helix-user/src/bin/i8042.rs`. Su tabla de teclas es propia, escrita a partir
+  de los códigos documentados del juego 1, sin copiar las tablas de Linux.
+- En el núcleo:
+  - la capacidad «heredada» es `pci::LEGACY_I8042` (0xff00);
+  - las llamadas `PORT_IN` (15) y `PORT_OUT` (16) están en `syscall.rs`: solo para 0x60 y 0x64, y
+    solo con esa capacidad;
+  - `input::start` arranca el driver si el puerto 0x64 no da 0xff.
+- Arranca en todos los arranques con q35, también en los de N12, K1 y P1, donde el teclado de
+  QEMU que escribe es el virtio: el PS/2 queda como un `/dev/input/eventN` más, y no escribe.
+- La prueba es `tests_d7.rs`, `kernel/d7.sh`, `d7.py`, `d7-init.sh` y `linux-check teclas 1 17`
+  (`ONLY=D7 RUNS=0 bash kernel/run.sh`).
+
+Por el camino, antes de la primera ejecución completa:
+- `linux-check teclas` acepta el bus como segundo número: el 3, el de D5, si no se da. Sus líneas
+  empiezan por «D7» con el bus 0x11.
+- `input::usb_devices` da solo los dispositivos del bus USB. Antes daba todos los que dicen qué
+  son, y el teclado PS/2 de q35 habría contado en la espera de D5. `input::devices_of` da los de
+  un bus.
+
+En el primer arranque de desarrollo, Hélix pasó D7.1-D7.3, y sus 116 líneas «D7 ...» fueron las
+mismas que las de Linux, también las teclas con E0 (las flechas, Inicio, Fin). Pero `d7.sh` falló
+al buscar la primera línea del driver: la buscaba al principio de la línea, y el núcleo le pone
+delante `HELIX-TASK i8042: `. Lo que se busca no cambió; se cambió dónde. En el segundo arranque
+pasó todo:
+- el driver, en el anillo 3. Uno que hace su propio `in` se para con un fallo de protección (el
+  vector 13). Al pedir el puerto 0x70, `NO_RIGHT`;
+- el teclado aceptó el reinicio, el juego 2 y el escaneo, con la configuración 0x77 de OVMF;
+- 116 líneas iguales a las de Linux.
+
+Después, `ONLY=K1` volvió a pasar con el driver arrancado: sus 5 comprobaciones de la pantalla, y
+K1.1 y K1.2.
+
+No cuenta: falta su tanda. Y solo en QEMU: un portátil de verdad puede tener otro controlador, o
+uno que solo responde tras pedírselo a ACPI.

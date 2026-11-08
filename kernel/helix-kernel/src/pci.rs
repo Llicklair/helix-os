@@ -27,6 +27,15 @@ const BUS_MASTER: u32 = 1 << 2;
 const MAX_BAR: u64 = 16 << 20;
 /// The most pages for DMA one call gives.
 pub const MAX_DMA_PAGES: u64 = 64;
+/// ampliacion.md, D7: the PC's i8042 keyboard controller, not a PCI device: a device
+/// capability with this number gives its two ports (syscall.rs, PORT_IN and PORT_OUT), and
+/// nothing else (no registers to map, no DMA).
+pub const LEGACY_I8042: u16 = 0xff00;
+
+/// Whether an i8042 controller is there: its status port does not float at 0xff.
+pub fn i8042_present() -> bool {
+    crate::arch::inb(0x64) != 0xff
+}
 
 pub struct Device {
     pub bus: u8,
