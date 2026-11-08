@@ -445,7 +445,7 @@ diseño y su prueba antes):
 | Pieza | Qué es | Estado |
 |---|---|---|
 | G1 | Grupos de procesos y sesiones, y procesos parados y reanudados | construida |
-| Y1 | Pseudoterminales (`/dev/ptmx`) y la disciplina de línea de Linux | por construir |
+| Y1 | Pseudoterminales (`/dev/ptmx`) y la disciplina de línea de Linux | construida |
 | K1 | `helix-term`: una terminal en la pantalla, y el sistema arranca en ella | por construir |
 | E1 | Apagar y reiniciar de verdad (ACPI) | por construir |
 | V1 | Un `/home` que se guarda entre arranques | por construir |
@@ -592,3 +592,31 @@ interactiva, y no puede haber una terminal en la pantalla (K1) ni `ssh`.
 - Cerrar el maestro: el líder muere por `SIGHUP`.
 - El `sh` de BusyBox, interactivo en un esclavo: `echo $((6*7))` y `exit`. Todo lo que escribe,
   byte a byte, es lo mismo en los dos.
+
+**Construida (2026-11-08)**:
+- Las parejas y la disciplina de línea están en `helix-kernel/src/tty.rs`, y sus ficheros, en
+  `linux.rs` (`What::PtyMaster` y `What::PtySlave`).
+- `signals.rs` manda las señales del terminal (`send_group`, `send_kernel`). Una llamada que
+  corta una señal de parar se repite al reanudarse, como el `ERESTARTSYS` de Linux.
+- La prueba es `linux-check tty` (`linux-check/src/y1.rs`), con
+  `ONLY=BOTH PIECE=Y1 RUN="/usr/bin/linux-check tty" RUNS=0 bash kernel/run.sh`. `both.sh` monta
+  ahora `devpts` en su Linux, como lo monta un sistema.
+
+En el segundo arranque de desarrollo, las 37 líneas «Y1 ...» de Hélix fueron las de Linux. Entre
+ellas están el `termios` de un esclavo, cada borrado con su eco, ^Z, ^C, el `SIGTTIN` de un trabajo
+en segundo plano, el tamaño con su `SIGWINCH`, el líder que muere por `SIGHUP`, y lo que escribe el
+`sh` de BusyBox, byte a byte. No cuenta: falta su tanda.
+
+Por el camino:
+- En el primer arranque, 36 de las 37 fueron iguales. La que no, de Linux:
+  - el líder de la sesión, que esperaba leyendo el esclavo, acabó con su propio código y no por
+    `SIGHUP`;
+  - en Linux, `pty_close` despierta al que lee el esclavo antes de colgarlo, y con una sola CPU ese
+    lector sale con `EIO` antes de que le llegue la señal. En el Linux de Docker, con otras CPU, sí
+    moría por `SIGHUP`.
+
+  El criterio dice que el líder muere por `SIGHUP`, así que en la prueba el líder ahora espera sin
+  leer. Que el que lee en ese instante reciba `EIO` y no 0 queda como diferencia conocida.
+- La prueba se escribió antes que el núcleo, y se probó primero en el Linux de Docker. Allí destapó
+  dos fallos suyos: el líder heredaba el maestro con `fork`, y cerrarlo en el padre no colgaba
+  nada; y `TIOCSWINSZ` llegaba antes que el manejador de `SIGWINCH`.

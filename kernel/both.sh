@@ -58,6 +58,9 @@ else
     echo "busybox mount -t proc proc /proc"
     echo "busybox mount -t sysfs sys /sys"
     echo "busybox mount -t tmpfs tmp /tmp"
+    # Y1: the pseudo-terminals, as a Linux system mounts them.
+    echo "busybox mkdir -p /dev/pts"
+    echo "busybox mount -t devpts devpts /dev/pts"
     echo "$RUN"
     echo "echo HELIX-BOTH-LINUX: done"
     echo "busybox poweroff -f"

@@ -70,6 +70,7 @@ mod timers;
 #[cfg(feature = "trace")]
 mod trace;
 mod trap;
+mod tty;
 
 use helix_bootinfo::{BootInfo, MAGIC};
 

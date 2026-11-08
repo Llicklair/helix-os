@@ -63,6 +63,7 @@ const SA_RESETHAND: u64 = 0x8000_0000;
 /// exited or was killed.
 pub const SI_USER: i32 = 0;
 pub const SI_TKILL: i32 = -6;
+pub const SI_KERNEL: i32 = 0x80;
 pub const CLD_EXITED: i32 = 1;
 pub const CLD_KILLED: i32 = 2;
 pub const CLD_STOPPED: i32 = 5;
@@ -299,7 +300,7 @@ enum Effect {
 
 /// G1: whether process group `pgid` is orphaned: none of its processes has its parent in another
 /// group of the same session (a process whose parent ended has none).
-fn orphaned(pgid: u64) -> bool {
+pub fn orphaned(pgid: u64) -> bool {
     let mut members = Vec::new();
     sched::each_linux(|id, ended, t| {
         if !ended && id == t.pid && t.pgid == pgid {
@@ -309,6 +310,41 @@ fn orphaned(pgid: u64) -> bool {
     !members.iter().any(|&(parent, sid)| {
         sched::linux_of(parent).is_some_and(|pp| pp.pgid != pgid && pp.sid == sid && !sched::ended(parent))
     })
+}
+
+/// Y1: whether a group `pgid` of session `sid` is there (TIOCSPGRP).
+pub fn group_in_session(pgid: u64, sid: u64) -> bool {
+    let mut there = false;
+    sched::each_linux(|id, ended, t| there |= !ended && id == t.pid && t.pgid == pgid && t.sid == sid);
+    there
+}
+
+/// Y1: whether thread `t` ignores `sig` or blocks it (the terminal's job control asks).
+pub fn ignores_or_blocks(t: &Task, sig: u8) -> bool {
+    t.signals.blocked & bit(sig) != 0 || t.actions.actions[sig as usize - 1].handler == SIG_IGN
+}
+
+/// Y1: the kernel signals process `pid` (a terminal that hangs up): si_code SI_KERNEL.
+pub fn send_kernel(pid: u64, sig: u8) {
+    if let Some(t) = sched::linux_of(pid).filter(|t| t.pid == pid) {
+        let pid = t.pid;
+        if let Some(taker) = send_process(pid, sig, Info { code: SI_KERNEL, pid: 0, status: 0 }) {
+            sched::interrupt(taker);
+        }
+    }
+}
+
+/// Y1: the kernel signals every process of group `pgid` (a terminal's ^C, ^Z, SIGWINCH).
+pub fn send_group(pgid: u64, sig: u8) {
+    let mut targets = Vec::new();
+    sched::each_linux(|id, ended, t| {
+        if !ended && id == t.pid && t.pgid == pgid {
+            targets.push(id);
+        }
+    });
+    for pid in targets {
+        send_kernel(pid, sig);
+    }
 }
 
 /// G1: process `pid`'s parent hears that it stopped (`code` CLD_STOPPED) or went on
@@ -697,7 +733,14 @@ pub fn block_until(frame: *mut TrapFrame, restartable: bool, until: Option<u64>)
 pub fn interrupted(frame: *mut TrapFrame, restartable: bool) -> *mut TrapFrame {
     let Some(t) = sched::linux_task() else { return frame };
     let sig = ready_bits(t).trailing_zeros() as u8 + 1;
-    let restart = restartable && matches!(t.actions.effect(sig), Effect::Handle(a) if a.flags & SA_RESTART != 0);
+    // A stop makes the call again once the process goes on, as Linux's ERESTARTSYS does when no
+    // handler runs (G1: a job of the background that read its terminal, Y1).
+    let restart = restartable
+        && match t.actions.effect(sig) {
+            Effect::Handle(a) => a.flags & SA_RESTART != 0,
+            Effect::Stop => true,
+            _ => false,
+        };
     let f = unsafe { &mut *frame };
     if restart {
         f.rip -= 2; // back to the `syscall` instruction, rax still the call's number

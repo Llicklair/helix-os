@@ -121,6 +121,9 @@ pub(crate) enum What {
     /// /dev/helix/proposals (person.rs, ampliacion.md P1): what reading it gives (every
     /// proposal when it was opened, or the last one this descriptor made), and how much was read.
     Proposals(RefCell<(Vec<u8>, usize)>),
+    /// Y1: a pseudo-terminal's master (/dev/ptmx) and its slave (/dev/pts/N, /dev/tty; tty.rs).
+    PtyMaster(Rc<RefCell<crate::tty::Pty>>),
+    PtySlave(Rc<RefCell<crate::tty::Pty>>),
     /// /dev/urandom and /dev/random (hito N13): what getrandom gives.
     Random,
     /// An eventfd, and a timerfd (timers.rs, hito N13).
@@ -162,6 +165,8 @@ impl Drop for Open {
             What::Reads(pipe) => pipe.borrow_mut().close_reader(),
             What::Writes(pipe) => pipe.borrow_mut().close_writer(),
             What::Sound => crate::sound::close(),
+            What::PtyMaster(t) => crate::tty::close_master(t),
+            What::PtySlave(t) => crate::tty::close_slave(t),
             _ => {}
         }
     }
@@ -902,6 +907,7 @@ const O_APPEND: u64 = 0o2000;
 const O_NOFOLLOW: u64 = 0o400000;
 const O_DIRECTORY: u64 = 0o200000;
 const O_NONBLOCK: u64 = 0o4000;
+const O_NOCTTY: u64 = 0o400;
 const O_CLOEXEC: u64 = 0o2000000;
 /// Linux's __O_TMPFILE (O_TMPFILE is it with O_DIRECTORY): a file with no name (hito N12).
 const O_TMPFILE: u64 = 0o20000000;
@@ -1099,6 +1105,28 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
                     copy_to_user(c, &screen::fixed_info())
                 };
                 if copied { 0 } else { -EFAULT }
+            }
+            // ampliacion.md, Y1: a pseudo-terminal's calls; TIOCGPTPEER opens the master's slave.
+            (Some(open), _) if matches!(open.what, What::PtyMaster(_) | What::PtySlave(_)) => {
+                let step = match &open.what {
+                    What::PtyMaster(t) if b == 0x5441 => {
+                        let number = t.borrow().number as usize;
+                        match (p.free_fd(0), crate::tty::open_slave(p, number, c & O_NOCTTY != 0)) {
+                            (None, _) => Step::Done(-EMFILE),
+                            (_, Err(e)) => Step::Done(e),
+                            (Some(fd), Ok(slave)) => {
+                                let open = Open::new(What::PtySlave(slave));
+                                open.nonblocking.set(c & O_NONBLOCK != 0);
+                                p.put(fd, Fd { open, cloexec: c & O_CLOEXEC != 0 });
+                                Step::Done(fd as i64)
+                            }
+                        }
+                    }
+                    What::PtyMaster(t) => crate::tty::ioctl(p, t, true, b, c),
+                    What::PtySlave(t) => crate::tty::ioctl(p, t, false, b, c),
+                    _ => Step::Done(-ENOTTY),
+                };
+                return finish(p, frame, step);
             }
             // ampliacion.md, D4: ALSA's calls, to play sound. They may wait (for the device, for
             // room in the buffer, for the end of a drain) and are made again.
@@ -1611,6 +1639,8 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
         | What::Timer(_)
         | What::Made(_)
         | What::Proposals(_)
+        | What::PtyMaster(_)
+        | What::PtySlave(_)
             if at.is_some() =>
         {
             return Step::Done(-ESPIPE);
@@ -1654,6 +1684,17 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
             return pipe.borrow_mut().read(id, buffers, open.nonblocking.get());
         }
         What::Event(n) => return read_events(id, *n, buffers, open.nonblocking.get()),
+        // ampliacion.md, Y1: a pseudo-terminal.
+        What::PtyMaster(t) | What::PtySlave(t) => {
+            if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
+                return Step::Done(-EFAULT);
+            }
+            return if matches!(open.what, What::PtyMaster(_)) {
+                crate::tty::read_master(t, id, buffers, open.nonblocking.get())
+            } else {
+                crate::tty::read_slave(p, t, id, buffers, open.nonblocking.get())
+            };
+        }
         What::Random => {
             let mut total = 0;
             for &(ptr, len) in buffers {
@@ -1825,6 +1866,9 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
             }
             Step::Done(buffers.iter().map(|&(_, len)| len as i64).sum())
         }
+        // ampliacion.md, Y1: a pseudo-terminal.
+        What::PtyMaster(t) => crate::tty::write_master(t, buffers),
+        What::PtySlave(t) => crate::tty::write_slave(p, t, id, buffers),
         // ampliacion.md, P1: a proposal, all of it in one write; reading the same descriptor then
         // gives what the kernel kept of it. Who made it is the kernel's to say.
         What::Proposals(made) => {
@@ -2084,6 +2128,36 @@ fn open_path(p: &mut Task, id: u64, program: &'static str, full: Vec<u8>, folder
         && !immune::law_allows_file(id, program, path, writes)
     {
         return Step::Done(-EACCES);
+    }
+    // ampliacion.md, Y1: the pseudo-terminals: a new pair, a slave, and the terminal of control.
+    if full == b"/dev/ptmx" || full == b"/dev/tty" || full.starts_with(b"/dev/pts/") {
+        if p.free_fd(0).is_none() {
+            return Step::Done(-EMFILE);
+        }
+        let what = if full == b"/dev/ptmx" {
+            match crate::tty::open_master() {
+                Some(t) => What::PtyMaster(t),
+                None => return Step::Done(-28), // ENOSPC
+            }
+        } else if full == b"/dev/tty" {
+            match crate::tty::open_control(p) {
+                Ok(t) => What::PtySlave(t),
+                Err(e) => return Step::Done(e),
+            }
+        } else {
+            let Some(n) = core::str::from_utf8(&full[9..]).ok().and_then(|n| n.parse::<usize>().ok()) else {
+                return Step::Done(-ENOENT);
+            };
+            match crate::tty::open_slave(p, n, flags & O_NOCTTY != 0) {
+                Ok(t) => What::PtySlave(t),
+                Err(e) => return Step::Done(e),
+            }
+        };
+        let fd = p.free_fd(0).expect("checked above");
+        let open = Open::new(what);
+        open.nonblocking.set(flags & O_NONBLOCK != 0);
+        p.put(fd, Fd { open, cloexec: flags & O_CLOEXEC != 0 });
+        return Step::Done(fd as i64);
     }
     // ampliacion.md, D4: ALSA's device to play, one at a time: a second open with O_NONBLOCK
     // gives EBUSY, and without it waits for the first to close it, as snd_pcm_open.
@@ -2460,6 +2534,20 @@ fn look_up_as(p: &mut Task, id: u64, dirfd: u64, name: &[u8], follow: bool, why:
 /// of a link itself).
 #[inline(never)]
 fn stat_path(p: &mut Task, id: u64, dirfd: u64, at: u64, out: u64, follow: bool) -> Step {
+    // ampliacion.md, Y1: /dev/ptmx, /dev/tty and the slaves there are, character devices.
+    if let Ok(name) = path(at)
+        && let Ok((full, _)) = absolute(p, dirfd, &name)
+        && let Some(rdev) = crate::tty::device_number(&full)
+    {
+        let mut st = [0u8; 144];
+        st[8..16].copy_from_slice(&(0x2000 + rdev).to_le_bytes()); // st_ino
+        st[16..24].copy_from_slice(&1u64.to_le_bytes()); // st_nlink
+        st[24..28].copy_from_slice(&0o020620u32.to_le_bytes()); // st_mode: crw--w----
+        st[28..32].copy_from_slice(&(UID as u32).to_le_bytes());
+        st[40..48].copy_from_slice(&rdev.to_le_bytes()); // st_rdev
+        st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
+        return Step::Done(if copy_to_user(out, &st) { 0 } else { -EFAULT });
+    }
     // Hito N13: a file or folder of /proc the personality makes.
     if let Ok(name) = path(at)
         && let Ok((full, _)) = absolute(p, dirfd, &name)
@@ -2508,10 +2596,12 @@ fn fstat(p: &mut Task, id: u64, fd: u64, at: u64) -> Step {
         st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
         return Step::Done(if copy_to_user(at, &st) { 0 } else { -EFAULT });
     }
-    if let What::Framebuffer | What::Event(_) | What::Sound = what {
+    if let What::Framebuffer | What::Event(_) | What::Sound | What::PtyMaster(_) | What::PtySlave(_) = what {
         let rdev: u64 = match what {
             What::Event(n) => 13 << 8 | (64 + *n as u64),
             What::Sound => 116 << 8 | 16,
+            What::PtyMaster(_) => 5 << 8 | 2,
+            What::PtySlave(t) => 136 << 8 | t.borrow().number as u64,
             _ => 29 << 8,
         };
         let mut st = [0u8; 144];
@@ -2947,6 +3037,7 @@ fn poll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
             Some(What::Reads(pipe) | What::Writes(pipe)) => pipe.borrow_mut().wait(id),
             Some(What::Socket(socket)) => sockets::register_poll(socket, id),
             Some(What::Event(n)) => input::wait(*n, id),
+            Some(What::PtyMaster(t) | What::PtySlave(t)) => t.borrow_mut().wait(id),
             Some(What::Counter(c)) => c.borrow_mut().wait(id),
             Some(What::Timer(t)) => {
                 let mut t = t.borrow_mut();
@@ -3010,6 +3101,8 @@ fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
         Some(What::Framebuffer) => events & 5,
         // ampliacion.md, D4: POLLOUT with room in the buffer, POLLERR when it ran dry.
         Some(What::Sound) => crate::sound::poll(events),
+        Some(What::PtyMaster(t)) => crate::tty::poll(t, true, events),
+        Some(What::PtySlave(t)) => crate::tty::poll(t, false, events),
         Some(What::Made(_) | What::MadeFolder(_) | What::Random | What::Proposals(_)) => events & 5,
         Some(What::Counter(c)) => c.borrow().events(events),
         Some(What::Timer(t)) => t.borrow_mut().events(events),
@@ -3197,6 +3290,7 @@ fn epoll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
             Some(What::Reads(pipe) | What::Writes(pipe)) => pipe.borrow_mut().wait(id),
             Some(What::Socket(socket)) => sockets::register_poll(socket, id),
             Some(What::Event(n)) => input::wait(*n, id),
+            Some(What::PtyMaster(t) | What::PtySlave(t)) => t.borrow_mut().wait(id),
             Some(What::Counter(c)) => c.borrow_mut().wait(id),
             Some(What::Timer(t)) => {
                 let mut t = t.borrow_mut();
@@ -3410,7 +3504,9 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
                 | What::Counter(_)
                 | What::Random
                 | What::Sound
-                | What::Proposals(_) => {
+                | What::Proposals(_)
+                | What::PtyMaster(_)
+                | What::PtySlave(_) => {
                     2 // O_RDWR
                 }
                 What::Event(_) | What::Timer(_) | What::Made(_) | What::MadeFolder(_) | What::Epoll(_) => 0,

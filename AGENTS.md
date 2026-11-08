@@ -450,6 +450,15 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
   - Un proceso que hace `setsid` deja su grupo huérfano (su padre está en otra sesión): ahí
     `SIGTSTP`, `SIGTTIN` y `SIGTTOU` se descartan, como en Linux. Una prueba que quiera parar
     con ellas pone al hijo en un grupo suyo.
+  - Y1, los pseudoterminales (`tty.rs`): la disciplina de línea sigue a la de Linux, carácter a
+    carácter (`receive`, `erase`, `output_char`). Un cambio ahí se compara con
+    `ONLY=BOTH PIECE=Y1 RUN="/usr/bin/linux-check tty" RUNS=0`, que también corre el `sh`
+    interactivo de BusyBox y compara lo que escribe byte a byte.
+  - El terminal de control es de la sesión (`Pty::session`), no del proceso: `/dev/tty` busca el
+    que tiene la sesión. Las señales de ^C, ^Z y `SIGWINCH` van al grupo en primer plano con
+    `signals::send_group`.
+  - Una prueba de terminales que corra en Linux tiene que cerrar el maestro en los hijos que hace:
+    lo heredan con `fork`, y el esclavo no se cuelga mientras quede uno abierto.
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).

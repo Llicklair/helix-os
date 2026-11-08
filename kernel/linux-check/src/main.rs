@@ -30,6 +30,8 @@
 //! - hito N12, on kernel/n12.sh's Linux: `modulo <file>`, a compressed kernel module loaded.
 //! - ampliacion.md, D5 (d5.rs): `teclas <n>`, the events of the USB input devices (said the same
 //!   on Hélix and Linux).
+//! - ampliacion.md, Y1 (y1.rs): `tty`, pseudo-terminals and the line discipline (said the same on
+//!   Hélix and Linux).
 //! - ampliacion.md, D4 (d4.rs): `sonido`, ALSA's device to play (said the same on Hélix and
 //!   Linux), and `onda <a|b> <file>`, a WAV of a fixed signal.
 //! - ampliacion.md, P1 (p1.rs): `reloj <file>`, `pulsadas <device> <file>` and `intenta`.
@@ -48,6 +50,7 @@ mod n8;
 mod n9;
 mod p1;
 mod sys;
+mod y1;
 
 use std::arch::asm;
 use std::collections::BTreeMap;
@@ -151,6 +154,7 @@ fn main() {
         }
         Some("intenta") => p1::intenta(),
         Some("grupos") => g1::grupos(),
+        Some("tty") => y1::tty(),
         Some("onda") => std::process::exit(d4::onda(args.get(2).map_or("", |s| s), args.get(3).map_or("", |s| s))),
         Some("now") => n13::now(),
         Some("kill-named") => n13::kill_named(args.get(2).map_or("", |s| s)),
