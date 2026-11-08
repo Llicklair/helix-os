@@ -620,3 +620,44 @@ Por el camino:
 - La prueba se escribió antes que el núcleo, y se probó primero en el Linux de Docker. Allí destapó
   dos fallos suyos: el líder heredaba el maestro con `fork`, y cerrarlo en el padre no colgaba
   nada; y `TIOCSWINSZ` llegaba antes que el manejador de `SIGWINCH`.
+
+## K1 · `helix-term`: una terminal en la pantalla
+
+Con Y1 ya hay terminales, pero ninguno se ve: en la pantalla de Hélix solo están las barras de las
+pruebas, el escritorio de N13 o la consola de la persona.
+
+**Diseño** (fijado el 2026-11-08, antes de construirlo):
+- `helix-term`, un programa de Rust con la biblioteca estándar, sobre la personalidad Linux, como
+  `helix-display`. Abre `/dev/fb0` y los teclados de `/dev/input`, hace una pareja de Y1, y corre
+  en su esclavo un `sh -i` que lidera su sesión. Si la shell termina, arranca otra.
+- La pantalla es una rejilla de letras con la letra del núcleo (`font.txt`), de 12 por 18 píxeles,
+  desde la esquina de arriba a la izquierda. `TIOCSWINSZ` le da su tamaño a la shell.
+- Entiende lo que usan una shell y sus programas (un VT100 con colores):
+  - las letras, `\r`, `\n` (y sube la pantalla al llegar abajo), `\b`, el tabulador y la campana;
+  - de `ESC [`: mover el cursor (A, B, C, D, H y f), borrar la pantalla y la línea (J y K), los
+    colores y el inverso (m), meter y quitar letras y líneas (@, P, L y M), y decir dónde está el
+    cursor (`6n`, que la shell de BusyBox pregunta);
+  - ocultar y mostrar el cursor (`?25`), y guardarlo y devolverlo (s, u, `ESC 7`, `ESC 8`).
+
+  Lo que no sea ASCII sale como «?».
+- El teclado es el de EE. UU.: mayúsculas, Ctrl (^C, ^Z...) y Alt (un `ESC` delante); las
+  flechas, Inicio, Fin, Supr y las páginas, como las secuencias de un VT100. Una tecla que se
+  mantiene se repite a los 500 ms, cada 33 ms (D5 dejó la repetición para quien lee).
+- Un servicio de `helix-launch` que se mantiene vivo (`/etc/helix/services.d/consola`): el arranque
+  del sistema tiene así una terminal en la pantalla. Sin pantalla, espera sin hacer nada.
+- Fuera de K1: el ratón, copiar y pegar, desplazarse hacia atrás, Unicode, otras distribuciones de
+  teclado, y el inicio de sesión (U1).
+
+**Cómo se probará** (`kernel/k1.sh`, como P1, con QMP haciendo de persona):
+- En QEMU, con su teclado virtio y su pantalla, un arranque del sistema (`helix-launch` arranca
+  `helix-term`).
+- El host lee la pantalla de las capturas de QMP, letra a letra, con la misma `font.txt`, y
+  comprueba:
+  - que está el indicador de la shell;
+  - que tras escribir `echo hola $((6*7))` e Intro, están esa línea y «hola 42» (las mayúsculas y
+    los símbolos con Mayús);
+  - que con `sleep 30`, ^C vuelve al indicador antes de 3 s;
+  - que `stty size` dice el tamaño de la rejilla: la pantalla entre 18 y entre 12;
+  - que tras `exit` vuelve a haber un indicador: otra shell.
+- En el núcleo: `helix-term` corre en la personalidad Linux, y su shell lidera su sesión con el
+  esclavo como terminal de control.
