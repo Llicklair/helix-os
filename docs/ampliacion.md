@@ -526,3 +526,69 @@ Por el camino:
   un grupo suyo, como haría una shell.
 - OVMF escribe por el puerto serie los códigos que borran su pantalla, y caían delante de la
   primera línea de Linux. `both.py` los quita antes de comparar.
+
+## Y1 · Pseudoterminales y la disciplina de línea
+
+Hoy en Hélix nada es un terminal: `ioctl` da `ENOTTY`, `isatty` dice que no, una shell nunca es
+interactiva, y no puede haber una terminal en la pantalla (K1) ni `ssh`.
+
+**Diseño** (fijado el 2026-11-08, antes de construirlo):
+- `/dev/ptmx` y `/dev/pts/N`, hasta 16 a la vez, de la personalidad (`tty.rs`), como las
+  tuberías:
+  - abrir `/dev/ptmx` da un maestro nuevo, y `TIOCGPTN` dice su número;
+  - el esclavo empieza cerrado (abrirlo da `EIO`): `TIOCSPTLCK` lo abre y lo cierra, y
+    `TIOCGPTPEER` lo abre desde el maestro;
+  - `/dev/pts/N` existe mientras su maestro está abierto, y `stat` lo da como el dispositivo de
+    caracteres 136:N.
+- Lo que se escribe en el maestro llega al esclavo por la disciplina de línea de Linux (N_TTY),
+  con su `termios` (`TCGETS`, `TCSETS`, `TCSETSW`, `TCSETSF`), que empieza como la de un esclavo
+  de Linux:
+  - la entrada: `ICRNL`, `INLCR`, `IGNCR` e `ISTRIP`;
+  - el modo canónico: por líneas, con `VERASE`, `VKILL`, `VWERASE`, `VEOF`, `VEOL` y `VLNEXT`;
+  - sin él, `VMIN` y `VTIME`;
+  - el eco: `ECHO`, `ECHOE`, `ECHOK`, `ECHOKE`, `ECHONL` y `ECHOCTL`;
+  - la salida: `OPOST` con `ONLCR`, `OCRNL`, `ONOCR` y `ONLRET`;
+  - las señales (`ISIG`): `VINTR`, `VQUIT` y `VSUSP` mandan `SIGINT`, `SIGQUIT` y `SIGTSTP` al
+    grupo en primer plano, y vacían la entrada salvo con `NOFLSH`;
+  - `FIONREAD`, `TCFLSH`, `TIOCOUTQ`, `TCSBRK` y `TCXONC`.
+- El tamaño: `TIOCGWINSZ` y `TIOCSWINSZ`. Cambiarlo manda `SIGWINCH` al grupo en primer plano.
+- El terminal de control (sobre G1):
+  - el líder de una sesión sin terminal que abre un esclavo sin `O_NOCTTY`, o que pide
+    `TIOCSCTTY`, lo hace suyo;
+  - `/dev/tty` es el de cada proceso (`ENXIO` si no tiene), y `TIOCNOTTY` lo suelta;
+  - `TIOCGPGRP` y `TIOCSPGRP` dicen y cambian el grupo en primer plano, y `TIOCGSID`, la
+    sesión.
+- El control de trabajos:
+  - un proceso de un grupo en segundo plano que lee su terminal recibe `SIGTTIN`, y se para; si
+    lo ignora o lo bloquea, o su grupo es huérfano, `EIO`;
+  - escribir con `TOSTOP`, cambiar el `termios` o el grupo en primer plano: `SIGTTOU`, salvo si
+    lo ignora o lo bloquea (como una shell).
+- Cerrar el maestro cuelga el esclavo: `SIGHUP` y `SIGCONT` al líder de la sesión, y `SIGHUP` al
+  grupo en primer plano. Desde entonces, leer el esclavo da 0 y escribirlo, `EIO`.
+- `poll` y `epoll` sirven en el maestro y en el esclavo.
+- Fuera de Y1: el modo paquete, el control de flujo de verdad (`IXON`, ^S y ^Q), las velocidades
+  y los terminales de la consola (`/dev/tty1`, K1).
+
+**Cómo se probará**: `linux-check tty`, el mismo programa en Hélix y en Linux, por
+`kernel/both.sh` (`PIECE=Y1`), con las líneas «Y1 ...» iguales:
+- `ptmx`: su número y el nombre de su esclavo; abrir el esclavo cerrado da `EIO` y, tras
+  `TIOCSPTLCK`, se abre; un segundo `ptmx` es el 1; `stat` del esclavo, 136:0.
+- El `termios` del esclavo al empezar: sus banderas y sus caracteres.
+- El modo canónico:
+  - "hola\r" llega como "hola\n" y el eco es "hola\r\n";
+  - borrar una letra, la línea y una palabra, con su eco;
+  - ^D en una línea vacía da 0 bytes, y tras "abc", "abc".
+- La salida: "a\nb" sale como "a\r\nb".
+- El modo crudo (`cfmakeraw`): sin eco, byte a byte, la salida sin tocar, y `VMIN` 0 con
+  `VTIME` 0 da 0 bytes sin esperar.
+- Una sesión con su terminal de control: un líder, como una shell, y un trabajo en primer plano.
+  - ^Z para el trabajo, y el líder lo ve con `WUNTRACED`;
+  - `SIGCONT` y `TIOCSPGRP` lo vuelven a poner en primer plano, y ^C lo mata con `SIGINT`;
+  - un trabajo en segundo plano que lee se para con `SIGTTIN`;
+  - `/dev/tty` abre el terminal de control, y `TIOCGSID` y `TIOCGPGRP` dicen la sesión y el
+    grupo.
+- El tamaño: `TIOCSWINSZ` en el maestro, `TIOCGWINSZ` en el esclavo, y `SIGWINCH` en el grupo en
+  primer plano.
+- Cerrar el maestro: el líder muere por `SIGHUP`.
+- El `sh` de BusyBox, interactivo en un esclavo: `echo $((6*7))` y `exit`. Todo lo que escribe,
+  byte a byte, es lo mismo en los dos.
