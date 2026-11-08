@@ -481,7 +481,8 @@ pub fn spawn_from_disk_in(
     envp: &[&[u8]],
     stdin: Vec<u8>,
 ) -> Result<u64, &'static str> {
-    let image = load_from_disk(path, argv, envp, None).map_err(|(_, why)| why)?;
+    // A process the kernel starts is helix (U1).
+    let image = load_from_disk(path, argv, envp, None, &Default::default()).map_err(|(_, why)| why)?;
     let mut task = Box::new(Task::new(stdin, image.end, image.stack_low, image.root));
     task.cwd = dir.to_vec();
     task.exe = image.exe.clone(); // /proc/self/exe (hito N9)
@@ -542,11 +543,12 @@ pub fn load_from_disk(
     argv: &[&[u8]],
     envp: &[&[u8]],
     now: Option<&Rc<profiles::Confinement>>,
+    creds: &crate::users::Credentials,
 ) -> Result<Program, storage::FileError> {
     while LOADING.swap(true, Ordering::Acquire) {
         sched::sleep(1);
     }
-    let result = load_locked(path, argv, envp);
+    let result = load_locked(path, argv, envp, creds);
     LOADING.store(false, Ordering::Release);
     // Mejora 10: whether its profiles let it run that, and with what profiles it goes on.
     let mut program = result?;
@@ -565,11 +567,18 @@ pub fn load_from_disk(
 /// The longest first line of a script that is read (Linux's BINPRM_BUF_SIZE).
 const SCRIPT_LINE: usize = 256;
 
-fn load_locked(path: &[u8], argv: &[&[u8]], envp: &[&[u8]]) -> Result<Program, storage::FileError> {
+fn load_locked(
+    path: &[u8],
+    argv: &[&[u8]],
+    envp: &[&[u8]],
+    creds: &crate::users::Credentials,
+) -> Result<Program, storage::FileError> {
     let (frames, attributes, resolved) = program_file(path, true)?;
-    if attributes.mode & 0o100 == 0 || attributes.uid as u64 != linux::UID {
+    // U1: its x, for who runs it (its owner, its group or the others).
+    let may_run = |a: &storage::protocol::Attributes| creds.may(a.uid, a.gid, a.mode, crate::users::RUN, false);
+    if !may_run(&attributes) {
         storage::drop_file(frames);
-        return Err((EACCES, "its owner may not run it"));
+        return Err((EACCES, "who runs it may not"));
     }
     // Hito N10: a script (#!) runs its interpreter, with the script and its arguments, as
     // Linux's binfmt_script: one level (the interpreter has to be a program, not a script). The
@@ -594,9 +603,9 @@ fn load_locked(path: &[u8], argv: &[&[u8]], envp: &[&[u8]]) -> Result<Program, s
         args.push(path);
         args.extend(argv.iter().skip(1));
         let (frames, attributes, interp_resolved) = program_file(interp, false)?;
-        if attributes.mode & 0o100 == 0 || attributes.uid as u64 != linux::UID {
+        if !may_run(&attributes) {
             storage::drop_file(frames);
-            return Err((EACCES, "its owner may not run its interpreter"));
+            return Err((EACCES, "who runs it may not run its interpreter"));
         }
         return load_elf(interp, frames, attributes.size, &args, envp, program_name(path), path)
             .map(|program| Program { runs: alloc::vec![resolved, interp_resolved], ..program });

@@ -136,6 +136,8 @@ struct Disk {
     /// The disk's size, as the driver's self-test found it.
     disk_bytes: u64,
     next_tag: u64,
+    /// U1: the credentials its server has been told (CREDENTIALS), by number.
+    told: Vec<u16>,
 }
 
 /// Bytes `fs` has written into lent pages so far.
@@ -353,6 +355,7 @@ fn start_volume(v: usize, device: u16) -> Result<(), &'static str> {
         fills: [None; SLOTS],
         disk_bytes: 0,
         next_tag: 1,
+        told: Vec::new(),
     };
     d.driver = spawn_driver(&d, if v == SYSTEM { block::start::SELF_TEST } else { 0 })?;
     if let Some(p) = pci::get(device).filter(|_| v == SYSTEM) {
@@ -723,6 +726,27 @@ fn send_to(
         if ipc::queued(d.to_fs) == ipc::QUEUE {
             return Err(NotSent::Busy);
         }
+        // U1: the credentials the request carries, told to this server before it, once.
+        if request.cred != 0 && !d.told.contains(&request.cred) {
+            let Some((uid, gid, g, n)) = crate::users::set(request.cred) else { return Err(NotSent::Down) };
+            if ipc::queued(d.to_fs) + 1 >= ipc::QUEUE {
+                return Err(NotSent::Busy);
+            }
+            let pair = |a: u32, b: u32| a as u64 | (b as u64) << 32;
+            let tell = Request {
+                op: op::CREDENTIALS,
+                slot: NO_SLOT,
+                tag: 0,
+                handle: request.cred as u64,
+                position: pair(uid, gid),
+                length: pair(g[0], g[1]),
+                path: pair(g[2], g[3]),
+                confined: n as u16,
+                cred: 0,
+            };
+            ipc::push(d.to_fs, message_of(&tell));
+            d.told.push(request.cred);
+        }
         let tag = d.next_tag;
         d.next_tag += 1;
         request.slot = s as u8;
@@ -799,8 +823,17 @@ fn flush_closes() {
                 continue;
             }
             let handle = handle & !DATA_HANDLE;
-            let close =
-                Request { op: op::CLOSE, slot: NO_SLOT, tag: 0, handle, position: 0, length: 0, path: 0, confined: 0 };
+            let close = Request {
+                op: op::CLOSE,
+                slot: NO_SLOT,
+                tag: 0,
+                handle,
+                position: 0,
+                length: 0,
+                path: 0,
+                confined: 0,
+                cred: 0,
+            };
             ipc::push(d.to_fs, message_of(&close));
             sched::wake(d.to_fs);
         }
@@ -968,7 +1001,7 @@ pub fn verify() -> Result<(i64, Vec<u8>), &'static str> {
 }
 
 fn request(op: u8, handle: u64, position: u64, length: u64) -> Request {
-    Request { op, slot: 0, tag: 0, handle, position, length, path: 0, confined: 0 }
+    Request { op, slot: 0, tag: 0, handle, position, length, path: 0, confined: 0, cred: 0 }
 }
 
 /// Why a file could not be read whole: Linux's error number (as execve gives it), and why.

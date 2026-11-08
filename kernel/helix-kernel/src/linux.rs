@@ -62,8 +62,9 @@ use crate::task::STACK_TOP;
 use crate::trap::{TICKS, TrapFrame};
 use crate::{immune, input, processes, screen};
 
-/// The user and group every Linux program sees itself run as. Hélix has no root.
-pub const UID: u64 = 1000;
+/// The user and group every Linux program the kernel starts is (U1: `users::HELIX`). Hélix has
+/// no root.
+pub const UID: u64 = crate::users::HELIX as u64;
 
 /// The stack grows on its own (a fault below it maps another page) down to this, 8 MiB as
 /// on Linux; the page under it is never mapped.
@@ -123,6 +124,8 @@ pub(crate) enum What {
     /// /dev/helix/proposals (person.rs, ampliacion.md P1): what reading it gives (every
     /// proposal when it was opened, or the last one this descriptor made), and how much was read.
     Proposals(RefCell<(Vec<u8>, usize)>),
+    /// U1: /dev/helix/login, where a process asks to become a user (login.rs).
+    Login,
     /// Y1: a pseudo-terminal's master (/dev/ptmx) and its slave (/dev/pts/N, /dev/tty; tty.rs).
     PtyMaster(Rc<RefCell<crate::tty::Pty>>),
     PtySlave(Rc<RefCell<crate::tty::Pty>>),
@@ -235,6 +238,9 @@ pub struct Process {
     pub sid: u64,
     pub execed: bool,
     pub stop: StopState,
+    /// U1 (docs/ampliacion.md): who it is, as Linux's credentials: kept through fork and
+    /// execve; only the kernel makes it another user (login.rs).
+    pub creds: crate::users::Credentials,
 }
 
 /// G1: a process stopped by a signal, and what its parent's wait4 has not seen yet: that it
@@ -382,6 +388,7 @@ impl Task {
             sid: 0,
             execed: false,
             stop: StopState::default(),
+            creds: Default::default(),
         };
         process.start_image(program_end, stack_low);
         Task::of(Rc::new(UnsafeCell::new(process)), Mask::new())
@@ -441,6 +448,7 @@ impl Task {
             sid: p.sid,
             execed: false,
             stop: StopState::default(),
+            creds: p.creds,
         };
         Task::of(Rc::new(UnsafeCell::new(process)), self.signals.forked())
     }
@@ -668,6 +676,17 @@ const FLOCK: u64 = 73;
 const SYSINFO: u64 = 99;
 const GETRESUID: u64 = 118;
 const GETRESGID: u64 = 120;
+// U1: changing who a process is, by Linux's rules for who is not root.
+const SETUID: u64 = 105;
+const SETGID: u64 = 106;
+const SETREUID: u64 = 113;
+const SETREGID: u64 = 114;
+const GETGROUPS: u64 = 115;
+const SETGROUPS: u64 = 116;
+const SETRESUID: u64 = 117;
+const SETRESGID: u64 = 119;
+const SETFSUID: u64 = 122;
+const SETFSGID: u64 = 123;
 const STATFS: u64 = 137;
 const FSTATFS: u64 = 138;
 const GETPRIORITY: u64 = 140;
@@ -831,6 +850,16 @@ pub const IMPLEMENTED: &[u64] = &[
     SYSINFO,
     GETRESUID,
     GETRESGID,
+    SETUID,
+    SETGID,
+    SETREUID,
+    SETREGID,
+    GETGROUPS,
+    SETGROUPS,
+    SETRESUID,
+    SETRESGID,
+    SETFSUID,
+    SETFSGID,
     STATFS,
     FSTATFS,
     GETPRIORITY,
@@ -1009,7 +1038,10 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         GETTID => id as i64,
         GETPPID if p.parent == processes::ORPHAN => 0,
         GETPPID => p.parent as i64,
-        GETUID | GETGID | GETEUID | GETEGID => UID as i64,
+        GETUID => p.creds.uid as i64,
+        GETGID => p.creds.gid as i64,
+        GETEUID => p.creds.euid as i64,
+        GETEGID => p.creds.egid as i64,
         CLOCK_GETTIME => clock(a, b, false),
         _ => return other(p, id, name, nr, frame),
     };
@@ -1033,7 +1065,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         POLL | PPOLL => return poll_wait(p, frame, nr),
         PWRITE64 | CREAT | TRUNCATE | FTRUNCATE | FSYNC | FDATASYNC | RENAME | MKDIR | RMDIR | UNLINK | SYMLINK
         | CHMOD | FCHMOD | MKDIRAT | UNLINKAT | RENAMEAT | SYMLINKAT | FCHMODAT | UTIMENSAT | RENAMEAT2 | SYNC
-        | SYNCFS | MEMFD_CREATE | FALLOCATE | STATX | STATFS => {
+        | SYNCFS | MEMFD_CREATE | FALLOCATE | STATX | STATFS | CHOWN | FCHOWN | LCHOWN | FCHOWNAT => {
             let step = files(p, id, name, nr, f);
             return finish(p, frame, step);
         }
@@ -1246,11 +1278,32 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         FSTATFS => -EBADF,
         CLOSE_RANGE => close_range(p, a, b, c),
         GETRESUID | GETRESGID => {
-            let ok = [a, b, c].iter().all(|&at| copy_to_user(at, &(UID as u32).to_le_bytes()));
+            let c3 = p.creds;
+            let ids = if nr == GETRESUID { [c3.uid, c3.euid, c3.suid] } else { [c3.gid, c3.egid, c3.sgid] };
+            let ok = [a, b, c].iter().zip(ids).all(|(&at, id)| copy_to_user(at, &id.to_le_bytes()));
             if ok { 0 } else { -EFAULT }
         }
-        // One user, and nothing of it to change: done, as root would be told.
-        CHOWN | FCHOWN | LCHOWN | FCHOWNAT => 0,
+        // U1: who it is, by Linux's rules for a process without CAP_SETUID or CAP_SETGID.
+        SETUID => p.creds.setuid(a as u32),
+        SETGID => p.creds.setgid(a as u32),
+        SETREUID => p.creds.setreuid(a as u32, b as u32),
+        SETREGID => p.creds.setregid(a as u32, b as u32),
+        SETRESUID => p.creds.setresuid(a as u32, b as u32, c as u32),
+        SETRESGID => p.creds.setresgid(a as u32, b as u32, c as u32),
+        SETFSUID => p.creds.setfsuid(a as u32),
+        SETFSGID => p.creds.setfsgid(a as u32),
+        SETGROUPS => -EPERM,
+        GETGROUPS => {
+            let groups = p.creds.groups().to_vec();
+            if a == 0 {
+                groups.len() as i64
+            } else if (a as usize) < groups.len() {
+                -EINVAL
+            } else {
+                let bytes: Vec<u8> = groups.iter().flat_map(|g| g.to_le_bytes()).collect();
+                if copy_to_user(b, &bytes) { groups.len() as i64 } else { -EFAULT }
+            }
+        }
         // Whole-file locks of flock, between the processes of one user on one machine: taken.
         FLOCK if p.open(a) => 0,
         FLOCK => -EBADF,
@@ -1913,6 +1966,40 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
         // ampliacion.md, Y1: a pseudo-terminal.
         What::PtyMaster(t) => crate::tty::write_master(t, buffers),
         What::PtySlave(t) => crate::tty::write_slave(p, t, id, buffers),
+        // U1: "user", a new line and the password, all in one write: the process becomes that
+        // user if the password is right (the kernel's login thread says, and it waits meanwhile),
+        // and EACCES if not.
+        What::Login => {
+            let total: u64 = buffers.iter().map(|b| b.1).sum();
+            if let Some(answer) = crate::login::answer(id) {
+                return match answer {
+                    Ok(creds) => {
+                        p.creds = creds;
+                        Step::Done(total as i64)
+                    }
+                    Err(e) => Step::Done(e),
+                };
+            }
+            if crate::login::waiting(id) {
+                return Step::Block;
+            }
+            if total > 512 {
+                return Step::Done(-EINVAL);
+            }
+            let mut bytes = alloc::vec![0u8; total as usize];
+            let mut at = 0;
+            for &(ptr, len) in buffers {
+                if !copy_from_user(ptr, &mut bytes[at..at + len as usize]) {
+                    return Step::Done(-EFAULT);
+                }
+                at += len as usize;
+            }
+            let mut lines = bytes.split(|&c| c == b'\n');
+            let (user, password) = (lines.next().unwrap_or(&[]), lines.next().unwrap_or(&[]));
+            let asked = !user.is_empty() && crate::login::ask(id, user, password);
+            bytes.fill(0);
+            if asked { Step::Block } else { Step::Done(-EINVAL) }
+        }
         // ampliacion.md, P1: a proposal, all of it in one write; reading the same descriptor then
         // gives what the kernel kept of it. Who made it is the kernel's to say.
         What::Proposals(made) => {
@@ -2044,7 +2131,12 @@ pub(crate) fn ask_with(
             None => Err(Step::Wait),
         };
     }
-    let request = Request { confined: p.confinement.as_ref().map_or(0, |c| c.id), ..request };
+    // U1: under its credentials too.
+    let request = Request {
+        confined: p.confinement.as_ref().map_or(0, |c| c.id),
+        cred: crate::users::id_of(&p.creds),
+        ..request
+    };
     match storage::ask_with(id, request, path, data) {
         Ok(slot) => {
             p.waiting = Some(slot);
@@ -2056,7 +2148,7 @@ pub(crate) fn ask_with(
 }
 
 fn request(op: u8, handle: u64, position: u64, length: u64) -> Request {
-    Request { op, slot: 0, tag: 0, handle, position, length, path: 0, confined: 0 }
+    Request { op, slot: 0, tag: 0, handle, position, length, path: 0, confined: 0, cred: 0 }
 }
 
 /// The server's errors are the POSIX numbers, the same as Linux's.
@@ -2145,6 +2237,10 @@ fn device(path: &[u8]) -> Option<What> {
     // ampliacion.md, P1: proposals for the person to approve, anyone's to make and read.
     if path == b"/dev/helix/proposals" {
         return Some(What::Proposals(RefCell::new((crate::person::listing(), 0))));
+    }
+    // U1: asking to become a user, anyone's.
+    if path == b"/dev/helix/login" {
+        return Some(What::Login);
     }
     let n: usize = core::str::from_utf8(path.strip_prefix(b"/dev/input/event")?).ok()?.parse().ok()?;
     input::exists(n).then_some(What::Event(n))
@@ -2588,7 +2684,7 @@ fn stat_path(p: &mut Task, id: u64, dirfd: u64, at: u64, out: u64, follow: bool)
         st[8..16].copy_from_slice(&(0x2000 + rdev).to_le_bytes()); // st_ino
         st[16..24].copy_from_slice(&1u64.to_le_bytes()); // st_nlink
         st[24..28].copy_from_slice(&0o020620u32.to_le_bytes()); // st_mode: crw--w----
-        st[28..32].copy_from_slice(&(UID as u32).to_le_bytes());
+        st[28..32].copy_from_slice(&p.creds.euid.to_le_bytes());
         st[40..48].copy_from_slice(&rdev.to_le_bytes()); // st_rdev
         st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
         return Step::Done(if copy_to_user(out, &st) { 0 } else { -EFAULT });
@@ -2602,8 +2698,8 @@ fn stat_path(p: &mut Task, id: u64, dirfd: u64, at: u64, out: u64, follow: bool)
         st[8..16].copy_from_slice(&(0x9000 + full.len() as u64).to_le_bytes()); // st_ino
         st[16..24].copy_from_slice(&1u64.to_le_bytes()); // st_nlink
         st[24..28].copy_from_slice(&mode.to_le_bytes()); // st_mode
-        st[28..32].copy_from_slice(&(UID as u32).to_le_bytes());
-        st[32..36].copy_from_slice(&(UID as u32).to_le_bytes());
+        st[28..32].copy_from_slice(&p.creds.euid.to_le_bytes());
+        st[32..36].copy_from_slice(&p.creds.egid.to_le_bytes());
         st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
         return Step::Done(if copy_to_user(out, &st) { 0 } else { -EFAULT });
     }
@@ -2672,15 +2768,15 @@ fn fstat(p: &mut Task, id: u64, fd: u64, at: u64) -> Step {
     st[8..16].copy_from_slice(&inode.to_le_bytes()); // st_ino
     st[16..24].copy_from_slice(&1u64.to_le_bytes()); // st_nlink
     st[24..28].copy_from_slice(&mode.to_le_bytes()); // st_mode: a pipe, rw-------, or a socket
-    st[28..32].copy_from_slice(&(UID as u32).to_le_bytes());
-    st[32..36].copy_from_slice(&(UID as u32).to_le_bytes());
+    st[28..32].copy_from_slice(&p.creds.euid.to_le_bytes());
+    st[32..36].copy_from_slice(&p.creds.egid.to_le_bytes());
     st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
     Step::Done(if copy_to_user(at, &st) { 0 } else { -EFAULT })
 }
 
-/// access and faccessat: whether the task may read (4), write (2) or run (1) the path, by
-/// its owner's bits (every Linux task is its owner, 1000). Since hito N9 a file of the disk
-/// can be written too: in the writable layer.
+/// access and faccessat: whether the task may read (4), write (2) or run (1) the path, with
+/// its real uid and gid (U1), by Linux's rules for who is not root. Since hito N9 a file of the
+/// disk can be written too: in the writable layer.
 #[inline(never)]
 fn access(p: &mut Task, id: u64, dirfd: u64, at: u64, mode: u64) -> Step {
     if mode > 7 {
@@ -2688,8 +2784,8 @@ fn access(p: &mut Task, id: u64, dirfd: u64, at: u64, mode: u64) -> Step {
     }
     match look_up(p, id, dirfd, at, true) {
         Ok(a) => {
-            let own = if a.uid as u64 == UID { (a.mode >> 6) & 7 } else { a.mode & 7 } as u64;
-            Step::Done(if own & mode == mode { 0 } else { -EACCES })
+            let may = p.creds.may(a.uid, a.gid, a.mode, mode as u32, true);
+            Step::Done(if may { 0 } else { -EACCES })
         }
         Err(step) => step,
     }
@@ -2911,6 +3007,19 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
         UNLINKAT => on_path(p, id, program, a, b, request(op::UNLINK, 0, 0, (c & AT_REMOVEDIR != 0) as u64)),
         CHMOD => on_path(p, id, program, AT_FDCWD as u64, a, request(op::CHMOD, 0, b & 0o7777, 0)),
         FCHMODAT => on_path(p, id, program, a, b, request(op::CHMOD, 0, c & 0o7777, 0)),
+        // U1: the owner and the group, as the file server lets (-1: as it is).
+        CHOWN | LCHOWN => {
+            on_path(p, id, program, AT_FDCWD as u64, a, request(op::CHOWN, 0, b as u32 as u64, c as u32 as u64))
+        }
+        FCHOWNAT => on_path(p, id, program, a, b, request(op::CHOWN, 0, c as u32 as u64, d as u32 as u64)),
+        FCHOWN => match p.what(a) {
+            Some(What::Disk { handle, .. }) => {
+                let handle = *handle;
+                done(p, id, request(op::CHOWN, handle, b as u32 as u64, c as u32 as u64), None)
+            }
+            Some(_) => Step::Done(0), // a pipe, a socket: nothing to keep
+            None => Step::Done(-EBADF),
+        },
         SYMLINK => symlink(p, id, program, a, AT_FDCWD as u64, b),
         SYMLINKAT => symlink(p, id, program, a, b, c),
         RENAME => rename(p, id, program, AT_FDCWD as u64, a, AT_FDCWD as u64, b),
@@ -3135,6 +3244,7 @@ fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
         Some(What::Disk { .. }) => events & 5, // a file is always ready, as on Linux
         Some(What::Output(_)) => events & 4,   // POLLOUT
         Some(What::Null(_)) => events & 5,     // always ready, as on Linux
+        Some(What::Login) => events & 4,       // U1: written, never read
         Some(What::Socket(socket)) => socket.borrow().events(events),
         // A pipe, as Linux says: POLLIN with bytes, POLLHUP with no writers; POLLOUT with
         // room, POLLERR with no readers.
@@ -3557,6 +3667,7 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
                 | What::PtySlave(_) => {
                     2 // O_RDWR
                 }
+                What::Login => 1, // O_WRONLY
                 What::Event(_) | What::Timer(_) | What::Made(_) | What::MadeFolder(_) | What::Epoll(_) => 0,
                 What::Output(_) | What::Writes(_) => 1,
             };

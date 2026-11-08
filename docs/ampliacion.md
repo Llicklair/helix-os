@@ -449,7 +449,7 @@ diseño y su prueba antes):
 | K1 | `helix-term`: una terminal en la pantalla, y el sistema arranca en ella | construida |
 | E1 | Apagar y reiniciar de verdad (ACPI) | construida |
 | V1 | Un `/home` que se guarda entre arranques | construida |
-| U1 | Usuarios: cuentas, contraseñas, dueños y permisos, e inicio de sesión | por construir (diseño fijado) |
+| U1 | Usuarios: cuentas, contraseñas, dueños y permisos, e inicio de sesión | construida |
 | D6 | AHCI: los discos SATA | construida |
 | D7 | El teclado PS/2 (i8042), el de los portátiles | construida |
 
@@ -1063,3 +1063,72 @@ el núcleo, cuando alguien da su contraseña.
   - con la buena, son las de `ana`;
   - un proceso de `ana` no puede leer un fichero 0600 de `helix`, y `helix` no puede leer la casa
     de `ana`.
+
+**Construida (2026-11-08)**:
+- En el núcleo:
+  - `users.rs` tiene las credenciales y las reglas de Linux para quien no es root, y los números
+    con que las conocen los `fs`;
+  - `login.rs` tiene el hilo que mira las cuentas y PBKDF2 con HMAC-SHA256. El SHA-256 es el de
+    `helix-user` (`sha256.rs`, el mismo fichero);
+  - `linux.rs` tiene las llamadas, `/dev/helix/login`, `chown` y `access` con los ids reales.
+    `task.rs` pide `x` en `execve`, y `storage.rs` le dice a cada `fs` las credenciales
+    (`CREDENTIALS`) antes de la primera petición que las lleva.
+- En `fs` (`fs.rs` y `commit.rs`):
+  - los nodos de la capa tienen dueño y grupo, y el *commit* los guarda;
+  - `permits`, `may_change_in`, `may_own` y `own` hacen lo que dice el diseño. La caché de rutas
+    de la mejora 11 va también por credenciales.
+- `fs-protocol.rs`: `Request::cred`, `CREDENTIALS`, `CHOWN` y `error::NOT_PERMITTED`.
+- En el anfitrión:
+  - `kernel/accounts.py` hace `passwd`, `group` y `shadow`, y lo llama `wine-tree.sh`, donde
+    nacía `/etc/passwd`;
+  - `helixfs.py --owner` da dueño, grupo y permisos a una ruta: `/etc/shadow` 0:0 0600 y `/ana`
+    1001:1001 0700.
+- `helix-term --login` (`helix-term/src/login.rs`) pide entrar. `kernel/k1.py` entra como
+  `helix`.
+- La prueba es `tests_u1.rs`, `kernel/u1.sh`, `u1.py` y `linux-check usuarios` y `entra`
+  (`ONLY=U1 RUNS=0 bash kernel/run.sh`).
+
+Por el camino, al construir, más de lo que decía el diseño:
+- `kill` y los grupos de `kill` también siguen las reglas de Linux (`kill_ok_by_cred`): solo a
+  los procesos de su usuario, y `SIGCONT` también a los de su sesión. Si no, cualquiera podría
+  parar los procesos de otro;
+- `SO_PEERCRED` dice las credenciales del otro extremo, y `/proc/<pid>/status`, las del
+  proceso;
+- los grupos que da la entrada empiezan por el propio, como `initgroups` en Linux: `id` dice
+  `groups=1001(ana)`.
+
+En la primera ejecución de desarrollo:
+- las 40 líneas de `linux-check usuarios`, las mismas que las de Linux;
+- en la pantalla, 7 de 7 en el arranque 1 y 3 de 3 en el 2. Lo que `ana` hizo en su casa en el 1
+  estaba en el 2, y era suyo;
+- U1.1 y U1.3 pasaron en los dos arranques. U1.2 falló por la prueba, no por Hélix: ejecutaba
+  `/bin/cat`, que no es un fichero en el disco de Hélix (`cat` es de BusyBox, y `linux-check
+  entra` lo ejecuta sin intérprete). Corregido a `/usr/bin/busybox cat`; lo que se mira no
+  cambió. En la segunda ejecución pasó todo, U1.2 también.
+
+`ONLY=K1`, con la entrada de `helix` antes: sus 5 comprobaciones de la pantalla, y K1.1 y K1.2.
+
+Como los permisos los mira ahora todo `fs` para todo programa de Linux, se volvieron a pasar
+otras piezas:
+- `ONLY=SYS`, sus 7 comprobaciones; `ONLY=M10`, sus 6;
+- `ONLY=V1`, todo: los tres arranques, el anfitrión y las mismas líneas que Linux;
+- `ONLY=D6`, N5 entero y la cadena de la mejora 7; `M8_ONLY=1`, 3 de 3 arranques;
+- `ONLY=M11`: N11 entero (T1 y T2 también) y M11 menos M11.1, la medida: 525 024 ciclos por
+  apertura, con un límite de 450 000. Antes de U1 había dado 438 115 y 476 035.
+
+M11.1 subió porque cada `open` leía dos veces el inodo, una para los permisos y otra para la
+respuesta, y la caché de rutas hacía una clave nueva en cada búsqueda. Ahora se lee una vez
+(`permits_of`), y la caché va por credenciales y luego por ruta. Con eso:
+- M11.1 dio 473 675 ciclos: lo de antes de U1, y aún por encima del límite, como en una de las
+  dos ejecuciones de antes. Esa comprobación tiene poco margen; lo dirá su tanda;
+- U1 volvió a pasar entera.
+
+En esa última ejecución de `ONLY=M11`, `n11.sh` no llegó a hacer T2. `helixfs.py --tamper`
+leyó mal un byte de `/out/disk.img`, la misma imagen con la que T2 había pasado en la ejecución
+anterior. Es la carpeta de Windows que Docker Desktop comparte, no Hélix (está en
+`papercuts.md`).
+
+No probado: que se cumpla un `chown` de grupo a uno suplementario (las cuentas de prueba no
+tienen grupos suplementarios), y el bit setgid de una carpeta.
+
+No cuenta: falta su tanda.

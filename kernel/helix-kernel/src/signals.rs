@@ -523,6 +523,14 @@ fn signal(frame: *mut TrapFrame, me: u64, pid: u64, sig: u64, thread: Option<Opt
     if !crate::profiles::may_signal(from.as_ref(), t.confinement.as_ref(), process, sig) {
         return done(frame, -EPERM);
     }
+    // U1: and only those of its user (or, SIGCONT, of its session), as Linux's kill_ok_by_cred.
+    let sender = sched::linux_of(me).map(|s| (s.creds, s.sid));
+    if let Some((creds, sid)) = sender
+        && !creds.may_signal(&t.creds)
+        && !(sig == SIGCONT as u64 && sid == t.sid)
+    {
+        return done(frame, -EPERM);
+    }
     if sig == 0 {
         return done(frame, 0);
     }
@@ -549,7 +557,7 @@ fn kill_many(
     from: Option<alloc::rc::Rc<crate::profiles::Confinement>>,
 ) -> *mut TrapFrame {
     let Some(sender) = sched::linux_of(me) else { return done(frame, -ESRCH) };
-    let (mine, my_group) = (sender.pid, sender.pgid);
+    let (mine, my_group, my_session, sender_creds) = (sender.pid, sender.pgid, sender.sid, sender.creds);
     let mut targets = Vec::new();
     sched::each_linux(|id, ended, t| {
         let wanted = match pid {
@@ -557,8 +565,11 @@ fn kill_many(
             -1 => t.pid != mine,
             g => t.pgid == (-g) as u64,
         };
+        // U1: only those of its user (or, SIGCONT, of its session): the others are skipped, and
+        // if none is left, EPERM.
+        let may = sender_creds.may_signal(&t.creds) || (sig == SIGCONT && t.sid == my_session);
         if !ended && id == t.pid && wanted {
-            targets.push((id, t.confinement.clone()));
+            targets.push((id, t.confinement.clone(), may));
         }
     });
     if targets.is_empty() {
@@ -566,8 +577,8 @@ fn kill_many(
     }
     let mut sent = false;
     let mut woken = None;
-    for (target, confinement) in targets {
-        if !crate::profiles::may_signal(from.as_ref(), confinement.as_ref(), target, sig as u64) {
+    for (target, confinement, may) in targets {
+        if !may || !crate::profiles::may_signal(from.as_ref(), confinement.as_ref(), target, sig as u64) {
             continue;
         }
         sent = true;

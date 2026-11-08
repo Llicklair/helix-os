@@ -468,6 +468,12 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     cuya sesión tiene terminal de control (`tty::has_control`). Un servicio o un agente, no.
     `power.rs` lee de AML solo el paquete detrás de `_S5_`. Un arranque que apaga no llega a su
     veredicto: `kernel/e1.sh` mira la salida de QEMU y el evento `SHUTDOWN` de QMP.
+  - U1, los usuarios, sin root: un proceso solo cambia de usuario por `/dev/helix/login`
+    (`login.rs`), con la contraseña. Ningún `fs` deja a nadie saltarse los permisos, salvo al
+    propio núcleo (credenciales 0): las peticiones de un hilo del núcleo no miran permisos, las
+    de un programa de Linux sí (`linux.rs`, `ask_with`). Las contraseñas de prueba están en
+    `kernel/accounts.py`, y `/etc/shadow` es del usuario 0, que no es nadie. `helix-term` entra
+    antes del intérprete: una prueba de pantalla tiene que entrar primero (`k1.py`, `login`).
   - V1, el volumen de datos: `storage.rs` lleva dos volúmenes (`SYSTEM` y `DATA`), y cada
     petición va al suyo por la ruta (`/home`), por el *handle* (`DATA_HANDLE`, el bit 40) o, si es
     `SYNC` sin *handle*, al de datos. Los inodos del de datos llevan `VOLUME_INODES` (el bit 60):

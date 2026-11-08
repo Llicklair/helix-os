@@ -190,11 +190,19 @@ fn process_file(t: &Task, pid: u64, file: &[u8]) -> Vec<u8> {
         )
         .into_bytes(),
         _ => format!(
-            "Name:\t{comm}\nUmask:\t{:04o}\nState:\t{state_long}\nTgid:\t{pid}\nNgid:\t0\nPid:\t{pid}\nPPid:\t{ppid}\nTracerPid:\t0\nUid:\t{u}\t{u}\t{u}\t{u}\nGid:\t{u}\t{u}\t{u}\t{u}\nFDSize:\t64\nGroups:\t\nVmSize:\t{} kB\nVmRSS:\t{} kB\nThreads:\t{threads}\n",
+            "Name:\t{comm}\nUmask:\t{:04o}\nState:\t{state_long}\nTgid:\t{pid}\nNgid:\t0\nPid:\t{pid}\nPPid:\t{ppid}\nTracerPid:\t0\nUid:\t{}\t{}\t{}\t{}\nGid:\t{}\t{}\t{}\t{}\nFDSize:\t64\nGroups:\t{groups}\nVmSize:\t{} kB\nVmRSS:\t{} kB\nThreads:\t{threads}\n",
             t.umask,
+            t.creds.uid,
+            t.creds.euid,
+            t.creds.suid,
+            t.creds.fsuid,
+            t.creds.gid,
+            t.creds.egid,
+            t.creds.sgid,
+            t.creds.fsgid,
             pages * 4,
             pages * 4,
-            u = linux::UID
+            groups = t.creds.groups().iter().map(|g| format!("{g} ")).collect::<String>()
         )
         .into_bytes(),
     }

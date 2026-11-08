@@ -68,6 +68,9 @@ MAGIC = b"HELIXFS\0"
 VERSION = 1
 FILE, DIRECTORY, SYMLINK = 1, 2, 3
 OWNER = 1000
+# ampliacion.md, U1: the paths with another owner, group or permissions (--owner): path ->
+# (uid, gid, mode).
+OWNERS = {}
 # 2026-11-02 00:00:00 UTC.
 MTIME = 1793577600
 
@@ -115,6 +118,12 @@ class Link(bytes):
 
 class Sticky(dict):
     """A folder anyone may write in, where only a file's owner may remove it: 1777 (/tmp)."""
+
+
+def owner_of(node):
+    """U1: a node's owner, group and permissions: those --owner gave its path, else the fixed
+    ones."""
+    return OWNERS.get(node.path, (OWNER, OWNER, mode_of(node.content)))
 
 
 def mode_of(content):
@@ -300,12 +309,13 @@ def build(root, version=VERSION, free_blocks=0):
         first = stored[key] if blocks else 0
         node.first = first
         links = 2 + sum(isinstance(c, dict) for c in node.content.values()) if is_dir else 1
+        uid, gid, mode = owner_of(node)
         inode = struct.pack(
             "<HHIIIQqIIQQ32s",
             kind_of(node.content),
-            mode_of(node.content),
-            OWNER,
-            OWNER,
+            mode,
+            uid,
+            gid,
             links,
             len(node.data),
             MTIME,
@@ -355,10 +365,10 @@ def cpio(nodes):
     """The tree, from the root, as newc entries with the same owner, modes and date."""
     out = bytearray()
 
-    def entry(name, mode, nlink, data, ino):
+    def entry(name, mode, nlink, data, ino, uid=OWNER, gid=OWNER):
         nonlocal out
         raw = name.encode()
-        fields = [ino, mode, OWNER, OWNER, nlink, MTIME, len(data), 0, 0, 0, 0, len(raw) + 1, 0]
+        fields = [ino, mode, uid, gid, nlink, MTIME, len(data), 0, 0, 0, 0, len(raw) + 1, 0]
         out += ("070701" + "".join(f"{x:08x}" for x in fields)).encode() + raw + b"\0"
         out += b"\0" * (-len(out) % 4)
         out += data + b"\0" * (-len(data) % 4)
@@ -369,8 +379,8 @@ def cpio(nodes):
         is_dir = isinstance(node.content, dict)
         links = 2 + sum(isinstance(c, dict) for c in node.content.values()) if is_dir else 1
         kind = 0o040000 if is_dir else 0o120000 if isinstance(node.content, Link) else 0o100000
-        mode = kind | mode_of(node.content)
-        entry(node.path.lstrip("/"), mode, links, b"" if is_dir else node.data, 100000 + node.number)
+        uid, gid, mode = owner_of(node)
+        entry(node.path.lstrip("/"), kind | mode, links, b"" if is_dir else node.data, 100000 + node.number, uid, gid)
     entry("TRAILER!!!", 0, 1, b"", 0)
     return bytes(out)
 
@@ -633,6 +643,8 @@ def main():
     ap.add_argument("--import", dest="imports", action="append", default=[], metavar="DIR")
     ap.add_argument("--folder", action="append", default=[], metavar="DEST", help="an empty folder (V1: /home)")
     ap.add_argument("--empty", action="store_true", help="without the fixed tree (V1: a data volume)")
+    ap.add_argument("--owner", action="append", default=[], metavar="PATH=UID:GID:MODE",
+                    help="another owner, group and permissions (octal) for a path (U1)")
     ap.add_argument("--import-disk", dest="disk_imports", action="append", default=[], metavar="DIR")
     ap.add_argument("--cpio")
     ap.add_argument("--tree")
@@ -671,6 +683,10 @@ def main():
         dest, source = spec.split("=", 1)
         with open(source, "rb") as f:
             texts.append((dest, f.read()))
+    for spec in args.owner:
+        path, ids = spec.split("=", 1)
+        uid, gid, mode = ids.split(":")
+        OWNERS[path] = (int(uid), int(gid), int(mode, 8))
     root = tree(extra, [(dest, target.encode()) for dest, target in links], texts, args.folder, args.empty)
     for folder in args.imports:
         import_tree(root, folder)

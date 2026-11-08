@@ -4,9 +4,10 @@
   k1.py person <qmp socket> <serial log> <folder> [seconds]
       When the boot says "HELIX-K1: ready", types on the terminal by QEMU's QMP and reads the
       screen from QMP's screenshots, letter by letter, with the kernel's own letters (font.txt):
-      the shell's prompt; `echo hola $((6*7))` and what it says; `sleep 30` and ^C; `stty size`;
-      `exit` and a new prompt. Last it types `touch /tmp/k1.done`, which ends the boot. Exits with
-      0 only if every check passed; the screens it read go to the folder.
+      first it logs in as helix (U1); then the shell's prompt; `echo hola $((6*7))` and what it
+      says; `sleep 30` and ^C; `stty size`; `exit` and the login again, and helix again. Last it
+      types `touch /tmp/k1.done`, which ends the boot. Exits with 0 only if every check passed;
+      the screens it read go to the folder.
 """
 import os
 import sys
@@ -126,6 +127,18 @@ def last(lines):
     return shown[-1] if shown else ""
 
 
+def login(p, q):
+    """U1: helix enters at helix-term's login, with the test machine's password."""
+    for wanted, typed in (("login:", "helix\n"), ("Password:", "puerta-helix\n")):
+        start = time.time()
+        while not last(p.screen()).endswith(wanted) and time.time() - start < 30:
+            time.sleep(1)
+        type_text(q, typed)
+    start = time.time()
+    while last(p.screen()) != "$" and time.time() - start < 40:
+        time.sleep(1)
+
+
 def person(qmp, serial, folder, seconds=1800):
     if not wait_for(serial, "HELIX-K1: ready", seconds):
         print("[k1] the boot never said it was ready")
@@ -133,6 +146,7 @@ def person(qmp, serial, folder, seconds=1800):
     q = Qmp(qmp)
     p = Person(q, folder)
     time.sleep(3)
+    login(p, q)
     lines = p.screen()
     p.check("the shell's prompt is on the screen", last(lines) == "$", lines)
     type_text(q, "echo hola $((6*7))\n")
@@ -156,8 +170,8 @@ def person(qmp, serial, folder, seconds=1800):
     type_text(q, "exit\n")
     time.sleep(5)
     lines = p.screen()
-    after = lines[[i for i, line in enumerate(lines) if line == "$ exit"][-1] + 1:] if "$ exit" in lines else []
-    p.check("after exit, another shell's prompt", last(after) == "$", lines)
+    p.check("after exit, the login again", last(lines).endswith("login:"), lines)
+    login(p, q)
     type_text(q, "touch /tmp/k1.done\n")
     print("[k1] the last screen:")
     for line in [line for line in p.screen() if line][-14:]:

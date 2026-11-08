@@ -29,6 +29,12 @@
 //! read, and one that does not match gives IO from then on; and only the data places the disk
 //! lists in /etc/helix/data can be written (READ_ONLY anywhere else).
 //!
+//! U1 (docs/ampliacion.md): every file has an owner and a group, and every request the kernel's
+//! credentials (CREDENTIALS, by number; 0 is the kernel itself): the permissions are Linux's for
+//! who is not root, as nobody is. x on each folder of a path, r to read, w to write, w and x on
+//! a folder to make, remove or rename in it, the sticky bit, and chmod and chown only by the
+//! owner (chown only to one of its groups). What is made is the request's uid's and gid's.
+//!
 //! Mejora 11: the blocks it reads or writes are kept in a cache (cache.rs), and read from
 //! there again without the driver; CHECK reads the disk itself. And the paths `resolve` found
 //! on the disk are remembered while only requests that change neither the layer nor the disk
@@ -210,6 +216,9 @@ enum Kind {
 struct Upper {
     kind: Kind,
     mode: u16,
+    /// U1: its owner and group.
+    uid: u32,
+    gid: u32,
     size: u64,
     /// Each page of a file's bytes: its address here, or 0 for one never written (zeros).
     pages: Vec<u64>,
@@ -318,13 +327,17 @@ struct Server {
     // the request being served (0: none).
     confinements: Vec<Option<confine::Confinement>>,
     confined: u16,
+    /// U1: the credentials the kernel gave (CREDENTIALS), by number less 1: uid, gid and the
+    /// supplementary groups; and those of the request being served (0: the kernel's).
+    creds: Vec<Option<(u32, u32, [u32; 4], usize)>>,
+    cred: u16,
     /// Mejora 11: reads go to the disk itself, not through the cache (CHECK, what a fresh mount
     /// would find).
     cold: bool,
     /// Mejora 11: what `resolve` found, by path (with the last link followed, and without), for
     /// the paths that came to a node of the disk; kept only while no request may change the
     /// layer or the disk (`serve`).
-    resolved: [BTreeMap<Vec<u8>, Found>; 2],
+    resolved: [BTreeMap<u16, BTreeMap<Vec<u8>, Found>>; 2],
     /// Whether the request being served changes neither the layer nor the disk (mejora 11).
     reading: bool,
 }
@@ -444,6 +457,8 @@ impl Server {
             data_places: None,
             confinements: Vec::new(),
             confined: 0,
+            creds: Vec::new(),
+            cred: 0,
             cold: false,
             resolved: [BTreeMap::new(), BTreeMap::new()],
             reading: false,
@@ -626,6 +641,68 @@ impl Server {
         Ok(())
     }
 
+    /// U1: who the request is from: its uid, gid and groups; none for the kernel itself. A number
+    /// the kernel never gave is nobody's.
+    fn who(&self) -> Option<(u32, u32, [u32; 4], usize)> {
+        const NOBODY: (u32, u32, [u32; 4], usize) = (u32::MAX - 1, u32::MAX - 1, [0; 4], 0);
+        let n = (self.cred as usize).checked_sub(1)?;
+        Some(self.creds.get(n).copied().flatten().unwrap_or(NOBODY))
+    }
+
+    /// U1: whether the request may do `want` (4 read, 2 write, 1 run or go through) on `node`, by
+    /// Linux's rules for who is not root: the owner's bits, else the group's, else the others'.
+    fn permits(&mut self, node: Node, want: u32) -> Result<(), i64> {
+        if self.cred == 0 {
+            return Ok(());
+        }
+        let a = self.attributes(node)?;
+        self.permits_of(&a, want)
+    }
+
+    /// `permits`, with the node's attributes already read.
+    fn permits_of(&self, a: &Attributes, want: u32) -> Result<(), i64> {
+        let Some((uid, gid, groups, n)) = self.who() else { return Ok(()) };
+        let bits = if a.uid == uid {
+            a.mode >> 6
+        } else if a.gid == gid || groups[..n].contains(&a.gid) {
+            a.mode >> 3
+        } else {
+            a.mode
+        } & 7;
+        if bits & want == want { Ok(()) } else { Err(error::ACCESS) }
+    }
+
+    /// U1: whether it may make, remove or rename a name in folder `dir` (w and x on it); with
+    /// the sticky bit, removing or renaming `node` only if it or the folder is its own (EPERM).
+    fn may_change_in(&mut self, dir: Node, node: Option<Node>) -> Result<(), i64> {
+        self.permits(dir, 3)?;
+        let (Some((uid, ..)), Some(node)) = (self.who(), node) else { return Ok(()) };
+        let d = self.attributes(dir)?;
+        if d.mode & 0o1000 != 0 && d.uid != uid && self.attributes(node)?.uid != uid {
+            return Err(error::NOT_PERMITTED);
+        }
+        Ok(())
+    }
+
+    /// U1: whether it may change `node`'s permissions or group: only its owner.
+    fn may_own(&mut self, node: Node) -> Result<(), i64> {
+        let Some((uid, ..)) = self.who() else { return Ok(()) };
+        if self.attributes(node)?.uid == uid { Ok(()) } else { Err(error::NOT_PERMITTED) }
+    }
+
+    /// U1: a new node of the layer, in folder `dir`, is the request's (the kernel's own: OWNER),
+    /// with the folder's group if the folder has setgid.
+    fn own(&mut self, id: usize, dir: Node) -> Result<(), i64> {
+        let (uid, mut gid) = self.who().map_or((OWNER, OWNER), |(uid, gid, ..)| (uid, gid));
+        let d = self.attributes(dir)?;
+        if d.mode & 0o2000 != 0 {
+            gid = d.gid;
+        }
+        let u = self.upper_mut(id);
+        (u.uid, u.gid) = (uid, gid);
+        Ok(())
+    }
+
     /// Hito N11: whether `path` (absolute, its links followed) may change: always without a
     /// seal; with one, only inside a data place.
     /// Mejora 10: and only inside the request's confinement, if it has one.
@@ -756,12 +833,14 @@ impl Server {
     /// What `path` (absolute) names, its links followed (the last one too, if `follow`).
     /// Mejora 11: what it found before, if nothing that may change it was served since.
     fn resolve(&mut self, path: &[u8], follow: bool) -> Result<Found, i64> {
-        if let Some(found) = self.resolved[follow as usize].get(path) {
+        // U1: by credentials too, as what one may go through another may not.
+        let cred = self.cred;
+        if let Some(found) = self.resolved[follow as usize].get(&cred).and_then(|m| m.get(path)) {
             return Ok(found.clone());
         }
         let found = self.trace(path, follow)?;
         if self.reading && matches!(found.node, Node::Lower(_)) {
-            let remembered = &mut self.resolved[follow as usize];
+            let remembered = self.resolved[follow as usize].entry(cred).or_default();
             if remembered.len() >= MAX_RESOLVED {
                 remembered.clear();
             }
@@ -783,6 +862,7 @@ impl Server {
             if !self.is_dir(here.node) {
                 return Err(error::NOT_DIRECTORY);
             }
+            self.permits(here.node, 1)?; // U1: going through it
             let (node, next, lower_dir) = self.child(&here, &part)?;
             if self.is_symlink(node) && (follow || !todo.is_empty()) {
                 hops += 1;
@@ -837,8 +917,8 @@ impl Server {
                 Ok(Attributes {
                     inode: LAYER_INODES + id as u64,
                     mode: kind | (u.mode as u32 & 0o7777),
-                    uid: OWNER,
-                    gid: OWNER,
+                    uid: u.uid,
+                    gid: u.gid,
                     links: if u.kind == Kind::Directory { 2 } else { 1 },
                     size,
                     mtime: MTIME,
@@ -852,6 +932,8 @@ impl Server {
         let node = Upper {
             kind,
             mode,
+            uid: OWNER,
+            gid: OWNER,
             size: 0,
             pages: Vec::new(),
             target: Vec::new(),
@@ -1021,6 +1103,7 @@ impl Server {
         };
         let id = self.new_node(kind, inode.mode);
         self.upper_mut(id).named = false;
+        (self.upper_mut(id).uid, self.upper_mut(id).gid) = (inode.uid, inode.gid);
         let copied = match kind {
             Kind::File => {
                 let mut position = 0;
@@ -1300,7 +1383,9 @@ impl Server {
     fn open(&mut self, path: &[u8], must_be_folder: bool, page: &mut [u8]) -> Result<i64, i64> {
         let found = self.resolve(path, true)?;
         self.may_read(&found.path)?;
-        page[..ATTRIBUTES].copy_from_slice(&self.attributes(found.node)?.encode());
+        let a = self.attributes(found.node)?;
+        self.permits_of(&a, 4)?; // U1
+        page[..ATTRIBUTES].copy_from_slice(&a.encode());
         put_path(page, &found.path);
         if must_be_folder && !self.is_dir(found.node) {
             return Err(error::NOT_DIRECTORY);
@@ -1344,6 +1429,15 @@ impl Server {
                 } else {
                     self.may_read(&at)?;
                 }
+                // U1: r to read it, w to write or empty it.
+                let want = match flags & O_ACCMODE {
+                    0 => 4,
+                    1 => 2,
+                    _ => 6,
+                } | if flags & O_TRUNC != 0 { 2 } else { 0 };
+                if !self.is_symlink(node) {
+                    self.permits(node, want)?;
+                }
                 if self.is_dir(node) {
                     if writes || flags & O_TRUNC != 0 {
                         return Err(error::IS_DIRECTORY);
@@ -1360,6 +1454,7 @@ impl Server {
                         if flags & O_TRUNC != 0 {
                             let inode = self.inode(n).ok_or(error::IO)?;
                             let id = self.new_node(Kind::File, inode.mode);
+                            (self.upper_mut(id).uid, self.upper_mut(id).gid) = (inode.uid, inode.gid);
                             self.upper_mut(id).disk = Some(n); // the same file, emptied
                             self.names.insert(at.clone(), id);
                             Node::Upper(id)
@@ -1383,7 +1478,9 @@ impl Server {
                 }
                 let at = join(&dir.path, &name);
                 self.may_change(&at)?;
+                self.may_change_in(dir.node, None)?; // U1
                 let id = self.new_node(Kind::File, (mode & 0o7777) as u16);
+                self.own(id, dir.node)?;
                 self.names.insert(at.clone(), id);
                 (Node::Upper(id), at, None)
             }
@@ -1404,7 +1501,9 @@ impl Server {
         // Its handle's path, which no name in the folder leads to.
         let at = join(&found.path, b"#unnamed");
         self.may_change(&at)?;
+        self.may_change_in(found.node, None)?; // U1
         let id = self.new_node(Kind::File, (mode & 0o7777) as u16);
+        self.own(id, found.node)?;
         self.upper_mut(id).named = false;
         let node = Node::Upper(id);
         page[..ATTRIBUTES].copy_from_slice(&self.attributes(node)?.encode());
@@ -1419,7 +1518,13 @@ impl Server {
         }
         let at = join(&dir.path, &name);
         self.may_change(&at)?;
+        self.may_change_in(dir.node, None)?; // U1
         let id = self.new_node(Kind::Directory, (mode & 0o7777) as u16);
+        self.own(id, dir.node)?;
+        // A folder in a setgid one is setgid too, as on Linux.
+        if self.attributes(dir.node)?.mode & 0o2000 != 0 {
+            self.upper_mut(id).mode |= 0o2000;
+        }
         self.names.insert(at, id);
         Ok(0)
     }
@@ -1430,7 +1535,9 @@ impl Server {
             return Err(error::EXISTS);
         }
         self.may_change(&join(&dir.path, &name))?;
+        self.may_change_in(dir.node, None)?; // U1
         let id = self.new_node(Kind::Socket, (mode & 0o7777) as u16);
+        self.own(id, dir.node)?;
         self.names.insert(join(&dir.path, &name), id);
         page[..ATTRIBUTES].copy_from_slice(&self.attributes(Node::Upper(id))?.encode());
         Ok(0)
@@ -1454,7 +1561,9 @@ impl Server {
             return Err(error::EXISTS);
         }
         self.may_change(&join(&dir.path, &name))?;
+        self.may_change_in(dir.node, None)?; // U1
         let id = self.new_node(Kind::Symlink, 0o777);
+        self.own(id, dir.node)?;
         self.upper_mut(id).target = target.to_vec();
         self.names.insert(join(&dir.path, &name), id);
         Ok(0)
@@ -1475,6 +1584,7 @@ impl Server {
             return Err(error::IS_DIRECTORY);
         }
         self.may_change(&at)?;
+        self.may_change_in(dir.node, Some(node))?; // U1
         self.remove_name(&at, node);
         Ok(0)
     }
@@ -1489,6 +1599,10 @@ impl Server {
         }
         self.may_change(&from_at)?;
         self.may_change(&to_at)?;
+        // U1: w and x on both folders, and the sticky bit for what goes and what it replaces.
+        self.may_change_in(from_dir.node, Some(node))?;
+        let replaced = self.child(&to_dir, &to_name).ok().map(|(old, _, _)| old);
+        self.may_change_in(to_dir.node, replaced)?;
         if to_at.starts_with(&from_at) && to_at.get(from_at.len()) == Some(&b'/') {
             return Err(error::INVALID); // a folder into itself
         }
@@ -1603,10 +1717,43 @@ impl Server {
         if r.op == op::CLOSE {
             return self.close(r.handle).map_or_else(|e| e, |_| 0);
         }
+        // U1: a set of credentials, from now on; no slot either.
+        if r.op == op::CREDENTIALS {
+            let n = (r.handle as usize).wrapping_sub(1);
+            if n >= u16::MAX as usize {
+                return error::INVALID;
+            }
+            let halves = |w: u64| [w as u32, (w >> 32) as u32];
+            let [g0, g1] = halves(r.length);
+            let [g2, g3] = halves(r.path);
+            let [uid, gid] = halves(r.position);
+            if self.creds.len() <= n {
+                self.creds.resize(n + 1, None);
+            }
+            self.creds[n] = Some((uid, gid, [g0, g1, g2, g3], (r.confined as usize).min(4)));
+            return 0;
+        }
         if r.slot as usize >= SLOTS {
             return error::INVALID;
         }
         self.confined = r.confined;
+        // U1: the permissions are of what a program asks; what the server does on its own (a
+        // commit, VERIFY, CHECK...) is the kernel's.
+        self.cred = match r.op {
+            op::OPEN
+            | op::LOOK_UP
+            | op::CREATE
+            | op::TRUNCATE
+            | op::UNLINK
+            | op::MKDIR
+            | op::MKSOCK
+            | op::RENAME
+            | op::SYMLINK
+            | op::READLINK
+            | op::CHMOD
+            | op::CHOWN => r.cred,
+            _ => 0,
+        };
         let slot = slot_at(r.slot as usize);
         let page = unsafe { core::slice::from_raw_parts_mut(slot as *mut u8, 4096) };
         let data = unsafe { core::slice::from_raw_parts_mut((slot + DATA_OFFSET as u64) as *mut u8, SLOT_DATA) };
@@ -1719,7 +1866,10 @@ impl Server {
                         Err(e) => Err(e),
                     }
                 } else {
-                    self.upper_of_path(&path)
+                    // U1: w on it.
+                    self.resolve(&path, true)
+                        .and_then(|found| self.permits(found.node, 2))
+                        .and_then(|_| self.upper_of_path(&path))
                 };
                 id.and_then(|id| {
                     if self.upper(id).kind != Kind::File {
@@ -1752,21 +1902,50 @@ impl Server {
                 data[..n].copy_from_slice(&target[..n]);
                 Ok(n as i64)
             }),
-            op::CHMOD => {
+            op::CHMOD | op::CHOWN => {
+                // U1: only its owner.
                 let id = if r.path == 0 {
                     match self.handle(r.handle).map(|h| (h.node, h.path.clone())) {
-                        Ok((Node::Upper(id), _)) => Ok(id),
-                        Ok((Node::Lower(n), at)) => self.copy_up(&at, n),
+                        Ok((node, at)) => self.may_own(node).and_then(|_| match node {
+                            Node::Upper(id) => Ok(id),
+                            Node::Lower(n) => self.copy_up(&at, n),
+                        }),
                         Err(e) => Err(e),
                     }
                 } else {
-                    self.upper_of_path(&path)
+                    self.resolve(&path, true)
+                        .and_then(|found| self.may_own(found.node))
+                        .and_then(|_| self.upper_of_path(&path))
                 };
-                id.map(|id| {
+                id.and_then(|id| {
+                    if r.op == op::CHMOD {
+                        let u = self.upper_mut(id);
+                        u.mode = (r.position & 0o7777) as u16;
+                        u.dirty = true;
+                        return Ok(0);
+                    }
+                    // U1: chown: another owner, never (only root may, on Linux); a group, one of
+                    // its own.
+                    let (uid, gid) = (r.position as u32, r.length as u32);
+                    let had = (self.upper(id).uid, self.upper(id).gid);
+                    if let Some((me, my_gid, groups, n)) = self.who() {
+                        if uid != u32::MAX && uid != had.0 {
+                            return Err(error::NOT_PERMITTED);
+                        }
+                        if gid != u32::MAX && gid != had.1 && gid != my_gid && !groups[..n].contains(&gid) {
+                            return Err(error::NOT_PERMITTED);
+                        }
+                        let _ = me;
+                    }
                     let u = self.upper_mut(id);
-                    u.mode = (r.position & 0o7777) as u16;
+                    if uid != u32::MAX {
+                        u.uid = uid;
+                    }
+                    if gid != u32::MAX {
+                        u.gid = gid;
+                    }
                     u.dirty = true;
-                    0
+                    Ok(0)
                 })
             }
             op::PAGES => self.handle(r.handle).map(|h| h.node).and_then(|node| {

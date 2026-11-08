@@ -1,12 +1,14 @@
 //! helix-term (docs/ampliacion.md, K1): a terminal on the screen. It opens /dev/fb0 and the
-//! keyboards of /dev/input, makes a pseudo-terminal (Y1), and runs `sh -i` on its slave, as the
-//! leader of a session of its own; when the shell ends, it starts another. The screen is a grid
+//! keyboards of /dev/input, makes a pseudo-terminal (Y1), and runs on its slave, as the leader of
+//! a session of its own, its login (U1, login.rs: `helix-term --login`), which becomes the user's
+//! shell; when that ends, it starts another. The screen is a grid
 //! of the kernel's letters (helix-kernel/src/font.txt), 12 by 18 pixels from the top left
 //! corner; what the shell writes goes through grid.rs, and the keys through keys.rs. A key held
 //! repeats after 500 ms, every 33 ms. With no screen, it waits and does nothing.
 
 mod grid;
 mod keys;
+mod login;
 mod sys;
 
 use std::os::fd::RawFd;
@@ -169,10 +171,14 @@ fn keyboards() -> Vec<RawFd> {
 }
 
 fn shell(slave: &str) -> i64 {
-    sys::spawn_shell(slave, "/bin/sh", &["sh", "-i"], &["TERM=vt100", "HOME=/", "PATH=/usr/bin:/bin", "PS1=$ "])
+    // U1: its login first, which becomes the shell.
+    sys::spawn_shell(slave, "/usr/bin/helix-term", &["helix-term", "--login"], &["TERM=vt100", "PATH=/usr/bin:/bin"])
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--login") {
+        login::run();
+    }
     let screen = match Screen::open() {
         Ok(s) => s,
         Err(why) => {

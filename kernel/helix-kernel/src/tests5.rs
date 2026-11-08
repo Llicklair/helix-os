@@ -281,6 +281,7 @@ fn cold_cache() {
         length: 1,
         path: 0,
         confined: 0,
+        cred: 0,
     };
     if let Ok((_, slot)) = storage::call(request, None) {
         storage::free(slot);

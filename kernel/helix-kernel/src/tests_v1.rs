@@ -23,7 +23,8 @@ pub fn boot() -> Option<u32> {
 
 /// What volume `v`'s server says of its disk (DISK).
 fn disk_info(v: usize) -> DiskInfo {
-    let request = Request { op: op::DISK, slot: 0, tag: 0, handle: 0, position: 0, length: 0, path: 0, confined: 0 };
+    let request =
+        Request { op: op::DISK, slot: 0, tag: 0, handle: 0, position: 0, length: 0, path: 0, confined: 0, cred: 0 };
     match storage::call_on(v, request, None, &[]) {
         Ok((n, slot)) => {
             let mut data = vec![0u8; DiskInfo::SIZE];

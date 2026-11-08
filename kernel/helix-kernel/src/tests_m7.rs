@@ -76,7 +76,7 @@ fn check(argv: &[&[u8]]) -> Ran {
 /// Asks the file server from this kernel thread: its result, and the first `room` bytes of
 /// its slot's data.
 pub(crate) fn ask(op: u8, room: usize) -> (i64, Vec<u8>) {
-    let request = Request { op, slot: 0, tag: 0, handle: 0, position: 0, length: 0, path: 0, confined: 0 };
+    let request = Request { op, slot: 0, tag: 0, handle: 0, position: 0, length: 0, path: 0, confined: 0, cred: 0 };
     match storage::call(request, None) {
         Ok((n, slot)) => {
             let mut data = vec![0u8; room];
@@ -427,7 +427,7 @@ pub fn readonly(r: &mut Report) {
     // The file, from the server: of the layer, with what was written.
     let kept = {
         let request =
-            Request { op: op::OPEN, slot: 0, tag: 0, handle: 0, position: 0, length: 0, path: 0, confined: 0 };
+            Request { op: op::OPEN, slot: 0, tag: 0, handle: 0, position: 0, length: 0, path: 0, confined: 0, cred: 0 };
         match storage::call(request, Some(b"/tmp/s")) {
             Ok((handle, slot)) => {
                 let inode = storage::attributes(slot).inode;

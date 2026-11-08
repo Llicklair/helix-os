@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""ampliacion.md, U1: the accounts of the sealed system, as an installer would make them, with the
+standard library only.
+
+    accounts.py <etc folder>
+
+writes passwd, group and shadow there: `helix` (1000, the user of hito N10, at home in /wine)
+and `ana` (1001, at home in /home/ana, on the data volume of V1), each with a group of the same
+number. Their passwords are in Hélix's own form, PBKDF2 with HMAC-SHA256 (RFC 8018, RFC 2104):
+
+    $helix-pbkdf2-sha256$<rounds>$<salt, 16 bytes in hex>$<key, 32 bytes in hex>
+
+The salt comes from the user's name, so that the same disk comes out every time (kernel/run.sh
+makes it so); a machine of its own would get a random one. These passwords are the test
+machine's: the boot tests type them.
+"""
+import hashlib
+import os
+import sys
+
+ROUNDS = 100_000
+ACCOUNTS = [
+    # name, uid, gecos, home, password
+    ("helix", 1000, "Hélix", "/wine", "puerta-helix"),
+    ("ana", 1001, "Ana", "/home/ana", "puerta-ana"),
+]
+
+
+def hashed(name, password):
+    salt = hashlib.sha256(b"helix accounts salt: " + name.encode()).digest()[:16]
+    key = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, ROUNDS, 32)
+    return f"$helix-pbkdf2-sha256${ROUNDS}${salt.hex()}${key.hex()}"
+
+
+def main():
+    if len(sys.argv) != 2:
+        print(__doc__)
+        return 2
+    etc = sys.argv[1]
+    os.makedirs(etc, exist_ok=True)
+    with open(os.path.join(etc, "passwd"), "w", encoding="utf-8", newline="\n") as f:
+        for name, uid, gecos, home, _ in ACCOUNTS:
+            f.write(f"{name}:x:{uid}:{uid}:{gecos}:{home}:/bin/sh\n")
+    with open(os.path.join(etc, "group"), "w", encoding="utf-8", newline="\n") as f:
+        for name, uid, _, _, _ in ACCOUNTS:
+            f.write(f"{name}:x:{uid}:\n")
+    with open(os.path.join(etc, "shadow"), "w", encoding="utf-8", newline="\n") as f:
+        for name, _, _, _, password in ACCOUNTS:
+            f.write(f"{name}:{hashed(name, password)}:20400:0:99999:7:::\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -71,12 +71,20 @@ mod tests_n13;
 mod tests_n15;
 mod tests_p1;
 mod tests_sys;
+mod tests_u1;
 mod tests_v1;
 mod timers;
 #[cfg(feature = "trace")]
 mod trace;
 mod trap;
 mod tty;
+mod users;
+// U1: entering as a user, and the SHA-256 it checks passwords with (helix-user's own, the same
+// file).
+mod login;
+#[allow(dead_code)]
+#[path = "../../helix-user/src/sha256.rs"]
+mod sha256;
 
 use helix_bootinfo::{BootInfo, MAGIC};
 

@@ -402,6 +402,7 @@ pub fn execve(frame: *mut TrapFrame) -> *mut TrapFrame {
     p.exe = image.exe;
     p.cmdline = image.cmdline;
     p.execed = true; // G1: its parent may not change its group any more
+    p.creds.exec(); // U1: its saved ids, the effective ones
     p.confinement = image.confinement; // mejora 10: its profiles, and the new program's
     p.exec_path = Vec::new();
     p.clear_tid = 0;
@@ -483,7 +484,10 @@ extern "sysv64" fn keeper(_: u64) -> ! {
                 let envp: Vec<&[u8]> = exec.envp.iter().map(Vec::as_slice).collect();
                 // Mejora 10: under the profiles it has.
                 let now = without_interrupts(|| sched::linux_of(exec.id).and_then(|t| t.confinement.clone()));
-                let loaded = task::load_from_disk(&exec.path, &argv, &envp, now.as_ref()).map_err(|(errno, _)| errno);
+                // U1: for who runs it.
+                let creds = without_interrupts(|| sched::linux_of(exec.id).map(|t| t.creds)).unwrap_or_default();
+                let loaded =
+                    task::load_from_disk(&exec.path, &argv, &envp, now.as_ref(), &creds).map_err(|(errno, _)| errno);
                 without_interrupts(|| {
                     if sched::running(exec.id) {
                         unsafe { (*LOADED.get()).insert(exec.id, loaded) };
