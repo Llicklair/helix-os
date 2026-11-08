@@ -693,6 +693,11 @@ pub fn ended(id: u64, ending: Ending) {
         SIGNALED[sig as usize % 65].fetch_add(1, Ordering::Relaxed);
     }
     t.close_all();
+    // A session's leader that ends leaves its terminal of control free (Y1, K1: a new shell on
+    // the same terminal makes it its own).
+    if t.sid == pid {
+        crate::tty::leader_ended(pid);
+    }
     let (parent, exit_signal) = (t.parent, t.exit_signal);
     if id != pid {
         wake_keeper_to_free();

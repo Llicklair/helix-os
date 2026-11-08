@@ -51,6 +51,10 @@ name = "helix-sound"
 version = "0.1.0"
 
 [[package]]
+name = "helix-term"
+version = "0.1.0"
+
+[[package]]
 name = "helix-user"
 version = "0.1.0"
 dependencies = [

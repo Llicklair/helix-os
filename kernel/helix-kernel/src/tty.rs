@@ -529,6 +529,26 @@ pub fn close_master(pty: &Rc<RefCell<Pty>>) {
     forget(pty, number);
 }
 
+/// Session `sid`'s leader ended: its terminal of control is nobody's, and its group in the
+/// foreground gets SIGHUP, as Linux's disassociate_ctty does on exit.
+pub fn leader_ended(sid: u64) {
+    let Some(pty) = control_of(sid) else { return };
+    let pgrp = {
+        let mut t = pty.borrow_mut();
+        let pgrp = t.pgrp;
+        (t.session, t.pgrp) = (0, 0);
+        pgrp
+    };
+    if pgrp != 0 {
+        signals::send_group(pgrp, SIGHUP);
+    }
+}
+
+/// Whether session `sid` has a terminal of control (K1's test asks).
+pub fn has_control(sid: u64) -> bool {
+    control_of(sid).is_some()
+}
+
 /// A descriptor of the slave (or /dev/tty) closed.
 pub fn close_slave(pty: &Rc<RefCell<Pty>>) {
     let number = {

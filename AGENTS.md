@@ -459,6 +459,11 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `signals::send_group`.
   - Una prueba de terminales que corra en Linux tiene que cerrar el maestro en los hijos que hace:
     lo heredan con `fork`, y el esclavo no se cuelga mientras quede uno abierto.
+  - K1, `helix-term` (`kernel/helix-term`): dibuja con la misma `font.txt` que el núcleo, y
+    `kernel/k1.py` lee las capturas de QMP letra a letra con ella. Si cambias la letra o el
+    tamaño de la celda (12 por 18), cambia los dos.
+  - El servicio `consola` (`kernel/services.d/consola`) se mantiene vivo en todo arranque del
+    sistema: sin pantalla, `helix-term` espera sin hacer nada.
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).

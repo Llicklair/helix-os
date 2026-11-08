@@ -130,6 +130,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_d5::run(&mut r);
         verdict(r)
     }
+    // ampliacion.md, K1: the boot of the terminal on the screen (kernel/k1.sh).
+    if crate::tests_k1::boot() {
+        arch::enable_interrupts();
+        crate::tests_k1::run(&mut r);
+        verdict(r)
+    }
     // ampliacion.md, the second batch: one order, on Hélix and on Linux (kernel/both.sh).
     if crate::tests_both::boot() {
         arch::enable_interrupts();

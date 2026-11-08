@@ -446,7 +446,7 @@ diseño y su prueba antes):
 |---|---|---|
 | G1 | Grupos de procesos y sesiones, y procesos parados y reanudados | construida |
 | Y1 | Pseudoterminales (`/dev/ptmx`) y la disciplina de línea de Linux | construida |
-| K1 | `helix-term`: una terminal en la pantalla, y el sistema arranca en ella | por construir |
+| K1 | `helix-term`: una terminal en la pantalla, y el sistema arranca en ella | construida |
 | E1 | Apagar y reiniciar de verdad (ACPI) | por construir |
 | V1 | Un `/home` que se guarda entre arranques | por construir |
 | U1 | Usuarios: cuentas, contraseñas, dueños y permisos, e inicio de sesión | por construir |
@@ -661,3 +661,26 @@ pruebas, el escritorio de N13 o la consola de la persona.
   - que tras `exit` vuelve a haber un indicador: otra shell.
 - En el núcleo: `helix-term` corre en la personalidad Linux, y su shell lidera su sesión con el
   esclavo como terminal de control.
+
+**Construida (2026-11-08)**:
+- `kernel/helix-term`: `grid.rs` (la rejilla y lo que hace cada secuencia), `keys.rs` (el
+  teclado) y `main.rs` (la pantalla, la pareja, la shell y el bucle). El servicio está en
+  `kernel/services.d/consola`.
+- La prueba es `tests_k1.rs`, `kernel/k1.sh` y `k1.py` (`ONLY=K1 RUNS=0 bash kernel/run.sh`).
+  `k1.py` lee la pantalla con la misma `font.txt`.
+
+En el primer arranque de desarrollo pasó todo:
+- las cinco comprobaciones de la pantalla: el indicador, `echo hola $((6*7))` con su «hola 42», ^C
+  que paró `sleep 30` en 0,7 s, `stty size` con «44 106», y otra shell tras `exit`;
+- las dos del núcleo: la shell lidera su sesión con el terminal como suyo, antes y después de
+  `exit`.
+
+No cuenta: falta su tanda. Y falta ver que el arranque del sistema (SYS) sigue pasando con la
+consola en marcha.
+
+Por el camino:
+- Una shell nueva no podía hacer suyo el terminal: la sesión de la que acabó seguía apuntada en
+  él. Ahora, cuando acaba el líder de una sesión, su terminal queda libre y su grupo en primer
+  plano recibe `SIGHUP`, como hace el `disassociate_ctty` de Linux al salir (`tty::leader_ended`).
+- A la derecha y abajo de la rejilla quedaba lo que había dibujado el núcleo: `helix-term` borra
+  ahora toda la pantalla al empezar.

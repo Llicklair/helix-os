@@ -55,6 +55,7 @@ mod tests9;
 mod tests_both;
 mod tests_d4;
 mod tests_d5;
+mod tests_k1;
 mod tests_m10;
 mod tests_m11;
 mod tests_m12;
