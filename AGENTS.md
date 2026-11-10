@@ -54,6 +54,8 @@ ONLY=N12 RUNS=0 bash kernel/run.sh              # solo el arranque de N12 (kerne
 ONLY=N13 RUNS=0 N13_HELIX_ONLY=1 bash kernel/run.sh   # solo el arranque del escritorio (kernel/n13.sh), y sin el de Linux
 ONLY=N15 RUNS=0 bash kernel/run.sh              # solo el arranque de la red (kernel/n15.sh): Hélix y luego Linux, con la misma red y los mismos programas
 bash kernel/m13.sh                              # mejora 13 mientras se hace: el núcleo nuevo, con el disco y la partición de arranque de un kernel/run.sh anterior, un arranque con -smp 4 y otro con -smp 1 (nunca cuenta como pasada)
+ONLY=M13 SMP=4 bash kernel/m13.sh               # mejora 13: el disco, N8 cuatro veces y S2 a S4 (para buscar carreras entre CPUs; nunca cuenta como pasada)
+bash kernel/m13-linux.sh                        # mejora 13, S6: lo de S2 en el Linux de Ubuntu, con -smp 4, con el disco de un kernel/run.sh anterior (nunca cuenta como pasada)
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" ubuntu:24.04 bash /src/kernel/n13-debs.sh > kernel/n13-debs.txt   # rehace la lista de paquetes de N13
 MSYS_NO_PATHCONV=1 python kernel/helixfs.py disk.img --tree out/   # la imagen helixfs (docs/helixfs.md) y su árbol; con --file DESTINO=ORIGEN, programas (N6)
 
@@ -534,15 +536,44 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     hilo del núcleo con interrupciones, que puede seguir en otra CPU) y su bucle ocioso, que no es una
     ranura (la CPU de arranque lo tiene en su pila de CPU). `smp::this()` solo con las interrupciones
     apagadas. Un hilo corre en una sola CPU a la vez (`Thread::cpu`).
-  - Hasta la fase 3 (S3: invalidar la TLB de las demás CPUs), dos hilos de un mismo espacio de
-    direcciones no corren a la vez (`sched::busy_elsewhere`), y al cambiar de hilo `trap_common` carga
-    CR3 (toda la TLB, también con el mismo espacio) ya fuera de la pila del que deja: cargado antes en
-    `switch_once`, la CPU volvía a tomar entradas de esa pila, y escribir luego el primer marco de un
-    hilo nuevo en la ranura reutilizada iba a parar al marco viejo. Entre medias nada necesita el
-    espacio siguiente: el núcleo llega a la memoria de una tarea recorriendo él sus tablas
-    (`syscall::copy_user`), nunca por CR3. El bucle ocioso corre sobre las tablas del núcleo. Así
-    ninguna CPU traduce con lo que otra quitó, pero los hilos de un proceso de Linux aún no corren en
-    paralelo.
+  - Al cambiar de hilo `trap_common` carga CR3 (toda la TLB, también con el mismo espacio) ya fuera de
+    la pila del que deja: cargado antes en `switch_once`, la CPU volvía a tomar entradas de esa pila, y
+    escribir luego el primer marco de un hilo nuevo en la ranura reutilizada iba a parar al marco
+    viejo. Entre medias nada necesita el espacio siguiente: el núcleo llega a la memoria de una tarea
+    recorriendo él sus tablas (`syscall::copy_user`), nunca por CR3. El bucle ocioso corre sobre las
+    tablas del núcleo.
+  - Mejora 13, fase 3 (S3): los hilos de un mismo proceso corren a la vez en varias CPUs (ya no hay
+    `busy_elsewhere`). Cuando una entrada al núcleo quita o rebaja una página de un espacio que otra
+    CPU tiene en CR3 (`PerCpu::root`), `memory` lo apunta en `tlb.rs`, y la página física se suelta
+    después. Antes de soltar el cerrojo, `tlb::finish` pide a cada una de esas CPUs que vacíe su TLB
+    (`PerCpu::flush_wanted` y un IPI `FLUSH`) y espera a que lo haga (`flush_done`). Una CPU contesta
+    en la interrupción `FLUSH`, que no toma el cerrojo, o, si espera el cerrojo con las interrupciones
+    apagadas, en su bucle de espera (`bkl::wait_for`, `smp::flush_if_asked`): si no, las dos se
+    esperarían para siempre. Así `munmap` y `mprotect` no vuelven antes, y nada se suelta antes.
+    `memory::destroy_address_space` se para si otra CPU aún tiene ese espacio.
+  - La mitad del núcleo también: la CPU que crea un hilo escribe su primer marco en la pila del hilo
+    y la guarda en su TLB hasta su siguiente cambio. Por eso `memory::free_kernel_stack` suelta los
+    marcos solo tras una ronda de `FLUSH` a todas las CPUs que no están en su bucle ocioso
+    (`tlb::kernel_stack_gone`). Sin eso, el primer marco de un hilo nuevo en una ranura reusada iba
+    al marco viejo, y el hilo arrancaba de ceros (un `#GP` en el `iretq` de `trap_common`). Código
+    nuevo que toque la pila de un hilo que no corre en esa CPU tiene el mismo problema.
+  - Dos hilos que fallan a la vez en la misma página sin tocar: el segundo la encuentra ya puesta.
+    `linux::fault` mira primero si la página ya permite el acceso (`allows_now`), y entonces solo
+    invalida su entrada y vuelve. `execve` espera (`sched::retry_later`) hasta que ninguna otra CPU
+    corre el espacio viejo, salvo el prestado de `vfork`.
+  - La afinidad (S4): `Thread::affinity`, que heredan los hilos y procesos nuevos. `can_run` la mira, y
+    `must_leave` saca a un hilo de una CPU que ya no le toca. Una llamada al sistema que se queda sin
+    hacer porque el hilo deja su CPU a la entrada se repite (`rip -= 2`) cuando vuelve a correr.
+    `/sys/devices/system/cpu/online` y `possible` dicen las CPUs en marcha (`smp::online_mask`).
+  - El APIC (para la mejora 14): `apic.rs` va por la ventana de memoria o, si el firmware dejó el modo
+    x2APIC (`IA32_APIC_BASE`, EXTD), por los MSR. La CPU de arranque mira el modo (`apic::learn_mode`)
+    antes de tocar su APIC, y las demás se ponen en el mismo al arrancar (`apic::match_mode`). La MADT
+    da CPUs con entradas de tipo 0 y de tipo 9. Una línea de arranque (`smp::tell_firmware`) dice lo
+    que dejó el firmware. `X2APIC=1 SMP=4 bash kernel/m13.sh` lo prueba en QEMU (un fichero de arranque
+    `x2apic`).
+  - S6: `bkl::wait_for` cuenta las esperas de cada CPU (`PerCpu::lock_waits` y `lock_cycles`), y
+    `tests_m13.rs` las dice en líneas de desarrollo. `kernel/m13-linux.sh` corre lo de S2 en el Linux
+    de Ubuntu, en la misma máquina emulada.
   - Una tarea que otra CPU termina, congela o para (G1, `sched::set_stopped`) mientras corre, o una de
     Linux cuando se abre la consola de la persona (P1, `sched::PERSON`), deja su CPU en su siguiente
     entrada al núcleo (`sched::must_leave`, y un `WAKE` para que sea ya): no hace ni una llamada más.

@@ -3281,6 +3281,146 @@ disco de un `kernel/run.sh` anterior, y nunca como pasada.
   una, ninguna encontró nada distinto de lo que dejó, y con `-smp 4` cada una pasó por las cuatro
   CPUs.
 
+### Fase 3: la TLB de las demás CPUs, la afinidad y lo medido (2026-11-10)
+
+La fase 3 deja que los hilos de un mismo proceso corran a la vez en varias CPUs, y añade las
+pruebas de S2, S3 y S4 (`tests_m13.rs`, al final del arranque normal, con al menos 4 CPUs). Los
+criterios no se han movido.
+
+**El diseño de la invalidación (S3)**. Cuando una entrada al núcleo quita una página (`munmap`) o le
+quita derechos (`mprotect`, la alternancia W^X) en un espacio que otra CPU tiene en CR3, el núcleo lo
+apunta. El marco de la página no se suelta todavía. Al final de esa entrada, antes de soltar el
+cerrojo grande, pide a cada una de esas CPUs que vacíe su TLB y espera a que lo haga; luego suelta
+los marcos (`tlb.rs`). Así `munmap` y `mprotect` no vuelven al anillo 3 hasta que ninguna CPU puede
+traducir con lo de antes.
+
+Para pedirlo había dos caminos: esperar el cerrojo con las interrupciones encendidas, o mirar la
+petición mientras se espera. **Se eligió mirarla mientras se espera**: cada CPU tiene un contador de
+peticiones y otro de respuestas (`flush_wanted` y `flush_done`, en su bloque). La CPU que pide suma
+uno al primero y le manda un IPI `FLUSH`. La otra puede estar:
+- **En el anillo 3 o en su bucle ocioso**: toma el IPI, que no necesita el cerrojo, vacía su TLB y
+  contesta.
+- **Esperando el cerrojo**, con las interrupciones apagadas: no puede tomar el IPI, pero su bucle de
+  espera mira su contador en cada vuelta (`bkl::wait_for`) y contesta desde ahí.
+- **Saliendo del núcleo**, ya sin el cerrojo y antes de `iretq`: toma el IPI en cuanto vuelve al
+  anillo 3.
+
+Con las interrupciones encendidas mientras se espera, una interrupción llegaría a una CPU que aún no
+tiene el cerrojo y que, para atenderla, tendría que tomarlo. Todo el camino de entrada, que hoy corre
+con las interrupciones apagadas hasta tener el cerrojo, tendría que poder interrumpirse. Mirar la
+petición son unas líneas en el bucle de espera y no cambia nada más. Con solo el IPI y las
+interrupciones apagadas, la CPU que pide y la que espera el cerrojo se esperarían la una a la otra
+para siempre.
+
+Lo que no hace falta pedir:
+- **Las CPUs que corren otro espacio**: cada cambio de hilo ya carga CR3 (`trap_common`), así que una
+  CPU solo guarda en su TLB entradas del espacio que corre ahora (`PerCpu::root`).
+- **Dar más derechos**: una entrada vieja solo hace fallar el acceso, y el fallo encuentra la página
+  como está.
+
+Lo que la fase 3 encontró al quitar `busy_elsewhere`, antes de arrancar, y arregló:
+- **Dos hilos que fallan a la vez en la misma página**: el segundo, al tomar el cerrojo, la
+  encuentra ya puesta, y la habría puesto otra vez. Ahora `linux::fault` mira primero si la página ya
+  permite el acceso.
+- **`execve` en un proceso con más hilos**: soltaba el espacio viejo mientras otro hilo, en otra
+  CPU, aún no lo había dejado. Ahora espera a que ninguna CPU lo tenga (salvo el que presta `vfork`).
+  Además, si algo llegara a soltar un espacio que otra CPU aún tiene, el núcleo se para
+  (`memory::destroy_address_space`).
+- **Una llamada al sistema que se queda sin hacer**, porque el hilo deja su CPU en la entrada (lo
+  terminan, lo congelan o ya no es de su afinidad), volvía con lo que hubiera en `rax`. Ahora se
+  repite cuando el hilo vuelve a correr.
+
+**La afinidad (S4)**. Cada hilo tiene sus CPUs (`sched_setaffinity` y `sched_getaffinity`, que las
+cuentan entre las que hay), y un hilo o proceso nuevo hereda las de quien lo crea, como en Linux. Una
+CPU solo toma hilos de su afinidad; uno que se queda sin CPU porque su afinidad no la incluye
+despierta a una de las suyas. `/sys/devices/system/cpu/online` y `possible` dicen las CPUs en marcha
+(`0-3`).
+
+**Para la mejora 14**: una línea de arranque dice lo que dejó el firmware. Dice `IA32_APIC_BASE` y si
+tiene el modo x2APIC (EXTD), cuántas entradas de cada tipo tiene la MADT y cuántas CPUs arrancaron.
+Con x2APIC encendido, el núcleo usa el APIC por sus MSR en vez de por la ventana de memoria, y las
+demás CPUs se ponen en el mismo modo al arrancar. La MADT da CPUs también por sus entradas de tipo
+9. En QEMU, un fichero de arranque `x2apic` (`X2APIC=1 bash kernel/m13.sh`) enciende el modo para
+probarlo. Esto va más allá de lo que la mejora 13 dijo cubrir («sin x2APIC»), y no cambia sus
+criterios. **El camino por los MSR no se ha probado**: el QEMU del constructor (8.2) no tiene x2APIC
+sin KVM. Con `-cpu max,+x2apic` dice «TCG doesn't support requested feature», y el núcleo dice que
+la CPU no lo tiene y sigue con la ventana de memoria.
+
+**Cómo se mide S2**: «con 4 CPUs y con 1» es el mismo programa en el mismo arranque con `-smp 4`,
+una vez solo en la CPU 0 (`sched_setaffinity`, con `linux-check calc` y `linux-check pin`) y otra en
+las cuatro. Así es la misma máquina, a la misma hora y con la misma carga en el PC. En Linux se hace
+igual (`kernel/m13-linux.sh`). El arranque con `-smp 1` dice también, en una línea de desarrollo, lo
+que tardan allí.
+
+**Lo que dieron los arranques de desarrollo**, como pasó (`kernel/m13.sh`, nunca una pasada):
+- **Primero, con `-smp 4`** (con otro QEMU del constructor corriendo al lado). M13.1 a M13.4
+  pasaron a la primera. Fallaron:
+  - N8.5: los marcos libres pasaron de 246 967 a 246 968. Se encontró por qué en `tlb.rs`. Con la
+    tabla de marcos por soltar llena, la invalidación se hacía allí mismo, pero el marco que no
+    cabía se guardaba después, sin nada pendiente que lo soltara. Se soltaba en la invalidación de
+    una entrada posterior. El `sort` de N8 suelta 64 MiB de golpe mientras sus otros hilos corren
+    en otras CPUs, y la tabla tenía 64 huecos. Ahora ese marco se suelta en el acto, y la tabla
+    tiene 512.
+  - M10.5 y M12.3, porque fallaba algo anterior.
+  - M11.1, con 499 331 ciclos.
+- **Después, con `-smp 4` y con `-smp 1`** (con otro QEMU del constructor al lado al empezar):
+  - Con `-smp 4` pasaron 91 comprobaciones. Fallaron M11.1 (497 839) y M12.3, por M11.1.
+  - Con `-smp 1` pasaron 88. Fallaron M11.1 (476 620) y M12.3.
+  - N2.6 dio 857 y 735 ciclos; N3.6, 128 505 y 114 662.
+- **Tercero, con `X2APIC=1` y `-smp 4`** (sin x2APIC, como se ha dicho; con otro QEMU del
+  constructor al lado), **el arranque se paró en N8.5**: un fallo de protección general en el `iretq`
+  de `trap_common`, en el anillo 0. En el `-smp 1` que siguió pasaron 88 comprobaciones, y fallaron
+  M11.1 (458 153) y M12.3.
+  - Para verlo de cerca: `ONLY=M13 SMP=4 bash kernel/m13.sh` (el disco, N8 cuatro veces y luego S2
+    a S4), y una línea más en el pánico: la CPU, su hilo, su CR3 y las cinco palabras a las que
+    volvía `iretq`. Se repitió en la tercera vuelta de N8: la CPU 1 volvía a un hilo nuevo con su
+    primer marco todo a cero.
+  - **Por qué**: la CPU que crea un hilo escribe su primer marco en la pila del núcleo del hilo, y
+    guarda esa pila en su TLB hasta su siguiente cambio de hilo. Con los hilos de un proceso en
+    varias CPUs, esa CPU puede seguir con su propio hilo mientras el nuevo corre en otra, termina y
+    suelta su pila. La ranura se da a otro hilo nuevo, y su primer marco, escrito por la entrada
+    vieja, iba al marco físico viejo: ya libre, y quizá de otro. El marco nuevo se quedaba a cero.
+    En la fase 2 no podía pasar, porque el hilo nuevo no corría hasta que su creador dejaba la CPU,
+    y eso carga CR3.
+  - **Arreglo** (646bac1): los marcos de una pila del núcleo se sueltan solo cuando todas las demás
+    CPUs que no están en su bucle ocioso han vaciado su TLB. Una ronda de `FLUSH` al soltarla. Una
+    CPU en su bucle ocioso cargó CR3 al entrar en él y no ha tocado ninguna pila desde entonces.
+  - Después, dos arranques de `ONLY=M13` (ocho vueltas de N8) pasaron enteros.
+- **Cuarto, con el arreglo, con `-smp 4` y con `-smp 1`** (sin otro QEMU al lado):
+  - Con `-smp 4` pasaron 91 comprobaciones. Fallaron M11.1 (487 190) y M12.3.
+  - Con `-smp 1` pasaron 88. Fallaron M11.1 (461 907) y M12.3.
+  - N2.6 dio 907 y 747 ciclos; N3.6, 125 978 y 115 592.
+  - `calc 4` con 1, 2 y 4 CPUs: 140, 72 y 39 ms (2,95 veces menos). `sort`: 1 217, 911 y 789 ms.
+  - En el arranque con `-smp 1`, `calc 4` tardó 141 ms, lo mismo que en la CPU 0 sola del
+    arranque con `-smp 4`. El `sort`, 3 838 millones de ciclos, frente a 4 298 millones en la CPU 0
+    sola con `-smp 4`.
+
+**S2 y S6**, del segundo arranque con `-smp 4`, y de Linux el mismo día en la misma máquina
+emulada (`kernel/m13-linux.sh`, sin otro QEMU al lado):
+
+| | 1 CPU | 2 CPUs | 4 CPUs | 1 / 4 |
+|---|---|---|---|---|
+| `linux-check calc 4`, Hélix | 139 ms | 72 ms | 38 ms | 2,82 (el primero, 2,79) |
+| `linux-check calc 4`, Linux | 167 ms | 83 ms | 58 ms | 2,88 |
+| `sort --parallel=4`, Hélix | 1 232 ms | 941 ms | 794 ms | 1,55 |
+| `sort --parallel=4`, Linux | 1 259 ms | 812 ms | 675 ms | 1,87 |
+
+El `sort` escribe lo mismo en todos los casos, en Hélix y en Linux: `a74b0b7f…a731b`. En Hélix,
+`calc 4` en las cuatro CPUs tarda un tercio menos que en Linux, y en una sola, algo menos también.
+
+**Las esperas por el cerrojo grande** (S6), en el segundo arranque:
+- **Con los 4 hilos de `calc` en las 4 CPUs**: entre 7 y 11 esperas por CPU, de 1,2 a 2 millones de
+  ciclos en total cada una.
+- **Durante la prueba de N4** (sus casos y lo demás de esa prueba):
+  - CPU 0: 9 729 esperas, 1 378 millones de ciclos.
+  - CPU 1: 9 618 esperas, 254 millones.
+  - CPU 2: 84 esperas, 748 millones.
+  - CPU 3: 3 esperas, 0,7 millones.
+- **La CPU 0 durante N4, en los otros arranques**: 11 280 esperas y 12 093 millones de ciclos en el
+  primero, 11 150 y 4 619 millones en el tercero, 11 061 y 4 289 millones en el cuarto. Varía mucho
+  entre arranques, y no se ha mirado de dónde sale.
+- **Con `-smp 1`**: ninguna espera. La CPU de arranque es la única y el cerrojo no se toma.
+
 ## Mejora 14 · el núcleo en un PC de verdad: este (fijada el 2026-11-10, antes de escribir el código)
 
 Hasta hoy el núcleo solo ha corrido en QEMU, y está hecho para eso:
