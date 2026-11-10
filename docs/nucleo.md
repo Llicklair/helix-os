@@ -3194,3 +3194,81 @@ En QEMU con OVMF, sin KVM (cada CPU emulada es un hilo de QEMU):
 - **Hardware de verdad**: solo la MADT y las CPUs de QEMU, sin x2APIC, sin NUMA, y sin quitar o
   poner CPUs en marcha.
 - **Hélix Live** no cambia: corre sobre Linux, que ya usa todas las CPUs.
+
+## Mejora 14 · el núcleo en un PC de verdad: este (fijada el 2026-11-10, antes de escribir el código)
+
+Hasta hoy el núcleo solo ha corrido en QEMU, y está hecho para eso:
+- **Solo conoce dispositivos virtio** (el disco, la entrada y la red) y la pantalla que deja UEFI. Un
+  PC no tiene ninguno virtio.
+- **El tiempo da por hecho QEMU**: el temporizador del APIC se programa con una cuenta fija, porque
+  QEMU cuenta a 1 GHz. Un PC cuenta a la velocidad de su propio reloj, y cada tick duraría otra cosa.
+- **Todo lo que dice va por el puerto serie**, y en el PC no hay nadie al otro lado. La pantalla solo
+  enseña una barra por prueba, verde o roja.
+- **El disco del sistema es un dispositivo virtio** que QEMU sirve desde un fichero.
+
+**El PC** es el de Marcos, que lo eligió el 2026-11-06:
+- Placa Gigabyte Z390 GAMING X, Intel Core i7-8700 (6 núcleos, 12 hilos), 32 GiB.
+- Un NVMe WD_BLACK SN770 de 1 TB, y una controladora SATA AHCI de Intel con tres discos.
+- Red Intel I219-V y USB 3.1 de Intel (xHCI).
+- Una GeForce GTX 1070, de la que solo se usa la pantalla que deja UEFI.
+- Secure Boot, apagado.
+
+Es también el ordenador de desarrollo: mientras Hélix corre en él, Windows no. Cada prueba en el PC
+la arranca Marcos, desde el pendrive, y al acabar el PC vuelve solo a Windows.
+
+Se hace como mejora, no como hito, para no volver a correr los números de N16 y N17.
+
+**Diseño**:
+- **Un pendrive** con tres particiones:
+  - La de arranque (FAT): el cargador y los ficheros de arranque, los mismos que en QEMU.
+  - El disco helixfs, el mismo que en QEMU, byte a byte.
+  - Una pequeña donde Hélix escribe lo que ha pasado.
+- **Un driver por dispositivo**. Cada uno es una tarea del anillo 3 con solo su dispositivo, como
+  `virtio-blk` y `virtio-net`, y sondea, sin interrupciones, como ellos:
+  - `xhci`: la controladora USB, y por ella el pendrive (almacenamiento masivo USB: Bulk-Only y
+    SCSI) y el teclado (HID, con el protocolo de arranque).
+  - `nvme` y `ahci`: los discos internos, **solo para leer**. El código de esos drivers no tiene
+    ningún comando de escritura.
+  - `e1000e`: la red, el I219-V, debajo de la pila de N15, en el sitio de `virtio-net`.
+- **El tiempo**: el núcleo mide al arrancar a qué velocidad cuentan el temporizador del APIC y el
+  TSC, contra el PIT, y no da nada por hecho.
+- **Lo que pasa, a la vista y guardado**:
+  - La pantalla enseña cada prueba en una línea de texto, con una letra de 8×16 hecha en el
+    repositorio.
+  - Todo lo que hoy va al puerto serie se escribe también en la tercera partición del pendrive.
+  - De vuelta en Windows, `kernel/real.sh` lo lee y lo juzga, como `kernel/run.sh` juzga los
+    arranques de QEMU.
+- **Al acabar, el núcleo reinicia el PC** con el registro de reinicio de la FADT.
+- **El pendrive lo prepara `kernel/real.sh`**:
+  - Lo escribe solo si Windows dice que es un disco USB.
+  - Antes, enseña su modelo y su tamaño, y Marcos lo confirma.
+- **Cada driver se escribe y se prueba antes en QEMU**, con el modelo que QEMU emula del mismo
+  hardware: `qemu-xhci` con `usb-storage` y `usb-kbd`, `nvme`, `ich9-ahci` y `e1000e`. El I219-V no
+  es el 82574L que emula QEMU, aunque los dos son de la familia e1000e; lo que cambie entre ellos, se
+  dice.
+- **La vara de medir es Linux**: Hélix Live, con su Linux de Ubuntu (6.8), en el mismo PC y el mismo
+  día.
+
+En este PC, desde el pendrive, y en QEMU donde se dice. En el PC, P1 a P6 y la parte de Hélix de P8
+salen de un solo arranque. Si algo falla, se arregla y se repite el arranque entero, y el fallo se
+apunta como pasó.
+
+| # | Criterio |
+|---|---|
+| P1 | **Arranca en este PC.** El cargador y el núcleo arrancan en el Z390, y encuentran:<br>- la memoria que dice UEFI;<br>- las 12 CPUs de la MADT (mejora 13, S1);<br>- el tiempo medido: un minuto del núcleo es un minuto del reloj del PC (el RTC), con 1 s de margen.<br>N1 a N3 pasan, y cada prueba sale en una línea de la pantalla. Al acabar, el PC se reinicia solo |
+| P2 | **Lo que pasa, guardado.** `xhci` encuentra el pendrive y escribe en la tercera partición todo lo que dijo el núcleo. De vuelta en Windows, `kernel/real.sh` lo lee: son las mismas líneas que salieron en la pantalla. Una prueba le pide al driver escribir fuera de esa partición, y el driver se niega |
+| P3 | **El disco del sistema, desde el pendrive.** El disco helixfs de la segunda partición se sirve por `xhci` y `fs`, y N5, N6 y N11 pasan con él: cada fichero con el SHA-256 del manifiesto, y el disco con su sello |
+| P4 | **El teclado.** Un teclado USB, por `xhci`. Cuando la pantalla lo pide, Marcos escribe una frase fija, y un programa de Linux la recibe tal cual por `/dev/input`, como en N12 |
+| P5 | **Los discos internos, solo leídos.** `nvme` y `ahci` leen el primer MiB de cada disco interno. Linux (Hélix Live) lee lo mismo antes y después del arranque de Hélix: los tres SHA-256 de cada disco son iguales. Y en el código de los dos drivers no hay ningún comando de escritura (`check.sh` lo comprueba) |
+| P6 | **La red.** `e1000e` va debajo de la pila de N15:<br>- pide su dirección por DHCP al router de casa;<br>- hace `ping` al router;<br>- `wget` baja por HTTP, de archive.ubuntu.com, el paquete de BusyBox de N4.1, con el SHA-256 que fija `kernel/run.sh` |
+| P7 | **Lo de QEMU, igual.** Cada driver se prueba también en QEMU, con su modelo, y P2 a P6 pasan ahí en los 3 arranques normales. En QEMU, los discos se comparan con lo que calcula el ordenador de desarrollo, y la red usa los servidores de N15 en vez del router. N1 a N11, las mejoras 6 a 12 y N15 pasan como antes |
+| P8 | **Medido**, en este PC, en Hélix y en Linux:<br>- lo que tarda en arrancar, hasta la primera prueba;<br>- cuántos MiB/s lee del pendrive, del NVMe y de un disco SATA;<br>- lo que tarda la descarga de P6 |
+
+**Lo que la mejora 14 no cubre, y se dice**:
+- **La GTX 1070**: ningún driver de NVIDIA. Solo la pantalla de UEFI, sin aceleración y con una sola
+  resolución.
+- **Escribir en los discos internos**: en esta mejora, nunca.
+- **El ratón, el sonido, el Wi-Fi y el Bluetooth**: no hay driver.
+- **Las interrupciones**: los drivers sondean, como hoy. Lo que eso cuesta, se mide en P8.
+- **Otros PCs**: solo este. Otro PC puede necesitar otros drivers.
+- **Hélix Live** no cambia: su Linux ya tiene todos estos drivers.
