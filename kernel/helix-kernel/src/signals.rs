@@ -12,9 +12,12 @@
 //!   and the handler's return (rt_sigreturn, through the restorer the C library gave) puts
 //!   it all back as it was, every register included.
 //! - Without a handler, what Linux does by default: end the process, all its threads (another
-//!   process at once, `send_process` says why), or nothing (SIGCHLD, SIGURG, SIGWINCH,
-//!   SIGCONT). Processes are not stopped (no job control): SIGSTOP and the other stop signals
-//!   do nothing.
+//!   process at once, `send_process` says why), nothing (SIGCHLD, SIGURG, SIGWINCH, SIGCONT),
+//!   or stop it (SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU; G1, docs/ampliacion.md): all its threads
+//!   lose their turns until SIGCONT, which goes on with it even if ignored or handled. Its
+//!   parent hears of both (SIGCHLD, unless SA_NOCLDSTOP, and wait4 with WUNTRACED and
+//!   WCONTINUED). A process of an orphaned group is not stopped by SIGTSTP, SIGTTIN or SIGTTOU.
+//! - G1: kill to a group (0, its own; -g, group g) and to every process (-1).
 //! - Hito N9: a thread's alternate stack (sigaltstack), where a handler with SA_ONSTACK runs
 //!   unless the thread is on it already, as Linux does it: `fork` keeps it, a new thread
 //!   starts without one, `execve` drops it, and rt_sigreturn puts back the one the frame says.
@@ -41,12 +44,14 @@ pub const SIGPIPE: u8 = 13;
 pub const SIGCHLD: u8 = 17;
 const SIGCONT: u8 = 18;
 const SIGSTOP: u8 = 19;
+const SIGTSTP: u8 = 20;
 const SIGTTOU: u8 = 22;
 const SIGURG: u8 = 23;
 const SIGWINCH: u8 = 28;
 
 const SIG_DFL: u64 = 0;
 const SIG_IGN: u64 = 1;
+const SA_NOCLDSTOP: u64 = 1;
 const SA_NOCLDWAIT: u64 = 2;
 const SA_ONSTACK: u64 = 0x0800_0000;
 const SA_RESTORER: u64 = 0x0400_0000;
@@ -58,8 +63,11 @@ const SA_RESETHAND: u64 = 0x8000_0000;
 /// exited or was killed.
 pub const SI_USER: i32 = 0;
 pub const SI_TKILL: i32 = -6;
+pub const SI_KERNEL: i32 = 0x80;
 pub const CLD_EXITED: i32 = 1;
 pub const CLD_KILLED: i32 = 2;
+pub const CLD_STOPPED: i32 = 5;
+pub const CLD_CONTINUED: i32 = 6;
 
 const EINTR: i64 = 4;
 const ESRCH: i64 = 3;
@@ -73,6 +81,8 @@ const fn bit(sig: u8) -> u64 {
 
 /// What no mask blocks.
 const UNBLOCKABLE: u64 = bit(SIGKILL) | bit(SIGSTOP);
+/// The signals that stop a process by default (G1).
+const STOPS: u64 = bit(SIGSTOP) | bit(SIGTSTP) | bit(21) | bit(SIGTTOU);
 
 /// A signal's action, as Linux's struct sigaction for x86_64 keeps it.
 #[derive(Clone, Copy, Default)]
@@ -133,7 +143,8 @@ impl Actions {
         match a.handler {
             SIG_IGN => Effect::Ignore,
             SIG_DFL => match sig {
-                SIGCHLD | SIGCONT | SIGURG | SIGWINCH | SIGSTOP..=SIGTTOU => Effect::Ignore,
+                SIGCHLD | SIGCONT | SIGURG | SIGWINCH => Effect::Ignore,
+                SIGSTOP..=SIGTTOU => Effect::Stop,
                 _ => Effect::End,
             },
             _ => Effect::Handle(a),
@@ -283,6 +294,102 @@ enum Effect {
     Handle(Action),
     Ignore,
     End,
+    /// G1: it stops, all its threads, until SIGCONT.
+    Stop,
+}
+
+/// G1: whether process group `pgid` is orphaned: none of its processes has its parent in another
+/// group of the same session (a process whose parent ended has none).
+pub fn orphaned(pgid: u64) -> bool {
+    let mut members = Vec::new();
+    sched::each_linux(|id, ended, t| {
+        if !ended && id == t.pid && t.pgid == pgid {
+            members.push((t.parent, t.sid));
+        }
+    });
+    !members.iter().any(|&(parent, sid)| {
+        sched::linux_of(parent).is_some_and(|pp| pp.pgid != pgid && pp.sid == sid && !sched::ended(parent))
+    })
+}
+
+/// Y1: whether a group `pgid` of session `sid` is there (TIOCSPGRP).
+pub fn group_in_session(pgid: u64, sid: u64) -> bool {
+    let mut there = false;
+    sched::each_linux(|id, ended, t| there |= !ended && id == t.pid && t.pgid == pgid && t.sid == sid);
+    there
+}
+
+/// Y1: whether thread `t` ignores `sig` or blocks it (the terminal's job control asks).
+pub fn ignores_or_blocks(t: &Task, sig: u8) -> bool {
+    t.signals.blocked & bit(sig) != 0 || t.actions.actions[sig as usize - 1].handler == SIG_IGN
+}
+
+/// Y1: the kernel signals process `pid` (a terminal that hangs up): si_code SI_KERNEL.
+pub fn send_kernel(pid: u64, sig: u8) {
+    if let Some(t) = sched::linux_of(pid).filter(|t| t.pid == pid) {
+        let pid = t.pid;
+        if let Some(taker) = send_process(pid, sig, Info { code: SI_KERNEL, pid: 0, status: 0 }) {
+            sched::interrupt(taker);
+        }
+    }
+}
+
+/// Y1: the kernel signals every process of group `pgid` (a terminal's ^C, ^Z, SIGWINCH).
+pub fn send_group(pgid: u64, sig: u8) {
+    let mut targets = Vec::new();
+    sched::each_linux(|id, ended, t| {
+        if !ended && id == t.pid && t.pgid == pgid {
+            targets.push(id);
+        }
+    });
+    for pid in targets {
+        send_kernel(pid, sig);
+    }
+}
+
+/// G1: process `pid`'s parent hears that it stopped (`code` CLD_STOPPED) or went on
+/// (CLD_CONTINUED): SIGCHLD, unless it asked not to (SA_NOCLDSTOP), and its wait4 wakes.
+fn tell_parent(pid: u64, parent: u64, code: i32, sig: u8) {
+    let Some(pp) = sched::linux_of(parent).filter(|_| parent != 0 && parent != processes::ORPHAN) else { return };
+    if pp.actions.actions[SIGCHLD as usize - 1].flags & SA_NOCLDSTOP == 0 {
+        send_process(parent, SIGCHLD, Info { code, pid: pid as u32, status: sig as i32 });
+    }
+    for waiter in processes::threads(parent) {
+        sched::wake_task(waiter);
+    }
+}
+
+/// G1: process `pid` stops, all its threads, by `sig`.
+fn stop_group(pid: u64, sig: u8) {
+    let threads = processes::threads(pid);
+    for &id in &threads {
+        sched::set_stopped(id, true);
+    }
+    let Some(t) = threads.first().and_then(|&id| sched::linux_of(id)) else { return };
+    t.stop = crate::linux::StopState { stopped: Some(sig), unseen_stop: true, unseen_continue: false };
+    let parent = t.parent;
+    tell_parent(pid, parent, CLD_STOPPED, sig);
+}
+
+/// G1: SIGCONT for process `pid`: the stop signals pending go, and it goes on if it was stopped.
+fn continue_group(pid: u64) {
+    let threads = processes::threads(pid);
+    for &id in &threads {
+        if let Some(t) = sched::linux_of(id) {
+            t.signals.pending &= !STOPS;
+        }
+    }
+    let Some(t) = threads.first().and_then(|&id| sched::linux_of(id)) else { return };
+    t.actions.pending &= !STOPS;
+    if t.stop.stopped.is_none() {
+        return;
+    }
+    t.stop = crate::linux::StopState { stopped: None, unseen_stop: false, unseen_continue: true };
+    for &id in &threads {
+        sched::set_stopped(id, false);
+    }
+    let parent = t.parent;
+    tell_parent(pid, parent, CLD_CONTINUED, SIGCONT);
 }
 
 /// Signal `sig` for the whole process `pid`, with `info` (kill, SIGCHLD). Nothing if it would
@@ -306,10 +413,24 @@ pub fn send_process(pid: u64, sig: u8, info: Info) -> Option<u64> {
         .collect();
     let me = sched::current_task().0;
     let mine = threads.contains(&me);
+    // G1: SIGCONT goes on with a stopped process whatever it then does; a stop signal takes a
+    // pending SIGCONT away.
+    if sig == SIGCONT {
+        continue_group(pid);
+    } else if STOPS & bit(sig) != 0 {
+        t.actions.pending &= !bit(SIGCONT);
+    }
+    let t = sched::linux_of(first)?;
     match t.actions.effect(sig) {
         Effect::Ignore if !lets_through.is_empty() => return None,
         Effect::End if !lets_through.is_empty() && !mine && !threads.iter().any(|&id| sched::frozen(id)) => {
             processes::end_group(pid, Ending::Signaled(sig));
+            return None;
+        }
+        // G1: a stop is at once too, as an end is; in an orphaned group, only SIGSTOP stops.
+        Effect::Stop if !lets_through.is_empty() && sig != SIGSTOP && orphaned(t.pgid) => return None,
+        Effect::Stop if !lets_through.is_empty() && !mine => {
+            stop_group(pid, sig);
             return None;
         }
         _ => {}
@@ -336,10 +457,19 @@ pub fn send_thread(tid: u64, sig: u8, info: Info) -> Option<u64> {
     let me = sched::current_task().0;
     let pid = t.pid;
     let mine = processes::threads(pid).contains(&me);
+    if sig == SIGCONT {
+        continue_group(pid);
+    }
+    let t = sched::linux_of(tid)?;
     match t.actions.effect(sig) {
         Effect::Ignore if !blocked => return None,
         Effect::End if !blocked && !mine && !sched::frozen(tid) => {
             processes::end_group(pid, Ending::Signaled(sig));
+            return None;
+        }
+        Effect::Stop if !blocked && sig != SIGSTOP && orphaned(t.pgid) => return None,
+        Effect::Stop if !blocked && !mine => {
+            stop_group(pid, sig);
             return None;
         }
         _ => {}
@@ -379,6 +509,9 @@ fn signal(frame: *mut TrapFrame, me: u64, pid: u64, sig: u64, thread: Option<Opt
         return done(frame, -EINVAL);
     }
     let from = sched::linux_of(me).and_then(|s| s.confinement.clone());
+    if thread.is_none() && (pid as i64) <= 0 {
+        return kill_many(frame, me, pid as i64, sig as u8, from);
+    }
     let Some(t) = (pid as i64 > 0).then(|| sched::linux_of(pid)).flatten() else { return done(frame, -ESRCH) };
     let process = t.pid;
     if let Some(Some(tgid)) = thread
@@ -388,6 +521,14 @@ fn signal(frame: *mut TrapFrame, me: u64, pid: u64, sig: u64, thread: Option<Opt
     }
     // Mejora 10: a process with profiles signals only those that carry them all.
     if !crate::profiles::may_signal(from.as_ref(), t.confinement.as_ref(), process, sig) {
+        return done(frame, -EPERM);
+    }
+    // U1: and only those of its user (or, SIGCONT, of its session), as Linux's kill_ok_by_cred.
+    let sender = sched::linux_of(me).map(|s| (s.creds, s.sid));
+    if let Some((creds, sid)) = sender
+        && !creds.may_signal(&t.creds)
+        && !(sig == SIGCONT as u64 && sid == t.sid)
+    {
         return done(frame, -EPERM);
     }
     if sig == 0 {
@@ -403,6 +544,56 @@ fn signal(frame: *mut TrapFrame, me: u64, pid: u64, sig: u64, thread: Option<Opt
             sched::yield_to(taker, frame)
         }
         None => done(frame, 0),
+    }
+}
+
+/// G1: kill(0, sig) to the sender's own group, kill(-g, sig) to group g, kill(-1, sig) to every
+/// Linux process but the sender's: ESRCH if there is none, EPERM if it may signal none of them.
+fn kill_many(
+    frame: *mut TrapFrame,
+    me: u64,
+    pid: i64,
+    sig: u8,
+    from: Option<alloc::rc::Rc<crate::profiles::Confinement>>,
+) -> *mut TrapFrame {
+    let Some(sender) = sched::linux_of(me) else { return done(frame, -ESRCH) };
+    let (mine, my_group, my_session, sender_creds) = (sender.pid, sender.pgid, sender.sid, sender.creds);
+    let mut targets = Vec::new();
+    sched::each_linux(|id, ended, t| {
+        let wanted = match pid {
+            0 => t.pgid == my_group,
+            -1 => t.pid != mine,
+            g => t.pgid == (-g) as u64,
+        };
+        // U1: only those of its user (or, SIGCONT, of its session): the others are skipped, and
+        // if none is left, EPERM.
+        let may = sender_creds.may_signal(&t.creds) || (sig == SIGCONT && t.sid == my_session);
+        if !ended && id == t.pid && wanted {
+            targets.push((id, t.confinement.clone(), may));
+        }
+    });
+    if targets.is_empty() {
+        return done(frame, -ESRCH);
+    }
+    let mut sent = false;
+    let mut woken = None;
+    for (target, confinement, may) in targets {
+        if !may || !crate::profiles::may_signal(from.as_ref(), confinement.as_ref(), target, sig as u64) {
+            continue;
+        }
+        sent = true;
+        if sig != 0 {
+            let taker = send_process(target, sig, Info { code: SI_USER, pid: me_pid(me), status: 0 });
+            woken = woken.or(taker);
+        }
+    }
+    match (sent, woken) {
+        (false, _) => done(frame, -EPERM),
+        (true, Some(taker)) => {
+            unsafe { (*frame).rax = 0 };
+            sched::yield_to(taker, frame)
+        }
+        (true, None) => done(frame, 0),
     }
 }
 
@@ -553,7 +744,14 @@ pub fn block_until(frame: *mut TrapFrame, restartable: bool, until: Option<u64>)
 pub fn interrupted(frame: *mut TrapFrame, restartable: bool) -> *mut TrapFrame {
     let Some(t) = sched::linux_task() else { return frame };
     let sig = ready_bits(t).trailing_zeros() as u8 + 1;
-    let restart = restartable && matches!(t.actions.effect(sig), Effect::Handle(a) if a.flags & SA_RESTART != 0);
+    // A stop makes the call again once the process goes on, as Linux's ERESTARTSYS does when no
+    // handler runs (G1: a job of the background that read its terminal, Y1).
+    let restart = restartable
+        && match t.actions.effect(sig) {
+            Effect::Handle(a) => a.flags & SA_RESTART != 0,
+            Effect::Stop => true,
+            _ => false,
+        };
     let f = unsafe { &mut *frame };
     if restart {
         f.rip -= 2; // back to the `syscall` instruction, rax still the call's number
@@ -617,6 +815,8 @@ enum Taken {
     Nothing,
     Handler,
     Ended(u8),
+    /// G1: it stopped its process.
+    Stopped,
 }
 
 /// The running task takes its next ready signal, as `frame` goes back to it.
@@ -633,6 +833,13 @@ fn take(frame: *mut TrapFrame) -> Taken {
         match t.actions.effect(sig) {
             Effect::Ignore => continue,
             Effect::End => return Taken::Ended(sig),
+            Effect::Stop if sig != SIGSTOP && orphaned(t.pgid) => continue,
+            Effect::Stop => {
+                let pid = t.pid;
+                stop_group(pid, sig);
+                sched::set_signal_ready(ready_bits(t) != 0);
+                return Taken::Stopped;
+            }
             Effect::Handle(action) => {
                 if !push_frame(t, frame, sig, action, info, None) {
                     return Taken::Ended(SIGSEGV);
@@ -649,6 +856,8 @@ fn take(frame: *mut TrapFrame) -> Taken {
 pub fn deliver(frame: *mut TrapFrame) -> *mut TrapFrame {
     match take(frame) {
         Taken::Ended(sig) => die(sig),
+        // G1: stopped; it goes on from here at SIGCONT.
+        Taken::Stopped => sched::yield_now(frame),
         _ => frame,
     }
 }
@@ -702,6 +911,7 @@ pub fn on_resume(frame: *mut TrapFrame) -> bool {
             sched::signaled_now(sig);
             false
         }
+        Taken::Stopped => false,
         _ => true,
     }
 }

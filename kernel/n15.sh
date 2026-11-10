@@ -18,7 +18,8 @@
 #    N15), 2 GiB.
 # 2. Linux: Ubuntu's 6.8 (the helix-os-work volume), booted with OVMF, 2 GiB, its init
 #    kernel/n15-init.sh, with the same tree (/out/n15-root).
-# 3. n15.py judge: R2, R3, R4, R5 and R8; and the Hélix boot's own checks have to pass.
+# 3. n15.py judge: R2, R3, R4, R5, R7's part on the wire and R8; and the Hélix boot's own checks
+#    have to pass.
 #   bash /k/n15.sh                    (N15_TIMEOUT: each boot cut at so many seconds, 1800)
 set -uo pipefail
 OUT=/out
@@ -39,13 +40,16 @@ FIRMWARE() {
 # frame to every other port. The capture is on the card's port, so it is still exactly what the
 # guest sends and gets; it goes to the container's own /tmp, so that writing it does not slow
 # the network down.
+# ampliacion.md, D2: NIC=e1000 gives both machines Intel's e1000 instead (for development).
+nic="virtio-net-pci,netdev=hp0,disable-legacy=on,mac=52:54:00:12:34:56"
+[ "${NIC:-virtio}" = e1000 ] && nic="e1000,netdev=hp0,mac=52:54:00:12:34:56"
 net() {
   NET=(-netdev "user,id=u0,hostfwd=tcp:127.0.0.1:18080-10.0.2.15:8080"
     -netdev hubport,id=hp1,hubid=0,netdev=u0
     -netdev dgram,id=s0,local.type=inet,local.host=127.0.0.1,local.port=18100,remote.type=inet,remote.host=127.0.0.1,remote.port=18101
     -netdev hubport,id=hp2,hubid=0,netdev=s0
     -netdev hubport,id=hp0,hubid=0
-    -device virtio-net-pci,netdev=hp0,disable-legacy=on,mac=52:54:00:12:34:56
+    -device "$nic"
     -object "filter-dump,id=f0,netdev=hp0,file=/tmp/n15-$1.pcap,maxlen=600")
 }
 # The machine outside, for system $1, until stop.
@@ -115,7 +119,7 @@ fi
 # 3. What the host judges.
 python3 /k/n15.py judge /tmp/n15-helix.log /tmp/n15-helix.json /tmp/n15-helix.pcap \
   /tmp/n15-linux.log /tmp/n15-linux.json /tmp/n15-linux.pcap | tee "$OUT/n15-judge.log"
-[ "${PIPESTATUS[0]}" = 0 ] || bad "R2, R3, R4, R5 or R8: not met"
+[ "${PIPESTATUS[0]}" = 0 ] || bad "R2, R3, R4, R5, R7 or R8: not met"
 # The captures, last: they are large, and /out is the host's folder.
 cp /tmp/n15-helix.pcap /tmp/n15-linux.pcap "$OUT/" 2> /dev/null
 [ "$fail" = 0 ]

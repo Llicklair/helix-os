@@ -14,7 +14,7 @@ use core::fmt::Write;
 
 use crate::arch::{EXIT_FAIL, EXIT_PASS};
 use crate::sched::Personality;
-use crate::storage::protocol::{Check, Request, SLOT_DATA, SNAPSHOT_ENTRY, op};
+use crate::storage::protocol::{Check, Request, SLOT_DATA, SNAPSHOT_ENTRY, error, op};
 use crate::tests::{Report, wait_ticks};
 use crate::tests_m7::{ask, cold, disk_info, hex, look, ok, sh, sync, text, told};
 use crate::{arch, files, immune, storage};
@@ -34,7 +34,7 @@ const NAMES: [&str; 6] = [
 
 /// SNAPSHOT, ROLLBACK or FORGET of the snapshot `name`: the server's result.
 fn named(op: u8, name: &str) -> i64 {
-    let request = Request { op, slot: 0, tag: 0, handle: 0, position: 0, length: 0, path: 0, confined: 0 };
+    let request = Request { op, slot: 0, tag: 0, handle: 0, position: 0, length: 0, path: 0, confined: 0, cred: 0 };
     match storage::call(request, Some(name.as_bytes())) {
         Ok((n, slot)) => {
             storage::free(slot);
@@ -129,18 +129,10 @@ fn start(r: &mut Report) -> Option<(bool, bool, String)> {
     };
     let image = hex(&report.sha256);
     let image_ok = image == host_image;
-    let (n, data) = ask(op::VERIFY, SLOT_DATA);
-    let lines = String::from_utf8_lossy(&data[..n.max(0) as usize]).into_owned();
-    let (mut wanted, mut matched) = (0, 0);
-    for entry in manifest.lines() {
-        let mut parts = entry.split_whitespace();
-        let (Some(sha), Some(path)) = (parts.next(), parts.next()) else { continue };
-        wanted += 1;
-        if lines.lines().any(|l| l == alloc::format!("{sha} {} ok", path.trim_start_matches('.'))) {
-            matched += 1;
-        }
-    }
-    let files_ok = n > 0 && wanted > 0 && matched == wanted && lines.lines().count() == wanted;
+    let (n, data) = storage::verify().unwrap_or((error::IO, Vec::new()));
+    let lines = String::from_utf8_lossy(&data).into_owned();
+    let (matched, wanted, said) = crate::tests5::against_manifest(&manifest, &lines);
+    let files_ok = n > 0 && wanted > 0 && matched == wanted && said == wanted;
     let d = disk_info();
     let c = cold();
     let mut said = String::new();

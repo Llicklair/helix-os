@@ -46,8 +46,9 @@ with tarfile.open(tar_path) as t:
     t.extractall(dest, members=members, filter="tar")
 EOF
 mkdir -p "$DEST/etc" "$DEST/w/run"
-printf 'helix:x:1000:1000:Hélix:/wine:/bin/sh\n' > "$DEST/etc/passwd"
-printf 'helix:x:1000:\n' > "$DEST/etc/group"
+# The accounts (ampliacion.md, U1): helix, the user of N10, and ana; /etc/shadow too, which
+# kernel/run.sh gives to user 0 with 0600.
+python3 /k/accounts.py "$DEST/etc" || exit 1
 printf '127.0.0.1 localhost\n' > "$DEST/etc/hosts"
 printf 'hola Hélix\n' > "$DEST/w/run/f.txt"
 cp "$OUT/wine/windows-check.exe" "$OUT/wine/busybox.exe" "$DEST/w/"

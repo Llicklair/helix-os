@@ -80,7 +80,7 @@ fn ok(b: bool) -> &'static str {
 }
 
 fn request(op: u8, length: u64) -> Request {
-    Request { op, slot: 0, tag: 0, handle: 0, position: 0, length, path: 0, confined: 0 }
+    Request { op, slot: 0, tag: 0, handle: 0, position: 0, length, path: 0, confined: 0, cred: 0 }
 }
 
 /// What the file server says of the seal (SEAL, fs-protocol.rs).
@@ -114,13 +114,8 @@ fn seal_state() -> Option<SealState> {
 
 /// VERIFY: its lines ("<sha256> <path> ok|BAD"), and its result.
 fn verify() -> (String, i64) {
-    match storage::call(request(op::VERIFY, 0), None) {
-        Ok((n, slot)) => {
-            let mut data = alloc::vec![0u8; n.max(0) as usize];
-            storage::data(slot, 0, &mut data);
-            storage::free(slot);
-            (String::from_utf8_lossy(&data).into_owned(), n)
-        }
+    match storage::verify() {
+        Ok((n, data)) => (String::from_utf8_lossy(&data).into_owned(), n),
         Err(why) => (String::from(why), -1),
     }
 }
@@ -129,8 +124,7 @@ fn verify() -> (String, i64) {
 fn host_sha256(path: &str) -> Option<String> {
     let (manifest, _) = files::get("disk.manifest")?;
     text(manifest).lines().find_map(|l| {
-        let mut parts = l.split_whitespace();
-        let (sha, at) = (parts.next()?, parts.next()?);
+        let (sha, at) = l.split_once("  ")?;
         (at.trim_start_matches('.') == path).then(|| String::from(sha))
     })
 }

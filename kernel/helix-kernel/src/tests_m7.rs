@@ -19,7 +19,7 @@ use core::fmt::Write;
 
 use crate::arch::{EXIT_FAIL, EXIT_PASS};
 use crate::sched::{self, Ending, Personality};
-use crate::storage::protocol::{Check, DiskInfo, LAYER_INODES, Request, SLOT_DATA, error, op};
+use crate::storage::protocol::{Check, DiskInfo, LAYER_INODES, Request, error, op};
 use crate::tests::{Report, wait_ticks};
 use crate::{files, heap, immune, memory, storage, task};
 
@@ -29,7 +29,7 @@ mod cases {
 
 /// How a program ended and what it wrote, as in tests9.rs (mejora 8's test uses it too).
 pub(crate) struct Ran {
-    ending: Option<Ending>,
+    pub ending: Option<Ending>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
 }
@@ -76,7 +76,7 @@ fn check(argv: &[&[u8]]) -> Ran {
 /// Asks the file server from this kernel thread: its result, and the first `room` bytes of
 /// its slot's data.
 pub(crate) fn ask(op: u8, room: usize) -> (i64, Vec<u8>) {
-    let request = Request { op, slot: 0, tag: 0, handle: 0, position: 0, length: 0, path: 0, confined: 0 };
+    let request = Request { op, slot: 0, tag: 0, handle: 0, position: 0, length: 0, path: 0, confined: 0, cred: 0 };
     match storage::call(request, None) {
         Ok((n, slot)) => {
             let mut data = vec![0u8; room];
@@ -226,19 +226,10 @@ fn start(r: &mut Report) -> Option<(bool, bool, String)> {
     let image = hex(&report.sha256);
     let image_ok = image == host_image;
     // VERIFY, against the host's manifest, as N5.2.
-    let (n, data) = ask(op::VERIFY, SLOT_DATA);
-    let lines = String::from_utf8_lossy(&data[..n.max(0) as usize]).into_owned();
-    let (mut wanted, mut matched) = (0, 0);
-    for entry in manifest.lines() {
-        let mut parts = entry.split_whitespace();
-        let (Some(sha), Some(path)) = (parts.next(), parts.next()) else { continue };
-        wanted += 1;
-        let path = path.trim_start_matches('.');
-        if lines.lines().any(|l| l == alloc::format!("{sha} {path} ok")) {
-            matched += 1;
-        }
-    }
-    let files_ok = n > 0 && wanted > 0 && matched == wanted && lines.lines().count() == wanted;
+    let (n, data) = storage::verify().unwrap_or((error::IO, Vec::new()));
+    let lines = String::from_utf8_lossy(&data).into_owned();
+    let (matched, wanted, said) = crate::tests5::against_manifest(&manifest, &lines);
+    let files_ok = n > 0 && wanted > 0 && matched == wanted && said == wanted;
     let d = disk_info();
     let mut said = String::new();
     let _ = write!(
@@ -436,7 +427,7 @@ pub fn readonly(r: &mut Report) {
     // The file, from the server: of the layer, with what was written.
     let kept = {
         let request =
-            Request { op: op::OPEN, slot: 0, tag: 0, handle: 0, position: 0, length: 0, path: 0, confined: 0 };
+            Request { op: op::OPEN, slot: 0, tag: 0, handle: 0, position: 0, length: 0, path: 0, confined: 0, cred: 0 };
         match storage::call(request, Some(b"/tmp/s")) {
             Ok((handle, slot)) => {
                 let inode = storage::attributes(slot).inode;

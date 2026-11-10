@@ -1,0 +1,60 @@
+{
+ "partitions": {
+  "helix-esp": {
+   "number": 1,
+   "offset": 1048576,
+   "bytes": 268435456,
+   "type": "EFI system partition",
+   "partuuid": "b8dbc5dc-6435-44ee-822e-a97ec054b8b4"
+  },
+  "helix-a": {
+   "number": 2,
+   "offset": 269484032,
+   "bytes": 2684354560,
+   "type": "Linux x86-64 root (/",
+   "partuuid": "6e09c1cb-648d-4f30-999a-d86f728859ed"
+  },
+  "helix-b": {
+   "number": 3,
+   "offset": 2953838592,
+   "bytes": 2684354560,
+   "type": "Linux x86-64 root (/",
+   "partuuid": "19c002cd-cdc6-4f80-a45a-2aae79cb291b"
+  },
+  "helix-data": {
+   "number": 4,
+   "offset": 5638193152,
+   "bytes": 2951724544,
+   "type": "Linux filesystem",
+   "partuuid": "7bcfd528-6fa8-46d8-ba17-ca7239a42536"
+  }
+ },
+ "esp": {
+  "EFI/BOOT/BOOTX64.EFI": {
+   "sha256": "c5bf53241a64245da0c74c2ebf3d785377da21ca278b15b80e24ac2e4d61be7d"
+  },
+  "EFI/Linux/helix-a.efi": {
+   "sha256": "88f0e222e7327deb118f467e804e9f031294be4a3fbe64168922eaf48916394c",
+   "uki": {
+    "osrel": "ID=helix\nIMAGE_ID=helix\nIMAGE_VERSION=2\nVERSION_ID=2\nPRETTY_NAME=\"H\u00e9lix 2\"",
+    "cmdline": "rw console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 systemd.gpt_auto=0 panic=10"
+   }
+  },
+  "loader/loader.conf": {
+   "sha256": "c57eb71f54087db6cda80d680d667b4324ea9989157ca680b9fa33ba541f3008",
+   "text": "default helix-*\ntimeout 0\n"
+  }
+ },
+ "slots": {
+  "A": {
+   "sha256": "7b862c3231814a8bcf9627c6ebacc35d4f61c7642c48584fd6e7edbc9256d573",
+   "version": "2",
+   "fsck": 0
+  },
+  "B": {
+   "sha256": "9679aa8d70d80446e83955c51d2fe0cbc0af409a5202ee4c977a59a117372cff",
+   "version": null,
+   "fsck": null
+  }
+ }
+}

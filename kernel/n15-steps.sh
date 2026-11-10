@@ -11,7 +11,10 @@
 #   sh n15-steps.sh client   BusyBox's wget, nslookup and ping, and Python's urllib, outside (R3)
 #   sh n15-steps.sh server   BusyBox's httpd on port 8080, until the machine outside says its
 #                            clients (through QEMU's redirection) are done (R4)
-#   sh n15-steps.sh law      BusyBox's nc to port 25 and to port 8000 outside (R6, on Hélix)
+#   sh n15-steps.sh refused  BusyBox's nc to port 25 outside, with the law alone (R6, on Hélix)
+#   sh n15-steps.sh law      BusyBox's nc to port 25 and to port 8000 outside, with the immune
+#                            system watching (R6, on Hélix)
+#   sh n15-steps.sh local    BusyBox's httpd on 127.0.0.1:8081 and wget to it, inside (R7)
 #   sh n15-steps.sh end      httpd stops
 export PATH=/usr/bin:/bin
 OUTSIDE=10.0.2.2
@@ -101,6 +104,14 @@ print(f"N15-MEASURED urllib seconds {seconds:.3f}")
     done
     echo "N15 server served"
     ;;
+  refused)
+    # "no process can connect to port 25", with the law alone (the immune system only learns):
+    # on Hélix the kernel refuses the connect and nc is told, EACCES ("Permission denied").
+    # Linux has no such law: there the machine outside refuses it.
+    busybox nc -w 3 "$OUTSIDE" 25 < /dev/null > /dev/null 2> /tmp/n15-refused.err
+    code=$?
+    echo "N15-HELIX refused port 25: nc exit $code$(sed 's/^/, /' /tmp/n15-refused.err | tr -d '\n')"
+    ;;
   law)
     # "no process can connect to port 25": on Hélix the kernel refuses the connect and the
     # immune system isolates nc (frozen, its evidence kept), so it runs in the background, with
@@ -114,6 +125,21 @@ print(f"N15-MEASURED urllib seconds {seconds:.3f}")
     busybox nc -w 3 "$OUTSIDE" 8000 < /dev/null > /dev/null 2> /tmp/n15-nc.err
     code=$?
     echo "N15-HELIX law port 8000: nc exit $code$(sed 's/^/, /' /tmp/n15-nc.err | tr -d '\n')"
+    ;;
+  local)
+    # R7: on Hélix 127.0.0.1 is the in-kernel pipe (hito N13), not the stack: BusyBox's httpd on
+    # 127.0.0.1:8081 and wget to it, in the same machine. The host finds none of it on the wire.
+    busybox httpd -f -p 127.0.0.1:8081 -h /usr/share/helix/www < /dev/null > /tmp/n15-local.log 2>&1 &
+    pid=$!
+    sleep 1
+    sum=$( { busybox wget -q -O - "http://127.0.0.1:8081/file1m" 2> /tmp/n15-local.err; echo $? > /tmp/n15-local.code; } | busybox sha256sum)
+    echo "N15 local sha256 ${sum%% *}"
+    code=$(cat /tmp/n15-local.code)
+    [ "$code" = 0 ] || echo "N15 local exit $code"
+    stderr local /tmp/n15-local.err
+    kill "$pid"
+    sleep 1
+    stderr local-httpd /tmp/n15-local.log
     ;;
   end)
     kill "$(cat /tmp/n15-httpd.pid)"

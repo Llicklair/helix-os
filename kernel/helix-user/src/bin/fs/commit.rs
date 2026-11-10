@@ -245,7 +245,7 @@ fn put_record(
     table: &mut [u8],
     n: u32,
     kind: u16,
-    mode: u16,
+    (mode, uid, gid): (u16, u32, u32),
     links: u32,
     size: u64,
     first: u64,
@@ -256,8 +256,8 @@ fn put_record(
     b.fill(0);
     b[0..2].copy_from_slice(&kind.to_le_bytes());
     b[2..4].copy_from_slice(&mode.to_le_bytes());
-    b[4..8].copy_from_slice(&OWNER.to_le_bytes());
-    b[8..12].copy_from_slice(&OWNER.to_le_bytes());
+    b[4..8].copy_from_slice(&uid.to_le_bytes());
+    b[8..12].copy_from_slice(&gid.to_le_bytes());
     b[12..16].copy_from_slice(&links.to_le_bytes());
     b[16..24].copy_from_slice(&size.to_le_bytes());
     b[24..32].copy_from_slice(&MTIME.to_le_bytes());
@@ -649,10 +649,11 @@ impl Server {
             if !self.is_dir(found.node) {
                 continue;
             }
+            // U1: with its owner and group.
             let (number, mode) = match found.node {
-                Node::Lower(n) => (n, self.inode(n).map_or(0o755, |i| i.mode)),
+                Node::Lower(n) => (n, self.inode(n).map_or((0o755, OWNER, OWNER), |i| (i.mode, i.uid, i.gid))),
                 Node::Upper(id) => match numbers.get(&id) {
-                    Some(&n) => (n, self.upper(id).mode),
+                    Some(&n) => (n, (self.upper(id).mode, self.upper(id).uid, self.upper(id).gid)),
                     None => continue,
                 },
             };
@@ -708,7 +709,7 @@ impl Server {
                 }
                 _ => (FILE, u.size, self.hash_layer(*id), Source::Layer(*id)),
             };
-            let mode = u.mode;
+            let mode = (u.mode, u.uid, u.gid);
             let blocks = size.div_ceil(BLOCK);
             let first = take_run(&mut free, blocks).ok_or(error::NO_SPACE)?;
             put_record(&mut table, n, kind, mode, 1, size, first, blocks, &sha);

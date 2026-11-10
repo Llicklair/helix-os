@@ -29,7 +29,21 @@
 #   ONLY=N10 RUNS=1 bash kernel/run.sh   one boot of N10 (N10, N11, M9, M10, M11 or M12) alone, while it is built (never a pass)
 #   TRACE=1 ONLY=N10 RUNS=1 bash kernel/run.sh   the same, with the kernel's trace of Wine's calls
 #   BOOT_TIMEOUT=900 ONLY=M9 RUNS=1 bash kernel/run.sh   the same, each boot of Hélix cut at 900 s (3600 by default)
+#   DISK=nvme ONLY=N11 RUNS=1 bash kernel/run.sh   the same, with the disk an NVMe controller (ampliacion.md, D1)
+#   DISK=ahci ONLY=N11 RUNS=1 bash kernel/run.sh   the same, with the disk a SATA one on AHCI (ampliacion.md, D6)
+#   NIC=e1000 ONLY=N15 RUNS=0 bash kernel/run.sh   kernel/n15.sh with Intel's e1000 instead of virtio-net (D2)
+#   ONLY=SYS RUNS=1 bash kernel/run.sh   a boot of the system: helix-launch started by the kernel (S1 and after)
 #   ONLY=N15 RUNS=0 bash kernel/run.sh   kernel/n15.sh alone, without the normal boots (N15_TIMEOUT=1800 s a boot)
+#   ONLY=D5 RUNS=0 bash kernel/run.sh    kernel/d5.sh alone: USB, keyboard and mouse, on Hélix and Linux (ampliacion.md, D5)
+#   ONLY=D7 RUNS=0 bash kernel/run.sh    kernel/d7.sh alone: the PS/2 keyboard, on Hélix and Linux (ampliacion.md, D7)
+#   ONLY=D6 RUNS=0 bash kernel/run.sh    kernel/d6.sh alone: a SATA disk on AHCI, and mejora 7 on it (ampliacion.md, D6)
+#   ONLY=V1 RUNS=0 bash kernel/run.sh    kernel/v1.sh alone: /home on a data volume, three boots, Hélix and Linux (ampliacion.md, V1)
+#   ONLY=U1 RUNS=0 bash kernel/run.sh    kernel/u1.sh alone: users and the login, Hélix and Linux (ampliacion.md, U1)
+#   ONLY=D4 RUNS=0 bash kernel/run.sh    kernel/d4.sh alone: sound, on Hélix and Linux (ampliacion.md, D4)
+#   ONLY=P1 RUNS=0 bash kernel/run.sh    kernel/p1.sh alone: the person's channel, QMP as the person (ampliacion.md, P1)
+#   ONLY=BOTH PIECE=G1 RUN="/usr/bin/linux-check grupos" RUNS=0 bash kernel/run.sh   kernel/both.sh: one order on Hélix and on Linux
+#   ONLY=K1 RUNS=0 bash kernel/run.sh    kernel/k1.sh alone: helix-term on the screen, QMP as the person (ampliacion.md, K1)
+#   ONLY=E1 RUNS=0 bash kernel/run.sh    kernel/e1.sh alone: powering off and rebooting (ampliacion.md, E1)
 #   bash kernel/run.sh        RUNS=1 bash kernel/run.sh        M7_ONLY=1 bash kernel/run.sh        M8_ONLY=1 bash kernel/run.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -57,11 +71,15 @@ echo "[kernel] build"
 RUSTFLAGS="-C relocation-model=static" cargo build -q --release -p helix-user --target x86_64-unknown-none --target-dir target/user
 # Linux's side of N2.6: a static program that is the whole of a Linux system's userspace.
 # And linux-check, the Linux program of N4.2, the same file on both.
-cargo build -q --release -p linux-bench -p linux-check -p helix-launch -p helix-display --target x86_64-unknown-linux-musl
+cargo build -q --release -p linux-bench -p linux-check -p helix-launch -p helix-api -p helix-display -p helix-sound -p helix-term --target x86_64-unknown-linux-musl
 mkdir -p out/esp/EFI/BOOT out/esp/HELIX/PROGRAMS out/busybox out/packages
 cp target/x86_64-unknown-linux-musl/release/linux-bench out/linux-bench
 cp target/x86_64-unknown-linux-musl/release/helix-launch out/helix-launch
+cp target/x86_64-unknown-linux-musl/release/helix-launchctl out/helix-launchctl
+cp target/x86_64-unknown-linux-musl/release/helix-api target/x86_64-unknown-linux-musl/release/helix-mcp out/
 cp target/x86_64-unknown-linux-musl/release/helix-display out/helix-display
+cp target/x86_64-unknown-linux-musl/release/helix-sound target/x86_64-unknown-linux-musl/release/helix-play out/
+cp target/x86_64-unknown-linux-musl/release/helix-term out/
 cp target/x86_64-unknown-linux-musl/release/linux-check out/esp/HELIX/PROGRAMS/linux-check
 if [ ! -f "out/busybox/$BUSYBOX_DEB" ]; then
   curl -fsSL -o "out/busybox/$BUSYBOX_DEB" "http://archive.ubuntu.com/ubuntu/pool/main/b/busybox/$BUSYBOX_DEB"
@@ -105,6 +123,15 @@ grep -v '^#' n15-debs.txt | while read -r sha pool; do
   [ -f "$file" ] || curl -fsSL -o "$file" "http://archive.ubuntu.com/ubuntu/$pool"
   echo "$sha  $file" | sha256sum -c --quiet -
 done
+# ampliacion.md, D4: Linux's virtio_snd is in linux-modules-extra (113 MB), only for the boot of
+# sound, kernel/d4.sh, which takes the module out and checks it.
+SOUND_DEB=linux-modules-extra-6.8.0-149-generic_6.8.0-149.149_amd64.deb
+SOUND_DEB_SHA256=0b890878fb95315151299fa4106f86be206ddd77a3116ffff18a02f01b83a5a6
+if [ "${ONLY:-}" = D4 ]; then
+  mkdir -p out/sound
+  [ -f "out/sound/$SOUND_DEB" ] || curl -fsSL -o "out/sound/$SOUND_DEB" "http://archive.ubuntu.com/ubuntu/pool/main/l/linux/$SOUND_DEB"
+  echo "$SOUND_DEB_SHA256  out/sound/$SOUND_DEB" | sha256sum -c --quiet -
+fi
 if [ ! -f out/n13/generated.tar ] || [ ! -f out/n13/helix-kiosk ] || [ helix-kiosk/kiosk.c -nt out/n13/helix-kiosk ] \
   || [ n13-debs.txt -nt out/n13/generated.tar ] || [ n13-build.sh -nt out/n13/generated.tar ]; then
   MSYS_NO_PATHCONV=1 docker run --rm -v "$HERE/out:/out" -v "$HERE:/k:ro" ubuntu:24.04 bash /k/n13-build.sh
@@ -188,6 +215,15 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   mkdir -p /out/n12-root/usr/share/X11/xkb && cp /k/xkb-note.txt /out/n12-root/usr/share/X11/xkb/README.helix
   # Mejora 9: the service manager, and its services.
   files+=(--file /usr/bin/helix-launch=/out/helix-launch --text /etc/helix/services=/k/services.txt)
+  # ampliacion.md, S1: helix-launchctl, and the services of /etc/helix/services.d.
+  files+=(--file /usr/bin/helix-launchctl=/out/helix-launchctl)
+  # A2 and M1: the API of the system, and its MCP server.
+  files+=(--file /usr/bin/helix-api=/out/helix-api --file /usr/bin/helix-mcp=/out/helix-mcp)
+  # D4: the sound server, and its player.
+  files+=(--file /usr/bin/helix-sound=/out/helix-sound --file /usr/bin/helix-play=/out/helix-play)
+  # K1: the terminal on the screen.
+  files+=(--file /usr/bin/helix-term=/out/helix-term)
+  for f in /k/services.d/*; do files+=(--text "/etc/helix/services.d/$(basename "$f")=$f"); done
   # Mejora 10: the profiles, and caja, linux-check by another name, with one.
   files+=(--file /usr/bin/caja=/out/esp/HELIX/PROGRAMS/linux-check --text /etc/helix/profiles=/k/profiles.txt)
   # Hito N10: Wine and its prefix, and the Windows programs and their folder (kernel/wine-tree.sh).
@@ -208,12 +244,14 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   bash /k/n15-tree.sh /out /tmp/n15 || exit 1
   files+=(--import-disk /tmp/n15)
   rm -rf /out/n15-root && cp -a /tmp/n15 /out/n15-root || exit 1
-  # Hito N5: the disk, and what the host says of it, with its own tools.
-  rm -rf /tmp/tree && python3 /k/helixfs.py /out/disk.img "${files[@]}" --cpio /out/disk.cpio --tree /tmp/tree \
-    --seal /out/disk.seal || exit 1
+  # Hito N5: the disk, and what the host says of it, with its own tools. The manifest is of every
+  # file of the disk, those of the trees of N13 and N15 too (hito N15, R7), from helixfs.py itself.
+  # ampliacion.md, V1: /home, empty, where the data volume goes.
+  # U1: /etc/shadow is nobody s (user 0), and only it may read it: nobody may.
+  rm -rf /tmp/tree && python3 /k/helixfs.py /out/disk.img "${files[@]}" --folder /home --owner /etc/shadow=0:0:0600 --cpio /out/disk.cpio --tree /tmp/tree \
+    --seal /out/disk.seal --manifest /out/esp/HELIX/PROGRAMS/disk.manifest || exit 1
   sha256sum /out/disk.img | cut -d" " -f1 > /out/esp/HELIX/PROGRAMS/disk.sha256
-  (cd /tmp/tree && find . -type f | LC_ALL=C sort | xargs sha256sum) > /out/esp/HELIX/PROGRAMS/disk.manifest
-  sed "s/^/  [host] /" /out/esp/HELIX/PROGRAMS/disk.manifest
+  echo "  [host] disk.manifest: $(wc -l < /out/esp/HELIX/PROGRAMS/disk.manifest) files, SHA-256 $(sha256sum < /out/esp/HELIX/PROGRAMS/disk.manifest | cut -d" " -f1)"
   # Hito N11: the seal as the host reads it back from the image, with --check (its own code):
   # the kernel is built with the one the image was made with (/out/disk.seal).
   python3 /k/helixfs.py --check /out/disk.img | sed -n "s/.*table SHA-256 \([0-9a-f]*\): good/\1/p" \
@@ -236,11 +274,19 @@ mkdir -p out/unsealed
 cp target/unsealed/x86_64-unknown-uefi/release/helix-boot.efi out/unsealed/BOOTX64.EFI
 
 status=0
-MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
+MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D7_TIMEOUT="${D7_TIMEOUT:-1800}" -e D6_TIMEOUT="${D6_TIMEOUT:-1800}" -e V1_TIMEOUT="${V1_TIMEOUT:-1800}" -e U1_TIMEOUT="${U1_TIMEOUT:-1800}" -e D5_TRACE="${D5_TRACE:-0}" -e D4_TIMEOUT="${D4_TIMEOUT:-1800}" -e P1_TIMEOUT="${P1_TIMEOUT:-1800}" -e PIECE="${PIECE:-}" -e RUN="${RUN:-}" -e K1_TIMEOUT="${K1_TIMEOUT:-1800}" -e E1_TIMEOUT="${E1_TIMEOUT:-1800}" -e SOUND_DEB="$SOUND_DEB" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
   set -o pipefail
   pass=0
   [ "$M7_ONLY" = 1 ] || [ "$M8_ONLY" = 1 ] && RUNS=0
+  # ampliacion.md, D1: the disk as an NVMe controller instead of virtio-blk (DISK=nvme, for
+  # development; the counted boots use virtio-blk).
+  disk_device="virtio-blk-pci,drive=disk,disable-legacy=on"
+  [ "$DISK" = nvme ] && disk_device="nvme,serial=helix0,drive=disk"
+  # D6: on port 2 of the AHCI controller of q35, whose port 0 has the boot partition. QEMU has
+  # no read-only IDE disk: with snapshot=on, what is written goes to a file of its own.
+  disk_mode=readonly=on
+  [ "$DISK" = ahci ] && disk_device="ide-hd,drive=disk,bus=ide.2" && disk_mode=snapshot=on
   for i in $(seq "$RUNS"); do
     cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/vars.fd
     # The boot test ends QEMU itself through isa-debug-exit: 33 is a pass, 35 a fail.
@@ -248,8 +294,8 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEO
       -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
       -drive if=pflash,format=raw,file=/tmp/vars.fd \
       -drive format=raw,file=fat:rw:/out/esp \
-      -drive if=none,id=disk,format=raw,readonly=on,file=/out/disk.img \
-      -device virtio-blk-pci,drive=disk,disable-legacy=on \
+      -drive if=none,id=disk,format=raw,$disk_mode,file=/out/disk.img \
+      -device "$disk_device" \
       -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
       -display none -vga std -serial file:/out/serial-$i.log -monitor none
     code=$?
@@ -264,6 +310,16 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEO
     [ "$ONLY" = N12 ] && bash /k/n12.sh
     [ "$ONLY" = N13 ] && bash /k/n13.sh
     [ "$ONLY" = N15 ] && bash /k/n15.sh
+    [ "$ONLY" = D5 ] && bash /k/d5.sh
+    [ "$ONLY" = D7 ] && bash /k/d7.sh
+    [ "$ONLY" = D6 ] && bash /k/d6.sh
+    [ "$ONLY" = V1 ] && bash /k/v1.sh
+    [ "$ONLY" = U1 ] && bash /k/u1.sh
+    [ "$ONLY" = D4 ] && bash /k/d4.sh
+    [ "$ONLY" = P1 ] && bash /k/p1.sh
+    [ "$ONLY" = BOTH ] && bash /k/both.sh
+    [ "$ONLY" = K1 ] && bash /k/k1.sh
+    [ "$ONLY" = E1 ] && bash /k/e1.sh
     exit 1
   fi
   # Hito N11: the boots of two disks the host changed.

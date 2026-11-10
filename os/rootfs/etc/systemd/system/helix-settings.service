@@ -1,0 +1,13 @@
+[Unit]
+Description=Hélix: the keyboard layout and the time zone kept in Datos, into the slot that boots (hito J)
+Documentation=file:///usr/share/doc/helix/sistema.md
+RequiresMountsFor=/var/lib/helix-data
+Before=helix-desktop.service helix-shell.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/helix/settings.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -50,7 +50,9 @@ dependencias de `Cargo.toml`.
 **R3 · Relajar exige a una persona.** `revert`, `tolerate` y `confirm_threat` reciben una
 `HumanAuthorization` (quién y por qué, que van a la auditoría). Solo
 `crates/helix/src/control.rs` la crea, a partir de una orden escrita por una persona
-en la CLI. Es una convención comprobada, no criptografía. *Comprobado*: `check.sh`
+en la CLI. En el núcleo de Hélix, solo `kernel/helix-kernel/src/person.rs`, cuando la persona
+aprueba en su consola, a la que no llega ningún programa (docs/ampliacion.md, P1). Es una
+convención comprobada, no criptografía. *Comprobado*: `check.sh`
 busca constructores fuera de ese fichero (salvo pruebas).
 
 **R4 · Nada falla en silencio.** Una política que no se entiende impide arrancar (no se

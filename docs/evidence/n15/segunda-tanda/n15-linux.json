@@ -1,0 +1,279 @@
+{
+ "system": "linux",
+ "started": 1794318359.5622253,
+ "events": {
+  "qemu": {
+   "t": 1794318359.9137313,
+   "pcap": 24,
+   "line": null
+  },
+  "kernel": {
+   "t": 1794318367.4672537,
+   "pcap": 1952,
+   "line": "HELIX-N15-LINUX: N15 network: address 10.0.2.15 gateway 10.0.2.2 dns 10.0.2.3"
+  },
+  "up": {
+   "t": 1794318367.467518,
+   "pcap": 1952,
+   "line": "HELIX-N15-LINUX: N15 network: address 10.0.2.15 gateway 10.0.2.2 dns 10.0.2.3"
+  },
+  "ready": {
+   "t": 1794318367.489002,
+   "pcap": 1952,
+   "line": "N15 ready"
+  },
+  "start": {
+   "t": 1794318367.4894462,
+   "pcap": 1952,
+   "line": "N15 start"
+  },
+  "quiet": {
+   "t": 1794318368.994681,
+   "pcap": 2770,
+   "line": null
+  },
+  "server ready": {
+   "t": 1794318390.240274,
+   "pcap": 115168878,
+   "line": "N15 server ready"
+  },
+  "served": {
+   "t": 1794318391.3135457,
+   "pcap": 116785295,
+   "line": "N15 server served"
+  },
+  "end": {
+   "t": 1794318397.648524,
+   "pcap": 116786155,
+   "line": "N15 end"
+  },
+  "exit": {
+   "t": 1794318397.6517968,
+   "pcap": 116786155,
+   "line": null
+  }
+ },
+ "requests": [
+  {
+   "path": "/file64",
+   "agent": "Wget",
+   "from": "127.0.0.1:35630",
+   "t0": 1794318370.5707798,
+   "t1": 1794318373.6021662,
+   "bytes": 67108864,
+   "error": null
+  },
+  {
+   "path": "/file64",
+   "agent": "Python-urllib/3.12",
+   "from": "127.0.0.1:51080",
+   "t0": 1794318378.395605,
+   "t1": 1794318380.387709,
+   "bytes": 67108864,
+   "error": null
+  },
+  {
+   "path": "/file64",
+   "agent": "Wget",
+   "from": "127.0.0.1:51082",
+   "t0": 1794318382.8105533,
+   "t1": 1794318385.8195395,
+   "bytes": 67108864,
+   "error": null
+  },
+  {
+   "path": "/file64",
+   "agent": "Wget",
+   "from": "127.0.0.1:58764",
+   "t0": 1794318386.0099711,
+   "t1": 1794318389.036312,
+   "bytes": 67108864,
+   "error": null
+  },
+  {
+   "path": "/served",
+   "agent": "Wget",
+   "from": "127.0.0.1:58770",
+   "t0": 1794318390.2334332,
+   "t1": 1794318390.2341838,
+   "bytes": 3,
+   "error": null
+  },
+  {
+   "path": "/served",
+   "agent": "Wget",
+   "from": "127.0.0.1:58782",
+   "t0": 1794318391.2981246,
+   "t1": 1794318391.2982223,
+   "bytes": 4,
+   "error": null
+  }
+ ],
+ "dns": [
+  {
+   "t": 1794318370.5416892,
+   "from": "127.0.0.1:35216",
+   "name": "helix-prueba.lan",
+   "type": 1,
+   "rcode": 0
+  },
+  {
+   "t": 1794318370.5428545,
+   "from": "127.0.0.1:35216",
+   "name": "helix-prueba.lan",
+   "type": 28,
+   "rcode": 0
+  },
+  {
+   "t": 1794318378.385608,
+   "from": "127.0.0.1:37254",
+   "name": "helix-prueba.lan",
+   "type": 1,
+   "rcode": 0
+  },
+  {
+   "t": 1794318378.3860257,
+   "from": "127.0.0.1:37254",
+   "name": "helix-prueba.lan",
+   "type": 28,
+   "rcode": 0
+  },
+  {
+   "t": 1794318380.6937146,
+   "from": "127.0.0.1:41127",
+   "name": "helix-prueba.lan",
+   "type": 1,
+   "rcode": 0
+  },
+  {
+   "t": 1794318380.6941144,
+   "from": "127.0.0.1:41127",
+   "name": "helix-prueba.lan",
+   "type": 28,
+   "rcode": 0
+  },
+  {
+   "t": 1794318382.8068223,
+   "from": "127.0.0.1:55038",
+   "name": "helix-prueba.lan",
+   "type": 1,
+   "rcode": 0
+  },
+  {
+   "t": 1794318382.807246,
+   "from": "127.0.0.1:55038",
+   "name": "helix-prueba.lan",
+   "type": 28,
+   "rcode": 0
+  },
+  {
+   "t": 1794318386.006623,
+   "from": "127.0.0.1:41102",
+   "name": "helix-prueba.lan",
+   "type": 1,
+   "rcode": 0
+  },
+  {
+   "t": 1794318386.007047,
+   "from": "127.0.0.1:41102",
+   "name": "helix-prueba.lan",
+   "type": 28,
+   "rcode": 0
+  }
+ ],
+ "clients": [
+  {
+   "path": "/file1m",
+   "attempts": 1,
+   "sent": 1794318390.2604253,
+   "first": 1794318390.2831228,
+   "end": 1794318390.4539704,
+   "status": 200,
+   "bytes": 1048576,
+   "sha256": "74d6cff33d4a22c1ac896db3d62820e87a58476f0d57d632830a72bdcce1678b",
+   "error": null
+  },
+  {
+   "path": "/file1m",
+   "attempts": 1,
+   "sent": 1794318390.260548,
+   "first": 1794318390.2898948,
+   "end": 1794318390.4609897,
+   "status": 200,
+   "bytes": 1048576,
+   "sha256": "74d6cff33d4a22c1ac896db3d62820e87a58476f0d57d632830a72bdcce1678b",
+   "error": null
+  },
+  {
+   "path": "/file1m",
+   "attempts": 1,
+   "sent": 1794318390.2602754,
+   "first": 1794318390.2957714,
+   "end": 1794318390.4491124,
+   "status": 200,
+   "bytes": 1048576,
+   "sha256": "74d6cff33d4a22c1ac896db3d62820e87a58476f0d57d632830a72bdcce1678b",
+   "error": null
+  }
+ ],
+ "clients_trigger": "served",
+ "small": {
+  "count": 100,
+  "ok": 100,
+  "seconds": 0.5562715530395508
+ },
+ "served": true,
+ "neighbour": {
+  "started": 1794318367.789739,
+  "arp": {
+   "attempts": 1,
+   "sent": 1794318367.7897546,
+   "reply": 1794318367.8053033,
+   "mac": "52:54:00:12:34:56",
+   "eth_src": "52:54:00:12:34:56"
+  },
+  "pings": [
+   {
+    "seq": 1,
+    "sent": 1794318367.8068144,
+    "reply": 1794318367.8180966,
+    "rtt_ms": 11.282205581665039,
+    "right": true,
+    "why": null
+   },
+   {
+    "seq": 2,
+    "sent": 1794318368.018841,
+    "reply": 1794318368.0226185,
+    "rtt_ms": 3.7775039672851562,
+    "right": true,
+    "why": null
+   },
+   {
+    "seq": 3,
+    "sent": 1794318368.2286077,
+    "reply": 1794318368.2312176,
+    "rtt_ms": 2.6099681854248047,
+    "right": true,
+    "why": null
+   }
+  ],
+  "done": true,
+  "answered_guest_arp": 0
+ },
+ "probe": {
+  "path": "/small",
+  "attempts": 1,
+  "sent": 1794318390.2337482,
+  "first": 1794318390.2594385,
+  "end": 1794318390.259445,
+  "status": 200,
+  "bytes": 55,
+  "sha256": "d4d29ccc4c9b74d14b3e7a2d81a417a64b77de7b04da96f83357d249e3b27102",
+  "error": null
+ },
+ "wire": {
+  "frames_seen": 196713,
+  "answered_guest_arp": 1
+ }
+}

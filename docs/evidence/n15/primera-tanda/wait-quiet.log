@@ -1,0 +1,45 @@
+16:25:17 claimed (/c/Users/marcos/dev/helix-os-n5/kernel/out/MEASURING); waiting for builder containers to end
+16:25:25 game processes 0, cpu 7 %, quiet checks 1 of 20
+16:25:56 game processes 0, cpu 8 %, quiet checks 2 of 20
+16:26:27 game processes 0, cpu 0 %, quiet checks 3 of 20
+16:26:58 game processes 0, cpu 3 %, quiet checks 4 of 20
+16:27:28 game processes 0, cpu 0 %, quiet checks 5 of 20
+16:27:59 game processes 0, cpu 3 %, quiet checks 6 of 20
+16:28:30 game processes 0, cpu 6 %, quiet checks 7 of 20
+16:29:01 game processes 0, cpu 1 %, quiet checks 8 of 20
+16:29:31 game processes 0, cpu 10 %, quiet checks 9 of 20
+16:30:02 game processes 0, cpu 0 %, quiet checks 10 of 20
+16:30:33 game processes 0, cpu 0 %, quiet checks 11 of 20
+16:31:04 game processes 0, cpu 0 %, quiet checks 12 of 20
+16:31:34 game processes 0, cpu 17 %, quiet checks 0 of 20
+16:32:05 game processes 0, cpu 2 %, quiet checks 1 of 20
+16:32:36 game processes 0, cpu 2 %, quiet checks 2 of 20
+16:33:07 game processes 0, cpu 3 %, quiet checks 3 of 20
+16:33:38 game processes 0, cpu 11 %, quiet checks 4 of 20
+16:34:08 game processes 0, cpu 1 %, quiet checks 5 of 20
+16:34:39 game processes 0, cpu 3 %, quiet checks 6 of 20
+16:35:10 game processes 0, cpu 0 %, quiet checks 7 of 20
+16:35:41 game processes 0, cpu 1 %, quiet checks 8 of 20
+16:36:11 game processes 0, cpu 26 %, quiet checks 0 of 20
+16:36:42 game processes 0, cpu 4 %, quiet checks 1 of 20
+16:37:13 game processes 0, cpu 0 %, quiet checks 2 of 20
+16:37:44 game processes 0, cpu 3 %, quiet checks 3 of 20
+16:38:14 game processes 0, cpu 5 %, quiet checks 4 of 20
+16:38:45 game processes 0, cpu 3 %, quiet checks 5 of 20
+16:39:16 game processes 0, cpu 0 %, quiet checks 6 of 20
+16:39:47 game processes 0, cpu 3 %, quiet checks 7 of 20
+16:40:17 game processes 0, cpu 8 %, quiet checks 8 of 20
+16:40:48 game processes 0, cpu 5 %, quiet checks 9 of 20
+16:41:19 game processes 0, cpu 8 %, quiet checks 10 of 20
+16:41:56 game processes 0, cpu 14 %, quiet checks 11 of 20
+16:42:26 game processes 0, cpu 0 %, quiet checks 12 of 20
+16:42:57 game processes 0, cpu 1 %, quiet checks 13 of 20
+16:43:28 game processes 0, cpu 2 %, quiet checks 14 of 20
+16:43:59 game processes 0, cpu 5 %, quiet checks 15 of 20
+16:44:30 game processes 0, cpu 5 %, quiet checks 16 of 20
+16:45:00 game processes 0, cpu 0 %, quiet checks 17 of 20
+16:45:31 game processes 0, cpu 0 %, quiet checks 18 of 20
+16:46:02 game processes 0, cpu 10 %, quiet checks 19 of 20
+16:46:32 game processes 0, cpu 10 %, quiet checks 20 of 20
+16:47:03 quiet: starting tanda-n15
+19:25:18 quiet: done, claim released

@@ -18,6 +18,9 @@ pub const SPURIOUS: u64 = 255;
 /// Mejora 13: an interrupt from another CPU: look at what this one runs (it waited with nothing
 /// to run and a thread may be ready, or its thread ended or was frozen meanwhile).
 pub const WAKE: u64 = 0x40;
+/// Mejora 13: another CPU powers the machine off, reboots it or halts it (power.rs): this one
+/// stops where it is, for good, without the big kernel lock.
+pub const STOP: u64 = 0x41;
 /// `int 0x81`: a kernel thread gives its turn up. Its gate is ring 0 only: from a task it
 /// is a general protection fault.
 pub const YIELD: u64 = 0x81;
@@ -221,6 +224,7 @@ stubs!(
     (39, 0), // the old PIC's spurious interrupts (it is masked, but they can still come)
     (47, 0),
     (64, 0),  // WAKE: from another CPU (mejora 13)
+    (65, 0),  // STOP: from another CPU, which powers off (mejora 13)
     (129, 0), // YIELD: a kernel thread gives its turn up (sched::sleep)
     (255, 0), // the local APIC's spurious interrupt
 );
@@ -428,6 +432,11 @@ extern "sysv64" fn trap_entry(frame: *mut TrapFrame) -> *mut TrapFrame {
     let f = unsafe { &mut *frame };
     let from_user = f.cs & 3 == 3;
     match f.vector {
+        // Another CPU powers off, reboots or halts (power.rs): this one stops here.
+        STOP => loop {
+            arch::disable_interrupts();
+            arch::halt();
+        },
         // Before anything reads GS. An NMI, a machine check or a fault of the way back itself
         // (iretq's) can come in ring 0 after the swapgs to ring 3, with the task's GS: then GS
         // is not a kernel address, and becomes this CPU's block again (the kernel stops anyway).
@@ -516,12 +525,22 @@ fn handle(frame: *mut TrapFrame, from_user: bool) -> *mut TrapFrame {
         // stopped; for any other it is a kernel bug.
         8 => match sched::kernel_stack_overflow(arch::cr2()) {
             Some(next) => next,
-            None => panic!("double fault at rip {:#x}, address {:#x}", f.rip, arch::cr2()),
+            None => unexpected(f),
         },
-        v => {
-            let name = NAMES.get(v as usize).copied().unwrap_or("interrupt");
-            let at = if v == 14 { arch::cr2() } else { 0 };
-            panic!("unexpected {name} (vector {v}, error {:#x}) at rip {:#x}, address {at:#x}", f.error, f.rip);
-        }
+        _ => unexpected(f),
     }
+}
+
+/// A kernel bug: the kernel stops, and says what came where. Out of line, so that trap_entry and
+/// what follows it stay on the first page of code (mejora 13 made the entry longer).
+#[cold]
+#[inline(never)]
+fn unexpected(f: &TrapFrame) -> ! {
+    let v = f.vector;
+    if v == 8 {
+        panic!("double fault at rip {:#x}, address {:#x}", f.rip, arch::cr2());
+    }
+    let name = NAMES.get(v as usize).copied().unwrap_or("interrupt");
+    let at = if v == 14 { arch::cr2() } else { 0 };
+    panic!("unexpected {name} (vector {v}, error {:#x}) at rip {:#x}, address {at:#x}", f.error, f.rip);
 }

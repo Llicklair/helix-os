@@ -27,6 +27,15 @@ const BUS_MASTER: u32 = 1 << 2;
 const MAX_BAR: u64 = 16 << 20;
 /// The most pages for DMA one call gives.
 pub const MAX_DMA_PAGES: u64 = 64;
+/// ampliacion.md, D7: the PC's i8042 keyboard controller, not a PCI device: a device
+/// capability with this number gives its two ports (syscall.rs, PORT_IN and PORT_OUT), and
+/// nothing else (no registers to map, no DMA).
+pub const LEGACY_I8042: u16 = 0xff00;
+
+/// Whether an i8042 controller is there: its status port does not float at 0xff.
+pub fn i8042_present() -> bool {
+    crate::arch::inb(0x64) != 0xff
+}
 
 pub struct Device {
     pub bus: u8,
@@ -34,6 +43,9 @@ pub struct Device {
     pub function: u8,
     pub vendor: u16,
     pub device: u16,
+    /// Its class code: class, subclass and programming interface (ampliacion.md, D1: an NVMe
+    /// controller is 01 08 02, whoever made it).
+    pub class: [u8; 3],
     /// Each memory BAR: (physical address, size); (0, 0) for none or an I/O one.
     pub bars: [(u64, u64); 6],
     /// The frames given for its DMA, and the task each was given to.
@@ -113,6 +125,7 @@ pub fn init() {
                     continue;
                 }
                 let header = (read(bus, slot, function, 0x0c) >> 16) & 0xff;
+                let class = read(bus, slot, function, 0x08);
                 let bars = if header & 0x7f == 0 { bars(bus, slot, function) } else { [(0, 0); 6] };
                 found.push(Device {
                     bus,
@@ -120,6 +133,7 @@ pub fn init() {
                     function,
                     vendor: id as u16,
                     device: (id >> 16) as u16,
+                    class: [(class >> 24) as u8, (class >> 16) as u8, (class >> 8) as u8],
                     bars,
                     dma: Vec::new(),
                 });
@@ -141,12 +155,23 @@ pub fn find(vendor: u16, device: u16) -> Option<u16> {
     devices().iter().position(|d| d.vendor == vendor && d.device == device).map(|i| i as u16)
 }
 
+/// The number of the first device of this class code (class, subclass and interface).
+pub fn find_class(class: [u8; 3]) -> Option<u16> {
+    devices().iter().position(|d| d.class == class).map(|i| i as u16)
+}
+
 /// The numbers of every device with this vendor and device id, in the bus's order (hito N12:
 /// a keyboard and a tablet of virtio share theirs).
 pub fn find_all(vendor: u16, device: u16) -> alloc::vec::Vec<u16> {
     (0..devices().len() as u16)
         .filter(|&i| devices()[i as usize].vendor == vendor && devices()[i as usize].device == device)
         .collect()
+}
+
+/// The numbers of every device of this class code, in the bus's order (ampliacion.md, D5: every
+/// xHCI controller).
+pub fn find_all_class(class: [u8; 3]) -> alloc::vec::Vec<u16> {
+    (0..devices().len() as u16).filter(|&i| devices()[i as usize].class == class).collect()
 }
 
 pub fn get(n: u16) -> Option<&'static Device> {

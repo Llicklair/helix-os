@@ -1,0 +1,77 @@
+{
+ "partitions": {
+  "helix-esp": {
+   "number": 1,
+   "offset": 1048576,
+   "bytes": 268435456,
+   "type": "EFI system partition",
+   "partuuid": "c7d13677-e7ba-4fd3-8d00-5db173fa564d"
+  },
+  "helix-a": {
+   "number": 2,
+   "offset": 269484032,
+   "bytes": 2684354560,
+   "type": "Linux x86-64 root (/",
+   "partuuid": "d13811e0-a0f0-434b-875e-e410d2da67fb"
+  },
+  "helix-b": {
+   "number": 3,
+   "offset": 2953838592,
+   "bytes": 2684354560,
+   "type": "Linux x86-64 root (/",
+   "partuuid": "c8565510-ce51-4aee-a829-cbebc9e316d4"
+  },
+  "helix-data": {
+   "number": 4,
+   "offset": 5638193152,
+   "bytes": 1073741824,
+   "type": "Linux filesystem",
+   "partuuid": "4185e0d6-39a0-410f-9ddf-89ad07745384"
+  }
+ },
+ "esp": {
+  "EFI/BOOT/BOOTX64.EFI": {
+   "sha256": "683fb6bfde1b2f32f16943b43e1ffff4715eabea370463e2e765814c0f79e981"
+  },
+  "EFI/Linux/helix-a+3.efi": {
+   "sha256": "1f87e53265ff3f5aa5ac6c55ab5d0d9d244a45c9cc1ad5c458ac3facf2351c80",
+   "uki": {
+    "osrel": "ID=helix\nIMAGE_ID=helix\nIMAGE_VERSION=2\nVERSION_ID=2\nPRETTY_NAME=\"H\u00e9lix 2\"",
+    "cmdline": "ro console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 systemd.gpt_auto=0 panic=10 helix.verity=647168,33945d67719d6a5aca8172587ae7535d826f4367eed32309aeb62538f060c2de,2d71c2445ba06ac6570742977edaf02aebd00af9a57555958360df6d49f61ed5"
+   }
+  },
+  "EFI/Linux/helix-rescue.efi": {
+   "sha256": "b72d488a191beb70c48d3644dc40f56184c30f7c03f293d2ed8bcb1018b870d0",
+   "uki": {
+    "osrel": "ID=helix\nIMAGE_ID=helix-rescue\nIMAGE_VERSION=1\nVERSION_ID=1\nPRETTY_NAME=\"H\u00e9lix \u00b7 rescate\"",
+    "cmdline": "console=tty1 console=ttyS0,115200 panic=0 helix.rescue"
+   }
+  },
+  "EFI/Linux/helix-b+0-3.efi": {
+   "sha256": "1f87e53265ff3f5aa5ac6c55ab5d0d9d244a45c9cc1ad5c458ac3facf2351c80",
+   "uki": {
+    "osrel": "ID=helix\nIMAGE_ID=helix\nIMAGE_VERSION=2\nVERSION_ID=2\nPRETTY_NAME=\"H\u00e9lix 2\"",
+    "cmdline": "ro console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 systemd.gpt_auto=0 panic=10 helix.verity=647168,33945d67719d6a5aca8172587ae7535d826f4367eed32309aeb62538f060c2de,2d71c2445ba06ac6570742977edaf02aebd00af9a57555958360df6d49f61ed5"
+   }
+  },
+  "EFI/helix/rescue.json": {
+   "sha256": "6312ce4091ab240a0c1d3b9a6e64eb176c420ee16a303e21c62f59b91b3ee80e"
+  },
+  "loader/loader.conf": {
+   "sha256": "0f0590ce7ad87ba4094bf23566173df7ab7ebd2483721255e32f1c364d2a2030",
+   "text": "default helix-*\ntimeout 0\nreboot-on-error auto\n"
+  }
+ },
+ "slots": {
+  "A": {
+   "sha256": "adc2b78b73e2aa3d3a769148b1a27f2c6eb5e96e3c68488ea6cee5aa505024d3",
+   "version": "2",
+   "fsck": 0
+  },
+  "B": {
+   "sha256": "8088dee8a0c7635c28994bcb7f2a5e577352f4b390995fc973fb9a0100578975",
+   "version": "2",
+   "fsck": 0
+  }
+ }
+}

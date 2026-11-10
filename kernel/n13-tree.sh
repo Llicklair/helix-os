@@ -20,6 +20,13 @@ grep -v '^#' "$K/n13-debs.txt" | while read -r sha pool; do
 done
 dpkg-deb -x "$OUT/packages/$LIBC_DEB" "$DEST"
 dpkg-deb -x "$OUT/packages/$LIBSSL_DEB" "$DEST"
+# glibc's loader and libc once, those of N6 (/lib64, /lib/x86_64-linux-gnu): a rule of the law on
+# a path names the only copy (AGENTS.md). Found in N15's normal boots (R7): with N6.4's law
+# against /lib/x86_64-linux-gnu/libc.so.6, the loader went on to this tree's copy in /usr/lib.
+# Here /lib64 is base-files' link into /usr, which the disk's folder wins over; kernel/run.sh
+# gives N13's Linux the two files where N12 has them, through the same link.
+rm "$DEST/usr/lib/x86_64-linux-gnu/libc.so.6" "$DEST/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2" \
+  "$DEST/usr/lib64/ld-linux-x86-64.so.2"
 # Where the packages' own scripts would have put something: nothing of it runs here.
 rm -rf "$DEST/etc/init.d" "$DEST/etc/cron.daily" "$DEST/etc/logrotate.d" "$DEST/usr/share/doc" \
   "$DEST/usr/share/man" "$DEST/usr/share/lintian" "$DEST/usr/share/bug"

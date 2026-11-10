@@ -1,0 +1,17 @@
+N15 R2 the stack, its own: PASS (the kernel: 'address 10.0.2.15 gateway 10.0.2.2 dns 10.0.2.3 (lease 86400s)' (ok); DHCP from the guest: DISCOVER, REQUEST; QEMU's ACK gave 10.0.2.15, 10.0.2.2, 10.0.2.3: yes; ARP: the guest asked for 10.0.2.2 and got its answer: yes; QEMU asked for 10.0.2.15: no (it never needed to); the guest answered the neighbour's ARP (52:54:00:12:34:56, 1 asks) and 3 of 3 pings from outside (10.0.2.99); in the capture, the guest's ARP replies to it 1 and echo replies 3)
+N15 R2 (Linux, the same neighbour, not judged): the guest answered the neighbour's ARP (52:54:00:12:34:56, 1 asks) and 3 of 3 pings from outside (10.0.2.99); in the capture, the guest's ARP replies to it 1 and echo replies 3
+N15 R3 programs of Linux, untouched, through it: PASS (wget's SHA-256 right; urllib's right; nslookup: 'Address: 10.0.2.2'; ping: '3 packets transmitted, 3 packets received, 0% packet loss'; the DNS server outside got 10 questions for helix-prueba.lan; the 15 lines "N15 ..." of Hélix and the 15 of Linux the same: yes)
+N15 R4 a server on Hélix: PASS (BusyBox's httpd to three clients outside through QEMU's redirection, started by served: 200, 1048576 bytes, SHA-256 right; 200, 1048576 bytes, SHA-256 right; 200, 1048576 bytes, SHA-256 right; all three asked before any was done: yes; the guest saw it was served: yes)
+N15 R5 nothing goes out unasked: PASS (the firmware's, before Hélix's kernel ran: 2 (other (IPv6) 2), not Hélix's; off, from the kernel's start to its first DHCP: 0; on with no program (to 1.5 s after "N15 ready"): DHCP ACK 1, DHCP DISCOVER 1, DHCP OFFER 1, DHCP REQUEST 1, neighbour 8; with the programs: 203572 frames, arp 2, dns 20, ping 6, tcp to 10.0.2.2:8000 198063, tcp to the guest's 8080 5481, all of the programs' flows, ARP or the neighbour's; the law's port 25: 0 frames (R6 wants 0))
+N15 R5 (Linux, the same capture, not judged): the firmware's 4 (DHCP ACK 1, DHCP DISCOVER 1, DHCP OFFER 1, DHCP REQUEST 1); before its first DHCP 196714; on with no program: none; with the programs: 0 frames
+N15 R7 127.0.0.1 inside the kernel: PASS (`local`'s wget to BusyBox's httpd on 127.0.0.1:8081: 74d6cff33d4a22c1ac896db3d62820e87a58476f0d57d632830a72bdcce1678b (right); frames of 127.0.0.0/8 in Hélix's capture: 0; Linux's wget: 74d6cff33d4a22c1ac896db3d62820e87a58476f0d57d632830a72bdcce1678b; the rest of R7 is the 3 normal boots of kernel/run.sh)
+N15 R8 measured: PASS (Hélix and Linux in the same emulated machine, side by side below)
+N15 R8 urllib, 64 MiB, the guest's own clock (time.monotonic): Hélix 1.791 s, 35.73 MiB/s | Linux 2.371 s, 26.99 MiB/s
+N15 R8 urllib, 64 MiB, the server's clock (request to last byte written): Hélix 1.644 s, 38.93 MiB/s | Linux 1.992 s, 32.13 MiB/s
+N15 R8 wget, 64 MiB, the server's clock: Hélix 1.457 s, 43.92 MiB/s | Linux 3.031 s, 21.11 MiB/s
+N15 R8 ping 10.0.2.2, round-trip min/avg/max: Hélix 1.049/1.747/2.097 ms | Linux 1.292/3.414/6.657 ms
+N15 R8 (not judged) the neighbour's pings to the guest, min/avg/max, its Python's clock: Hélix 0.6/1.2/2.1 ms | Linux 2.6/5.9/11.3 ms
+N15 R8 httpd, small requests one after another, each its own connection: Hélix 69.2 per second (100 of 100 right in 1.445 s) | Linux 179.8 per second (100 of 100 right in 0.556 s)
+N15 R8 httpd, 1 MiB to three clients at once, all of them: Hélix 0.158 s | Linux 0.201 s
+N15 R8 (not judged) from QEMU's start to the network up: Hélix 28.4 s | Linux 7.6 s; to "N15 ready": Hélix 28.4 s | Linux 7.6 s
+[n15] 6 of 6 criteria the host judges passed (R2, R3, R4, R5, R7, R8)

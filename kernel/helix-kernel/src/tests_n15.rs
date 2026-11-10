@@ -21,7 +21,7 @@ use helix_immune::Settings;
 use crate::sched::{Ending, Personality};
 use crate::tests::{Report, wait_ticks};
 use crate::tests_m7::{sh, text};
-use crate::{files, immune, net, storage};
+use crate::{files, immune, net, sockets, storage};
 
 /// Whether this is the boot of kernel/n15.sh.
 pub fn boot() -> bool {
@@ -121,10 +121,14 @@ pub fn run(r: &mut Report) {
     // The host sends its clients once it sees this line (as kernel/n12.sh does for "N12 ready").
     kprintln!("N15 ready");
 
-    let steps = ["start", "client", "restart", "server", "law", "end"];
+    // `refused` runs while the engine only learns (R6, the law alone: nc is told EACCES), `law`
+    // while it watches (R6, isolated), and `local` uses 127.0.0.1 (R7, the in-kernel pipe).
+    let steps = ["start", "client", "restart", "server", "refused", "law", "local", "end"];
     let mut said: Vec<String> = Vec::new();
     let mut codes: Vec<i64> = Vec::new();
+    let mut local_connects = 0;
     for name in steps {
+        let connects_before = sockets::LOCAL_CONNECTS.load(core::sync::atomic::Ordering::Relaxed);
         if name == "restart" {
             // Early in the step's first download: about 2000 frames sent is a few MiB in.
             let told = net::fail_after_now(2000);
@@ -142,6 +146,9 @@ pub fn run(r: &mut Report) {
         let (out, code) = step(name);
         if name == "law" {
             immune::stop(Personality::Linux);
+        }
+        if name == "local" {
+            local_connects = sockets::LOCAL_CONNECTS.load(core::sync::atomic::Ordering::Relaxed) - connects_before;
         }
         said.push(out);
         codes.push(code);
@@ -161,6 +168,11 @@ pub fn run(r: &mut Report) {
     // connection to port 8000 goes through.
     let isolated = has("law port 25: state T");
     let through = has("law port 8000: nc exit 0");
+    // Before that, with the law alone, nc is told: EACCES, which BusyBox says "Permission denied".
+    let refused = said.iter().flat_map(|t| t.lines()).find(|l| l.starts_with("N15-HELIX refused port 25:"));
+    let told = refused.is_some_and(|l| l.contains("nc exit 1") && l.contains("Permission denied"));
+    // R7: `local`'s wget reached its httpd on 127.0.0.1 through the in-kernel pipe.
+    let local = local_connects > 0 && has("N15 local sha256") && !has("N15 local exit");
     // R1: the second download of `restart`, after the driver was stopped and started again,
     // ends well (its SHA-256 is compared with Linux's by kernel/n15.sh).
     let again = has("N15 restart sha256") && !has("N15 restart exit");
@@ -168,9 +180,11 @@ pub fn run(r: &mut Report) {
     r.check("N15", 1, "the driver, outside and with only its device", rogue_stopped && restarts > 0 && again, format_args!(
         "a ROGUE driver stopped by a page fault: {rogue_stopped} ({rogue:?}); stopped in the middle of a download and started again {restarts} time(s), the last ended {last:?}; the next download ended well: {again}"));
     r.check("N15", 3, "the network", configured && steps_ok, format_args!(
-        "DHCP configured the stack ({}); the steps start/client/server/law/end of n15-steps.sh ran and ended well ({}); client saw {}, server saw {}; kernel/n15.sh compares what they said with Linux and the capture with R5",
+        "DHCP configured the stack ({}); the steps start/client/restart/server/refused/law/local/end of n15-steps.sh ran and ended well ({}); client saw {}, server saw {}; kernel/n15.sh compares what they said with Linux and the capture with R5",
         configured, steps_ok, has("client"), has("server")));
-    r.check("N15", 6, "under the law", blocked && isolated && through, format_args!(
-        "with the rule \"no process can connect to port 25\", the `law` step's connect to port 25 was blocked in the kernel ({} block(s) told), its nc isolated ({}); to port 8000 it connected ({})",
-        immune::LAW_BLOCKS.load(core::sync::atomic::Ordering::Relaxed), isolated, through));
+    r.check("N15", 6, "under the law", blocked && told && isolated && through, format_args!(
+        "with the rule \"no process can connect to port 25\" ({} block(s) told in the kernel): with the law alone, `refused`'s nc was told EACCES ({}: {:?}); with the immune system watching, `law`'s nc was isolated ({}); to port 8000 it connected ({})",
+        immune::LAW_BLOCKS.load(core::sync::atomic::Ordering::Relaxed), told, refused.unwrap_or("no line"), isolated, through));
+    r.check("N15", 7, "127.0.0.1 inside the kernel", local, format_args!(
+        "`local`'s wget reached BusyBox's httpd on 127.0.0.1:8081 through the in-kernel pipe ({local_connects} connection(s)), and its download ended; kernel/n15.sh compares its SHA-256 with Linux and finds no frame of 127.0.0.0/8 on the wire"));
 }

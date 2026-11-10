@@ -1,0 +1,9 @@
+[Unit]
+Description=Hélix: what the first boot's assistant asked the machine for
+Documentation=file:///usr/share/doc/helix/sistema.md
+
+[Path]
+PathExists=/run/helix-ui/setup
+
+[Install]
+WantedBy=graphical.target

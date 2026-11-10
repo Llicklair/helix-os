@@ -1,0 +1,197 @@
+[firstboot] boot 1: a fresh machine
+[boot] 17:05:26 QEMU, UEFI (OVMF), KVM: no, software
+grep: /out/boot1/serial.log: No data available
+[boot] 17:11:55 sent the key semicolon (I2)
+[boot] 17:13:56 checks (SELFTEST QUIET DESKTOP USER SETUP-CHECK): pass
+helix: first boot: learning what is normal on this machine for 120s
+HELIX-UPDATE: version 1 runs from slot A; no update asked for
+helix login: HELIX-UPDATECHECK: boot 9d16d7ec: version 1 from slot A (entry helix-a.conf, counting none); entries helix-a.conf; learned again: True; G4 file: no mark; keyboard -, zone Etc/UTC; update: none
+HELIX-UPDATECHECK: boot 9d16d7ec: done on version 1
+helix: learned: learned 711 traces (377 set aside for calibration), 3 lineages, 3 programs with their own model
+HELIX-SELFTEST: kernel 6.8.0-147-generic; watching (sensor /usr/lib/helix/helix-sensor); 6 policy rules (5 blocked in the kernel, the rest reactive); thresholds [0.5, 1.0, 2.0, 4.0] bits/syscall with evidence [1, 1, 10, 30]; 0 remembered threats
+HELIX-SELFTEST: inside watched, read /etc/shadow: blocked (want blocked); outside: read (want read); in the audit: yes (want yes); syscalls seen: 4497
+HELIX-SELFTEST: PASS
+HELIX-QUIET: watching 300s of normal traffic
+HELIX-USER: G2 about this machine: kernel 6.8.0-147-generic, 2 processors, 1960 MiB, disk 2448 MiB, up 197 s: as /proc says
+HELIX-USER: G3 monitor: 122 processes listed, 122 in /proc (0 not listed: started since); the service ([1572]) marked watched: True; 11 using CPU
+HELIX-USER: G4 files: saved Documentos/prueba-G4.txt through the desktop's interface; the next boot checks it
+HELIX-USER: H1 lock: password set (200), the machine keeps a derivation and not the password (True); locked (200), the server refused {'GET /vfs': 423, 'GET /processes': 423, 'GET /system': 423, 'POST /power': 423}; a wrong password 403, the right one 200; the files again 200; password taken away (200)
+HELIX-USER: PASS
+HELIX-DESKTOP: loaded the shell: 1 time(s) (want 1 or more); it shows: Todo en calma | He revisado 32 mil llamadas y he bloqueado 1 intento de saltarse las reglas.
+HELIX-DESKTOP: what it shows changed after the self-test: yes (want yes)
+HELIX-DESKTOP: the page's request outside refused by its CSP: yes; the navigation outside refused: yes; sockets of the session: none (outside: 0)
+HELIX-DESKTOP: PASS
+HELIX-SETUP-CHECK: I1 the assistant was on the screen: True (12 reports)
+HELIX-SETUP-CHECK: I5 while learning it said: 'Estoy aprendiendo cómo es este equipo Me quedan 0:16. Miro qué hace normalmente para reconocer después lo que se salga de ahí. Mientras, las reglas ya bloquean en el núcleo.'; once learned: 'Ya he aprendido lo normal de este equipo He aprendido 711 trazas de 3 programas (python3, sh, wc). Ahora vigilo con eso: si algo se aparta, te lo explico.'; learn.txt: 'learned 711 traces (377 set aside for calibration), 3 lineages, 3 programs with their own model': the same numbers
+HELIX-SETUP: applied: keyboard es; the desktop's session starts again
+HELIX-SETUP: applied: keyboard es, time zone Europe/Madrid; the desktop's session starts again
+HELIX-SETUP-CHECK: I3 time zone: applied True; /etc/localtime Europe/Madrid; the page's clock in Europe/Madrid, showing 18:11 (the machine in Europe/Madrid: 18:11)
+HELIX-SETUP-CHECK: ready for the key
+HELIX-SETUP-CHECK: I2 keyboard: applied True; keyboard.conf 'XKB_DEFAULT_LAYOUT=es'; the session's layout es; the quick note got 'ñ' (want 'ñ')
+HELIX-SETUP-CHECK: I4 the name 'Ana' in the start menu, on the lock screen True; locked 200, the rest 423, a wrong password 403, the right one 200; kept: a derivation, not the password: True
+HELIX-SETUP: refused a keyboard layout not on the list ('xx'): nothing applied
+HELIX-SETUP: refused a time zone not on the list ('../../etc/passwd'): nothing applied
+HELIX-SETUP: refused a line that is not one keyboard= or timezone= ('shell=/bin/sh'): nothing applied
+HELIX-SETUP: refused a request that is a link: nothing applied
+HELIX-SETUP-CHECK: I6 refused: a layout off the list, a zone off the list, a line that is not theirs, a link: [True, True, True, True]; nothing applied: True
+HELIX-SETUP-CHECK: PASS (I1 True, I5 True, I3 True, I2 True, I4 True, I6 True)
+HELIX-QUIET: 0 legitimate processes reached limit or isolate since boot (want 0); syscalls seen in the 300s: 161798 (want 1000 or more)
+HELIX-QUIET: PASS
+[boot] picture: /out/boot1/tty1.png (1280x800)
+[boot] picture: /out/boot1/tty2.png (1280x800)
+[firstboot] boot 2: the same disk again
+[boot] 17:14:18 QEMU, UEFI (OVMF), KVM: no, software
+[boot] 17:20:36 checks (SELFTEST QUIET DESKTOP USER SETUP-CHECK): pass
+HELIX-UPDATE: version 1 runs from slot A; no update asked for
+helix login: HELIX-UPDATECHECK: boot 7fcf779f: version 1 from slot A (entry helix-a.conf, counting none); entries helix-a.conf; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: none
+HELIX-UPDATECHECK: boot 7fcf779f: done on version 1
+HELIX-SELFTEST: kernel 6.8.0-147-generic; watching (sensor /usr/lib/helix/helix-sensor); 6 policy rules (5 blocked in the kernel, the rest reactive); thresholds [0.5, 1.0, 2.0, 4.0] bits/syscall with evidence [1, 1, 10, 30]; 0 remembered threats
+HELIX-SELFTEST: inside watched, read /etc/shadow: blocked (want blocked); outside: read (want read); in the audit: yes (want yes); syscalls seen: 4083
+HELIX-SELFTEST: PASS
+HELIX-QUIET: watching 300s of normal traffic
+HELIX-USER: G2 about this machine: kernel 6.8.0-147-generic, 2 processors, 1960 MiB, disk 2448 MiB, up 63 s: as /proc says
+HELIX-USER: G3 monitor: 121 processes listed, 121 in /proc (0 not listed: started since); the service ([422]) marked watched: True; 15 using CPU
+HELIX-USER: G4 files: after the restart, Documentos/prueba-G4.txt is there, unchanged
+HELIX-USER: H1 lock: password set (200), the machine keeps a derivation and not the password (True); locked (200), the server refused {'GET /vfs': 423, 'GET /processes': 423, 'GET /system': 423, 'POST /power': 423}; a wrong password 403, the right one 200; the files again 200; password taken away (200)
+HELIX-USER: PASS
+HELIX-DESKTOP: loaded the shell: 7 time(s) (want 1 or more); it shows: Todo en calma | He revisado 45 mil llamadas y he bloqueado 1 intento de saltarse las reglas.
+HELIX-DESKTOP: what it shows changed after the self-test: yes (want yes)
+HELIX-DESKTOP: the page's request outside refused by its CSP: yes; the navigation outside refused: yes; sockets of the session: none (outside: 0)
+HELIX-DESKTOP: PASS
+HELIX-SETUP-CHECK: I1 again: the assistant not shown; the zone Europe/Madrid (page: Europe/Madrid); the session's layout es
+HELIX-SETUP-CHECK: PASS (I1 again True)
+HELIX-QUIET: 0 legitimate processes reached limit or isolate since boot (want 0); syscalls seen in the 300s: 162969 (want 1000 or more)
+HELIX-QUIET: PASS
+[boot] picture: /out/boot2/tty1.png (1280x800)
+[boot] picture: /out/boot2/tty2.png (1280x800)
+[firstboot] boot 3: the desktop powers the machine off
+[boot] 17:20:58 QEMU, UEFI (OVMF), KVM: no, software
+[boot] 17:22:18 the desktop powered the machine off: pass
+HELIX-POWER: asked the shell to power off: {"ok": true, "action": "poweroff"}
+HELIX-POWER: the desktop asked to poweroff
+[   70.183654] reboot: Power down
+[firstboot] pass: learned once, watched both times, and the desktop powered it off
+[update] the disk now: entries ['helix-a.conf']; slot A version 1, B version None
+[update] 1: version 1 is updated to 2 from a disk, and boots it
+[update] 17:22:32 1-to-2: QEMU, KVM: no, software
+grep: /out/update/1-to-2/serial.log: No data available
+[update] 17:28:03 1-to-2: done
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026 (Ubuntu 6.8.0-147.147-generic 6.8.12)
+HELIX-UPDATE: version 1 runs from slot A; no update asked for
+helix login: HELIX-UPDATECHECK: boot 9c711879: version 1 from slot A (entry helix-a.conf, counting none); entries helix-a.conf; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: none
+HELIX-UPDATECHECK: boot 9c711879: /dev/vdb: helix-update (its version 2, this one 1)
+HELIX-UPDATE: version 2 checked; writing it into slot B (this one, 1, runs from slot A)
+HELIX-UPDATE: version 2 written into slot B, its entry with 3 tries (helix-b+3.conf); slot A and its entry untouched
+HELIX-UPDATECHECK: boot 9c711879: /dev/vdb: version 2 written: restarting into it
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026 (Ubuntu 6.8.0-147.147-generic 6.8.12)
+HELIX-HEALTH: PASS: version 2 came up well: Hélix watches, the shell answers, the desktop loaded
+HELIX-UPDATE: version 2 runs from slot B: updated from 1; it came up well (entry helix-b.conf)
+HELIX-UPDATECHECK: boot bca69f59: version 2 from slot B (entry helix-b+3.conf, counting \loader\entries\helix-b+2-1.conf); entries helix-a.conf helix-b.conf; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: good; the password opened the desktop (200) and was taken away (200)
+HELIX-UPDATECHECK: boot bca69f59: /dev/vdb: version 2 was asked for already: nothing to do
+HELIX-UPDATECHECK: boot bca69f59: done on version 2
+[update] the disk now: entries ['helix-a.conf', 'helix-b.conf']; slot A version 1, B version 2
+[update] 2: version 2 boots again, with every check of the other hitos
+[boot] 17:28:15 QEMU, UEFI (OVMF), KVM: no, software
+[boot] 17:34:32 checks (SELFTEST QUIET DESKTOP USER SETUP-CHECK): pass
+HELIX-UPDATE: version 2 runs from slot B: updated from 1; it came up well (entry helix-b.conf)
+helix login: HELIX-UPDATECHECK: boot e9ee1b7e: version 2 from slot B (entry helix-b.conf, counting none); entries helix-a.conf helix-b.conf; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: good
+HELIX-UPDATECHECK: boot e9ee1b7e: done on version 2
+HELIX-SELFTEST: kernel 6.8.0-147-generic; watching (sensor /usr/lib/helix/helix-sensor); 6 policy rules (5 blocked in the kernel, the rest reactive); thresholds [0.5, 1.0, 2.0, 4.0] bits/syscall with evidence [1, 1, 10, 30]; 0 remembered threats
+HELIX-SELFTEST: inside watched, read /etc/shadow: blocked (want blocked); outside: read (want read); in the audit: yes (want yes); syscalls seen: 4025
+HELIX-SELFTEST: PASS
+HELIX-QUIET: watching 300s of normal traffic
+HELIX-USER: G2 about this machine: kernel 6.8.0-147-generic, 2 processors, 1960 MiB, disk 2448 MiB, up 64 s: as /proc says
+HELIX-USER: G3 monitor: 124 processes listed, 124 in /proc (0 not listed: started since); the service ([425]) marked watched: True; 14 using CPU
+HELIX-USER: G4 files: after the restart, Documentos/prueba-G4.txt is there, unchanged
+HELIX-USER: H1 lock: password set (200), the machine keeps a derivation and not the password (True); locked (200), the server refused {'GET /vfs': 423, 'GET /processes': 423, 'GET /system': 423, 'POST /power': 423}; a wrong password 403, the right one 200; the files again 200; password taken away (200)
+HELIX-USER: PASS
+HELIX-DESKTOP: loaded the shell: 2 time(s) (want 1 or more); it shows: Todo en calma | He revisado 42 mil llamadas y he bloqueado 1 intento de saltarse las reglas.
+HELIX-DESKTOP: what it shows changed after the self-test: yes (want yes)
+HELIX-DESKTOP: the page's request outside refused by its CSP: yes; the navigation outside refused: yes; sockets of the session: none (outside: 0)
+HELIX-DESKTOP: PASS
+HELIX-SETUP-CHECK: I1 again: the assistant not shown; the zone Europe/Madrid (page: Europe/Madrid); the session's layout es
+HELIX-SETUP-CHECK: PASS (I1 again True)
+HELIX-QUIET: 0 legitimate processes reached limit or isolate since boot (want 0); syscalls seen in the 300s: 162348 (want 1000 or more)
+HELIX-QUIET: PASS
+[boot] picture: /out/update/2-again/tty1.png (1280x800)
+[boot] picture: /out/update/2-again/tty2.png (1280x800)
+[update] the disk now: entries ['helix-a.conf', 'helix-b.conf']; slot A version 1, B version 2
+[update] 3: an update with a piece changed, and one that is not newer
+[update] 17:35:07 3-refused: QEMU, KVM: no, software
+[update] 17:36:33 3-refused: done
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026 (Ubuntu 6.8.0-147.147-generic 6.8.12)
+HELIX-UPDATE: version 2 runs from slot B: updated from 1; it came up well (entry helix-b.conf)
+helix login: HELIX-UPDATECHECK: boot 6eb1cb93: version 2 from slot B (entry helix-b.conf, counting none); entries helix-a.conf helix-b.conf; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: good
+HELIX-UPDATECHECK: boot 6eb1cb93: /dev/vdb: helix-update (its version 3, this one 2)
+HELIX-UPDATE: refused: vmlinuz does not match its SHA-256: nothing written
+HELIX-UPDATECHECK: boot 6eb1cb93: /dev/vdc: helix-update (its version 1, this one 2)
+HELIX-UPDATE: refused: version 1 is not newer than 2, which runs: nothing written
+HELIX-UPDATECHECK: boot 6eb1cb93: done on version 2
+[update] the disk now: entries ['helix-a.conf', 'helix-b.conf']; slot A version 1, B version 2
+[update] 4: version 3, with helix broken: it has to go back to 2 by itself
+[update] 17:36:44 4-to-3-back: QEMU, KVM: no, software
+grep: /out/update/4-to-3-back/serial.log: No data available
+[update] 17:46:11 4-to-3-back: done
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026 (Ubuntu 6.8.0-147.147-generic 6.8.12)
+HELIX-UPDATE: version 2 runs from slot B: updated from 1; it came up well (entry helix-b.conf)
+helix login: HELIX-UPDATECHECK: boot 7407e34f: version 2 from slot B (entry helix-b.conf, counting none); entries helix-a.conf helix-b.conf; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: good
+HELIX-UPDATECHECK: boot 7407e34f: /dev/vdb: helix-update (its version 3, this one 2)
+HELIX-UPDATE: version 3 checked; writing it into slot A (this one, 2, runs from slot B)
+HELIX-UPDATE: version 3 written into slot A, its entry with 3 tries (helix-a+3.conf); slot B and its entry untouched
+HELIX-UPDATECHECK: boot 7407e34f: /dev/vdb: version 3 written: restarting into it
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026 (Ubuntu 6.8.0-147.147-generic 6.8.12)
+helix login: HELIX-HEALTH: FAIL: version 3: helix does not run (it failed, 3 restarts): this boot did not come up well
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026 (Ubuntu 6.8.0-147.147-generic 6.8.12)
+helix login: HELIX-HEALTH: FAIL: version 3: helix does not run (it failed, 3 restarts): this boot did not come up well
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026 (Ubuntu 6.8.0-147.147-generic 6.8.12)
+helix login: HELIX-HEALTH: FAIL: version 3: helix does not run (it failed, 3 restarts): this boot did not come up well
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:33:16 UTC 2026 (Ubuntu 6.8.0-147.147-generic 6.8.12)
+HELIX-UPDATE: version 3 did not come up well in 3 tries: back on version 2 (slot B) by itself
+helix login: HELIX-UPDATECHECK: boot 760b352e: version 2 from slot B (entry helix-b.conf, counting none); entries helix-a+0-3.conf helix-b.conf; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: failed; the password opened the desktop (200) and was taken away (200)
+HELIX-UPDATECHECK: boot 760b352e: /dev/vdb: version 3 was asked for already: nothing to do
+HELIX-UPDATECHECK: boot 760b352e: done on version 2
+[update] the disk now: entries ['helix-a+0-3.conf', 'helix-b.conf']; slot A version 3, B version 2
+[update] Datos read from a copy, its journal replayed (e2fsck 0): 18 records
+J1 the disk: PASS (partitions ['helix-esp', 'helix-a', 'helix-b', 'helix-data'], A and B 2560 MiB each; booted version 1 from slot A (entry helix-a.conf); mounts {'/var/lib/helix-data': '/dev/vda4', '/var/lib/helix': '/dev/vda4[/helix]', '/var/lib/private': '/dev/vda4[/private]', '/home': '/dev/vda4[/home]', '/': '/dev/vda2'}; Datos keeps the keyboard ['XKB_DEFAULT_LAYOUT=es'] and the zone 'Europe/Madrid', what was learned (True), the G4 file (there, unchanged), and the desktop's password, in /var/lib/private (set 200))
+J2 updating: PASS (helix-update said ['helix-update: version 2 checked; writing it into slot B (this one, 1, runs from slot A)', 'helix-update: version 2 written into slot B, its entry with 3 tries (helix-b+3.conf); slot A and its entry untouched']; the next boot: version 2 from slot B (counting in \loader\entries\helix-b+2-1.conf); A's entry, kernel and initrd the same (True), A still version 1 and clean (e2fsck 0))
+J3 nothing is lost: PASS (on version 2: {'learned the same': True, 'learned again': False, 'G4 file': 'there, unchanged', 'keyboard': 'es', 'zone': 'Europe/Madrid', 'password kept': True, 'it opens the desktop': 200}; the console said it was learning: False)
+J4 the good one stays: PASS (['HELIX-HEALTH: PASS: version 2 came up well: Hélix watches, the shell answers, the desktop loaded']; the entries then ['helix-a.conf', 'helix-b.conf']; the next boot: version 2 from slot B (entry helix-b.conf, counting None), with the checks of the other hitos: pass)
+J6 only what is checked: PASS (a piece changed (version 3): 'helix-update: refused: vmlinuz does not match its SHA-256: nothing written'; an older version: 'helix-update: refused: version 1 is not newer than 2, which runs: nothing written'; the EFI system partition the same (True), slot A the same (True), the last update asked still version 2)
+J5 back by itself: PASS (helix-update said ['helix-update: version 3 checked; writing it into slot A (this one, 2, runs from slot B)', 'helix-update: version 3 written into slot A, its entry with 3 tries (helix-a+3.conf); slot B and its entry untouched']; health said ['FAIL: version 3: helix does not run (it failed, 3 restarts): this boot did not come up well', 'FAIL: version 3: helix does not run (it failed, 3 restarts): this boot did not come up well', 'FAIL: version 3: helix does not run (it failed, 3 restarts): this boot did not come up well']; 5 boots in one machine; then version 2 from slot B, which said ['HELIX-UPDATE: version 3 did not come up well in 3 tries: back on version 2 (slot B) by itself']; the entries ['helix-a+0-3.conf', 'helix-b.conf']; «Acerca de este equipo» reads {'state': 'failed', 'text': 'La versión 3 no arrancó bien en 3 intentos: el equipo volvió solo a la 2. No se ha perdido nada tuyo.', 'from': 2, 'to': 3, 'to_slot': 'A', 'entry': 'helix-a+0-3.conf'}; the person's: {'learned the same': True, 'learned again': False, 'G4 file': 'there, unchanged', 'keyboard': 'es', 'zone': 'Europe/Madrid', 'password kept': True, 'it opens the desktop': 200})
+[update] pass: 6 of 6
+[install] 17:46:24 live disk + empty disk, installing onto /dev/vdb
+helix-install: partitioning /dev/vdb (GPT: EFI system 256 MiB, Hélix A and B 2560 MiB each, Datos the rest)
+helix-install: formatting
+helix-install: copying the system into slot A (version 2)
+helix login: helix-install: Datos: what the person and the machine have
+helix-install: boot loader (systemd-boot) on the EFI system partition
+helix-install: installed on /dev/vdb (slot A PARTUUID e13f4f52-3bcd-45ac-9ebf-c032e6ba81f5, version 2; slot B empty): boot from it
+HELIX-INSTALL: DONE
+[update] the disk now: entries ['helix-a.conf']; slot A version 2, B version None
+J7 the installed disk: PASS (partitions ['helix-esp', 'helix-a', 'helix-b', 'helix-data']; entries ['helix-a.conf'], A's for version 2; slot A version 2 (e2fsck 0), B None; left in Datos from the live session: nothing)
+[install] 17:48:55 booting the installed disk alone
+[boot] 17:48:55 QEMU, UEFI (OVMF), KVM: no, software
+[boot] 17:55:13 checks (SELFTEST QUIET DESKTOP USER SETUP-CHECK): pass
+HELIX-UPDATE: version 2 runs from slot A; no update asked for
+helix login: HELIX-UPDATECHECK: boot 898088dc: version 2 from slot A (entry helix-a.conf, counting none); entries helix-a.conf; learned again: False; G4 file: there, unchanged; keyboard es, zone Europe/Madrid; update: none
+HELIX-UPDATECHECK: boot 898088dc: done on version 2
+HELIX-SELFTEST: kernel 6.8.0-147-generic; watching (sensor /usr/lib/helix/helix-sensor); 6 policy rules (5 blocked in the kernel, the rest reactive); thresholds [0.5, 1.0, 2.0, 4.0] bits/syscall with evidence [1, 1, 10, 30]; 0 remembered threats
+HELIX-SELFTEST: inside watched, read /etc/shadow: blocked (want blocked); outside: read (want read); in the audit: yes (want yes); syscalls seen: 3366
+HELIX-SELFTEST: PASS
+HELIX-QUIET: watching 300s of normal traffic
+HELIX-USER: G2 about this machine: kernel 6.8.0-147-generic, 2 processors, 1960 MiB, disk 2448 MiB, up 64 s: as /proc says
+HELIX-USER: G3 monitor: 120 processes listed, 120 in /proc (0 not listed: started since); the service ([411]) marked watched: True; 16 using CPU
+HELIX-USER: G4 files: after the restart, Documentos/prueba-G4.txt is there, unchanged
+HELIX-USER: H1 lock: password set (200), the machine keeps a derivation and not the password (True); locked (200), the server refused {'GET /vfs': 423, 'GET /processes': 423, 'GET /system': 423, 'POST /power': 423}; a wrong password 403, the right one 200; the files again 200; password taken away (200)
+HELIX-USER: PASS
+HELIX-DESKTOP: loaded the shell: 4 time(s) (want 1 or more); it shows: Todo en calma | He revisado 29 mil llamadas y he bloqueado 1 intento de saltarse las reglas.
+HELIX-DESKTOP: what it shows changed after the self-test: yes (want yes)
+HELIX-DESKTOP: the page's request outside refused by its CSP: yes; the navigation outside refused: yes; sockets of the session: none (outside: 0)
+HELIX-DESKTOP: PASS
+HELIX-SETUP-CHECK: I1 again: the assistant not shown; the zone Europe/Madrid (page: Europe/Madrid); the session's layout es
+HELIX-SETUP-CHECK: PASS (I1 again True)
+HELIX-QUIET: 0 legitimate processes reached limit or isolate since boot (want 0); syscalls seen in the 300s: 163087 (want 1000 or more)
+HELIX-QUIET: PASS
+[boot] picture: /out/installed/tty1.png (1280x800)
+[boot] picture: /out/installed/tty2.png (1280x800)
+exit 0

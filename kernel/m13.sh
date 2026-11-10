@@ -45,7 +45,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -e SMP="$SMP" -e M13_TIMEOUT="${M13_TIMEOUT:-
       -display none -vga std -serial file:$log -monitor none
     code=$?
     # The CPUs, and every check that did not pass (the whole log is in out/m13).
-    grep -a "HELIX-BOOT: helix-boot: ACPI\|HELIX-KERNEL: cpu\|HELIX-KERNEL: M13\|: FAIL\|PANIC" $log | sed "s/\r//; s/^/  /"
+    grep -a "HELIX-BOOT: helix-boot: the ACPI\|HELIX-BOOT: helix-boot: the page\|HELIX-KERNEL: cpu\|HELIX-KERNEL: M13\|: FAIL\|PANIC" $log | sed "s/\r//; s/^/  /"
     echo "[m13] -smp $n: QEMU exit $code; $(grep -ac "^HELIX-KERNEL: [A-Z][0-9]*\.[0-9]* .*: PASS" $log) checks passed, $(grep -ac "^HELIX-KERNEL: [A-Z][0-9]*\.[0-9]* .*: FAIL" $log) failed"
     grep -aq "HELIX-KERNEL: M13.1 the CPUs start: PASS" $log || status=1
   done

@@ -1,0 +1,26 @@
+[secure] 10:56:45 K2 byte-changed: QEMU, Secure Boot, KVM: no, software
+[secure]   kernel lines: 0; [1m[31m[40mError loading \EFI\Linux\helix-a.efi: Access denied
+[secure] 10:57:01 K2 other-key: QEMU, Secure Boot, KVM: no, software
+[secure]   kernel lines: 1; 
+[secure] 10:57:13 K2 ubuntu-kernel: QEMU, Secure Boot, KVM: no, software
+[secure]   kernel lines: 0; [1m[31m[40mError loading \ubuntu\vmlinuz: Access denied
+K1 only their keys: PASS (the firmware's PK, KEK and db: {'KEK': ["Helix: the person's key exchange key"], 'PK': ["Helix: the person's platform key"], 'db': ["Helix: the person's signature database key"]}; Secure Boot on, the kernel locked down (['integrity']) and saying so in 9 of 9 boots; helix watching and blocking (A3) in ['boot1', 'boot2', 'update/2-again'])
+K2 what they did not sign does not boot: FAIL ({'byte-changed': {'kernel lines': 0, 'refused': [('\\EFI\\Linux\\helix-a.efi', 'Access denied')], 'ran': True}, 'other-key': {'kernel lines': 1, 'refused': [], 'ran': True}, 'ubuntu-kernel': {'kernel lines': 0, 'refused': [('\\ubuntu\\vmlinuz', 'Access denied')], 'ran': True}})
+K3 the same image on any disk: FAIL (11 UKIs, with root= or unreadable: none; their command line ['rw console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 systemd.gpt_auto=0 panic=10']; K3 the installed disk boots its own slot: FAIL | K3 the live disk boots its own slot: FAIL)
+K4 signed updates: PASS (unsigned: 'helix-update: refused: SHA256SUMS has no signature: nothing written'; another key: "helix-update: refused: SHA256SUMS is not signed with this machine's update key: nothing written"; SHA256SUMS changed: "helix-update: refused: SHA256SUMS is not signed with this machine's update key: nothing written"; a UKI not signed with db: "helix-update: refused: helix.efi is not signed with this machine's Secure Boot key (db): nothing written"; the EFI system partition and slot A the same: True)
+K5 hito J with Secure Boot: PASS (J1-J6: pass)
+zstd: /*stdin*\: unsupported format 
+K6 the private keys do not leave: PASS (6 private keys, 4 pieces of each, searched byte for byte in 10 disks, 1 initrds decompressed ([0] MiB), the repository's files and its history (2204 objects, 0 lines with a piece (git 0)): found in nothing)
+[secure] fail: 4 of 6
+/src/os/secure-test.sh: line 70: -o: command not found
+[secure] 10:58:13 K2 ubuntu-kernel: QEMU, Secure Boot, KVM: no, software
+[secure]   kernel lines: 0; 
+K1 only their keys: PASS (the firmware's PK, KEK and db: {'KEK': ["Helix: the person's key exchange key"], 'PK': ["Helix: the person's platform key"], 'db': ["Helix: the person's signature database key"]}; Secure Boot on, the kernel locked down (['integrity']) and saying so in 9 of 9 boots; helix watching and blocking (A3) in ['boot1', 'boot2', 'update/2-again'])
+K2 what they did not sign does not boot: FAIL ({'byte-changed': {'kernel lines': 0, 'refused': [('\\EFI\\Linux\\helix-a.efi', 'Access denied')], 'ran': True}, 'other-key': {'kernel lines': 1, 'refused': [], 'ran': True}, 'ubuntu-kernel': {'kernel lines': 0, 'refused': [], 'ran': False}})
+K3 the same image on any disk: FAIL (11 UKIs, with root= or unreadable: none; their command line ['rw console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 systemd.gpt_auto=0 panic=10']; K3 the installed disk boots its own slot: FAIL | K3 the live disk boots its own slot: FAIL)
+K4 signed updates: PASS (unsigned: 'helix-update: refused: SHA256SUMS has no signature: nothing written'; another key: "helix-update: refused: SHA256SUMS is not signed with this machine's update key: nothing written"; SHA256SUMS changed: "helix-update: refused: SHA256SUMS is not signed with this machine's update key: nothing written"; a UKI not signed with db: "helix-update: refused: helix.efi is not signed with this machine's Secure Boot key (db): nothing written"; the EFI system partition and slot A the same: True)
+K5 hito J with Secure Boot: PASS (J1-J6: pass)
+zstd: /*stdin*\: unsupported format 
+K6 the private keys do not leave: PASS (6 private keys, 4 pieces of each, searched byte for byte in 10 disks, 1 initrds decompressed ([0] MiB), the repository's files and its history (2204 objects, 0 lines with a piece (git 0)): found in nothing)
+[secure] fail: 4 of 6
+exit 1

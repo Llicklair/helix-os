@@ -25,8 +25,19 @@ program!(ROGUE, "rogue");
 program!(FPU, "fpu");
 // Hito N5: the disk's driver and file server, and two tasks that share pages.
 program!(VIRTIO_BLK, "virtio-blk");
+// ampliacion.md, D1: the driver of an NVMe disk, which speaks to `fs` as virtio-blk does.
+program!(NVME, "nvme");
+// ampliacion.md, D6: the driver of an AHCI controller's SATA disk, which speaks to `fs` as
+// virtio-blk does.
+program!(AHCI, "ahci");
 // Hito N12: the keyboard's and the mouse's driver.
 program!(VIRTIO_INPUT, "virtio-input");
+// ampliacion.md, D5: the driver of an xHCI controller, for the keyboards and mice on its ports.
+program!(XHCI, "xhci");
+// ampliacion.md, D4: the sound card's driver.
+program!(VIRTIO_SND, "virtio-snd");
+// ampliacion.md, D7: the driver of the PC's PS/2 keyboard (the i8042 controller).
+program!(I8042, "i8042");
 program!(FS, "fs");
 program!(LENDER, "lender");
 program!(BORROWER, "borrower");
@@ -34,3 +45,5 @@ program!(BORROWER, "borrower");
 // these are placeholder bins that only exit (helix-user/src/bin/{virtio-net,net}.rs).
 program!(VIRTIO_NET, "virtio-net");
 program!(NET, "net");
+// ampliacion.md, D2: the driver of Intel's e1000 cards, which speaks to `net` as virtio-net does.
+program!(E1000, "e1000");

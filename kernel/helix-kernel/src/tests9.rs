@@ -82,7 +82,7 @@ fn case(n: usize, tell: bool) -> Ran {
 }
 
 fn request(op: u8, handle: u64, length: u64) -> Request {
-    Request { op, slot: 0, tag: 0, handle, position: 0, length, path: 0, confined: 0 }
+    Request { op, slot: 0, tag: 0, handle, position: 0, length, path: 0, confined: 0, cred: 0 }
 }
 
 /// What the server's writable layer holds: its pages, nodes, open handles, names and

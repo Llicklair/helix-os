@@ -1,0 +1,30 @@
+#!/bin/sh
+# Hitos K and L: what scripts/local-top/helix-root and scripts/local-bottom/helix-state need in the
+# initrd besides klibc's tools: tail, tr and blkid; dmsetup, with udev's rules for device-mapper
+# (dmsetup waits for them to have made the device), and the dm-verity module; the overlay module.
+# Hito M: the rescue (/usr/lib/helix/rescue.sh), with the public halves of the person's keys
+# (db, to check a UKI; the update key, to check an update) and the tools it needs that klibc does
+# not have, in /usr/lib/helix/bin; the module for the EFI system partition's names.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in prereqs) prereqs; exit 0 ;; esac
+. /usr/share/initramfs-tools/hook-functions
+copy_exec /usr/bin/tail /bin
+copy_exec /usr/bin/tr /bin
+copy_exec /sbin/blkid /sbin
+copy_exec /usr/sbin/dmsetup /sbin
+mkdir -p "${DESTDIR}/usr/lib/udev/rules.d"
+for rules in 55-dm.rules 60-persistent-storage-dm.rules 95-dm-notify.rules; do
+  cp /usr/lib/udev/rules.d/$rules "${DESTDIR}/usr/lib/udev/rules.d/"
+done
+manual_add_modules dm-verity overlay
+
+mkdir -p "${DESTDIR}/usr/lib/helix/bin" "${DESTDIR}/etc/helix"
+cp /usr/lib/helix/rescue.sh "${DESTDIR}/usr/lib/helix/rescue.sh"
+chmod 755 "${DESTDIR}/usr/lib/helix/rescue.sh"
+cp /etc/helix/secureboot-db.crt /etc/helix/update-key.pem "${DESTDIR}/etc/helix/"
+for tool in /usr/bin/grep /usr/bin/dd /usr/bin/sha256sum /usr/bin/openssl /usr/bin/sbverify /usr/bin/wc \
+  /usr/bin/date /usr/bin/head /usr/bin/printf /usr/bin/rm; do
+  copy_exec "$tool" /usr/lib/helix/bin
+done
+manual_add_modules nls_iso8859-1 nls_utf8

@@ -124,6 +124,66 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_n15::run(&mut r);
         verdict(r)
     }
+    // ampliacion.md, D5: the boot of USB's keyboard and mouse (kernel/d5.sh).
+    if crate::tests_d5::boot() {
+        arch::enable_interrupts();
+        crate::tests_d5::run(&mut r);
+        verdict(r)
+    }
+    // ampliacion.md, D6: the boot of a SATA disk on AHCI (kernel/d6.sh).
+    if crate::tests_d6::boot() {
+        arch::enable_interrupts();
+        crate::tests_d6::run(&mut r);
+        verdict(r)
+    }
+    // ampliacion.md, U1: the boots of users and the login (kernel/u1.sh).
+    if let Some(boot) = crate::tests_u1::boot() {
+        arch::enable_interrupts();
+        crate::tests_u1::run(&mut r, boot);
+        verdict(r)
+    }
+    // ampliacion.md, V1: the boots of the data volume, /home (kernel/v1.sh).
+    if let Some(boot) = crate::tests_v1::boot() {
+        arch::enable_interrupts();
+        crate::tests_v1::run(&mut r, boot);
+        verdict(r)
+    }
+    // ampliacion.md, D7: the boot of the PS/2 keyboard (kernel/d7.sh).
+    if crate::tests_d7::boot() {
+        arch::enable_interrupts();
+        crate::tests_d7::run(&mut r);
+        verdict(r)
+    }
+    // ampliacion.md, E1: the boots of powering off and rebooting (kernel/e1.sh).
+    if crate::tests_e1::boot() {
+        arch::enable_interrupts();
+        crate::tests_e1::run(&mut r);
+        verdict(r)
+    }
+    // ampliacion.md, K1: the boot of the terminal on the screen (kernel/k1.sh).
+    if crate::tests_k1::boot() {
+        arch::enable_interrupts();
+        crate::tests_k1::run(&mut r);
+        verdict(r)
+    }
+    // ampliacion.md, the second batch: one order, on Hélix and on Linux (kernel/both.sh).
+    if crate::tests_both::boot() {
+        arch::enable_interrupts();
+        crate::tests_both::run(&mut r);
+        verdict(r)
+    }
+    // ampliacion.md, P1: the boot of the person's channel (kernel/p1.sh).
+    if crate::tests_p1::boot() {
+        arch::enable_interrupts();
+        crate::tests_p1::run(&mut r);
+        verdict(r)
+    }
+    // ampliacion.md, D4: the boot of sound (kernel/d4.sh).
+    if crate::tests_d4::boot() {
+        arch::enable_interrupts();
+        crate::tests_d4::run(&mut r);
+        verdict(r)
+    }
     // Mejora 11: the boot of a disk that can be written (kernel/m11.sh) tests only its C3.
     if crate::tests_m11::written_boot() {
         arch::enable_interrupts();
@@ -215,10 +275,12 @@ pub fn run(info: &BootInfo) -> ! {
     cpus_started(&mut r);
 
     SPIN.store(false, Ordering::Relaxed);
-    // A run for one hito while it is built (kernel/run.sh with ONLY=N10, N11, M9, M10, M11 or M12, a
+    // A run for one hito while it is built (kernel/run.sh with ONLY=N10, N11, M9, M10, M11, M12 or SYS (the
+    // system, docs/ampliacion.md), a
     // boot file `only`): the disk, then that hito alone (for M11, after N11's checks, its C4). It
     // is never a pass.
     if let Some((only, _)) = crate::files::get("only") {
+        let sys = only.starts_with(b"SYS");
         let (n11, m9, m10, m11, m12) = (
             only.starts_with(b"N11"),
             only.starts_with(b"M9"),
@@ -236,6 +298,8 @@ pub fn run(info: &BootInfo) -> ! {
             "M11"
         } else if m12 {
             "M12"
+        } else if sys {
+            "SYS"
         } else {
             "N10"
         };
@@ -249,6 +313,7 @@ pub fn run(info: &BootInfo) -> ! {
                 crate::tests_m11::run(&mut r, n11)
             }
             Ok(()) if m12 => crate::tests_m12::run(&mut r),
+            Ok(()) if sys => crate::tests_sys::run(&mut r),
             Ok(()) => crate::tests10::run(&mut r),
             Err(why) => kprintln!("HELIX-KERNEL: the disk did not start: {why}"),
         }

@@ -1,0 +1,20 @@
+[Unit]
+Description=Hélix: this boot came up well, so its entry gets its 3 tries back (hito M)
+Documentation=file:///usr/share/doc/helix/sistema.md
+# helix-health is RequiredBy boot-complete.target: this runs only once it passed.
+Requires=boot-complete.target
+After=boot-complete.target
+# /efi through its automount (the script uses it), not RequiresMountsFor: the automount unmounts it
+# after 2 idle minutes, and that stop took this unit's waiting start job with it (the probes of hito M).
+RequiresMountsFor=/var/lib/helix-data
+After=efi.automount
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/helix/boot-good.sh
+
+[Install]
+WantedBy=multi-user.target

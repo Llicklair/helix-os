@@ -1,0 +1,20 @@
+[Unit]
+Description=Hélix: which version runs, from which slot, and how the last update went (hito J)
+Documentation=file:///usr/share/doc/helix/sistema.md
+RequiresMountsFor=/var/lib/helix-data
+# Early in the boot. Hito M: helix-boot-good runs it again once the boot came up well, so that a
+# version that came up well is told as such in that same boot. Without the default dependencies,
+# multi-user.target does not wait for it (and so for the desktop).
+DefaultDependencies=no
+Requires=sysinit.target
+After=sysinit.target local-fs.target
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/lib/helix/update-report.py
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

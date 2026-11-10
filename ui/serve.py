@@ -15,6 +15,11 @@ machine is (/system) and what runs on it (/processes), read from /proc, and keep
 desktop's files (/vfs), its alarms and timers (/clock) and its notifications
 (/notifications) in its state folder, on this machine's disk.
 
+Hito I: the first boot's assistant (/setup). It keeps what the assistant chose (in the state
+folder) and, on a Hélix machine (--setup-dir), leaves the keyboard layout and the time zone for a
+root unit to apply (helix-setup.path), only of the lists of setup-lists.json; the name goes into
+the composition, with its history.
+
 It keeps the desktop's lock too (hito H1): the password's scrypt derivation, never the
 password, and whether it is locked. While it is, it answers nothing but the lock itself
 (423 for everything else): locking is not only covering the screen. The default composition is
@@ -45,7 +50,19 @@ VFS = os.path.join(HERE, "vfs.local.json")
 LOCK_FILE = os.path.join(HERE, "lock.local.json")
 CLOCK = os.path.join(HERE, "clock.local.json")
 NOTIFICATIONS = os.path.join(HERE, "notifications.local.json")
+SETUP = os.path.join(HERE, "setup.local.json")
 POWER_DIR = None
+SETUP_DIR = None
+# Hito J: which version of Hélix runs, from which slot, and how the last update went
+# (helix-update-report.service writes it on every boot).
+UPDATE_STATUS = "/run/helix-update/status.json"
+# Hito I: what the assistant may choose, and where the machine says what it has now.
+LISTS = json.load(open(os.path.join(HERE, "setup-lists.json"), encoding="utf-8"))
+LAYOUTS = dict(LISTS["layouts"])
+ZONES = dict(LISTS["zones"])
+KEYBOARD_CONF = "/etc/helix/keyboard.conf"
+LOCALTIME = "/etc/localtime"
+SETUP_STEPS = ("keyboard", "zone", "you", "immune")
 POWER_ACTIONS = ("poweroff", "reboot")
 STATIC = {".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".json": "application/json",
           ".svg": "image/svg+xml"}
@@ -156,6 +173,7 @@ def system_info():
         "disk_total": disk.f_blocks * disk.f_frsize,
         "disk_free": disk.f_bavail * disk.f_frsize,
         "uptime_s": float(read("/proc/uptime").split()[0] or 0),
+        "helix": read_json(UPDATE_STATUS),
     }
 
 
@@ -316,6 +334,37 @@ def valid_list(v, most):
     return isinstance(v, list) and len(v) <= most and all(isinstance(x, dict) for x in v)
 
 
+def applied():
+    """The keyboard layout and the time zone this machine has now (us and UTC by default)."""
+    layout = "us"
+    for line in read(KEYBOARD_CONF).splitlines():
+        if line.startswith("XKB_DEFAULT_LAYOUT="):
+            layout = line.split("=", 1)[1].strip()
+    # The zone /etc/localtime links to (Ubuntu's UTC is Etc/UTC).
+    try:
+        zone = os.readlink(LOCALTIME).split("/zoneinfo/", 1)[1]
+    except (OSError, IndexError):
+        zone = "UTC"
+    return {"keyboard": layout, "timezone": "UTC" if zone in ("Etc/UTC", "UCT", "Etc/UCT") else zone}
+
+
+def setup_state():
+    s = stored(SETUP, {})
+    return {"done": bool(s.get("done")), "step": s.get("step") if s.get("step") in SETUP_STEPS else "keyboard",
+            "keyboard": s.get("keyboard"), "timezone": s.get("timezone")}
+
+
+def change_name(name):
+    """The person's name, in the composition (the menu and the lock show it), with its history."""
+    before = composition()
+    after = dict(before, user=name)
+    with open(LOCAL, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(after, f, indent=2, ensure_ascii=False)
+    entry = {"time_ms": int(time.time() * 1000), "who": "tú", "why": f"tu nombre: {name}", "before": before, "after": after}
+    with open(HISTORY, "a", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     run = None
     status_path = None
@@ -345,10 +394,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path, _, query = self.path.partition("?")
         if path == "/lock":
-            return self.reply(200, json.dumps(LOCK.state()))
-        api = path in ("/composition", "/history", "/state", "/system", "/processes", "/vfs", "/clock", "/notifications")
+            # The lock screen says whose desktop it is (hito I4), as a lock screen does.
+            return self.reply(200, json.dumps(dict(LOCK.state(), user=composition().get("user")), ensure_ascii=False))
+        api = path in ("/composition", "/history", "/state", "/system", "/processes", "/vfs", "/clock", "/notifications",
+                       "/setup")
         if api and self.locked_out("GET", path):
             return None
+        if path == "/setup":
+            # Hito I: what the assistant chose, what the machine has, and what it may choose.
+            out = dict(setup_state(), applied=applied(), applies=bool(SETUP_DIR), name=composition().get("user"),
+                       layouts=LISTS["layouts"], zones=LISTS["zones"])
+            return self.reply(200, json.dumps(out, ensure_ascii=False))
         if path == "/clock":
             return self.reply(200, json.dumps(stored(CLOCK, {"alarms": [], "timers": []}), ensure_ascii=False))
         if path == "/notifications":
@@ -409,6 +465,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             result, wait = LOCK.set_password(data.get("current"), data.get("password"))
             code = {"ok": 200, "wrong": 403, "short": 400}[result]
             return self.reply(code, json.dumps({"result": result, "wait_s": round(wait, 1)}))
+        if self.path == "/setup":
+            return self.first_boot(data)
         if self.path != "/power":
             return self.reply(404, "not found\n", "text/plain")
         action = data.get("action")
@@ -418,6 +476,35 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(501, json.dumps({"error": "not a Hélix machine: nothing here can be powered off"}))
         write_atomically(os.path.join(POWER_DIR, "power"), action + "\n")
         return self.reply(200, json.dumps({"ok": True, "action": action}))
+
+    def first_boot(self, data):
+        """Hito I: what the assistant chose: a keyboard layout and a time zone of the lists (for
+        the root unit to apply, on a Hélix machine), the person's name, the step it is at, and
+        whether it is done. Anything else is refused, and nothing of it is kept."""
+        keyboard, zone, name, step = data.get("keyboard"), data.get("timezone"), data.get("name"), data.get("step")
+        if keyboard is not None and keyboard not in LAYOUTS:
+            return self.reply(400, json.dumps({"error": "a keyboard layout of the list"}))
+        if zone is not None and zone not in ZONES:
+            return self.reply(400, json.dumps({"error": "a time zone of the list"}))
+        if name is not None and (not isinstance(name, str) or not name.strip() or len(name.strip()) > 40):
+            return self.reply(400, json.dumps({"error": "a name of 1 to 40 characters"}))
+        if step is not None and step not in SETUP_STEPS:
+            return self.reply(400, json.dumps({"error": "a step of the assistant"}))
+        state = stored(SETUP, {})
+        for key, value in (("keyboard", keyboard), ("timezone", zone), ("step", step)):
+            if value is not None:
+                state[key] = value
+        if data.get("done") is True:
+            state["done"] = True
+        write_atomically(SETUP, json.dumps(state, ensure_ascii=False))
+        if name is not None:
+            change_name(name.strip())
+        asked = keyboard is not None or zone is not None
+        if asked and SETUP_DIR:
+            # Only what the assistant chose: the root unit applies each line it gets.
+            request = "".join(f"{key}={state[key]}\n" for key in ("keyboard", "timezone") if state.get(key))
+            write_atomically(os.path.join(SETUP_DIR, "setup"), request)
+        return self.reply(200, json.dumps({"ok": True, "applying": asked and bool(SETUP_DIR)}))
 
     def do_PUT(self):
         if self.locked_out("PUT", self.path):
@@ -471,7 +558,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def main():
-    global LOCAL, HISTORY, VFS, LOCK_FILE, CLOCK, NOTIFICATIONS, POWER_DIR, LOCK, IDLE_LOCK_S
+    global LOCAL, HISTORY, VFS, LOCK_FILE, CLOCK, NOTIFICATIONS, SETUP, POWER_DIR, SETUP_DIR, LOCK, IDLE_LOCK_S, UPDATE_STATUS
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", help="a lab run folder (lab/out/<run>) to show live")
     ap.add_argument("--control", help="the control folder of a running helix watch (its status.json)")
@@ -479,6 +566,8 @@ def main():
     ap.add_argument("--learned", help="what helix learn said on the first boot (learn.txt)")
     ap.add_argument("--state-dir", help="where to keep the composition you change and its history")
     ap.add_argument("--power-dir", help="where to leave power-off and restart requests for a root unit")
+    ap.add_argument("--setup-dir", help="where to leave the assistant's keyboard and time zone for a root unit (hito I)")
+    ap.add_argument("--update-status", help="what helix-update-report says of the version and the last update (hito J)")
     ap.add_argument("--port", type=int, default=8090)
     ap.add_argument("--idle-lock", type=int, default=IDLE_LOCK_S, help="seconds without use before it locks (for tests)")
     args = ap.parse_args()
@@ -491,7 +580,10 @@ def main():
         LOCK_FILE = os.path.join(args.state_dir, "lock.local.json")
         CLOCK = os.path.join(args.state_dir, "clock.local.json")
         NOTIFICATIONS = os.path.join(args.state_dir, "notifications.local.json")
+        SETUP = os.path.join(args.state_dir, "setup.local.json")
     POWER_DIR = args.power_dir
+    SETUP_DIR = args.setup_dir
+    UPDATE_STATUS = args.update_status or UPDATE_STATUS
     LOCK = Lock()
     if args.run:
         Handler.run = os.path.basename(os.path.normpath(args.run))

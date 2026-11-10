@@ -1,0 +1,33 @@
+::/EFI/Linux/helix-rescue.efi
+::/EFI/Linux/helix-a+0-3.efi
+[probe2] 22:13:46 the rescue waits (0)
+[probe2] 22:24:01 after e: 0
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT
+[    0.000000] secureboot: Secure boot enabled
+[    0.113595] secureboot: Secure boot enabled
+Begin: Mounting root file system ... Begin: Running /scripts/local-top ... HELIX-RESCUE: the rescue runs from memory (entry helix-rescue.efi); the EFI system partition /dev/vda1 on vda; no slot and no
+HELIX-RESCUE: slot B (/dev/vda3): no entry on the EFI system partition
+HELIX-RESCUE: no slot has tries left: the rescue booted by itself
+HELIX-RESCUE: slot A (/dev/vda2): version 1, entry helix-a+0-3.efi, 0 of 3 tries left; its UKI is signed with db; every block matches its root hash
+HELIX-RESCUE: slot B (/dev/vda3): no entry on the EFI system partition (empty, or written half way)
+HELIX-RESCUE: update /dev/vdb: version 2, signed with the update key, its UKI with db
+HELIX-RESCUE: mounted: /dev/vda1 on /run/helix-rescue/esp, /dev/vdb on /run/helix-rescue/u1
+HELIX-RESCUE: waiting for the person (e: write version 2 from /dev/vdb into slot B, b: look for update disks again, r: restart, a: power off)
+HELIX-RESCUE: the person typed 'e'
+HELIX-RESCUE: writing version 2 from /dev/vdb into slot B (/dev/vda3): every piece against its SHA-256 first
+HELIX-RESCUE: version 2 checked (signed, its UKI too, every piece); writing it into slot B
+HELIX-RESCUE: version 2 written into slot B, its entry with 3 tries (helix-b+3.efi): restarting
+HELIX-RESCUE: reboot now
+HELIX-RESCUE: reboot came back (exit 0, ''): the kernel's sysrq b
+[    0.000000] Linux version 6.8.0-147-generic (buildd@lcy02-amd64-081) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT
+[    0.000000] secureboot: Secure boot enabled
+[    0.090935] secureboot: Secure boot enabled
+HELIX-UPDATE: version 2 runs from slot B: the rescue wrote it from /dev/vdb; checking that it comes up well (try 1 of 3, entry helix-b+2-1.efi)
+HELIX-HEALTH: PASS: version 2 came up well: Hélix watches, the shell answers, the desktop loaded
+HELIX-BOOT-GOOD: PASS: version 2 came up well from slot B: its entry has its 3 tries again (helix-b+2-1.efi -> helix-b+3.efi)
+HELIX-UPDATE: version 2 runs from slot B: the rescue wrote it from /dev/vdb; it came up well
+HELIX-UPDATECHECK: boot 6c40a139: version 2 from slot B (entry helix-b.efi, counting \EFI\Linux\helix-b+2-1.efi); entries helix-a+0-3.efi helix-b+3.efi helix-rescue.efi; learned again: True; G4 file: 
+HELIX-UPDATECHECK: boot 6c40a139: done on version 2
+[update] Datos read from a copy, its journal replayed (e2fsck 1): 1 records
+{'version': 2, 'slot': 'B', 'update': {'state': 'rescued', 'text': 'La versión 2 la escribió el rescate el 05/11/2026 22:19, desde un disco de actualización. Arrancó bien.', 'from': None, 'to': 2, 'to_slot': 'B', 'entry': 'helix-b+3.efi'}, 'boot_good': {'A': None, 'B': '2 1793917426'}, 'boot_good_unit': 'Result=success\nActiveState=active\nSubState=exited', 'boot_good_journal': ['Starting helix-boot-good.service - Hélix: this boot came up well, so its entry gets its 3 tries back (hito M)...', 'Finished helix-boot-good.service - Hélix: this boot came up well, so its entry gets its 3 tries back (hito M).'], 'entries': {'helix-a+0-3.efi': '9121cee96ca9b966f329056675a3ed0ec5281710dfc19f883662f85a7c375fd7', 'helix-b+3.efi': 'e39b5428441288d8d1fbf39de1f577eeda12659d8052af4e1c866bc28c07984c', 'helix-rescue.efi': '89dccc0407677b20beea31e0f0bb186b70b6fa26bc56773ca73932eae5edfadc'}}
+exit 0

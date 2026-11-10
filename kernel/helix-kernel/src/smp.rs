@@ -175,6 +175,19 @@ pub fn wake(index: usize) {
     }
 }
 
+/// Every other CPU stops for good (a STOP): before powering off, rebooting or halting (power.rs),
+/// so that no program goes on running on them. One that waits for the big kernel lock with
+/// interrupts off never takes it, and never gets the lock either: it is stopped as well.
+pub fn stop_others() {
+    let me = this().index as usize;
+    for i in 0..USED.load(Ordering::Relaxed) {
+        let c = cpu(i);
+        if i != me && c.online.swap(false, Ordering::AcqRel) {
+            apic::send_vector(c.apic_id, trap::STOP as u8);
+        }
+    }
+}
+
 /// Whether some CPU is still on the kernel stack of thread slot `slot`, leaving it.
 pub fn on_stack_of(slot: usize) -> bool {
     (0..USED.load(Ordering::Relaxed)).any(|i| cpu(i).leaving == slot)
@@ -269,7 +282,7 @@ pub fn init(info: &BootInfo) {
     s.this = me;
     ids[0] = me;
     let mut n = 0;
-    s.listed = acpi::cpus(info.rsdp, |id| {
+    s.listed = acpi::cpus(info.acpi, |id| {
         if n < MAX_CPUS {
             s.madt[n] = id;
         }
@@ -289,7 +302,7 @@ pub fn init(info: &BootInfo) {
             "HELIX-KERNEL: cpus: {n} in the MADT (APIC ids {}), this one is {me}",
             Ids(&s.madt[..n.min(MAX_CPUS)])
         ),
-        None => kprintln!("HELIX-KERNEL: cpus: no MADT (RSDP {:#x}), this one is {me}: only it runs", info.rsdp),
+        None => kprintln!("HELIX-KERNEL: cpus: no MADT (RSDP {:#x}), this one is {me}: only it runs", info.acpi),
     }
     if s.left_out > 0 {
         kprintln!("HELIX-KERNEL: cpus: the kernel uses {MAX_CPUS}, and leaves {} as they are", s.left_out);

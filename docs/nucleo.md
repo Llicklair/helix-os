@@ -176,9 +176,13 @@ derecho.
 | N12 | Pantalla, teclado y ratón, fuera del núcleo, y un servidor de pantalla propio que habla Wayland: programas de Wayland de Ubuntu, sin tocar, se ven y reciben la entrada como en Linux | — |
 | N13 | El escritorio de Hélix sobre el núcleo propio: el `ui/` de hoy y su servidor, en el WebKit y el Python de Ubuntu sin tocar, sobre ese servidor de pantalla, igual que en Linux | — |
 | N14 | **Se retira el andamio**: Hélix Live sobre su núcleo, sin Linux debajo: arranca en el escritorio, se instala, se apaga, aprende en su primer arranque, y el escritorio enseña el sistema inmune del núcleo | — |
-| N15 | La red: un driver de red fuera del núcleo, y los programas de Linux hablan por ella | — |
+| N15 | La red: un driver de red fuera del núcleo, y los programas de Linux hablan por ella | **cumplido** (2026-11-10) |
 | N16 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
 | N17 | **La unificación**: un programa de Linux y uno de Windows, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, en el sistema sellado, y medidos frente a cada sistema original | — |
+
+Desde el 2026-11-07, a petición de Marcos, se construye primero y las tandas medidas se pasan
+juntas más adelante: drivers, servicios, una API y un servidor MCP, en
+[`ampliacion.md`](ampliacion.md), con lo que cada pieza tiene que hacer escrito antes.
 
 El 2026-11-02, antes de empezarlo, el antiguo N2 se partió en dos (N2 y N3): era
 demasiado para un solo paso, y cada mitad se puede comprobar sola. Ese mismo día, con N3
@@ -3099,6 +3103,77 @@ En QEMU con OVMF:
 - **Más de una tarjeta, rutas, cortafuegos y fragmentos de IP.** Una sola tarjeta, una sola puerta,
   y los paquetes que llegan partidos se descartan.
 
+**Antes de la tanda: lo que R7 encontró.** Los arranques normales fallaban desde que los árboles
+de N13 y N15 van en el disco, y se arregló antes de medir (commits `9156a2c`, `3991ded` y
+`38136ae`):
+- **N4.3** pedía `ENOSYS` a `close_range`, y N13 lo implementó: ahora se lo salta.
+- **VERIFY** ya no cabía en la ranura (4584 ficheros, unos 530 KB de líneas), y fallaban N5.2,
+  N11.1 y las mejoras 7 y 8, y con ellas M10.5, M11.4 y M12.3. Ahora escribe en páginas prestadas,
+  y el manifiesto con el que se compara sale del disco entero, no solo del árbol.
+- **N6.4**: el árbol de N13 traía una segunda glibc en `/usr/lib`, y el cargador la encontraba
+  cuando la ley le negaba la primera. Ahora la glibc está una sola vez en el disco.
+
+**Primera tanda medida (2026-11-06, de 16:47 a 19:25): no cumplido.** `bash kernel/run.sh` entero,
+con el PC libre y Windows vigilado ([`evidence/n15/primera-tanda/`](evidence/n15/primera-tanda/);
+las grabaciones del cable, de 117 MB cada una, no se guardan: lo que el host vio en ellas está en
+`run.log`).
+- **Pasan** R1, R2, R3, R4, R5 y R8, y los 3 arranques normales, con 90 pruebas cada uno y ninguna
+  que falle.
+- **R6, a medias.** El núcleo bloqueó la conexión al puerto 25 y dijo qué regla lo hizo, y el
+  sistema inmune aisló el proceso (congelado, `State: T`). Pero un proceso congelado no dice nada:
+  la tanda no enseña que `nc` recibiera `EACCES`, y R6 lo pide.
+- **R7, a medias.** Ningún programa de la tanda usa 127.0.0.1, así que no enseña que siga dentro
+  del núcleo.
+- **N13 falla**, como ya fallaba; no es parte de N15. Su lado de Linux no arranca todavía: el núcleo
+  de Linux no puede desempaquetar el initramfs de 479 MiB («Initramfs unpacking failed: write error»).
+
+Los criterios no se mueven. La prueba añade lo que faltaba por enseñar:
+- **Un paso `refused`**, antes de `law`, con la ley sola (el sistema inmune solo aprende): `nc` al
+  puerto 25 recibe `EACCES` y lo dice («Permission denied»). N15.6 lo pide también.
+- **Un paso `local`**: el `httpd` de BusyBox en 127.0.0.1:8081 y `wget` a él, los dos en Hélix.
+  - El núcleo cuenta las conexiones que van por su tubería (N15.7).
+  - El host comprueba que el fichero es el correcto y que no hay en el cable ni una trama de
+    127.0.0.0/8 (su R7).
+- En un arranque de desarrollo (2026-11-10, solo Hélix, que no cuenta), `nc` dijo «can't connect to
+  remote host (10.0.2.2): Permission denied», `wget` bajó por 127.0.0.1 el fichero de 1 MiB con su
+  SHA-256 por 1 conexión de la tubería, y el cable no tuvo ninguna trama de 127.0.0.0/8.
+
+**Segunda tanda medida (2026-11-10, de 12:10 a 14:48): cumplido.** `bash kernel/run.sh` entero,
+con el código de `0467a0c`, el PC libre y Windows vigilado
+([`evidence/n15/segunda-tanda/`](evidence/n15/segunda-tanda/); las grabaciones del cable tampoco se
+guardan). En `windows.log` no hay ningún juego. Aparte de QEMU (`vmmem`), lo que más CPU usó fue el
+propio Windows, VS Code y Slack.
+
+| # | Resultado |
+|---|---|
+| R1 | **Cumplido.** El driver que lee fuera de sus registros se para por un fallo de página. Parado a mitad de una descarga, el núcleo lo arranca de nuevo (1 vez), y la descarga siguiente acaba bien |
+| R2 | **Cumplido.** DHCP da 10.0.2.15, la puerta 10.0.2.2 y el DNS 10.0.2.3. Hélix contesta al ARP del vecino de fuera y a sus 3 `ping` |
+| R3 | **Cumplido.** `wget` y `urllib` bajan los 64 MiB por su nombre con el SHA-256 correcto, `nslookup` resuelve el nombre de prueba y `ping` recibe 3 de 3. Las 15 líneas «N15 …» de Hélix son las de Linux |
+| R4 | **Cumplido.** `httpd` sirve el fichero de 1 MiB a tres clientes de fuera a la vez, los tres con el SHA-256 correcto. Los tres lo pidieron antes de que acabara ninguno |
+| R5 | **Cumplido.** Con la red apagada, ni una trama de Hélix: las 2 de IPv6 de antes son del firmware. Encendida y sin programas, solo DHCP y el vecino. Con los programas, solo sus flujos, ARP y el vecino |
+| R6 | **Cumplido.** Con la ley sola, `nc` al puerto 25 recibe `EACCES` y lo dice («Permission denied»), y el núcleo dice qué regla lo bloqueó. Con el sistema inmune mirando, el `nc` de `law` queda aislado. Al puerto 8000 conecta, y al 25 no sale ni una trama |
+| R7 | **Cumplido.** Los 3 arranques normales pasan, con 90 pruebas cada uno y ninguna que falle: N1 a N11, las mejoras 6 a 12, y N8.4 (c) con lo que da Linux (`AF_INET` se abre). `wget` baja por 127.0.0.1 el fichero de 1 MiB con su SHA-256, por la tubería del núcleo (1 conexión), y en el cable no hay ninguna trama de 127.0.0.0/8 |
+| R8 | **Medido**, abajo |
+
+R8, en la misma máquina emulada (QEMU sin KVM). Linux es aquí la vara de medir: el de Ubuntu, con la
+misma red y los mismos programas.
+
+| Medida | Hélix | Linux |
+|---|---|---|
+| `urllib`, 64 MiB, con el reloj del invitado | 1,791 s (35,7 MiB/s) | 2,371 s (27,0 MiB/s) |
+| `urllib`, 64 MiB, con el reloj del servidor | 1,644 s (38,9 MiB/s) | 1,992 s (32,1 MiB/s) |
+| `wget`, 64 MiB, con el reloj del servidor | 1,457 s (43,9 MiB/s) | 3,031 s (21,1 MiB/s) |
+| `ping` a 10.0.2.2, mínimo / media / máximo | 1,05 / 1,75 / 2,10 ms | 1,29 / 3,41 / 6,66 ms |
+| `httpd`, peticiones pequeñas una tras otra, cada una con su conexión | 69,2 por segundo | 179,8 por segundo |
+| `httpd`, 1 MiB a tres clientes a la vez | 0,158 s | 0,201 s |
+| (no se juzga) de que arranca QEMU a la red en marcha | 28,4 s | 7,6 s |
+
+- **Hélix baja más deprisa y contesta antes al `ping`**, como en la primera tanda.
+- **Sirve menos de la mitad de peticiones pequeñas por segundo que Linux.** Cada una abre su
+  conexión, y todavía no se ha medido dónde se va el tiempo. El driver sondea (lo que N15 no
+  cubre), y cada trama pasa por dos procesos, el driver y `net`, antes de llegar al programa.
+- **N13 falla, como en la primera tanda**, y `run.sh` sale con 1 por eso. No es parte de N15.
+
 ## Mejora 13 · varios núcleos de la CPU, con un cerrojo grande (fijada el 2026-11-06, antes de escribir el código)
 
 Hoy el núcleo corre en una sola CPU, y está hecho para eso:
@@ -3159,3 +3234,81 @@ En QEMU con OVMF, sin KVM (cada CPU emulada es un hilo de QEMU):
 - **Hardware de verdad**: solo la MADT y las CPUs de QEMU, sin x2APIC, sin NUMA, y sin quitar o
   poner CPUs en marcha.
 - **Hélix Live** no cambia: corre sobre Linux, que ya usa todas las CPUs.
+
+## Mejora 14 · el núcleo en un PC de verdad: este (fijada el 2026-11-10, antes de escribir el código)
+
+Hasta hoy el núcleo solo ha corrido en QEMU, y está hecho para eso:
+- **Solo conoce dispositivos virtio** (el disco, la entrada y la red) y la pantalla que deja UEFI. Un
+  PC no tiene ninguno virtio.
+- **El tiempo da por hecho QEMU**: el temporizador del APIC se programa con una cuenta fija, porque
+  QEMU cuenta a 1 GHz. Un PC cuenta a la velocidad de su propio reloj, y cada tick duraría otra cosa.
+- **Todo lo que dice va por el puerto serie**, y en el PC no hay nadie al otro lado. La pantalla solo
+  enseña una barra por prueba, verde o roja.
+- **El disco del sistema es un dispositivo virtio** que QEMU sirve desde un fichero.
+
+**El PC** es el de Marcos, que lo eligió el 2026-11-06:
+- Placa Gigabyte Z390 GAMING X, Intel Core i7-8700 (6 núcleos, 12 hilos), 32 GiB.
+- Un NVMe WD_BLACK SN770 de 1 TB, y una controladora SATA AHCI de Intel con tres discos.
+- Red Intel I219-V y USB 3.1 de Intel (xHCI).
+- Una GeForce GTX 1070, de la que solo se usa la pantalla que deja UEFI.
+- Secure Boot, apagado.
+
+Es también el ordenador de desarrollo: mientras Hélix corre en él, Windows no. Cada prueba en el PC
+la arranca Marcos, desde el pendrive, y al acabar el PC vuelve solo a Windows.
+
+Se hace como mejora, no como hito, para no volver a correr los números de N16 y N17.
+
+**Diseño**:
+- **Un pendrive** con tres particiones:
+  - La de arranque (FAT): el cargador y los ficheros de arranque, los mismos que en QEMU.
+  - El disco helixfs, el mismo que en QEMU, byte a byte.
+  - Una pequeña donde Hélix escribe lo que ha pasado.
+- **Un driver por dispositivo**. Cada uno es una tarea del anillo 3 con solo su dispositivo, como
+  `virtio-blk` y `virtio-net`, y sondea, sin interrupciones, como ellos:
+  - `xhci`: la controladora USB, y por ella el pendrive (almacenamiento masivo USB: Bulk-Only y
+    SCSI) y el teclado (HID, con el protocolo de arranque).
+  - `nvme` y `ahci`: los discos internos, **solo para leer**. El código de esos drivers no tiene
+    ningún comando de escritura.
+  - `e1000e`: la red, el I219-V, debajo de la pila de N15, en el sitio de `virtio-net`.
+- **El tiempo**: el núcleo mide al arrancar a qué velocidad cuentan el temporizador del APIC y el
+  TSC, contra el PIT, y no da nada por hecho.
+- **Lo que pasa, a la vista y guardado**:
+  - La pantalla enseña cada prueba en una línea de texto, con una letra de 8×16 hecha en el
+    repositorio.
+  - Todo lo que hoy va al puerto serie se escribe también en la tercera partición del pendrive.
+  - De vuelta en Windows, `kernel/real.sh` lo lee y lo juzga, como `kernel/run.sh` juzga los
+    arranques de QEMU.
+- **Al acabar, el núcleo reinicia el PC** con el registro de reinicio de la FADT.
+- **El pendrive lo prepara `kernel/real.sh`**:
+  - Lo escribe solo si Windows dice que es un disco USB.
+  - Antes, enseña su modelo y su tamaño, y Marcos lo confirma.
+- **Cada driver se escribe y se prueba antes en QEMU**, con el modelo que QEMU emula del mismo
+  hardware: `qemu-xhci` con `usb-storage` y `usb-kbd`, `nvme`, `ich9-ahci` y `e1000e`. El I219-V no
+  es el 82574L que emula QEMU, aunque los dos son de la familia e1000e; lo que cambie entre ellos, se
+  dice.
+- **La vara de medir es Linux**: Hélix Live, con su Linux de Ubuntu (6.8), en el mismo PC y el mismo
+  día.
+
+En este PC, desde el pendrive, y en QEMU donde se dice. En el PC, P1 a P6 y la parte de Hélix de P8
+salen de un solo arranque. Si algo falla, se arregla y se repite el arranque entero, y el fallo se
+apunta como pasó.
+
+| # | Criterio |
+|---|---|
+| P1 | **Arranca en este PC.** El cargador y el núcleo arrancan en el Z390, y encuentran:<br>- la memoria que dice UEFI;<br>- las 12 CPUs de la MADT (mejora 13, S1);<br>- el tiempo medido: un minuto del núcleo es un minuto del reloj del PC (el RTC), con 1 s de margen.<br>N1 a N3 pasan, y cada prueba sale en una línea de la pantalla. Al acabar, el PC se reinicia solo |
+| P2 | **Lo que pasa, guardado.** `xhci` encuentra el pendrive y escribe en la tercera partición todo lo que dijo el núcleo. De vuelta en Windows, `kernel/real.sh` lo lee: son las mismas líneas que salieron en la pantalla. Una prueba le pide al driver escribir fuera de esa partición, y el driver se niega |
+| P3 | **El disco del sistema, desde el pendrive.** El disco helixfs de la segunda partición se sirve por `xhci` y `fs`, y N5, N6 y N11 pasan con él: cada fichero con el SHA-256 del manifiesto, y el disco con su sello |
+| P4 | **El teclado.** Un teclado USB, por `xhci`. Cuando la pantalla lo pide, Marcos escribe una frase fija, y un programa de Linux la recibe tal cual por `/dev/input`, como en N12 |
+| P5 | **Los discos internos, solo leídos.** `nvme` y `ahci` leen el primer MiB de cada disco interno. Linux (Hélix Live) lee lo mismo antes y después del arranque de Hélix: los tres SHA-256 de cada disco son iguales. Y en el código de los dos drivers no hay ningún comando de escritura (`check.sh` lo comprueba) |
+| P6 | **La red.** `e1000e` va debajo de la pila de N15:<br>- pide su dirección por DHCP al router de casa;<br>- hace `ping` al router;<br>- `wget` baja por HTTP, de archive.ubuntu.com, el paquete de BusyBox de N4.1, con el SHA-256 que fija `kernel/run.sh` |
+| P7 | **Lo de QEMU, igual.** Cada driver se prueba también en QEMU, con su modelo, y P2 a P6 pasan ahí en los 3 arranques normales. En QEMU, los discos se comparan con lo que calcula el ordenador de desarrollo, y la red usa los servidores de N15 en vez del router. N1 a N11, las mejoras 6 a 12 y N15 pasan como antes |
+| P8 | **Medido**, en este PC, en Hélix y en Linux:<br>- lo que tarda en arrancar, hasta la primera prueba;<br>- cuántos MiB/s lee del pendrive, del NVMe y de un disco SATA;<br>- lo que tarda la descarga de P6 |
+
+**Lo que la mejora 14 no cubre, y se dice**:
+- **La GTX 1070**: ningún driver de NVIDIA. Solo la pantalla de UEFI, sin aceleración y con una sola
+  resolución.
+- **Escribir en los discos internos**: en esta mejora, nunca.
+- **El ratón, el sonido, el Wi-Fi y el Bluetooth**: no hay driver.
+- **Las interrupciones**: los drivers sondean, como hoy. Lo que eso cuesta, se mide en P8.
+- **Otros PCs**: solo este. Otro PC puede necesitar otros drivers.
+- **Hélix Live** no cambia: su Linux ya tiene todos estos drivers.

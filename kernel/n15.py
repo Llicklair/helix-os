@@ -29,8 +29,8 @@
       The initramfs of kernel/n15.sh's Linux: the folder's tree as it is (files, links,
       folders), /bin/sh a link to BusyBox, and the init.
   n15.py judge <hélix serial> <hélix events> <hélix pcap> <linux serial> <linux events> <linux pcap>
-      R2, R3, R4, R5 and R8: a line "N15 R<n> ...: PASS|FAIL (...)" each. Exits with 0 only if
-      all of them pass.
+      R2, R3, R4, R5, R7 (its part on the wire) and R8: a line "N15 R<n> ...: PASS|FAIL (...)"
+      each. Exits with 0 only if all of them pass.
 """
 import hashlib
 import http.client
@@ -966,6 +966,38 @@ def r5(h, l):
     return good
 
 
+def loopback_frames(frames):
+    """How many frames carry an address of 127.0.0.0/8 (IPv4 or ARP): none should be on a wire."""
+    out = 0
+    for f in frames:
+        d = f.data
+        try:
+            etype = struct.unpack(">H", d[12:14])[0]
+            if etype == 0x0800:
+                out += 127 in (d[26], d[30])
+            elif etype == 0x0806:
+                out += 127 in (d[28], d[38])
+        except (IndexError, struct.error):
+            pass
+    return out
+
+
+def r7(h, l):
+    """R7's part the host sees: on Hélix, the step `local`'s wget got file1m from its httpd on
+    127.0.0.1, and no frame of 127.0.0.0/8 is on the wire (the kernel counts its in-kernel
+    connections, N15.7). The rest of R7 is the 3 normal boots of kernel/run.sh."""
+    if h.frames is None:
+        return verdict(7, "127.0.0.1 inside the kernel", False, "no capture of Hélix")
+    said = h.value("N15 local sha256")
+    right = said == FILE1M_SHA256
+    leaked = loopback_frames(h.frames)
+    return verdict(7, "127.0.0.1 inside the kernel", right and leaked == 0,
+                   f"`local`'s wget to BusyBox's httpd on 127.0.0.1:8081: {said or 'nothing said'} "
+                   f"({'right' if right else 'NOT file1m'}); frames of 127.0.0.0/8 in Hélix's capture: {leaked}; "
+                   f"Linux's wget: {l.value('N15 local sha256') or 'nothing said'}; the rest of R7 is the 3 normal "
+                   "boots of kernel/run.sh")
+
+
 def r8(h, l):
     rows = []
     have = True
@@ -1030,8 +1062,8 @@ def r8(h, l):
 
 def judge(hs, he, hp, ls, le, lp):
     h, l = System("Hélix", hs, he, hp), System("Linux", ls, le, lp)
-    results = [r2(h, l), r3(h, l), r4(h), r5(h, l), r8(h, l)]
-    print(f"[n15] {sum(results)} of {len(results)} criteria the host judges passed (R2, R3, R4, R5, R8)")
+    results = [r2(h, l), r3(h, l), r4(h), r5(h, l), r7(h, l), r8(h, l)]
+    print(f"[n15] {sum(results)} of {len(results)} criteria the host judges passed (R2, R3, R4, R5, R7, R8)")
     return 0 if all(results) else 1
 
 

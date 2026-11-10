@@ -214,6 +214,9 @@ static NUMBERS: AtomicU64 = AtomicU64::new(0x2000);
 /// socket that has none gets (Linux's first of ip_local_port_range).
 static PORTS: Global<BTreeMap<u16, Weak<RefCell<Socket>>>> = Global::new(BTreeMap::new());
 static EPHEMERAL: AtomicU64 = AtomicU64::new(32768);
+/// Hito N15 (R7): the stream connections made to 127.0.0.0/8, all through the in-kernel pipe;
+/// none of them reaches the stack.
+pub static LOCAL_CONNECTS: AtomicU64 = AtomicU64::new(0);
 /// Names given to sockets that asked for any (autobind), as Linux's: five hex digits.
 static AUTOBIND: AtomicU64 = AtomicU64::new(1);
 
@@ -738,7 +741,11 @@ pub fn connect(p: &mut Task, id: u64, fd: u64, at: u64, len: u64) -> Step {
         if socket.borrow().port == 0 {
             socket.borrow_mut().port = ephemeral();
         }
-        return Step::Done(connect_to(&socket, there));
+        let result = connect_to(&socket, there);
+        if result == 0 {
+            LOCAL_CONNECTS.fetch_add(1, Ordering::Relaxed);
+        }
+        return Step::Done(result);
     }
     let there = match address(at, len) {
         // Mejora 10: a name of the abstract namespace is no place a profile can let it reach.
@@ -954,10 +961,10 @@ pub fn getsockopt(p: &mut Task, fd: u64, level: u64, option: u64, at: u64, len_a
         (SOL_SOCKET, 38) => 0u32.to_le_bytes().to_vec(), // SO_PROTOCOL
         (SOL_SOCKET, 39) => ((if s.inet { AF_INET } else { AF_UNIX }) as u32).to_le_bytes().to_vec(), // SO_DOMAIN
         (SOL_SOCKET, 17) => {
-            // SO_PEERCRED: who made the other end, and Hélix's one user.
-            let pid = s.peer().map_or(0, |o| o.borrow().owner) as u32;
-            let uid = crate::linux::UID as u32;
-            [pid.to_le_bytes(), uid.to_le_bytes(), uid.to_le_bytes()].concat()
+            // SO_PEERCRED: who made the other end, and who it is (U1).
+            let pid = s.peer().map_or(0, |o| o.borrow().owner);
+            let creds = crate::sched::linux_of(pid).map(|t| t.creds).unwrap_or_default();
+            [(pid as u32).to_le_bytes(), creds.euid.to_le_bytes(), creds.egid.to_le_bytes()].concat()
         }
         _ => return -ENOPROTOOPT,
     };

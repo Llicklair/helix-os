@@ -26,8 +26,27 @@
 //! - mejora 10 (m10.rs), profiles: `caja <act>...`, `escucha <path> <seconds>`,
 //!   `abre <n> <path>`, and on Linux `landlock <place> abre <n> <path>`.
 //! - mejora 11 (m11.rs), the block cache: `reescribe <file>`.
+//! - ampliacion.md (sys.rs): `saludo`, a service of the system boot test.
 //! - hito N12, on kernel/n12.sh's Linux: `modulo <file>`, a compressed kernel module loaded.
+//! - ampliacion.md, D5 (d5.rs): `teclas <n>`, the events of the USB input devices (said the same
+//!   on Hélix and Linux).
+//! - ampliacion.md, Y1 (y1.rs): `tty`, pseudo-terminals and the line discipline (said the same on
+//!   Hélix and Linux).
+//! - ampliacion.md, E1 (e1.rs): `apaga`, who may ask reboot(2).
+//! - ampliacion.md, V1 (v1.rs): `casa <n>`, /home on a volume of its own, kept across boots (said
+//!   the same on Hélix and Linux).
+//! - ampliacion.md, U1 (u1.rs): `usuarios`, who a process is and what it may do (said the same on
+//!   Hélix and Linux), and `entra <user> <password> [program]`, Hélix's login.
+//! - ampliacion.md, D4 (d4.rs): `sonido`, ALSA's device to play (said the same on Hélix and
+//!   Linux), and `onda <a|b> <file>`, a WAV of a fixed signal.
+//! - ampliacion.md, P1 (p1.rs): `reloj <file>`, `pulsadas <device> <file>` and `intenta`.
+//! - ampliacion.md, G1 (g1.rs): `grupos`, process groups, sessions, stop and continue (said the same
+//!   on Hélix and Linux).
 
+mod d4;
+mod d5;
+mod e1;
+mod g1;
 mod m10;
 mod m11;
 mod m7;
@@ -35,6 +54,11 @@ mod m9;
 mod n13;
 mod n8;
 mod n9;
+mod p1;
+mod sys;
+mod u1;
+mod v1;
+mod y1;
 
 use std::arch::asm;
 use std::collections::BTreeMap;
@@ -114,6 +138,7 @@ fn main() {
         Some("cae") => m9::cae(),
         Some("pide") => m9::pide(args.get(2).map_or("", |s| s), args.get(3).map_or("hola", |s| s)),
         Some("caja") => m10::caja(&args[2..]),
+        Some("saludo") => sys::saludo(),
         Some("escucha") => m10::escucha(
             args.get(2).map_or("/tmp/fuera.sock", |s| s),
             args.get(3).and_then(|n| n.parse().ok()).unwrap_or(10),
@@ -129,6 +154,23 @@ fn main() {
         ),
         Some("reescribe") => m11::reescribe(args.get(2).map_or("/tmp/m11.txt", |s| s)),
         Some("modulo") => modulo(args.get(2).map_or("", |s| s)),
+        Some("teclas") => d5::teclas(
+            args.get(2).and_then(|n| n.parse().ok()).unwrap_or(3),
+            args.get(3).and_then(|n| n.parse().ok()).unwrap_or(3),
+        ),
+        Some("sonido") => d4::sonido(),
+        Some("reloj") => p1::reloj(args.get(2).map_or("/tmp/reloj", |s| s)),
+        Some("pulsadas") => {
+            p1::pulsadas(args.get(2).map_or("/dev/input/event0", |s| s), args.get(3).map_or("/tmp/pulsadas", |s| s))
+        }
+        Some("intenta") => p1::intenta(),
+        Some("grupos") => g1::grupos(),
+        Some("tty") => y1::tty(),
+        Some("apaga") => e1::apaga(),
+        Some("casa") => v1::casa(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(1)),
+        Some("usuarios") => u1::usuarios(),
+        Some("entra") => u1::entra(&args[2..]),
+        Some("onda") => std::process::exit(d4::onda(args.get(2).map_or("", |s| s), args.get(3).map_or("", |s| s))),
         Some("now") => n13::now(),
         Some("kill-named") => n13::kill_named(args.get(2).map_or("", |s| s)),
         Some("commit") => {
@@ -168,10 +210,14 @@ fn plain(args: &[String]) -> ! {
 }
 
 /// Every number from 335 to 511, and one no system has: each one Hélix does not have has
-/// to be ENOSYS. (faccessat2, 439, is one it has: with no path, it is an error of its own.)
+/// to be ENOSYS. Two it has: faccessat2 (439), which with no path is an error of its own, and
+/// close_range (436, hito N13), which with fds 0..0 closes fd 0 here and says 0.
 fn odd() {
     let mut wrong = 0;
     for nr in (335..=511).chain([u64::MAX - 7]) {
+        if nr == 436 {
+            continue; // close_range(0, 0, 0) would close this program's standard input
+        }
         let r = unsafe { syscall(nr, 0, 0, 0, 0, 0, 0) };
         if nr != 439 && r != ENOSYS {
             println!("call {nr}: {r}");

@@ -1,0 +1,3 @@
+# docs/ampliacion.md, S1: a service of the system boot test, at /etc/helix/services.d/pruebas.
+# On demand, so that no other boot test sees it run.
+saludo  on-demand /tmp/helix/saludo.sock  /usr/bin/linux-check saludo

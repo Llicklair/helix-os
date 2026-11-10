@@ -29,7 +29,9 @@ mod linux;
 mod memory;
 mod net;
 mod pci;
+mod person;
 mod pipes;
+mod power;
 mod processes;
 mod procfs;
 mod profiles;
@@ -40,8 +42,10 @@ mod seal;
 mod signals;
 mod smp;
 mod sockets;
+mod sound;
 mod storage;
 mod syscall;
+mod system;
 mod task;
 mod tests;
 mod tests10;
@@ -54,6 +58,13 @@ mod tests6;
 mod tests7;
 mod tests8;
 mod tests9;
+mod tests_both;
+mod tests_d4;
+mod tests_d5;
+mod tests_d6;
+mod tests_d7;
+mod tests_e1;
+mod tests_k1;
 mod tests_m10;
 mod tests_m11;
 mod tests_m12;
@@ -63,10 +74,22 @@ mod tests_m9;
 mod tests_n12;
 mod tests_n13;
 mod tests_n15;
+mod tests_p1;
+mod tests_sys;
+mod tests_u1;
+mod tests_v1;
 mod timers;
 #[cfg(feature = "trace")]
 mod trace;
 mod trap;
+mod tty;
+mod users;
+// U1: entering as a user, and the SHA-256 it checks passwords with (helix-user's own, the same
+// file).
+mod login;
+#[allow(dead_code)]
+#[path = "../../helix-user/src/sha256.rs"]
+mod sha256;
 
 use helix_bootinfo::{BootInfo, MAGIC};
 
@@ -94,6 +117,7 @@ extern "sysv64" fn _start(info: &'static BootInfo) -> ! {
     apic::init();
     sched::init();
     linux::set_realtime_base(info.time); // hito N13: the wall clock, from the firmware
+    power::init(info.acpi); // ampliacion.md, E1: the ACPI tables
     smp::start(info); // mejora 13: the other CPUs start, say so and wait for threads to run
     tests::run(info)
 }

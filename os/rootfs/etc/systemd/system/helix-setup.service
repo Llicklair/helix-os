@@ -1,0 +1,7 @@
+[Unit]
+Description=Hélix: the keyboard layout and the time zone the first boot's assistant chose
+Documentation=file:///usr/share/doc/helix/sistema.md
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/lib/helix/setup.py

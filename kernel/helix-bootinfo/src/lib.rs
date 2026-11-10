@@ -84,11 +84,11 @@ pub struct BootInfo {
     /// Hito N13: the wall clock as the firmware said it before the kernel started (UEFI's
     /// GetTime), in seconds since 1970, UTC; 0 if it said nothing.
     pub time: u64,
+    /// ampliacion.md, E1: where the ACPI tables start (the RSDP, from UEFI's configuration
+    /// table), physical; 0 if the firmware has none. Mejora 13 reads the MADT through it too.
+    pub acpi: u64,
     // Mejora 13. New fields go at the end: the loader's page for this is zeroed, so a kernel
     // started by an older loader reads 0 in them (one CPU), and an older kernel ignores them.
-    /// The physical address of ACPI's RSDP (UEFI's configuration table: 2.0 if the firmware has
-    /// it, else 1.0); 0 if none.
-    pub rsdp: u64,
     /// The physical address of a page below 1 MiB, of type `MEMORY_TRAMPOLINE`, for the code the
     /// other CPUs start in (a start-up IPI names a page there); 0 if none.
     pub trampoline: u64,

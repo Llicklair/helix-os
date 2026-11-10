@@ -1,0 +1,1134 @@
+# Ampliar el sistema: drivers, servicios, API y MCP (desde el 2026-11-07)
+
+El 2026-11-07 Marcos pidió dejar las tandas medidas para después y **construir**: drivers,
+servicios, una API y un servidor MCP. Las tandas de `bash kernel/run.sh` tardan horas, y cada
+hito esperaba la suya antes de pasar al siguiente.
+
+Así se trabaja desde entonces:
+- Cada pieza dice aquí, antes de construirla, **qué tiene que hacer y cómo se probará**. Lo que
+  se escribe antes de construir no se mueve después, como hasta ahora.
+- Se construye con `bash check.sh` en verde y, cuando hace falta para saber que algo funciona, un
+  arranque corto de desarrollo. Un arranque de desarrollo **no cuenta**: ninguna pieza se da por
+  cumplida hasta su tanda.
+- Las tandas se pasan juntas, más adelante, cuando Marcos lo pida y con el PC libre.
+
+Cada pieza tiene su estado: **por construir**, **construida** (compila y, si se dice, arrancó en
+desarrollo) o **cumplida** (pasó su tanda).
+
+## El orden
+
+| Pieza | Qué es | Estado |
+|---|---|---|
+| D1 | Driver NVMe: el disco de los PCs de hoy | construida |
+| D2 | Driver e1000: la tarjeta de red de Intel, la que QEMU pone por defecto | construida |
+| S1 | `helix-launch` como gestor del sistema, con `helix-launchctl` | construida |
+| A1 | `/proc/helix`: lo que sabe el núcleo, para leerlo | construida |
+| A2 | `helix-api`: la API local del sistema, en HTTP y JSON | construida |
+| M1 | `helix-mcp`: un servidor MCP, para que un agente de IA vea y proponga | construida |
+| D3 | Interrupciones para los drivers (MSI-X), en lugar de sondear | después de la mejora 13 |
+| D4 | Sonido: `virtio-snd` y un servidor de sonido | construida |
+| D5 | USB (xHCI): teclado y ratón de verdad | construida |
+| P1 | El canal de la persona: aprobar lo que propone un agente (R3) | construida |
+
+La mejora 13 (varias CPUs, en la rama `m13`) cambia el APIC, las interrupciones y el planificador.
+Por eso D3 va después, y las demás piezas no tocan esas partes.
+
+## D1 · NVMe
+
+Hoy el único disco que conoce Hélix es `virtio-blk`, el de las máquinas virtuales. Los PCs de hoy
+llevan discos NVMe.
+
+**Diseño**:
+- `nvme`, un driver del anillo 3 con solo su dispositivo, como `virtio-blk` (N5). Habla con `fs`
+  el mismo protocolo (`block-protocol.rs`): `fs` no sabe qué disco tiene debajo.
+- Por la especificación NVMe 1.4: la cola de administración, *Identify* del controlador y del
+  espacio de nombres 1, y una cola de E/S. Lee, escribe y vacía la caché del disco (*Flush*), con
+  sectores de 512 o de 4096 bytes.
+- Sondea, como los demás drivers, hasta D3.
+- El núcleo busca primero `virtio-blk`, y si no está, un controlador NVMe (clase 01, subclase 08,
+  interfaz 02).
+
+**Cómo se probará**:
+- El disco de N5 a N11, en un NVMe de QEMU en lugar de `virtio-blk`: `fs` lo monta, el sello cuadra,
+  `VERIFY` da todos los ficheros por buenos, y los casos de N5 a N9 dan lo mismo que con
+  `virtio-blk`.
+- El disco escribible de la mejora 7, en un NVMe: escribir, `fsync`, y lo escrito está tras
+  arrancar otra vez.
+- El driver, como `virtio-blk` en N5.1: si lee fuera de sus registros, se para; si se para a mitad
+  de una lectura, el núcleo lo arranca otra vez y la lectura acaba bien.
+- Medido frente a `virtio-blk` y frente a Linux con el mismo NVMe: leer el disco entero.
+
+**Construida (2026-11-07)**: `helix-user/src/bin/nvme.rs`, y el núcleo la arranca si no hay
+`virtio-blk` (`storage::find_device`, por la clase PCI). En un arranque de desarrollo
+(`DISK=nvme ONLY=M10 RUNS=1 bash kernel/run.sh`), con el disco sellado en un NVMe de QEMU, `fs` lo
+montó, el sello cuadró y la mejora 10 pasó entera, leyendo y escribiendo por él. No cuenta: falta
+su tanda.
+
+## D2 · e1000
+
+**Diseño**:
+- `e1000`, un driver del anillo 3, para la tarjeta Intel 82540EM (la de QEMU por defecto) y sus
+  hermanas de la misma familia. Habla con `net` el mismo protocolo que `virtio-net`
+  (`net-protocol.rs`): la pila no sabe qué tarjeta tiene.
+- Sus anillos de recibir y enviar, en memoria DMA. Sondea hasta D3.
+- El núcleo busca primero `virtio-net`, y si no está, una e1000.
+
+**Cómo se probará**: los criterios de N15 que no son del driver (R2 a R5), con `-device e1000` en
+lugar de `virtio-net`, y lo de R1 para el driver nuevo.
+
+**Construida (2026-11-07)**: `helix-user/src/bin/e1000.rs`, para la 82540EM, la 82545EM y la 82574L,
+con los descriptores de siempre. El núcleo la arranca si no hay `virtio-net` (`net::find_device`).
+En un arranque de desarrollo de N15 con `NIC=e1000` (`NIC=e1000 ONLY=N15 RUNS=0 bash kernel/run.sh`),
+en Hélix pasaron N15.1 (el driver que lee fuera de sus registros, parado; parado a mitad de una
+descarga, arrancado otra vez), N15.3 y N15.6, y desde fuera R2, R4 y R5. `wget` bajó los 64 MiB a
+25,9 MiB/s, y `urllib` a 12,7. R3 y R8 fallaron por el lado de Linux, que no cargó el driver de la
+e1000 en ese arranque: no hubo con qué comparar. No cuenta: falta su tanda, con Linux.
+
+## S1 · El gestor del sistema
+
+Hoy `helix-launch` (mejora 9) lo lanza la prueba de arranque.
+
+**Diseño** (cambiado el 2026-11-07, antes de construirlo: lo de abajo, tachado en lo que cambió):
+- El núcleo lo arranca cuando el disco está listo, como el primer proceso de Linux del sistema,
+  **en un arranque de sistema** (el fichero de arranque `system`), no en los de prueba: estos
+  cuentan las tareas de Linux que quedan, y un gestor en marcha las cambiaría. Si termina, el núcleo
+  lo arranca otra vez. Los servicios propios del núcleo (el driver del disco y `fs`) siguen siendo
+  del núcleo.
+- Lee `/etc/helix/services` y, además, cada fichero de `/etc/helix/services.d/`. Los servicios del
+  sistema (A2 y M1) van ahí, y el fichero de la mejora 9 no cambia.
+- `helix-launchctl`, para pedirle cosas: `list` (cada servicio, cómo está, su proceso y cuántas
+  veces arrancó), `start NOMBRE`, `stop NOMBRE` y `status NOMBRE`. Habla con el gestor por un
+  socket de control, ~~`/run/helix/launch.sock`~~ **`/tmp/helix/launch.sock`**.
+- Lo que digan los servicios por su salida estándar y su error va a ~~`/var/log/helix/NOMBRE.log`~~
+  **`/tmp/helix/log/NOMBRE.log`**.
+- Un servicio bajo demanda puede escuchar también en TCP, solo en 127.0.0.1 (`on-demand
+  tcp:127.0.0.1:PUERTO`), con el mismo contrato de systemd.
+
+Por qué `/tmp/helix`: en el sistema sellado (N11) solo se escribe en sus sitios de datos (`/tmp`,
+`/w` y `/wine`). `/run` y `/var` no lo son, y hacerlos sitios de datos cambiaría lo que N11 fijó.
+
+**Cómo se probará**: en un arranque de sistema, sin que la prueba lance nada, `helix-launchctl list`
+da los servicios del disco; `stop` para uno y `start` lo vuelve a arrancar; y su registro tiene lo
+que escribió.
+
+**Construida (2026-11-07)**: `kernel/helix-launch` (el gestor, y `src/bin/helix-launchctl.rs`), el
+arranque del sistema en el núcleo (`helix-kernel/src/system.rs`, con su guardián) y la prueba
+`tests_sys.rs` (`ONLY=SYS RUNS=1 bash kernel/run.sh`). En el primer arranque de desarrollo pasaron
+las cuatro comprobaciones: el núcleo arrancó el gestor y `list` dio los cinco servicios del disco;
+`start saludo` lo arrancó y su registro tenía su línea; `stop latido` lo paró sin que volviera
+(código 143, `SIGTERM`) y `start latido` lo devolvió; y, muerto el gestor con `SIGKILL`, el núcleo lo
+arrancó otra vez y contestó. No cuenta: falta su tanda.
+
+## A1 · `/proc/helix`
+
+**Diseño**: ficheros de texto, de solo lectura, que da la personalidad como `/proc/self`, una línea
+por cosa y campos separados por espacios (fáciles de leer para un programa y para una persona):
+- `tasks`: cada tarea, su número, su nombre, su personalidad y su estado;
+- `law`: las reglas de la ley, y cuántos actos ha bloqueado;
+- `immune`: lo que hace el sistema inmune (parado, aprendiendo o vigilando), y lo que ha decidido;
+- `profiles`: los perfiles de la mejora 10, y cuántos actos han negado;
+- `seal`: el sello y lo que se ha comprobado (N11);
+- `disk` y `net`: el disco y la red.
+
+**Cómo se probará**: cada fichero se lee con el `cat` de BusyBox y dice lo mismo que el núcleo por el
+puerto serie.
+
+Se añadió también `system`: la versión, lo que lleva en marcha, la memoria, las tareas y el gestor de
+servicios.
+
+**Construida (2026-11-07)**: en `helix-kernel/src/procfs.rs` (`helix_file`). En el arranque de
+desarrollo del sistema (SYS.5), `ls /proc/helix` dio sus 8 ficheros, y cada uno lo que el núcleo
+sabía: el gestor y su proceso, la tarea `helix-launch`, el driver del disco, el sello, el perfil de
+`caja`, la ley, el sistema inmune parado y la red apagada. No cuenta: falta su tanda.
+
+## A2 · `helix-api`
+
+**Diseño**:
+- Un servicio de `helix-launch`, bajo demanda, en Rust (biblioteca estándar, nada de fuera), sobre
+  la personalidad Linux.
+- HTTP/1.1 y JSON, solo en un socket local (~~`/run/helix/api.sock`~~ **`/tmp/helix/api.sock`**,
+  por lo mismo que S1) y en 127.0.0.1:7070. **Nunca en otra dirección**, y no sale a ninguna parte
+  (R9).
+- Lee: `GET /v1/system`, `/v1/tasks`, `/v1/services`, `/v1/law`, `/v1/immune`, `/v1/profiles`,
+  `/v1/seal`, `/v1/disk`, `/v1/net`, `/v1/logs/NOMBRE`.
+- Cambia, solo los servicios: `POST /v1/services/NOMBRE/start` y `.../stop`, por `helix-launchctl`.
+- Lo que relajaría la seguridad (la ley, el sistema inmune, los perfiles) **no se cambia por la
+  API**: se propone (`POST /v1/proposals`) y lo aprueba la persona. Es R3: relajar exige a una
+  persona.
+
+**Cómo se probará**: desde Hélix, con el `wget` de BusyBox, cada ruta da su JSON; desde fuera de la
+máquina no se llega.
+
+**Construida (2026-11-07)**: `kernel/helix-api` (`src/main.rs`, con `json.rs`, `http.rs` y
+`system.rs`, sin nada de fuera), y sus servicios en `kernel/services.d/sistema`. En el arranque de
+desarrollo (SYS.6), la primera conexión a 127.0.0.1:7070 la arrancó; `/v1/system`, `/v1/tasks` y
+`/v1/services` dieron su JSON, `POST /v1/services/saludo/start` arrancó el servicio, su registro se
+leyó por `/v1/logs/saludo`, y una ruta que no hay dio 404. Que desde fuera no se llega aún no se ha
+probado: ese arranque no tiene red. No cuenta: falta su tanda.
+
+## M1 · `helix-mcp`
+
+**Diseño**:
+- Un servidor MCP (Model Context Protocol: JSON-RPC 2.0), en Rust, ~~sobre `helix-api`~~ **con la
+  misma biblioteca que `helix-api`** (cambiado antes de construirlo: así no habla HTTP consigo
+  mismo). Por la entrada y la salida estándar (un agente que corre en Hélix) y por HTTP en
+  127.0.0.1:7071 (y en `/tmp/helix/mcp.sock`), un mensaje por `POST /mcp`.
+- Herramientas que leen: el estado del sistema, las tareas, los servicios, la ley, lo que hace el
+  sistema inmune, los perfiles, el sello y los registros.
+- Herramientas que actúan: arrancar y parar servicios.
+- Herramientas que proponen: cambiar la ley o un perfil, aislar o soltar una tarea. Lo que proponen
+  queda pendiente hasta que la persona lo aprueba. **Ningún agente puede relajar nada por sí
+  solo.**
+
+**Cómo se probará**: un cliente MCP de prueba hace `initialize`, `tools/list` y una llamada a cada
+herramienta, y cada respuesta dice lo mismo que `helix-api`; una propuesta no cambia nada hasta que
+se aprueba.
+
+**Construida (2026-11-07)**: `kernel/helix-api/src/bin/helix-mcp.rs`, con 15 herramientas (13 que
+leen o actúan sobre servicios, y `propose_change` y `list_proposals`). En el arranque de desarrollo
+(SYS.7), por la entrada y la salida estándar: `initialize` (versión 2025-06-18), `tools/list` con
+las 15, `list_services`, una propuesta de ley que quedó pendiente sin que la ley cambiara, y una
+herramienta que no hay, rechazada; y por HTTP en 127.0.0.1:7071, `system_status`. Aún no se ha
+llamado a cada herramienta una por una, ni se ha comparado con `helix-api`. Aprobar una propuesta
+todavía no se puede: falta el canal de la persona. No cuenta: falta su tanda.
+
+## D5 · USB (xHCI): teclado y ratón
+
+Hoy el teclado y el ratón de Hélix son los virtio de QEMU (N12). Los PCs llevan USB, y su
+controlador, desde hace años, es xHCI.
+
+**Diseño** (fijado el 2026-11-07, antes de construirlo):
+- `xhci`, un driver del anillo 3 por cada controlador xHCI (clase 0C, subclase 03, interfaz 30),
+  con solo su dispositivo, como los demás. Sondea hasta D3.
+- Por la especificación xHCI 1.2: toma el controlador del firmware (*USB Legacy Support*), lo
+  resetea, y le da su anillo de órdenes, un anillo de eventos y los *scratchpads* que pida.
+- Los puertos raíz: cada dispositivo conectado se resetea, recibe su ranura y su dirección, se
+  leen sus descriptores y se configura. Lo que se conecta después se configura al aparecer, y lo
+  que se desconecta se olvida.
+- HID por el protocolo de informes y su descriptor (un intérprete pequeño de HID 1.11), no por el
+  de arranque: así lo hace Linux, y por el mismo camino van teclados, ratones y la tableta de QEMU
+  (posiciones absolutas).
+- Lo que dicen llega al núcleo como eventos de evdev, como los da Linux (`hid-input` y su núcleo
+  de entrada): `MSC_SCAN` antes de cada tecla o botón que cambia, los mismos códigos, la rueda
+  también en alta resolución, nada de lo que no cambió, y un `SYN_REPORT` tras cada informe que
+  dijo algo. `input.rs` y los programas (`helix-display`) no saben si el teclado es virtio o USB.
+- `input.rs`: un driver puede tener varios dispositivos, y dice de cada uno qué es al aparecer (su
+  nombre, sus números de USB, qué eventos da) y cuándo se va. `/dev/input/eventN` sigue numerado
+  como en N12 (virtio primero), y los USB detrás, según aparecen. Las llamadas de evdev que
+  preguntan qué es un dispositivo (`EVIOCGVERSION`, `EVIOCGID`, `EVIOCGNAME`, `EVIOCGBIT`,
+  `EVIOCGKEY`, `EVIOCGABS`) contestan para los USB; para los virtio siguen dando `ENOTTY`, como
+  en N12. Leer uno que se fue da `ENODEV`.
+- Fuera de D5: los concentradores (*hubs*: solo los puertos raíz), el almacenamiento USB, las
+  transferencias isócronas, los LED del teclado y la repetición de teclas (la hace el compositor;
+  Linux la hace en el núcleo, y la prueba no deja una tecla pulsada el tiempo de verla). A lo sumo
+  8 dispositivos, con 3 interfaces HID cada uno.
+
+**Cómo se probará** (`kernel/d5.sh`, como N12):
+- En QEMU, `qemu-xhci` con `usb-kbd`, `usb-mouse` y `usb-tablet`. Por QMP, la misma entrada a
+  Hélix y a Linux (el 6.8 de Ubuntu, con sus `xhci-pci`, `usbhid` y `hid-generic`): teclas, con
+  mayúsculas; el ratón movido, sus botones y su rueda; la tableta a tres sitios y un clic.
+- `linux-check teclas`, el mismo programa en los dos, abre los dispositivos USB de `/dev/input` y
+  escribe cada evento (el dispositivo por su nombre, y el tipo, el código y el valor, sin la
+  hora): las mismas líneas en los dos, en el mismo orden.
+- Conectar en marcha: por QMP, un segundo teclado (`device_add`) aparece en los dos y sus teclas
+  llegan; quitado (`device_del`), se va en los dos.
+- El driver, como los demás (N5.1): si lee fuera de sus registros, se para, y el resto sigue.
+
+**Construida (2026-11-07)**: `kernel/helix-user/src/bin/xhci.rs` (el driver) y `xhci/hid.rs` (el
+intérprete de HID), lo que se dicen el driver y el núcleo en `kernel/input-protocol.rs`, y la
+prueba: `tests_d5.rs`, `linux-check teclas`, `kernel/d5.sh`, `d5.py` y `d5-init.sh`
+(`ONLY=D5 RUNS=0 bash kernel/run.sh`). En el tercer arranque de desarrollo pasaron las cuatro
+comprobaciones de Hélix: el driver en el anillo 3, y el que leyó fuera de sus registros, parado; el
+teclado, el ratón y la tableta, configurados al arrancar; la entrada llegó, y el segundo teclado
+apareció como el dispositivo d y se fue. Las 104 líneas «D5 ...» de Hélix y de Linux fueron las
+mismas, en el mismo orden: los nombres y los números de cada dispositivo, cada tecla con su
+`MSC_SCAN`, los movimientos, los botones, la rueda en clics y en alta resolución, y el teclado que
+se enchufó y se quitó. No cuenta: falta su tanda.
+
+Por el camino, en esos arranques:
+- El nombre y la versión de cada dispositivo son los que da `usbhid`: el fabricante y el producto,
+  sin el sufijo de su aplicación, y la versión es el `bcdHID` de su descriptor HID.
+- Con un solo puerto libre, QEMU enchufa un *hub* suyo, y el teclado que se enchufa en marcha cuelga
+  de él (D5 no lleva hubs). La prueba da al controlador ocho puertos de cada clase.
+- Lo que escribe `linux-check teclas` lo pasa el núcleo al puerto serie leyendo su fichero; recortar
+  el final de lo leído dejaba la última línea esperando a la siguiente, y el host no veía «D5 ready».
+
+## D4 · Sonido: `virtio-snd` y un servidor de sonido
+
+Hoy Hélix no suena. QEMU tiene `virtio-sound` desde la versión 8.2, y Linux lo lleva desde el 5.13
+(`virtio_snd`).
+
+**Diseño** (fijado el 2026-11-08, antes de construirlo):
+- `virtio-snd`, un driver del anillo 3 con solo su dispositivo (virtio 1.2, 5.14), como los demás.
+  Sondea hasta D3. Lee cuántos *streams* hay, pregunta qué sabe hacer cada uno (`PCM_INFO`) y usa
+  el primero de salida. Grabar (los de entrada) queda fuera.
+- El búfer del sonido son páginas de DMA del driver que comparte con el núcleo, como `virtio-net` las
+  comparte con `net`: una página de control y hasta 64 KiB de muestras. El núcleo copia ahí lo que
+  escribe el programa y apunta en la página de control hasta dónde llega. El driver manda al
+  dispositivo cada periodo entero en cuanto lo tiene, como el `virtio_snd` de Linux, y le dice al
+  núcleo por mensajes cuánto se ha tocado ya.
+- Lo que hace el dispositivo lo pide el núcleo con mensajes: fijar los parámetros, preparar (antes,
+  soltar lo que quedara si hacía falta), arrancar y parar.
+- El núcleo (`sound.rs`) da a la personalidad Linux el dispositivo PCM de ALSA,
+  `/dev/snd/pcmC0D0p`, con las llamadas de `asound.h` para reproducir escribiendo (no por `mmap`):
+  `PVERSION`, `INFO`, `HW_REFINE`, `HW_PARAMS`, `HW_FREE`, `SW_PARAMS`, `PREPARE`, `START`, `DROP`,
+  `DRAIN`, `DELAY`, `HWSYNC` y `WRITEI_FRAMES`. Sigue los estados de ALSA y lo que hace en cada uno:
+  - arranca al pasar el umbral de `SW_PARAMS` (por defecto, con la primera muestra);
+  - un `write` cuando el dispositivo se quedó sin nada que tocar da `EPIPE`, hasta otro `PREPARE`;
+  - `DRAIN` espera a que suene todo, y completa con silencio el último periodo, como Linux 6.8;
+  - `DROP` para en el acto.
+- Lo que ofrece el dispositivo es lo que pondría el `virtio_snd` de Linux con lo que dice el
+  dispositivo: sus formatos, sus frecuencias (de las de ALSA, de 5512 a 192000 Hz), sus canales, de 2
+  a 16 periodos y los mismos tamaños de periodo. El búfer de Hélix es de 64 KiB como mucho.
+- Se abre de uno en uno, como en Linux: con `O_NONBLOCK`, el segundo que lo abre recibe `EBUSY`, y sin
+  él espera a que el primero lo cierre.
+- `helix-sound`, el servidor de sonido, en Rust con la biblioteca estándar, sobre la personalidad
+  Linux:
+  - escucha en `/tmp/helix/sound.sock`. Es un servicio de `helix-launch` bajo demanda
+    (`/etc/helix/services.d/sonido`), con el mismo arranque bajo demanda que `helix-api`; también
+    se puede arrancar a mano;
+  - cada cliente manda una cabecera (frecuencia, canales y bits) y luego sus muestras. El servidor
+    acepta 48000 Hz, 16 bits, 1 o 2 canales, y no remuestrea;
+  - las mezcla (suma con saturación) en estéreo y las escribe en el dispositivo, que abre cuando
+    llega el primer cliente y suelta, tras `DRAIN`, cuando no queda ninguno;
+  - a un cliente que se retrasa le falta lo suyo, que suena a silencio, y los demás siguen.
+- `helix-play FICHERO.wav` reproduce un WAV (PCM de 16 bits, 48000 Hz, 1 o 2 canales) por el
+  servidor, y termina cuando el servidor ha escrito todo lo suyo en el dispositivo.
+- Fuera de D4:
+  - grabar, el `mmap` del búfer y el control (`/dev/snd/controlC0`, el volumen);
+  - `alsa-lib`, y con ella `aplay` y el sonido de Wine, que necesitan todo lo anterior;
+  - remuestrear y otros formatos en el servidor;
+  - más de un dispositivo de sonido.
+
+**Cómo se probará** (`kernel/d4.sh`, como D5):
+- En QEMU, `virtio-sound-pci` con su salida a un fichero WAV (`-audiodev wav` a 48000 Hz, estéreo
+  y 16 bits, para que QEMU no remuestree). Primero Hélix, y luego Linux en la misma máquina. Linux
+  es el 6.8 de Ubuntu, con `snd-pcm` y `virtio_snd`; éste viene en el paquete
+  `linux-modules-extra`, que se baja con su SHA-256 fijado.
+- `linux-check sonido`, el mismo programa en los dos, que habla con ALSA directamente, sin
+  `alsa-lib`:
+  - abre el dispositivo, y una segunda vez con `O_NONBLOCK`, que da `EBUSY`;
+  - pregunta qué ofrece (formatos, frecuencias y canales) y la versión del protocolo;
+  - fija S16_LE, 48000 Hz, 2 canales, un periodo de 1024 muestras y un búfer de 4096;
+  - toca una señal fija de 98304 muestras, unos 2 s (pseudoaleatoria y sin ceros), y espera con
+    `DRAIN`;
+  - escribe dos periodos, deja que el dispositivo se quede sin nada, escribe otra vez (`EPIPE`) y
+    hace `PREPARE`.
+
+  Las líneas «D4 ...» que escribe son las mismas en los dos.
+- En el WAV de cada uno está la señal entera, muestra a muestra y seguida: sin huecos ni cambios.
+- El servidor, en Hélix: `helix-sound`, y dos `helix-play` con dos señales fijas; el segundo empieza
+  con el primero ya sonando. Los dos terminan bien, y en el WAV está, muestra a muestra, el primero
+  solo, luego la suma de los dos, y luego el segundo solo.
+- El driver, como los demás (N5.1): si lee fuera de sus registros, se para.
+
+**Construida (2026-11-08)**:
+- El driver está en `kernel/helix-user/src/bin/virtio-snd.rs`, y lo que se dicen el driver y el
+  núcleo, en `kernel/sound-protocol.rs`. El dispositivo de ALSA es `helix-kernel/src/sound.rs`.
+- `kernel/helix-sound` tiene el servidor, `helix-play` y `alsa.rs`, que usa también
+  `linux-check sonido`; el servicio está en `kernel/services.d/sonido`.
+- La prueba es `tests_d4.rs`, `kernel/d4.sh`, `d4.py` y `d4-init.sh`
+  (`ONLY=D4 RUNS=0 bash kernel/run.sh`).
+
+En el segundo arranque de desarrollo pasó todo:
+- las tres comprobaciones de Hélix: el driver en el anillo 3, y el que leyó fuera de sus
+  registros, parado; lo que hizo `linux-check sonido`; y el servidor con dos `helix-play` a la vez,
+  que terminaron bien, sin ningún vaciado del dispositivo;
+- las 14 líneas «D4 ...» de Hélix y de Linux fueron las mismas. Son la apertura, el `EBUSY` de la
+  segunda, la versión 2.0.17, el nombre, lo que ofrece, los parámetros, la señal escrita, `DRAIN`,
+  y el `EPIPE` tras quedarse sin nada;
+- en el WAV de cada uno está la señal entera, muestra a muestra;
+- en el de Hélix, el primer cliente solo, la suma de los dos desde 52224 muestras después, y el
+  segundo solo hasta su final, muestra a muestra.
+
+No cuenta: falta su tanda. Arrancar `helix-sound` como servicio bajo demanda no se ha probado: la
+prueba lo arranca a mano.
+
+Por el camino, en el primer arranque, una línea fue distinta. Linux ofrecía frecuencias hasta
+384000 Hz, y Hélix hasta 192000. El diseño decía «de 5512 a 192000 Hz» porque lo saqué del código
+de la 6.8 de kernel.org. Pero el Linux con el que se compara, el 6.8.0-149 de Ubuntu, también usa
+la de 384000 del dispositivo. Hélix ofrece ahora lo mismo que ese Linux, que es lo que pedía el
+diseño.
+
+## P1 · El canal de la persona
+
+Hoy un agente puede proponer por `helix-api` o `helix-mcp` (A2, M1), pero nadie puede aprobar: lo
+propuesto se queda en `/tmp/helix/proposals` para siempre. Es R3, «relajar exige a una persona»,
+llevado al sistema: hace falta un camino por el que llegue la persona, y por el que no pueda llegar
+ningún programa, tampoco el agente.
+
+**Diseño** (fijado el 2026-11-08, antes de construirlo):
+- Las propuestas van al núcleo, por `/dev/helix/proposals`, de la personalidad como `/dev/fb0`:
+  - un `write` hace una propuesta: su tipo, su objetivo, por qué y su texto;
+  - leer el fichero da todas, con su estado.
+
+  Quién la hace (el proceso y su programa) lo anota el núcleo, no quien escribe. `helix-api` y
+  `helix-mcp` proponen y leen por ahí, no por `/tmp/helix/proposals` (cambia A2 y M1).
+- Lo que hace cada tipo si la persona lo aprueba:
+  - `law`: la ley entera, nueva. Si no se entiende, se rechaza al proponerla;
+  - `isolate N`: aísla la tarea N;
+  - `release N`: la suelta, deshaciendo las medidas del sistema inmune (`Engine::revert`, con la
+    `HumanAuthorization` de R3);
+  - `profile` y `other`: se anotan aprobadas o rechazadas, y nada más (los perfiles aún no cambian
+    en marcha).
+- La persona llega por la consola de la persona, del núcleo. Solo se abre con Ctrl+Alt+H en un
+  teclado: el núcleo lo ve en lo que le dan los drivers, antes que ningún programa. Mientras está
+  abierta:
+  - el núcleo dibuja en la pantalla su recuadro, con su propia letra, y al cerrar devuelve lo que
+    tapó;
+  - no corre ningún programa de Linux, así que nadie puede taparla ni imitarla;
+  - sus teclas no llegan a ningún programa.
+- La consola muestra la propuesta pendiente más antigua: quién la hizo, por qué y qué cambiaría.
+  De una ley, las reglas que se van y las que llegan; de una tarea, cuál es y cómo está. A aprueba,
+  R rechaza, N pasa a la siguiente y Esc cierra. El puerto serie dice lo mismo.
+- Ningún programa puede aprobar: no hay llamada para eso, y un programa no puede escribir en
+  `/dev/input`.
+- R3 en el núcleo: solo `helix-kernel/src/person.rs` crea una `HumanAuthorization`. `check.sh` lo
+  busca también en `kernel/`.
+- Fuera de P1: una consola de texto para todo, aprobar desde otra máquina, y saber quién es la
+  persona (no hay usuarios ni contraseñas: es quien tiene el teclado).
+
+**Cómo se probará** (`kernel/p1.sh`, en Hélix: Linux no tiene nada igual):
+- En QEMU, con su teclado virtio, la pantalla y QMP. El arranque pone una ley de dos reglas y deja
+  corriendo dos programas que apuntan la hora cada 50 ms: uno será el objetivo y el otro, el
+  testigo. Un tercero lee el teclado.
+- Un agente, `helix-mcp` por su entrada estándar, propone:
+  1. la ley sin una de sus reglas;
+  2. aislar el objetivo;
+  3. una ley con una regla más.
+
+  Un programa intenta aprobar escribiendo en `/dev/helix/proposals`, y escribir en
+  `/dev/input/event0`; las dos cosas se rechazan. Hasta aquí no cambia nada: la ley es la misma y
+  el objetivo sigue apuntando.
+- Por QMP, la persona pulsa Ctrl+Alt+H, A, A, R y Esc. Después:
+  - la ley es la de la propuesta 1, regla a regla;
+  - el objetivo está aislado: no apunta nada más;
+  - la propuesta 3 está rechazada y no cambió nada;
+  - el testigo no apuntó nada mientras la consola estuvo abierta;
+  - el lector del teclado no vio ni la H, ni la A, ni la R, ni el Esc.
+- El agente propone soltar el objetivo, y la persona lo aprueba (Ctrl+Alt+H, A, Esc). El objetivo
+  vuelve a apuntar, y su nivel en el sistema inmune vuelve a ser normal.
+- La pantalla, con capturas de QMP: con la consola abierta se ve su recuadro, y al cerrarla queda
+  como estaba antes, píxel a píxel.
+
+**Construida (2026-11-08)**:
+- Las propuestas y la consola están en `helix-kernel/src/person.rs`, y la letra del núcleo, en
+  `helix-kernel/src/font.txt`: 95 letras de 5 por 7 puntos, dibujadas para Hélix.
+- La consola se abre desde `input.rs`. La pausa de los programas está en `sched.rs`
+  (`sched::PERSON`), y aislar y soltar, en `immune.rs`.
+- `/dev/helix/proposals` es de `linux.rs`, y `helix-api` y `helix-mcp` proponen y leen por ahí.
+- La prueba es `tests_p1.rs`, `kernel/p1.sh` y `p1.py` (`ONLY=P1 RUNS=0 bash kernel/run.sh`).
+
+En los dos arranques de desarrollo pasó todo:
+- las cuatro comprobaciones de Hélix:
+  - las tres propuestas del agente quedaron pendientes, y la ley y el objetivo no cambiaron;
+  - la aprobación que escribió un programa dio `EINVAL`, y su tecla en `/dev/input/event0`,
+    `EBADF`;
+  - con la consola abierta unos 5,5 s, el testigo no apuntó nada, y el lector del teclado vio el
+    Ctrl pero ni la H, ni la A, ni la R, ni el Esc;
+  - la ley pasó a ser la de la propuesta 1, el objetivo quedó aislado y la propuesta 3, rechazada;
+  - al aprobar soltarlo, el objetivo volvió a apuntar y su nivel volvió a ser normal;
+- la pantalla: la consola cambió 225 792 píxeles, y al cerrarse todos volvieron a ser los de antes.
+
+El arranque del sistema (`ONLY=SYS RUNS=1`) volvió a pasar SYS.1 a SYS.7 con las propuestas en el
+núcleo. No cuenta: falta su tanda.
+
+Por el camino: en el primer arranque, la g, la p, la q y la y no bajaban de la línea y se leían
+como mayúsculas pequeñas. En `font.txt`, un `+2` las baja dos puntos.
+
+## La segunda tanda: un sistema de verdad (desde el 2026-11-08)
+
+El 2026-11-08 Marcos pidió seguir «hasta que esté a la altura de un sistema operativo real». Lo que
+le falta a Hélix para eso, en el orden en que se construye (cada pieza, como las de arriba, con su
+diseño y su prueba antes):
+
+| Pieza | Qué es | Estado |
+|---|---|---|
+| G1 | Grupos de procesos y sesiones, y procesos parados y reanudados | construida |
+| Y1 | Pseudoterminales (`/dev/ptmx`) y la disciplina de línea de Linux | construida |
+| K1 | `helix-term`: una terminal en la pantalla, y el sistema arranca en ella | construida |
+| E1 | Apagar y reiniciar de verdad (ACPI) | construida |
+| V1 | Un `/home` que se guarda entre arranques | construida |
+| U1 | Usuarios: cuentas, contraseñas, dueños y permisos, e inicio de sesión | construida |
+| D6 | AHCI: los discos SATA | construida |
+| D7 | El teclado PS/2 (i8042), el de los portátiles | construida |
+
+El orden cambió el 2026-11-08, antes de construirlos: D7 y D6 van antes que V1 y U1. Son drivers
+como los de la primera tanda, y V1 y U1 piden antes decidir cómo se monta un segundo disco.
+
+Lo que sigue a esta lista (un instalador, más tarjetas de red, el sonido de Wine) se fija cuando
+llegue. Los nombres no son los de N11, cuyos arranques T1 y T2 son otra cosa.
+
+Las piezas que se comparan con Linux usan un arranque común, `kernel/both.sh PIEZA ORDEN`: Hélix
+corre la orden en un arranque con el fichero `both.boot`, y Linux (el 6.8 de Ubuntu, con un init
+de BusyBox) la misma. Las líneas que empiezan por «PIEZA » tienen que ser las mismas en los dos
+(`ONLY=BOTH PIECE=G1 RUN="linux-check grupos" RUNS=0 bash kernel/run.sh`).
+
+## G1 · Grupos de procesos, sesiones, y parar y reanudar
+
+Hoy cada proceso de Linux está solo: no hay grupos ni sesiones (`setpgid` da `ENOSYS`), `kill`
+solo llega a un proceso, y `SIGSTOP` y las demás señales de parar no hacen nada. Sin eso no hay
+control de trabajos (Ctrl+Z, `fg`, `bg`), ni terminales (Y1).
+
+**Diseño** (fijado el 2026-11-08, antes de construirlo):
+- Cada proceso tiene su grupo y su sesión, como en Linux. Uno que arranca el núcleo empieza con
+  los dos iguales a su número. `fork` los hereda, y `execve` los conserva.
+- Las llamadas, con las reglas de Linux y sus errores:
+  - `setpgid`: solo para sí mismo o para un hijo que no ha hecho `execve` (`EACCES`), de su misma
+    sesión; no a un líder de sesión (`EPERM`); y el grupo, de su sesión (`EPERM`);
+  - `getpgid`, `getpgrp`, `setsid` (`EPERM` si ya lidera un grupo) y `getsid`.
+- `kill` a un grupo: `kill(0, s)` al grupo propio, `kill(-g, s)` al grupo g y `kill(-1, s)` a
+  todos los procesos menos a sí mismo. Si no hay nadie, `ESRCH`.
+- Parar y reanudar:
+  - `SIGSTOP`, y `SIGTSTP`, `SIGTTIN` y `SIGTTOU` sin manejador, paran el proceso entero, todos
+    sus hilos. El padre recibe `SIGCHLD` (con `CLD_STOPPED`, salvo `SA_NOCLDSTOP`), y `wait4`
+    con `WUNTRACED` lo ve parado, una vez;
+  - `SIGCONT` lo reanuda aunque lo ignore o lo maneje. El padre recibe `SIGCHLD` (con
+    `CLD_CONTINUED`), y `wait4` con `WCONTINUED` lo ve reanudado, una vez;
+  - una señal de parar descarta un `SIGCONT` pendiente, y al revés. `SIGKILL` mata también a un
+    proceso parado;
+  - un proceso parado no recibe turno. Si estaba esperando dentro de una llamada, la sigue al
+    reanudarse.
+- Un grupo huérfano no se para con `SIGTSTP`, `SIGTTIN` ni `SIGTTOU`: se descartan, como en Linux.
+  Un grupo es huérfano si ninguno de sus procesos tiene el padre en otro grupo de la misma sesión.
+- `/proc/<pid>/stat` dice su grupo, su sesión, y `T` si está parado.
+- Fuera de G1: `SIGHUP` y `SIGCONT` al grupo que se queda huérfano con procesos parados; y los
+  terminales de control (Y1).
+
+**Cómo se probará**: `linux-check grupos`, el mismo programa en Hélix y en Linux, por
+`kernel/both.sh`, con las líneas «G1 ...» comparadas:
+- Tras `setsid`, la sesión y el grupo son su número, y un segundo `setsid` da `EPERM`.
+- Un hijo hereda el grupo, se hace el suyo con `setpgid`, y `setpgid` a un grupo que no hay da
+  `EPERM`. Tras su `execve`, cambiarle el grupo da `EACCES`.
+- `kill(-g, SIGUSR1)` llega al hijo del grupo g, y `kill(0, SIGUSR2)` a todo el grupo propio.
+- Un hijo que escribe sin parar en una tubería:
+  - con `SIGSTOP`, `wait4(WUNTRACED)` lo ve parado por la 19, el padre recibe `CLD_STOPPED`, y en
+    300 ms no escribe nada;
+  - con `SIGCONT`, `wait4(WCONTINUED)` lo ve reanudado, recibe `CLD_CONTINUED`, y vuelve a
+    escribir;
+  - `SIGTSTP` lo para igual; con un manejador, en cambio, corre el manejador y no se para;
+  - con `SIGKILL` estando parado, muere por la 9.
+- Un proceso de un grupo huérfano no se para con `SIGTSTP`: sigue escribiendo.
+
+**Construida (2026-11-08)**:
+- Los grupos, las sesiones y las llamadas están en `processes.rs` (`setpgid`, `setsid`,
+  `group_of`, y `wait4` con `WUNTRACED` y `WCONTINUED`). Parar, reanudar y `kill` a un grupo, en
+  `signals.rs` (`stop_group`, `continue_group`, `orphaned`, `kill_many`).
+- Un proceso parado no recibe turno (`sched.rs`, `stopped`).
+- El arranque común: `kernel/both.sh`, `both.py` y `tests_both.rs`. La prueba: `linux-check
+  grupos` (`linux-check/src/g1.rs`).
+
+En el primer arranque de desarrollo, las 25 líneas «G1 ...» de Hélix fueron las de Linux, todas
+(`ONLY=BOTH PIECE=G1 RUN="/usr/bin/linux-check grupos" RUNS=0 bash kernel/run.sh`). No cuenta:
+falta su tanda, y la del resto de la personalidad (N7 sobre todo), que G1 toca.
+
+Por el camino:
+- La primera versión de la prueba se paraba en `SIGTSTP`, también en el Linux de Docker. El
+  líder de la prueba hace su propia sesión, y entonces su grupo es huérfano: su padre está en
+  otra sesión. Linux, como manda POSIX, descarta ahí `SIGTSTP`. El hijo que se para va ahora en
+  un grupo suyo, como haría una shell.
+- OVMF escribe por el puerto serie los códigos que borran su pantalla, y caían delante de la
+  primera línea de Linux. `both.py` los quita antes de comparar.
+
+## Y1 · Pseudoterminales y la disciplina de línea
+
+Hoy en Hélix nada es un terminal: `ioctl` da `ENOTTY`, `isatty` dice que no, una shell nunca es
+interactiva, y no puede haber una terminal en la pantalla (K1) ni `ssh`.
+
+**Diseño** (fijado el 2026-11-08, antes de construirlo):
+- `/dev/ptmx` y `/dev/pts/N`, hasta 16 a la vez, de la personalidad (`tty.rs`), como las
+  tuberías:
+  - abrir `/dev/ptmx` da un maestro nuevo, y `TIOCGPTN` dice su número;
+  - el esclavo empieza cerrado (abrirlo da `EIO`): `TIOCSPTLCK` lo abre y lo cierra, y
+    `TIOCGPTPEER` lo abre desde el maestro;
+  - `/dev/pts/N` existe mientras su maestro está abierto, y `stat` lo da como el dispositivo de
+    caracteres 136:N.
+- Lo que se escribe en el maestro llega al esclavo por la disciplina de línea de Linux (N_TTY),
+  con su `termios` (`TCGETS`, `TCSETS`, `TCSETSW`, `TCSETSF`), que empieza como la de un esclavo
+  de Linux:
+  - la entrada: `ICRNL`, `INLCR`, `IGNCR` e `ISTRIP`;
+  - el modo canónico: por líneas, con `VERASE`, `VKILL`, `VWERASE`, `VEOF`, `VEOL` y `VLNEXT`;
+  - sin él, `VMIN` y `VTIME`;
+  - el eco: `ECHO`, `ECHOE`, `ECHOK`, `ECHOKE`, `ECHONL` y `ECHOCTL`;
+  - la salida: `OPOST` con `ONLCR`, `OCRNL`, `ONOCR` y `ONLRET`;
+  - las señales (`ISIG`): `VINTR`, `VQUIT` y `VSUSP` mandan `SIGINT`, `SIGQUIT` y `SIGTSTP` al
+    grupo en primer plano, y vacían la entrada salvo con `NOFLSH`;
+  - `FIONREAD`, `TCFLSH`, `TIOCOUTQ`, `TCSBRK` y `TCXONC`.
+- El tamaño: `TIOCGWINSZ` y `TIOCSWINSZ`. Cambiarlo manda `SIGWINCH` al grupo en primer plano.
+- El terminal de control (sobre G1):
+  - el líder de una sesión sin terminal que abre un esclavo sin `O_NOCTTY`, o que pide
+    `TIOCSCTTY`, lo hace suyo;
+  - `/dev/tty` es el de cada proceso (`ENXIO` si no tiene), y `TIOCNOTTY` lo suelta;
+  - `TIOCGPGRP` y `TIOCSPGRP` dicen y cambian el grupo en primer plano, y `TIOCGSID`, la
+    sesión.
+- El control de trabajos:
+  - un proceso de un grupo en segundo plano que lee su terminal recibe `SIGTTIN`, y se para; si
+    lo ignora o lo bloquea, o su grupo es huérfano, `EIO`;
+  - escribir con `TOSTOP`, cambiar el `termios` o el grupo en primer plano: `SIGTTOU`, salvo si
+    lo ignora o lo bloquea (como una shell).
+- Cerrar el maestro cuelga el esclavo: `SIGHUP` y `SIGCONT` al líder de la sesión, y `SIGHUP` al
+  grupo en primer plano. Desde entonces, leer el esclavo da 0 y escribirlo, `EIO`.
+- `poll` y `epoll` sirven en el maestro y en el esclavo.
+- Fuera de Y1: el modo paquete, el control de flujo de verdad (`IXON`, ^S y ^Q), las velocidades
+  y los terminales de la consola (`/dev/tty1`, K1).
+
+**Cómo se probará**: `linux-check tty`, el mismo programa en Hélix y en Linux, por
+`kernel/both.sh` (`PIECE=Y1`), con las líneas «Y1 ...» iguales:
+- `ptmx`: su número y el nombre de su esclavo; abrir el esclavo cerrado da `EIO` y, tras
+  `TIOCSPTLCK`, se abre; un segundo `ptmx` es el 1; `stat` del esclavo, 136:0.
+- El `termios` del esclavo al empezar: sus banderas y sus caracteres.
+- El modo canónico:
+  - "hola\r" llega como "hola\n" y el eco es "hola\r\n";
+  - borrar una letra, la línea y una palabra, con su eco;
+  - ^D en una línea vacía da 0 bytes, y tras "abc", "abc".
+- La salida: "a\nb" sale como "a\r\nb".
+- El modo crudo (`cfmakeraw`): sin eco, byte a byte, la salida sin tocar, y `VMIN` 0 con
+  `VTIME` 0 da 0 bytes sin esperar.
+- Una sesión con su terminal de control: un líder, como una shell, y un trabajo en primer plano.
+  - ^Z para el trabajo, y el líder lo ve con `WUNTRACED`;
+  - `SIGCONT` y `TIOCSPGRP` lo vuelven a poner en primer plano, y ^C lo mata con `SIGINT`;
+  - un trabajo en segundo plano que lee se para con `SIGTTIN`;
+  - `/dev/tty` abre el terminal de control, y `TIOCGSID` y `TIOCGPGRP` dicen la sesión y el
+    grupo.
+- El tamaño: `TIOCSWINSZ` en el maestro, `TIOCGWINSZ` en el esclavo, y `SIGWINCH` en el grupo en
+  primer plano.
+- Cerrar el maestro: el líder muere por `SIGHUP`.
+- El `sh` de BusyBox, interactivo en un esclavo: `echo $((6*7))` y `exit`. Todo lo que escribe,
+  byte a byte, es lo mismo en los dos.
+
+**Construida (2026-11-08)**:
+- Las parejas y la disciplina de línea están en `helix-kernel/src/tty.rs`, y sus ficheros, en
+  `linux.rs` (`What::PtyMaster` y `What::PtySlave`).
+- `signals.rs` manda las señales del terminal (`send_group`, `send_kernel`). Una llamada que
+  corta una señal de parar se repite al reanudarse, como el `ERESTARTSYS` de Linux.
+- La prueba es `linux-check tty` (`linux-check/src/y1.rs`), con
+  `ONLY=BOTH PIECE=Y1 RUN="/usr/bin/linux-check tty" RUNS=0 bash kernel/run.sh`. `both.sh` monta
+  ahora `devpts` en su Linux, como lo monta un sistema.
+
+En el segundo arranque de desarrollo, las 37 líneas «Y1 ...» de Hélix fueron las de Linux. Entre
+ellas están el `termios` de un esclavo, cada borrado con su eco, ^Z, ^C, el `SIGTTIN` de un trabajo
+en segundo plano, el tamaño con su `SIGWINCH`, el líder que muere por `SIGHUP`, y lo que escribe el
+`sh` de BusyBox, byte a byte. No cuenta: falta su tanda.
+
+Por el camino:
+- En el primer arranque, 36 de las 37 fueron iguales. La que no, de Linux:
+  - el líder de la sesión, que esperaba leyendo el esclavo, acabó con su propio código y no por
+    `SIGHUP`;
+  - en Linux, `pty_close` despierta al que lee el esclavo antes de colgarlo, y con una sola CPU ese
+    lector sale con `EIO` antes de que le llegue la señal. En el Linux de Docker, con otras CPU, sí
+    moría por `SIGHUP`.
+
+  El criterio dice que el líder muere por `SIGHUP`, así que en la prueba el líder ahora espera sin
+  leer. Que el que lee en ese instante reciba `EIO` y no 0 queda como diferencia conocida.
+- La prueba se escribió antes que el núcleo, y se probó primero en el Linux de Docker. Allí destapó
+  dos fallos suyos: el líder heredaba el maestro con `fork`, y cerrarlo en el padre no colgaba
+  nada; y `TIOCSWINSZ` llegaba antes que el manejador de `SIGWINCH`.
+
+## K1 · `helix-term`: una terminal en la pantalla
+
+Con Y1 ya hay terminales, pero ninguno se ve: en la pantalla de Hélix solo están las barras de las
+pruebas, el escritorio de N13 o la consola de la persona.
+
+**Diseño** (fijado el 2026-11-08, antes de construirlo):
+- `helix-term`, un programa de Rust con la biblioteca estándar, sobre la personalidad Linux, como
+  `helix-display`. Abre `/dev/fb0` y los teclados de `/dev/input`, hace una pareja de Y1, y corre
+  en su esclavo un `sh -i` que lidera su sesión. Si la shell termina, arranca otra.
+- La pantalla es una rejilla de letras con la letra del núcleo (`font.txt`), de 12 por 18 píxeles,
+  desde la esquina de arriba a la izquierda. `TIOCSWINSZ` le da su tamaño a la shell.
+- Entiende lo que usan una shell y sus programas (un VT100 con colores):
+  - las letras, `\r`, `\n` (y sube la pantalla al llegar abajo), `\b`, el tabulador y la campana;
+  - de `ESC [`: mover el cursor (A, B, C, D, H y f), borrar la pantalla y la línea (J y K), los
+    colores y el inverso (m), meter y quitar letras y líneas (@, P, L y M), y decir dónde está el
+    cursor (`6n`, que la shell de BusyBox pregunta);
+  - ocultar y mostrar el cursor (`?25`), y guardarlo y devolverlo (s, u, `ESC 7`, `ESC 8`).
+
+  Lo que no sea ASCII sale como «?».
+- El teclado es el de EE. UU.: mayúsculas, Ctrl (^C, ^Z...) y Alt (un `ESC` delante); las
+  flechas, Inicio, Fin, Supr y las páginas, como las secuencias de un VT100. Una tecla que se
+  mantiene se repite a los 500 ms, cada 33 ms (D5 dejó la repetición para quien lee).
+- Un servicio de `helix-launch` que se mantiene vivo (`/etc/helix/services.d/consola`): el arranque
+  del sistema tiene así una terminal en la pantalla. Sin pantalla, espera sin hacer nada.
+- Fuera de K1: el ratón, copiar y pegar, desplazarse hacia atrás, Unicode, otras distribuciones de
+  teclado, y el inicio de sesión (U1).
+
+**Cómo se probará** (`kernel/k1.sh`, como P1, con QMP haciendo de persona):
+- En QEMU, con su teclado virtio y su pantalla, un arranque del sistema (`helix-launch` arranca
+  `helix-term`).
+- El host lee la pantalla de las capturas de QMP, letra a letra, con la misma `font.txt`, y
+  comprueba:
+  - que está el indicador de la shell;
+  - que tras escribir `echo hola $((6*7))` e Intro, están esa línea y «hola 42» (las mayúsculas y
+    los símbolos con Mayús);
+  - que con `sleep 30`, ^C vuelve al indicador antes de 3 s;
+  - que `stty size` dice el tamaño de la rejilla: la pantalla entre 18 y entre 12;
+  - que tras `exit` vuelve a haber un indicador: otra shell.
+- En el núcleo: `helix-term` corre en la personalidad Linux, y su shell lidera su sesión con el
+  esclavo como terminal de control.
+
+**Construida (2026-11-08)**:
+- `kernel/helix-term`: `grid.rs` (la rejilla y lo que hace cada secuencia), `keys.rs` (el
+  teclado) y `main.rs` (la pantalla, la pareja, la shell y el bucle). El servicio está en
+  `kernel/services.d/consola`.
+- La prueba es `tests_k1.rs`, `kernel/k1.sh` y `k1.py` (`ONLY=K1 RUNS=0 bash kernel/run.sh`).
+  `k1.py` lee la pantalla con la misma `font.txt`.
+
+En el primer arranque de desarrollo pasó todo:
+- las cinco comprobaciones de la pantalla: el indicador, `echo hola $((6*7))` con su «hola 42», ^C
+  que paró `sleep 30` en 0,7 s, `stty size` con «44 106», y otra shell tras `exit`;
+- las dos del núcleo: la shell lidera su sesión con el terminal como suyo, antes y después de
+  `exit`.
+
+No cuenta: falta su tanda. Con la consola en marcha, el arranque del sistema (`ONLY=SYS RUNS=1`)
+volvió a pasar SYS.1 a SYS.7.
+
+Por el camino:
+- Una shell nueva no podía hacer suyo el terminal: la sesión de la que acabó seguía apuntada en
+  él. Ahora, cuando acaba el líder de una sesión, su terminal queda libre y su grupo en primer
+  plano recibe `SIGHUP`, como hace el `disassociate_ctty` de Linux al salir (`tty::leader_ended`).
+- A la derecha y abajo de la rejilla quedaba lo que había dibujado el núcleo: `helix-term` borra
+  ahora toda la pantalla al empezar.
+
+## E1 · Apagar y reiniciar de verdad
+
+Hoy Hélix solo sabe terminar las pruebas, por el puerto de QEMU (`isa-debug-exit`). En una
+máquina de verdad no hay forma de apagarla ni de reiniciarla.
+
+**Diseño** (fijado el 2026-11-08, antes de construirlo):
+- `helix-boot` le pasa al núcleo dónde están las tablas ACPI (el RSDP de la tabla de configuración
+  de UEFI).
+- El núcleo (`power.rs`) las lee:
+  - de la FADT, el registro de control de PM1a (y PM1b si lo hay), el de reinicio y si lo tiene;
+  - de la DSDT, el `_S5` y sus dos valores de `SLP_TYP`. Es lo único de AML que lee: el paquete
+    justo detrás del nombre.
+- Apagar es escribir `SLP_TYP` con `SLP_EN` en PM1a (y en PM1b). Reiniciar, el registro de
+  reinicio de la FADT; si no lo tiene, el 0xCF9 y luego el controlador del teclado.
+- La personalidad Linux da `reboot` (169), con sus números mágicos y sus órdenes `POWER_OFF`,
+  `RESTART` y `HALT`; `CAD_ON` y `CAD_OFF` se aceptan sin hacer nada. Sin mágicos, `EINVAL`.
+- Quién puede (Hélix no tiene root):
+  - el gestor del sistema (`helix-launch`);
+  - y una persona: un proceso cuya sesión tiene un terminal de control (Y1, como la shell de K1).
+
+  Un servicio sin terminal, o un agente por MCP, recibe `EPERM`.
+- `helix-launchctl poweroff` y `helix-launchctl reboot`: `helix-launch` para todos los servicios,
+  como con `SIGTERM`, y luego apaga o reinicia.
+- `poweroff -f` y `reboot -f` de BusyBox, en una terminal, funcionan. Sin `-f`, BusyBox manda una
+  señal al proceso 1, que en Hélix no es suyo: queda fuera.
+- Fuera de E1: dormir (S3), el botón de encendido, y guardar lo escrito en la capa (V1).
+
+**Cómo se probará** (`kernel/e1.sh`, dos arranques del sistema con QMP, que escucha qué le pasa a
+la máquina):
+- En el primero, un servicio sin terminal pide `reboot(CAD_OFF)` y recibe `EPERM`. Un proceso que
+  lidera una sesión con un terminal de Y1 lo pide y recibe 0. Luego `helix-launchctl poweroff`:
+  `helix-launch` dice que paró sus servicios, el núcleo dice cómo apaga, y QEMU sale con 0 y el
+  evento `SHUTDOWN` de QMP con la razón `guest-shutdown`.
+- En el segundo, `helix-launchctl reboot`: QEMU (con `-no-reboot`) sale, y el evento es
+  `guest-reset`.
+
+**Construida (2026-11-08)**:
+- `helix-boot` busca el RSDP en la tabla de configuración de UEFI (`BootInfo::acpi`). El núcleo
+  lee las tablas en `power.rs`, y `reboot` es de `linux.rs`.
+- `helix-launch` tiene sus órdenes `poweroff` y `reboot`, y `helix-launchctl`, las suyas.
+- La prueba es `tests_e1.rs`, `kernel/e1.sh`, `e1.py` y `linux-check apaga`
+  (`ONLY=E1 RUNS=0 bash kernel/run.sh`).
+
+En el primer arranque de desarrollo pasó todo:
+- sin terminal, `EPERM`; con un terminal de Y1, 0; sin los números mágicos, `EINVAL`;
+- `helix-launchctl poweroff`: al pedirlo `helix-launch`, ya solo quedaba él de los procesos de
+  Linux. El núcleo apagó por ACPI S5 (PM1a_CNT 0x604, SLP_TYP 0), y QEMU salió con 0 y con
+  `guest-shutdown`;
+- `helix-launchctl reboot`: el registro de reinicio de la FADT (el puerto 0xCF9), y QEMU salió con
+  `guest-reset`.
+
+No cuenta: falta su tanda. Y en QEMU nada más: una máquina de verdad tiene otras tablas.
+
+## D7 · El teclado PS/2 (i8042)
+
+Los portátiles llevan casi siempre su teclado en el controlador i8042 de los PC, no por USB. Hélix
+solo conoce los teclados virtio (N12) y los USB (D5).
+
+**Diseño** (fijado el 2026-11-08, antes de construirlo):
+- `i8042`, un driver del anillo 3, como los demás, para el controlador de los puertos 0x60 y 0x64,
+  que no es de PCI:
+  - el núcleo le da una capacidad de dispositivo «heredado» con solo esos dos puertos, y dos
+    llamadas nuevas para leer y escribir un puerto suyo (`port_in` y `port_out`);
+  - pedir otro puerto da `NO_RIGHT`. Una instrucción `in` u `out` directa es un fallo de
+    protección, y la tarea se para: ninguna tarea del anillo 3 toca puertos por su cuenta;
+  - sondea, como los demás, hasta D3.
+- Prepara el controlador como lo deja Linux (`i8042` y `atkbd`): la traducción al juego 1 puesta,
+  y el teclado reiniciado en el juego 2.
+- Lo que dice llega por `input-protocol.rs`, como un teclado USB de D5: el nombre y los números de
+  Linux ("AT Translated Set 2 keyboard", el bus 0x11, 0001:0001, la versión 0xab41), y cada tecla
+  con su `MSC_SCAN` antes, con los códigos de `atkbd`, también los que llevan el prefijo E0.
+- El núcleo arranca el driver si el controlador está: el puerto 0x64 no da 0xff.
+- Fuera de D7: el ratón PS/2 (el puerto auxiliar), los LED y la repetición de teclas (la hace quien
+  lee, como en D5).
+
+**Cómo se probará** (`kernel/d7.sh`, como D5):
+- QEMU con su teclado PS/2 (el de q35) como único teclado. Por QMP, las mismas teclas a Hélix y a
+  Linux (con sus `i8042` y `atkbd`): letras, con Mayús y con Ctrl, cifras, Intro, las flechas,
+  Inicio y Fin, y F12 para acabar.
+- `linux-check teclas`, para los teclados del bus 0x11, en los dos: las mismas líneas.
+- El driver, como los demás: si lee un puerto con `in`, se para; si pide un puerto que no es suyo,
+  `NO_RIGHT`.
+
+**Construida (2026-11-08)**:
+- El driver es `kernel/helix-user/src/bin/i8042.rs`. Su tabla de teclas es propia, escrita a partir
+  de los códigos documentados del juego 1, sin copiar las tablas de Linux.
+- En el núcleo:
+  - la capacidad «heredada» es `pci::LEGACY_I8042` (0xff00);
+  - las llamadas `PORT_IN` (15) y `PORT_OUT` (16) están en `syscall.rs`: solo para 0x60 y 0x64, y
+    solo con esa capacidad;
+  - `input::start` arranca el driver si el puerto 0x64 no da 0xff.
+- Arranca en todos los arranques con q35, también en los de N12, K1 y P1, donde el teclado de
+  QEMU que escribe es el virtio: el PS/2 queda como un `/dev/input/eventN` más, y no escribe.
+- La prueba es `tests_d7.rs`, `kernel/d7.sh`, `d7.py`, `d7-init.sh` y `linux-check teclas 1 17`
+  (`ONLY=D7 RUNS=0 bash kernel/run.sh`).
+
+Por el camino, antes de la primera ejecución completa:
+- `linux-check teclas` acepta el bus como segundo número: el 3, el de D5, si no se da. Sus líneas
+  empiezan por «D7» con el bus 0x11.
+- `input::usb_devices` da solo los dispositivos del bus USB. Antes daba todos los que dicen qué
+  son, y el teclado PS/2 de q35 habría contado en la espera de D5. `input::devices_of` da los de
+  un bus.
+
+En el primer arranque de desarrollo, Hélix pasó D7.1-D7.3, y sus 116 líneas «D7 ...» fueron las
+mismas que las de Linux, también las teclas con E0 (las flechas, Inicio, Fin). Pero `d7.sh` falló
+al buscar la primera línea del driver: la buscaba al principio de la línea, y el núcleo le pone
+delante `HELIX-TASK i8042: `. Lo que se busca no cambió; se cambió dónde. En el segundo arranque
+pasó todo:
+- el driver, en el anillo 3. Uno que hace su propio `in` se para con un fallo de protección (el
+  vector 13). Al pedir el puerto 0x70, `NO_RIGHT`;
+- el teclado aceptó el reinicio, el juego 2 y el escaneo, con la configuración 0x77 de OVMF;
+- 116 líneas iguales a las de Linux.
+
+Después, `ONLY=K1` volvió a pasar con el driver arrancado: sus 5 comprobaciones de la pantalla, y
+K1.1 y K1.2.
+
+No cuenta: falta su tanda. Y solo en QEMU: un portátil de verdad puede tener otro controlador, o
+uno que solo responde tras pedírselo a ACPI.
+
+## D6 · AHCI: los discos SATA
+
+Hélix conoce dos discos: `virtio-blk`, el de las máquinas virtuales (N5), y NVMe (D1). Muchos PCs y
+portátiles llevan todavía un disco SATA, en un controlador AHCI.
+
+**Diseño** (fijado el 2026-11-08, antes de construirlo):
+- `ahci` es un driver del anillo 3 con solo su controlador, como `nvme`:
+  - habla con `fs` el mismo protocolo (`block-protocol.rs`), y `fs` no sabe qué disco tiene
+    debajo;
+  - sigue la especificación AHCI 1.3.1 y los comandos de ATA (ACS-3): reinicia el controlador,
+    pone en marcha cada puerto con un disco ATA (no los ATAPI) y le pregunta qué es
+    (*IDENTIFY DEVICE*);
+  - lee y escribe con *READ DMA EXT* y *WRITE DMA EXT* (LBA de 48 bits), con sectores de 512 o de
+    4096 bytes, y vacía la caché de escritura con *FLUSH CACHE EXT* si el disco la tiene;
+  - un comando a la vez, en la ranura 0 del puerto. La ventana va en una entrada de la tabla de
+    DMA (PRDT) por página: sus páginas no tienen por qué estar seguidas;
+  - sondea, como los demás drivers, hasta D3.
+- Un controlador AHCI puede llevar varios discos (en QEMU, la partición de arranque va en el
+  puerto 0). El driver sirve el primero, por número de puerto, cuyo bloque 0 o 1 (los dos
+  superbloques de helixfs) empieza por `HELIXFS\0`; si ninguno, el primero. Es como busca Linux su
+  raíz: por lo que hay en el disco (`root=UUID=...`). El driver dice en su primera línea qué
+  puertos tienen disco y cuál sirve.
+- Antes de pedir memoria para DMA, reinicia el controlador entero (`GHC.HR`), como `nvme` lo
+  apaga: así un driver arrancado otra vez no deja al anterior escribiendo en páginas que el
+  núcleo ya ha soltado.
+- El núcleo busca primero `virtio-blk`, luego NVMe, y si no está ninguno, un controlador AHCI
+  (clase 01, subclase 06, interfaz 01).
+- Fuera de D6: NCQ, los multiplicadores de puertos, los discos ATAPI, el ahorro de energía de los
+  enlaces y cambiar discos en marcha.
+
+**Cómo se probará** (`kernel/d6.sh`, `ONLY=D6`):
+- Arranque 1, el disco sellado en el AHCI de q35, en el puerto 2 (la partición de arranque sigue en
+  el 0). QEMU no deja un disco IDE de solo lectura, así que va con `snapshot=on`: lo escrito no
+  llega a la imagen. El arranque (`d6.boot`) pasa por lo mismo que N5, con el disco por AHCI:
+  - N5.1: un driver que toca el byte siguiente a sus registros se para ahí, y el driver lee el
+    disco entero y da el mismo SHA-256 que el anfitrión;
+  - N5.2: los ficheros, con los SHA-256 del manifiesto;
+  - N5.3: los programas de Linux con ficheros. `d6.sh` compara sus líneas `HELIX-DISK` con las de
+    Linux (`out/linux.log`, el de `linux-bench`);
+  - N5.4: la memoria compartida;
+  - N5.5: un driver parado a mitad de una lectura vuelve a arrancar, y la lectura acaba bien.
+- El driver dice que sirve el puerto 2, y que en el 0 hay otro disco.
+- Arranques 2 a 4: la cadena de la mejora 7 (`kernel/m7.sh`) con su disco escribible en el AHCI:
+  escribir, `fsync`, y lo escrito sigue tras arrancar otra vez. Sus comprobaciones, como con
+  `virtio-blk`.
+- Medido frente a `virtio-blk` y a Linux con el mismo disco SATA (leer el disco entero): en su
+  tanda.
+
+**Construida (2026-11-08)**:
+- El driver es `kernel/helix-user/src/bin/ahci.rs`. El núcleo lo elige en
+  `storage::find_device` y `driver_program`, por la clase PCI.
+- `run.sh` acepta `DISK=ahci`, como `DISK=nvme`, para los arranques de desarrollo. `m7.sh`
+  acepta también `DISK=ahci` (y `DISK=nvme`).
+- La prueba es `tests_d6.rs` y `kernel/d6.sh` (`ONLY=D6 RUNS=0 bash kernel/run.sh`). D6.1 mira que
+  el disco esté en un controlador AHCI, y luego corre `tests5::run` tal cual.
+
+En el primer arranque de desarrollo pasó todo:
+- el driver dijo «AHCI 1.0, ports with an ATA disk: 0 2; serving port 2 (helixfs on it)»: el
+  disco de QEMU, 1.278.136 sectores de 512 bytes, con la caché de escritura puesta;
+- D6.1, y N5.1 a N5.6 con el disco por SATA:
+  - leyó la imagen entera (654.405.632 bytes) con el SHA-256 del anfitrión;
+  - los 4594 ficheros cuadraron con el manifiesto;
+  - las 10 líneas `HELIX-DISK`, las mismas que las de Linux;
+  - el driver que toca fuera de sus registros se paró ahí, y el parado a mitad de una lectura
+    volvió a arrancar, con la lectura bien;
+- la cadena de la mejora 7 en el AHCI: 3 de 3 arranques, M7.1 a M7.6, y lo que el anfitrión
+  encuentra en la imagen entre arranque y arranque. En M7.3 el driver se paró 17 veces a mitad
+  de un *commit*, y volvió a arrancar reiniciando el controlador; el disco quedó siempre como
+  antes o como después, nunca mezclado.
+
+Después del arranque, solo texto: el mensaje de N5.1 decía siempre `virtio-blk`, y ahora dice el
+driver que de verdad lleva el disco (`storage::driver_name`). Un segundo arranque igual, con ese
+mensaje, también pasó.
+
+No cuenta: falta su tanda. Y solo en QEMU: un disco SATA de verdad tarda más en dar el enlace,
+puede no tener caché o tener sectores de 4096 bytes, y su controlador puede no ser el de Intel.
+
+## V1 · Un volumen de datos: `/home` se guarda entre arranques
+
+Hoy el sistema es un disco sellado (N11) que no se escribe. Lo que se escribe va a una capa en
+memoria (N9), y se pierde al apagar: no hay dónde guardar los ficheros de una persona. Un disco
+escribible (mejora 7) se guarda, pero entonces no está sellado.
+
+**Diseño** (fijado el 2026-11-08, antes de construirlo), con la idea de macOS: un volumen del
+sistema sellado y de solo lectura, y aparte un volumen de datos que se escribe.
+- El volumen de datos es un segundo disco `virtio-blk`, en helixfs versión 3 (la de la mejora 8,
+  con instantáneas). El primero, por el orden del bus PCI, es el del sistema; el segundo, el de
+  datos. Con AHCI o NVMe, de momento, no hay volumen de datos.
+- El núcleo arranca para él otro driver y otro `fs`, sin sello, con su guardián: si su driver se
+  para, vuelve a arrancar, como el del sistema.
+- `/home` y todo lo que hay debajo van al volumen de datos, que es su raíz. El disco del sistema
+  lleva una carpeta `/home` vacía, como punto de montaje. Sin segundo disco, todo sigue como hoy.
+- El núcleo reparte las peticiones a los dos `fs`:
+  - las que llevan una ruta, por la ruta;
+  - las que llevan un *handle*, por el *handle*, que el núcleo marca con su volumen;
+  - `sync`, al de datos, porque el del sistema sellado no tiene nada que guardar.
+  Los `fs` no saben nada: cada uno ve rutas desde su raíz.
+- Lo que Linux hace con dos sistemas de ficheros, también aquí:
+  - `rename` de uno a otro da `EXDEV`;
+  - `stat` da otro `st_dev` en `/home`;
+  - `fsync` guarda el volumen del fichero.
+- Las páginas que el núcleo guarda de los ficheros (mejora 6) y los inodos que se olvidan tras un
+  *commit* (mejora 7) llevan también su volumen: los números de inodo de los dos discos no se
+  mezclan.
+- Las confinaciones de la mejora 10 van a los dos `fs`. Al de datos, con las rutas de debajo de
+  `/home` vistas desde su raíz.
+- Con sello (N11), solo es código lo que está en el disco sellado: un programa de `/home` no
+  corre, como uno de la capa.
+- Fuera de V1:
+  - formatear el disco de datos: lo hace el anfitrión con `helixfs.py`, como lo haría un
+    instalador;
+  - los enlaces simbólicos que pasan de un volumen a otro: no se siguen;
+  - `MAP_SHARED` con escritura de un fichero del disco de datos que no esté en la capa;
+  - más de dos volúmenes.
+
+**Cómo se probará** (`kernel/v1.sh`, `ONLY=V1`):
+- El anfitrión hace `home.img`, helixfs versión 3, vacío. Hélix arranca tres veces seguidas con
+  el disco sellado y `home.img`; en cada arranque, `linux-check casa <n>`:
+  - en el 1, hace `/home/ana`, escribe `nota` y la guarda con `fsync`;
+  - en el 2 y el 3, lee lo que dejó el anterior, añade y borra, y guarda con `sync`;
+  - en todos, dice lo que ve al empezar y al acabar. Prueba también que `rename` de `/home` a
+    `/tmp` da `EXDEV`, y que `/` y `/home` tienen distinto `st_dev`.
+- Lo que ve un arranque al empezar tiene que ser lo que vio el anterior al acabar.
+- Entre arranques, el anfitrión lee `home.img` con su propio código (`helixfs.py --check`): está
+  bien, y tiene los ficheros que dijo Hélix.
+- El sello sigue cuadrando en los tres arranques: el disco del sistema no cambia.
+- Linux, el de las demás piezas, hace lo mismo con `/home` en un segundo disco ext4: tres
+  arranques, con las mismas líneas «V1 ...» que Hélix.
+
+**Construida (2026-11-08)**:
+- En el núcleo:
+  - `storage.rs` lleva los dos volúmenes. `route` elige el volumen de cada petición,
+    `inside_data` le quita `/home` a la ruta, y las respuestas marcan los *handles*
+    (`DATA_HANDLE`) y los inodos (`protocol::VOLUME_INODES`) del volumen de datos;
+  - `linux.rs` da `EXDEV` en `rename` y otro `st_dev`, y pasa a `fsync` el *handle* del fichero.
+    Lo que dice si un fichero está en el disco sellado es `Attributes::on_system_disk`, también
+    en `task.rs`.
+- `helixfs.py` tiene `--folder` (el `/home` vacío del disco del sistema) y `--empty` (un volumen
+  de datos sin el árbol fijo).
+- La prueba es `tests_v1.rs`, `kernel/v1.sh`, `v1.py`, `v1-init.sh` y `linux-check casa`
+  (`ONLY=V1 RUNS=0 bash kernel/run.sh`).
+
+Por el camino, antes de la primera ejecución: `tests_m7::Ran::ending` es público, para que
+`tests_v1.rs` vea cómo acabó `linux-check`.
+
+En la primera ejecución de desarrollo pasó todo:
+- en los tres arranques, V1.1 a V1.3. El volumen de datos pasó de la generación 1 a la 4, un
+  *commit* por arranque, y el del sistema siguió sellado y sin escribir;
+- lo que vio cada arranque al empezar fue lo que vio el anterior al acabar;
+- el anfitrión encontró en `home.img`, con su propio código, lo que Hélix dijo al acabar cada
+  arranque;
+- el disco sellado, igual tras los tres;
+- las 7, 9 y 9 líneas «V1 ...», las mismas que las de Linux con `/home` en ext4: `rename` dio
+  `EXDEV` (18), y `/` y `/home` tienen distinto dispositivo.
+
+Como `storage.rs` cambió por dentro para todos los arranques, se volvieron a pasar otros con un
+solo volumen:
+- `ONLY=D6`: N5 entero con el disco por AHCI, y la cadena de la mejora 7 (3 de 3 arranques);
+- `ONLY=M10` (las confinaciones), sus 6 comprobaciones; `ONLY=SYS`, sus 7;
+- `M8_ONLY=1`, la cadena de las instantáneas y la vuelta atrás: 3 de 3 arranques;
+- `ONLY=M11`: N11.1, N11.4 a N11.6 y M11.1 a M11.6. Los arranques T1 y T2 de N11 (`n11.sh`) no
+  llegaron a hacerse: `helixfs.py --tamper` no pudo cambiar `/disk/etc/os-release`, porque
+  comparte sus bloques con `/usr/lib/os-release`, del árbol de N13 y N15, que tiene los mismos
+  bytes. No viene de V1: el disco junta los contenidos iguales desde que lleva esos árboles.
+
+  Arreglado después, en `helixfs.py`: los ficheros del árbol de N5 (`/disk`) ya no comparten sus
+  bloques con nada. Con eso, otro `ONLY=M11`:
+  - T1 y T2 pasaron (N11.2 y N11.3), y lo demás de N11 y M11 también;
+  - menos M11.1, una medida: 476 035 ciclos por apertura, por encima del límite de 450 000. En el
+    arranque anterior, con el mismo núcleo, dio 438 115. La máquina emulada no da siempre lo
+    mismo, y esa comprobación tiene poco margen: lo dirá su tanda.
+
+No probado: las confinaciones de la mejora 10 con un volumen de datos (se envían a los dos `fs`,
+pero ninguna prueba confina un programa que use `/home`), y `mmap` de un fichero de `/home`.
+
+No cuenta: falta su tanda.
+
+## U1 · Usuarios: cuentas, contraseñas, dueños y permisos, e inicio de sesión
+
+Hoy todo programa de Linux es el usuario 1000 (`helix`), y no hay nadie más. Todos los ficheros
+son suyos, y `chown` no hace nada. Un sistema de verdad tiene varias personas, cada una con sus
+ficheros, y una puerta para entrar.
+
+**Diseño** (fijado el 2026-11-08, antes de construirlo). Se mantiene lo que fijó N3: no hay root.
+Nadie puede saltarse los permisos, y ningún proceso puede hacerse otro usuario por su cuenta: solo
+el núcleo, cuando alguien da su contraseña.
+- **Las cuentas** están en el sistema sellado, y las hace el anfitrión, como un instalador:
+  - `/etc/passwd` y `/etc/group`: `helix` (1000, la de N10, con su casa en `/wine`) y `ana`
+    (1001, con su casa en `/home/ana`). Las dos con su grupo del mismo número.
+  - `/etc/shadow`: la contraseña de cada una, en un formato de Hélix,
+    `$helix-pbkdf2-sha256$<vueltas>$<sal>$<clave>`: PBKDF2 con HMAC-SHA256 (RFC 8018 y RFC 2104),
+    100 000 vueltas y 16 bytes de sal. Es del usuario 0, que no es nadie, con permisos 0600: ningún
+    proceso la lee.
+  - La casa de `ana`, `/ana` en el volumen de datos de V1, es suya y con permisos 0700. La hace el
+    anfitrión al hacer `home.img`. `helixfs.py` aprende a dar dueño y permisos a una ruta.
+- **Las credenciales de cada proceso**, como las de Linux: los uid real, efectivo, guardado y de
+  ficheros; los mismos gid; y los grupos suplementarios, cuatro como mucho.
+  - `fork` las copia, y `execve` las mantiene (con el guardado igual al efectivo). Los programas
+    setuid y setgid no existen: el bit se ignora, como en un disco montado `nosuid`.
+  - Las llamadas de Linux para verlas y cambiarlas, con las reglas de Linux para un proceso sin
+    `CAP_SETUID` ni `CAP_SETGID`, porque nadie las tiene: `setuid`, `setgid`, `setreuid`,
+    `setregid`, `setresuid`, `setresgid`, `setfsuid`, `setfsgid`, `getgroups` y `setgroups`, y las
+    `get` que faltan.
+  - Los procesos que arranca el núcleo, y los servicios, son `helix`, como hoy.
+  - `/proc/<pid>/status` dice las suyas.
+- **Entrar**: `/dev/helix/login`. Un proceso escribe «usuario», un salto de línea y la contraseña:
+  - si la contraseña cuadra, el proceso pasa a ser ese usuario: sus seis ids y los grupos que le
+    da `/etc/group`. Es lo que hace el `login` de Linux siendo root, pero aquí lo hace el núcleo;
+  - si no cuadra, o el usuario no existe, da `EACCES` a los 2 segundos, como `login`. Las
+    credenciales no cambian;
+  - las cuentas y la contraseña las mira un hilo del núcleo, que lee las tres de `/etc`. El proceso
+    espera sin ocupar el procesador.
+- **Los permisos**, los de Linux para quien no es root, sin ACL. Los mira cada `fs`, con las
+  credenciales que lleva cada petición:
+  - el núcleo le pasa a cada `fs` cada juego de credenciales, con un número (`CREDENTIALS`, antes
+    de la primera petición que lo lleva, como las confinaciones de la mejora 10). El 0 es el propio
+    núcleo, que no mira nada;
+  - `x` en cada carpeta del camino. `r` para leer y `w` para escribir. `w` y `x` en la carpeta para
+    hacer, quitar o renombrar algo en ella. Con el bit pegajoso (`/tmp`), solo quita o renombra el
+    dueño del fichero o de la carpeta;
+  - lo nuevo es del uid y el gid de ficheros del proceso (el gid, el de la carpeta si tiene
+    setgid), y se guarda así en el disco (mejora 7);
+  - `chmod`, solo el dueño. `chown` a otro dueño, nunca, porque en Linux solo root puede. El grupo,
+    el dueño puede cambiarlo a uno de sus grupos (`CHOWN`, nueva);
+  - en el núcleo: `execve` pide `x`, y `access` y `faccessat` miran con el uid y el gid reales.
+- **`helix-term`** pide entrar: «login:» y «Password:» (sin eco). Si la contraseña cuadra, el hijo
+  que lo pidió ejecuta el intérprete de `/etc/passwd`, en su casa, con `HOME`, `USER`, `LOGNAME` y
+  `SHELL`. Si no, «Login incorrect». Cuando el intérprete acaba, vuelve a pedirlo.
+  - La prueba de K1 (`kernel/k1.py`) entra como `helix` antes de lo que mira, y su segunda
+    comprobación espera el «login:» otra vez.
+- Fuera de U1: los programas setuid, `passwd` y `su` (necesitan root), hacer cuentas con el
+  sistema en marcha, las ACL y las cuotas.
+
+**Cómo se probará** (`kernel/u1.sh`, `ONLY=U1`):
+- `linux-check usuarios`, en el arranque común de `both.sh`, en Hélix y en Linux: las mismas
+  líneas. En Linux empieza siendo root y baja a 1000 antes de empezar a decir nada; en Hélix ya es
+  1000. Luego, como 1000:
+  - `getresuid` y `getresgid`, y `setuid` a 0 y a 1001: `EPERM`; `setresuid(-1, 1000, -1)`: bien;
+    `setgroups`: `EPERM`;
+  - un fichero suyo 0000: abrirlo, `EACCES`; tras `chmod` 0600, bien. Una carpeta sin `x`:
+    pasar por ella, `EACCES`. Sin `w`: hacer algo en ella, `EACCES`;
+  - lo que hace es de 1000:1000. `chown` a 1001: `EPERM`. `chgrp` a un grupo que no es suyo:
+    `EPERM`;
+  - `access` de un fichero sin `x`, `EACCES`, y ejecutarlo, `EACCES`.
+- En la pantalla, con QMP y las capturas, como K1:
+  - una contraseña mal: «Login incorrect»;
+  - `ana` con la suya: `id` dice `uid=1001(ana) gid=1001(ana) groups=1001(ana)`;
+  - `cat /etc/shadow`: `Permission denied`. `cat /tmp/de-helix`, un fichero 0600 de `helix` que
+    hizo el arranque: `Permission denied`. `ls -ld /home/ana`: `drwx------` de `ana`;
+  - un fichero que hace en su casa sigue ahí, y suyo, tras otro arranque (con V1);
+  - tras `exit`, otra vez «login:».
+- El arranque mira lo suyo (`tests_u1.rs`):
+  - con una contraseña mal, `/dev/helix/login` da `EACCES`, y las credenciales no cambian;
+  - con la buena, son las de `ana`;
+  - un proceso de `ana` no puede leer un fichero 0600 de `helix`, y `helix` no puede leer la casa
+    de `ana`.
+
+**Construida (2026-11-08)**:
+- En el núcleo:
+  - `users.rs` tiene las credenciales y las reglas de Linux para quien no es root, y los números
+    con que las conocen los `fs`;
+  - `login.rs` tiene el hilo que mira las cuentas y PBKDF2 con HMAC-SHA256. El SHA-256 es el de
+    `helix-user` (`sha256.rs`, el mismo fichero);
+  - `linux.rs` tiene las llamadas, `/dev/helix/login`, `chown` y `access` con los ids reales.
+    `task.rs` pide `x` en `execve`, y `storage.rs` le dice a cada `fs` las credenciales
+    (`CREDENTIALS`) antes de la primera petición que las lleva.
+- En `fs` (`fs.rs` y `commit.rs`):
+  - los nodos de la capa tienen dueño y grupo, y el *commit* los guarda;
+  - `permits`, `may_change_in`, `may_own` y `own` hacen lo que dice el diseño. La caché de rutas
+    de la mejora 11 va también por credenciales.
+- `fs-protocol.rs`: `Request::cred`, `CREDENTIALS`, `CHOWN` y `error::NOT_PERMITTED`.
+- En el anfitrión:
+  - `kernel/accounts.py` hace `passwd`, `group` y `shadow`, y lo llama `wine-tree.sh`, donde
+    nacía `/etc/passwd`;
+  - `helixfs.py --owner` da dueño, grupo y permisos a una ruta: `/etc/shadow` 0:0 0600 y `/ana`
+    1001:1001 0700.
+- `helix-term --login` (`helix-term/src/login.rs`) pide entrar. `kernel/k1.py` entra como
+  `helix`.
+- La prueba es `tests_u1.rs`, `kernel/u1.sh`, `u1.py` y `linux-check usuarios` y `entra`
+  (`ONLY=U1 RUNS=0 bash kernel/run.sh`).
+
+Por el camino, al construir, más de lo que decía el diseño:
+- `kill` y los grupos de `kill` también siguen las reglas de Linux (`kill_ok_by_cred`): solo a
+  los procesos de su usuario, y `SIGCONT` también a los de su sesión. Si no, cualquiera podría
+  parar los procesos de otro;
+- `SO_PEERCRED` dice las credenciales del otro extremo, y `/proc/<pid>/status`, las del
+  proceso;
+- los grupos que da la entrada empiezan por el propio, como `initgroups` en Linux: `id` dice
+  `groups=1001(ana)`.
+
+En la primera ejecución de desarrollo:
+- las 40 líneas de `linux-check usuarios`, las mismas que las de Linux;
+- en la pantalla, 7 de 7 en el arranque 1 y 3 de 3 en el 2. Lo que `ana` hizo en su casa en el 1
+  estaba en el 2, y era suyo;
+- U1.1 y U1.3 pasaron en los dos arranques. U1.2 falló por la prueba, no por Hélix: ejecutaba
+  `/bin/cat`, que no es un fichero en el disco de Hélix (`cat` es de BusyBox, y `linux-check
+  entra` lo ejecuta sin intérprete). Corregido a `/usr/bin/busybox cat`; lo que se mira no
+  cambió. En la segunda ejecución pasó todo, U1.2 también.
+
+`ONLY=K1`, con la entrada de `helix` antes: sus 5 comprobaciones de la pantalla, y K1.1 y K1.2.
+
+Como los permisos los mira ahora todo `fs` para todo programa de Linux, se volvieron a pasar
+otras piezas:
+- `ONLY=SYS`, sus 7 comprobaciones; `ONLY=M10`, sus 6;
+- `ONLY=V1`, todo: los tres arranques, el anfitrión y las mismas líneas que Linux;
+- `ONLY=D6`, N5 entero y la cadena de la mejora 7; `M8_ONLY=1`, 3 de 3 arranques;
+- `ONLY=M11`: N11 entero (T1 y T2 también) y M11 menos M11.1, la medida: 525 024 ciclos por
+  apertura, con un límite de 450 000. Antes de U1 había dado 438 115 y 476 035.
+
+M11.1 subió porque cada `open` leía dos veces el inodo, una para los permisos y otra para la
+respuesta, y la caché de rutas hacía una clave nueva en cada búsqueda. Ahora se lee una vez
+(`permits_of`), y la caché va por credenciales y luego por ruta. Con eso:
+- M11.1 dio 473 675 ciclos: lo de antes de U1, y aún por encima del límite, como en una de las
+  dos ejecuciones de antes. Esa comprobación tiene poco margen; lo dirá su tanda;
+- U1 volvió a pasar entera.
+
+En esa última ejecución de `ONLY=M11`, `n11.sh` no llegó a hacer T2. `helixfs.py --tamper`
+leyó mal un byte de `/out/disk.img`, la misma imagen con la que T2 había pasado en la ejecución
+anterior. Es la carpeta de Windows que Docker Desktop comparte, no Hélix (está en
+`papercuts.md`).
+
+No probado: que se cumpla un `chown` de grupo a uno suplementario (las cuentas de prueba no
+tienen grupos suplementarios), y el bit setgid de una carpeta.
+
+No cuenta: falta su tanda.

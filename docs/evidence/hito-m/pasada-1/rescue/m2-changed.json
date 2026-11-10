@@ -1,0 +1,9 @@
+{
+ "disk": "/work/m.img",
+ "slot": "helix-b",
+ "where": "uki",
+ "file": "EFI/Linux/helix-b+3.efi",
+ "offset_in_file": 20000000,
+ "was": 11,
+ "now": 244
+}

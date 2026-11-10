@@ -43,6 +43,11 @@ Hito N13: --import-disk puts a folder into the tree as --import does, but only o
 files are not in --cpio or --tree (the desktop's 450 MiB, which the Linux of the other hitos
 does not need, and has 1 GiB for; kernel/n13.sh gives its Linux a root of its own).
 
+Hito N15 (R7, N5.2 again): --manifest FILE writes the SHA-256 of every file of the disk, those
+of --import-disk too, as sha256sum writes them from the root of the tree, in the order of
+their paths' bytes. It was the tree's, through find and sha256sum, and the disk-only files
+were not in it.
+
     helixfs.py IMAGE --tamper OUT --path PATH [--path PATH ...] [--rehash]
 
 Mejora 9: each --text puts SOURCE's bytes at DEST as a file to read (0644), not a program:
@@ -63,6 +68,9 @@ MAGIC = b"HELIXFS\0"
 VERSION = 1
 FILE, DIRECTORY, SYMLINK = 1, 2, 3
 OWNER = 1000
+# ampliacion.md, U1: the paths with another owner, group or permissions (--owner): path ->
+# (uid, gid, mode).
+OWNERS = {}
 # 2026-11-02 00:00:00 UTC.
 MTIME = 1793577600
 
@@ -112,6 +120,12 @@ class Sticky(dict):
     """A folder anyone may write in, where only a file's owner may remove it: 1777 (/tmp)."""
 
 
+def owner_of(node):
+    """U1: a node's owner, group and permissions: those --owner gave its path, else the fixed
+    ones."""
+    return OWNERS.get(node.path, (OWNER, OWNER, mode_of(node.content)))
+
+
 def mode_of(content):
     """The permissions of a node, as helixfs and the cpio archive keep them."""
     if isinstance(content, Sticky):
@@ -131,13 +145,15 @@ def kind_of(content):
 DATA_PLACES = b"/tmp\n/w\n/wine\n"
 
 
-def tree(extra=(), links=(), texts=()):
+def tree(extra=(), links=(), texts=(), folders=(), empty=False):
     """The fixed tree: {name: bytes} for a file, {name: dict} for a folder. N5's under /disk,
-    each (path, bytes) of `extra` as a program, and each (path, target) of `links` as a
-    symbolic link."""
+    each (path, bytes) of `extra` as a program, each (path, target) of `links` as a symbolic
+    link, and each path of `folders` as an empty folder (ampliacion.md, V1: /home, where the
+    data volume goes). With `empty`, none of the fixed tree: only what the others say (V1: a
+    data volume, as an installer would make it)."""
     assert hashlib.sha256(OS_RELEASE).hexdigest() == OS_RELEASE_SHA256
     assert hashlib.sha256(LINES).hexdigest() == LINES_SHA256
-    root = {
+    root = {} if empty else {
         "disk": {
             "etc": {"os-release": OS_RELEASE},
             "data": {"random.bin": random_bytes(8 << 20)},
@@ -160,6 +176,11 @@ def tree(extra=(), links=(), texts=()):
             assert isinstance(here, dict), f"{path}: a file is in the way"
         assert name not in here, f"{path}: twice"
         here[name] = content
+    for path in folders:
+        here = root
+        for folder in [p for p in path.split("/") if p]:
+            here = here.setdefault(folder, {})
+            assert isinstance(here, dict), f"{path}: a file is in the way"
     return root
 
 
@@ -277,19 +298,24 @@ def build(root, version=VERSION, free_blocks=0):
         is_dir = isinstance(node.content, dict)
         blocks = -(-len(node.data) // BLOCK)
         digest = hashlib.sha256(node.data).digest()
-        node.written = blocks and digest not in stored
+        # N5's tree (/disk) shares its blocks with nothing: hito N11's T1 changes a byte of
+        # /disk/etc/os-release, and Ubuntu's /usr/lib/os-release (the trees of N13 and N15)
+        # has the same bytes.
+        key = (digest, node.path) if node.path.startswith("/disk/") else digest
+        node.written = blocks and key not in stored
         if node.written:
-            stored[digest] = next_block
+            stored[key] = next_block
             next_block += blocks
-        first = stored[digest] if blocks else 0
+        first = stored[key] if blocks else 0
         node.first = first
         links = 2 + sum(isinstance(c, dict) for c in node.content.values()) if is_dir else 1
+        uid, gid, mode = owner_of(node)
         inode = struct.pack(
             "<HHIIIQqIIQQ32s",
             kind_of(node.content),
-            mode_of(node.content),
-            OWNER,
-            OWNER,
+            mode,
+            uid,
+            gid,
             links,
             len(node.data),
             MTIME,
@@ -328,14 +354,21 @@ def build(root, version=VERSION, free_blocks=0):
     return bytes(image), nodes
 
 
+def manifest(nodes):
+    """Every file of the disk, one line "<sha256>  ./<path>" each, in the order of the paths'
+    bytes."""
+    files = sorted((n.path.encode(), n.data) for n in nodes if kind_of(n.content) == FILE)
+    return b"".join(hashlib.sha256(data).hexdigest().encode() + b"  ." + path + b"\n" for path, data in files)
+
+
 def cpio(nodes):
     """The tree, from the root, as newc entries with the same owner, modes and date."""
     out = bytearray()
 
-    def entry(name, mode, nlink, data, ino):
+    def entry(name, mode, nlink, data, ino, uid=OWNER, gid=OWNER):
         nonlocal out
         raw = name.encode()
-        fields = [ino, mode, OWNER, OWNER, nlink, MTIME, len(data), 0, 0, 0, 0, len(raw) + 1, 0]
+        fields = [ino, mode, uid, gid, nlink, MTIME, len(data), 0, 0, 0, 0, len(raw) + 1, 0]
         out += ("070701" + "".join(f"{x:08x}" for x in fields)).encode() + raw + b"\0"
         out += b"\0" * (-len(out) % 4)
         out += data + b"\0" * (-len(data) % 4)
@@ -346,8 +379,8 @@ def cpio(nodes):
         is_dir = isinstance(node.content, dict)
         links = 2 + sum(isinstance(c, dict) for c in node.content.values()) if is_dir else 1
         kind = 0o040000 if is_dir else 0o120000 if isinstance(node.content, Link) else 0o100000
-        mode = kind | mode_of(node.content)
-        entry(node.path.lstrip("/"), mode, links, b"" if is_dir else node.data, 100000 + node.number)
+        uid, gid, mode = owner_of(node)
+        entry(node.path.lstrip("/"), kind | mode, links, b"" if is_dir else node.data, 100000 + node.number, uid, gid)
     entry("TRAILER!!!", 0, 1, b"", 0)
     return bytes(out)
 
@@ -608,9 +641,14 @@ def main():
     ap.add_argument("--text", action="append", default=[], metavar="DEST=SOURCE")
     ap.add_argument("--link", action="append", default=[], metavar="DEST=TARGET")
     ap.add_argument("--import", dest="imports", action="append", default=[], metavar="DIR")
+    ap.add_argument("--folder", action="append", default=[], metavar="DEST", help="an empty folder (V1: /home)")
+    ap.add_argument("--empty", action="store_true", help="without the fixed tree (V1: a data volume)")
+    ap.add_argument("--owner", action="append", default=[], metavar="PATH=UID:GID:MODE",
+                    help="another owner, group and permissions (octal) for a path (U1)")
     ap.add_argument("--import-disk", dest="disk_imports", action="append", default=[], metavar="DIR")
     ap.add_argument("--cpio")
     ap.add_argument("--tree")
+    ap.add_argument("--manifest")
     ap.add_argument("--version", type=int, default=VERSION, choices=(1, 2, 3))
     ap.add_argument("--free-mib", type=int, default=0)
     ap.add_argument("--check", action="store_true", help="read IMAGE and check it, instead of making it")
@@ -645,7 +683,11 @@ def main():
         dest, source = spec.split("=", 1)
         with open(source, "rb") as f:
             texts.append((dest, f.read()))
-    root = tree(extra, [(dest, target.encode()) for dest, target in links], texts)
+    for spec in args.owner:
+        path, ids = spec.split("=", 1)
+        uid, gid, mode = ids.split(":")
+        OWNERS[path] = (int(uid), int(gid), int(mode, 8))
+    root = tree(extra, [(dest, target.encode()) for dest, target in links], texts, args.folder, args.empty)
     for folder in args.imports:
         import_tree(root, folder)
     before = set(paths_of(root))
@@ -663,6 +705,9 @@ def main():
             f.write(cpio(shown))
     if args.tree:
         write_tree(shown, args.tree)
+    if args.manifest:
+        with open(args.manifest, "wb") as f:
+            f.write(manifest(nodes))
     files = sum(kind_of(n.content) == FILE for n in nodes)
     links = sum(kind_of(n.content) == SYMLINK for n in nodes)
     print(f"helixfs: {args.image}: {len(image) // BLOCK} blocks of {BLOCK} bytes, {len(nodes)} inodes ({files} files, {links} links)")
