@@ -1,0 +1,26 @@
+11:58:43 claimed (/c/Users/marcos/dev/helix-os-n5/kernel/out/MEASURING); waiting for builder containers to end
+11:58:50 game processes 0, cpu 6 %, quiet checks 1 of 20
+11:59:21 game processes 0, cpu 11 %, quiet checks 2 of 20
+11:59:52 game processes 0, cpu 90 %, quiet checks 0 of 20
+12:00:23 game processes 0, cpu 14 %, quiet checks 1 of 20
+12:00:54 game processes 0, cpu 5 %, quiet checks 2 of 20
+12:01:24 game processes 0, cpu 10 %, quiet checks 3 of 20
+12:01:55 game processes 0, cpu 5 %, quiet checks 4 of 20
+12:02:26 game processes 0, cpu 12 %, quiet checks 5 of 20
+12:02:57 game processes 0, cpu 7 %, quiet checks 6 of 20
+12:03:27 game processes 0, cpu 9 %, quiet checks 7 of 20
+12:03:58 game processes 0, cpu 3 %, quiet checks 8 of 20
+12:04:29 game processes 0, cpu 12 %, quiet checks 9 of 20
+12:04:59 game processes 0, cpu 12 %, quiet checks 10 of 20
+12:05:30 game processes 0, cpu 3 %, quiet checks 11 of 20
+12:06:01 game processes 0, cpu 3 %, quiet checks 12 of 20
+12:06:32 game processes 0, cpu 1 %, quiet checks 13 of 20
+12:07:02 game processes 0, cpu 4 %, quiet checks 14 of 20
+12:07:33 game processes 0, cpu 11 %, quiet checks 15 of 20
+12:08:04 game processes 0, cpu 6 %, quiet checks 16 of 20
+12:08:35 game processes 0, cpu 1 %, quiet checks 17 of 20
+12:09:05 game processes 0, cpu 7 %, quiet checks 18 of 20
+12:09:36 game processes 0, cpu 8 %, quiet checks 19 of 20
+12:10:07 game processes 0, cpu 4 %, quiet checks 20 of 20
+12:10:37 quiet: starting tanda-n15b
+14:48:01 quiet: done, claim released

@@ -176,7 +176,7 @@ derecho.
 | N12 | Pantalla, teclado y ratón, fuera del núcleo, y un servidor de pantalla propio que habla Wayland: programas de Wayland de Ubuntu, sin tocar, se ven y reciben la entrada como en Linux | — |
 | N13 | El escritorio de Hélix sobre el núcleo propio: el `ui/` de hoy y su servidor, en el WebKit y el Python de Ubuntu sin tocar, sobre ese servidor de pantalla, igual que en Linux | — |
 | N14 | **Se retira el andamio**: Hélix Live sobre su núcleo, sin Linux debajo: arranca en el escritorio, se instala, se apaga, aprende en su primer arranque, y el escritorio enseña el sistema inmune del núcleo | — |
-| N15 | La red: un driver de red fuera del núcleo, y los programas de Linux hablan por ella | — |
+| N15 | La red: un driver de red fuera del núcleo, y los programas de Linux hablan por ella | **cumplido** (2026-11-10) |
 | N16 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
 | N17 | **La unificación**: un programa de Linux y uno de Windows, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, en el sistema sellado, y medidos frente a cada sistema original | — |
 
@@ -3133,6 +3133,42 @@ Los criterios no se mueven. La prueba añade lo que faltaba por enseñar:
 - En un arranque de desarrollo (2026-11-10, solo Hélix, que no cuenta), `nc` dijo «can't connect to
   remote host (10.0.2.2): Permission denied», `wget` bajó por 127.0.0.1 el fichero de 1 MiB con su
   SHA-256 por 1 conexión de la tubería, y el cable no tuvo ninguna trama de 127.0.0.0/8.
+
+**Segunda tanda medida (2026-11-10, de 12:10 a 14:48): cumplido.** `bash kernel/run.sh` entero,
+con el código de `0467a0c`, el PC libre y Windows vigilado
+([`evidence/n15/segunda-tanda/`](evidence/n15/segunda-tanda/); las grabaciones del cable tampoco se
+guardan). En `windows.log` no hay ningún juego. Aparte de QEMU (`vmmem`), lo que más CPU usó fue el
+propio Windows, VS Code y Slack.
+
+| # | Resultado |
+|---|---|
+| R1 | **Cumplido.** El driver que lee fuera de sus registros se para por un fallo de página. Parado a mitad de una descarga, el núcleo lo arranca de nuevo (1 vez), y la descarga siguiente acaba bien |
+| R2 | **Cumplido.** DHCP da 10.0.2.15, la puerta 10.0.2.2 y el DNS 10.0.2.3. Hélix contesta al ARP del vecino de fuera y a sus 3 `ping` |
+| R3 | **Cumplido.** `wget` y `urllib` bajan los 64 MiB por su nombre con el SHA-256 correcto, `nslookup` resuelve el nombre de prueba y `ping` recibe 3 de 3. Las 15 líneas «N15 …» de Hélix son las de Linux |
+| R4 | **Cumplido.** `httpd` sirve el fichero de 1 MiB a tres clientes de fuera a la vez, los tres con el SHA-256 correcto. Los tres lo pidieron antes de que acabara ninguno |
+| R5 | **Cumplido.** Con la red apagada, ni una trama de Hélix: las 2 de IPv6 de antes son del firmware. Encendida y sin programas, solo DHCP y el vecino. Con los programas, solo sus flujos, ARP y el vecino |
+| R6 | **Cumplido.** Con la ley sola, `nc` al puerto 25 recibe `EACCES` y lo dice («Permission denied»), y el núcleo dice qué regla lo bloqueó. Con el sistema inmune mirando, el `nc` de `law` queda aislado. Al puerto 8000 conecta, y al 25 no sale ni una trama |
+| R7 | **Cumplido.** Los 3 arranques normales pasan, con 90 pruebas cada uno y ninguna que falle: N1 a N11, las mejoras 6 a 12, y N8.4 (c) con lo que da Linux (`AF_INET` se abre). `wget` baja por 127.0.0.1 el fichero de 1 MiB con su SHA-256, por la tubería del núcleo (1 conexión), y en el cable no hay ninguna trama de 127.0.0.0/8 |
+| R8 | **Medido**, abajo |
+
+R8, en la misma máquina emulada (QEMU sin KVM). Linux es aquí la vara de medir: el de Ubuntu, con la
+misma red y los mismos programas.
+
+| Medida | Hélix | Linux |
+|---|---|---|
+| `urllib`, 64 MiB, con el reloj del invitado | 1,791 s (35,7 MiB/s) | 2,371 s (27,0 MiB/s) |
+| `urllib`, 64 MiB, con el reloj del servidor | 1,644 s (38,9 MiB/s) | 1,992 s (32,1 MiB/s) |
+| `wget`, 64 MiB, con el reloj del servidor | 1,457 s (43,9 MiB/s) | 3,031 s (21,1 MiB/s) |
+| `ping` a 10.0.2.2, mínimo / media / máximo | 1,05 / 1,75 / 2,10 ms | 1,29 / 3,41 / 6,66 ms |
+| `httpd`, peticiones pequeñas una tras otra, cada una con su conexión | 69,2 por segundo | 179,8 por segundo |
+| `httpd`, 1 MiB a tres clientes a la vez | 0,158 s | 0,201 s |
+| (no se juzga) de que arranca QEMU a la red en marcha | 28,4 s | 7,6 s |
+
+- **Hélix baja más deprisa y contesta antes al `ping`**, como en la primera tanda.
+- **Sirve menos de la mitad de peticiones pequeñas por segundo que Linux.** Cada una abre su
+  conexión, y todavía no se ha medido dónde se va el tiempo. El driver sondea (lo que N15 no
+  cubre), y cada trama pasa por dos procesos, el driver y `net`, antes de llegar al programa.
+- **N13 falla, como en la primera tanda**, y `run.sh` sale con 1 por eso. No es parte de N15.
 
 ## Mejora 13 · varios núcleos de la CPU, con un cerrojo grande (fijada el 2026-11-06, antes de escribir el código)
 

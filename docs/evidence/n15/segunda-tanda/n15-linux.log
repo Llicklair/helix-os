@@ -1,0 +1,36 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HHELIX-N15-LINUX: init, the network not up yet
+udhcpc: started, v1.36.1
+udhcpc: broadcasting discover
+udhcpc: broadcasting select for 10.0.2.15, server 10.0.2.2
+udhcpc: lease of 10.0.2.15 obtained from 10.0.2.2, lease time 86400
+HELIX-N15-LINUX: N15 network: address 10.0.2.15 gateway 10.0.2.2 dns 10.0.2.3
+N15 ready
+N15 start
+N15 wget sha256 11244d579e6d34a63e0c106bc86d7d8de8547585ffccfba3cbe27d97e6079d52
+N15 urllib sha256 11244d579e6d34a63e0c106bc86d7d8de8547585ffccfba3cbe27d97e6079d52
+N15-MEASURED urllib seconds 2.371
+N15 nslookup Address: 10.0.2.2
+N15-OUT nslookup: Server:		10.0.2.2
+N15-OUT nslookup: Address:	10.0.2.2:53
+N15-OUT nslookup: 
+N15-OUT nslookup: Name:	helix-prueba.lan
+N15-OUT nslookup: Address: 10.0.2.2
+N15-OUT nslookup: 
+N15-OUT nslookup: 
+N15 ping PING 10.0.2.2 (10.0.2.2): 56 data bytes
+N15 ping 64 bytes from 10.0.2.2: seq=0 ttl=255
+N15 ping 64 bytes from 10.0.2.2: seq=1 ttl=255
+N15 ping 64 bytes from 10.0.2.2: seq=2 ttl=255
+N15 ping 3 packets transmitted, 3 packets received, 0% packet loss
+N15-MEASURED ping round-trip min/avg/max = 1.292/3.414/6.657 ms
+N15-HELIX restart first: exit 0, sha256 11244d579e6d34a63e0c106bc86d7d8de8547585ffccfba3cbe27d97e6079d52
+N15 restart sha256 11244d579e6d34a63e0c106bc86d7d8de8547585ffccfba3cbe27d97e6079d52
+N15 server ready
+N15 server served
+N15-HELIX refused port 25: nc exit 1, nc: can't connect to remote host (10.0.2.2): Connection refused
+N15-HELIX law port 25: state gone, nc: can't connect to remote host (10.0.2.2): Connection refused
+N15-HELIX law port 8000: nc exit 0
+N15 local sha256 74d6cff33d4a22c1ac896db3d62820e87a58476f0d57d632830a72bdcce1678b
+N15 end
+HELIX-N15-LINUX: done
+[   34.280696] reboot: Power down

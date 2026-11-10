@@ -1,0 +1,14 @@
+[n15] linux: listening: HTTP on 0.0.0.0:8000, DNS on 0.0.0.0:53/udp (helix-prueba.lan is 10.0.2.2), the neighbour 10.0.2.99 on the wire at 127.0.0.1:18101; file64 SHA-256 11244d579e6d34a63e0c106bc86d7d8de8547585ffccfba3cbe27d97e6079d52
+[n15] linux: qemu
+[n15] linux: kernel: HELIX-N15-LINUX: N15 network: address 10.0.2.15 gateway 10.0.2.2 dns 10.0.2.3
+[n15] linux: up: HELIX-N15-LINUX: N15 network: address 10.0.2.15 gateway 10.0.2.2 dns 10.0.2.3
+[n15] linux: ready: N15 ready
+[n15] linux: start: N15 start
+[n15] linux: the neighbour 10.0.2.99: ARP answered with 52:54:00:12:34:56 (1 asks); 3 of 3 echo replies right (seq 1: 11.3 ms; seq 2: 3.8 ms; seq 3: 2.6 ms)
+[n15] linux: quiet
+[n15] linux: server ready: N15 server ready
+[n15] linux: R4's clients: 200 1048576 bytes 74d6cff33d4a... in 0.194 s; 200 1048576 bytes 74d6cff33d4a... in 0.200 s; 200 1048576 bytes 74d6cff33d4a... in 0.189 s
+[n15] linux: R8's small requests: 100 of 100 right, in 0.556 s
+[n15] linux: served: N15 server served
+[n15] linux: end: N15 end
+[n15] linux: exit
