@@ -108,18 +108,83 @@ pub fn enable_avx() -> bool {
         asm!("xsetbv", in("ecx") 0u32, in("eax") XSAVE_MASK, in("edx") 0u32, options(nostack, preserves_flags));
     }
     XSAVE.store(true, Ordering::Relaxed);
+    XSAVEOPT.store(xsave_features() & XSAVEOPT_BIT != 0, Ordering::Relaxed);
     true
 }
 
+/// Mejora 13: XSAVEOPT, if the CPU has it (CPUID 0xD, 1): it does not write the parts that are
+/// as at reset or that did not change since the XRSTOR from the same area.
+static XSAVEOPT: AtomicBool = AtomicBool::new(false);
+const XSAVEOPT_BIT: u32 = 1;
+const XSAVEC_BIT: u32 = 1 << 1;
+const XGETBV1_BIT: u32 = 1 << 2;
+const XSAVES_BIT: u32 = 1 << 3;
+
+/// CPUID leaf 0xD, subleaf 1, EAX: XSAVEOPT, XSAVEC, XGETBV with ECX 1 (XINUSE) and XSAVES.
+fn xsave_features() -> u32 {
+    #[allow(unused_unsafe)]
+    let r = unsafe { core::arch::x86_64::__cpuid_count(0xd, 1) };
+    r.eax
+}
+
+/// What the kernel saves the registers with, and what else the CPU offers (the boot line).
+pub fn xsave_kind() -> (&'static str, [(&'static str, bool); 4]) {
+    let f = xsave_features();
+    let with = if XSAVEOPT.load(Ordering::Relaxed) { "XSAVEOPT" } else { "XSAVE" };
+    let has = |bit: u32| f & bit != 0;
+    (
+        with,
+        [
+            ("XSAVEOPT", has(XSAVEOPT_BIT)),
+            ("XSAVEC", has(XSAVEC_BIT)),
+            ("XGETBV 1", has(XGETBV1_BIT)),
+            ("XSAVES", has(XSAVES_BIT)),
+        ],
+    )
+}
+
 /// Saves a thread's floating point, SSE and (with `enable_avx`) AVX registers into `area`
-/// (REGISTERS bytes, 64-byte aligned): XSAVE, or FXSAVE (its first 512 bytes).
+/// (REGISTERS bytes, 64-byte aligned): XSAVEOPT or XSAVE, or FXSAVE (its first 512 bytes).
+///
+/// Mejora 13: with XSAVE, every part found as at reset is then marked so in the area's header
+/// (XSTATE_BV), as XSAVEOPT's own init optimization does where the CPU tracks it (QEMU's TCG
+/// does not: it says every part is in use). The XRSTOR that brings the area back then sets
+/// those parts to their reset values instead of reading them, which is the same state, and
+/// cheaper: under emulation a part read costs as much as a part written. The restore still
+/// asks for every part (`restore_registers`): one it did not ask for would keep the previous
+/// thread's values.
 pub unsafe fn save_registers(area: *mut u8) {
     if XSAVE.load(Ordering::Relaxed) {
         unsafe {
-            asm!("xsave64 [{}]", in(reg) area, in("eax") XSAVE_MASK, in("edx") 0u32, options(nostack, preserves_flags))
+            if XSAVEOPT.load(Ordering::Relaxed) {
+                asm!("xsaveopt64 [{}]", in(reg) area, in("eax") XSAVE_MASK, in("edx") 0u32, options(nostack, preserves_flags))
+            } else {
+                asm!("xsave64 [{}]", in(reg) area, in("eax") XSAVE_MASK, in("edx") 0u32, options(nostack, preserves_flags))
+            }
+            mark_reset_parts(area);
         }
     } else {
         unsafe { fxsave(area) }
+    }
+}
+
+/// Clears XSTATE_BV's bit of each part of `area` (XSAVE's standard form) that holds its values
+/// at reset: x87 (control word 0x37F, nothing else set, every register empty and zero), SSE (the
+/// 16 XMM registers zero; MXCSR is always read back whatever the bit says) and AVX (the upper
+/// halves zero).
+unsafe fn mark_reset_parts(area: *mut u8) {
+    let word = |at: usize| unsafe { (area.add(at) as *const u64).read() };
+    let zero = |from: usize, to: usize| (from..to).step_by(8).all(|at| word(at) == 0);
+    // FCW 0x37F, FSW 0, the abridged FTW 0 (all empty) and FOP 0; FIP and FDP 0; ST0 to ST7.
+    let x87 = word(0) == 0x037f && word(8) == 0 && word(16) == 0 && zero(32, 160);
+    let sse = zero(160, 416);
+    let avx = zero(576, 832);
+    let clear = x87 as u64 | (sse as u64) << 1 | (avx as u64) << 2;
+    if clear != 0 {
+        unsafe {
+            let bv = area.add(512) as *mut u64;
+            bv.write(bv.read() & !clear);
+        }
     }
 }
 

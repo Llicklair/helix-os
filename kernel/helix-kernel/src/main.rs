@@ -105,7 +105,19 @@ extern "sysv64" fn _start(info: &'static BootInfo) -> ! {
     smp::early(); // mejora 13: this CPU's block in GS, before any exception can come
     arch::enable_sse();
     if arch::enable_avx() {
-        kprintln!("HELIX-KERNEL: AVX on: its registers are kept with XSAVE");
+        let (with, has) = arch::xsave_kind();
+        let yes = |b: bool| if b { "yes" } else { "no" };
+        kprintln!(
+            "HELIX-KERNEL: AVX on: its registers are kept with {with} (the CPU has {} {}, {} {}, {} {}, {} {})",
+            has[0].0,
+            yes(has[0].1),
+            has[1].0,
+            yes(has[1].1),
+            has[2].0,
+            yes(has[2].1),
+            has[3].0,
+            yes(has[3].1)
+        );
     }
     trap::init();
     trap::init_syscalls();

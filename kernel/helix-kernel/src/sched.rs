@@ -84,6 +84,8 @@ struct Thread {
     wake_at: u64,
     /// The CPU it runs on (its number), or NOWHERE (mejora 13).
     cpu: u32,
+    /// The CPUs it has run on, one bit each (the boot test, M13.3-dev).
+    ran_on: u16,
     /// `reap` freed it while it was still on a CPU that had not left it yet (another CPU ended
     /// it): to everyone it is gone, and its stack and what else it ran on go when that CPU has
     /// left it (`bury`).
@@ -138,6 +140,7 @@ impl Thread {
             syscalls: 0,
             wake_at: 0,
             cpu: NOWHERE,
+            ran_on: 0,
             reaped: false,
             caps: [None; ipc::SLOTS],
             blocked_on: None,
@@ -609,6 +612,7 @@ fn switch_once(start: usize) -> *mut TrapFrame {
     let frame = match s.slots.get_mut(next).and_then(Option::as_mut) {
         Some(t) => {
             t.cpu = me;
+            t.ran_on |= 1 << me;
             cpu.turn = next;
             if let Some((_, top)) = t.stack {
                 // Where the CPU lands on an interrupt, and a system call, while it runs.
@@ -1316,4 +1320,9 @@ pub fn root_of(id: u64) -> Option<u64> {
 /// Context switches so far.
 pub fn switches() -> u64 {
     SWITCHES.load(Ordering::Relaxed)
+}
+
+/// The CPUs thread `id` has run on, one bit each (mejora 13, M13.3-dev); 0 if it is not there.
+pub fn ran_on(id: u64) -> u16 {
+    without_interrupts(|| find(id).map_or(0, |t| t.ran_on))
 }

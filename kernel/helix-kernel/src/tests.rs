@@ -322,6 +322,7 @@ pub fn run(info: &BootInfo) -> ! {
     }
     crate::tests2::run(&mut r);
     cpus_ran("after N2");
+    registers_across_cpus();
     crate::tests3::run(&mut r);
     crate::tests4::run(&mut r);
     crate::tests5::run(&mut r);
@@ -359,6 +360,46 @@ fn cpus_ran(when: &str) {
     });
     let verdict = if all { "PASS" } else { "FAIL" };
     kprintln!("HELIX-KERNEL: M13.2-dev tasks on every CPU, {when}: {verdict} ({line})");
+}
+
+/// Mejora 13, while it is built (no criterion, not part of the verdict): each task's x87, SSE and
+/// AVX registers stay its own across many switches and CPUs. Eight `fpu-wide` tasks at once,
+/// four with values of their own and four with the registers as at reset (the parts a save
+/// marks as such, arch.rs), each checking after every one of its turns.
+fn registers_across_cpus() {
+    use core::fmt::Write;
+    const SEEDS: [u64; 8] =
+        [0x0123_4567_89ab_cdef, 0, 0xfedc_ba98_7654_3210, 0, 0x0f1e_2d3c_4b5a_6978, 0, 0x8796_a5b4_c3d2_e1f0, 0];
+    let ids = SEEDS.map(|seed| {
+        crate::task::spawn("fpu-wide", crate::programs::FPU_WIDE, seed, false, &[]).expect("fpu-wide starts")
+    });
+    while ids.iter().any(|&id| sched::running(id)) {
+        sched::sleep(10);
+    }
+    let cpus = ids.map(sched::ran_on);
+    let endings = ids.map(sched::wait);
+    let wrong: u64 =
+        endings.iter().map(|e| if let Some(sched::Ending::Exited(n)) = e { *n } else { u64::MAX / 16 }).sum();
+    let mut line = alloc::string::String::new();
+    for (i, mask) in cpus.iter().enumerate() {
+        let _ = write!(line, "{}", if i == 0 { "" } else { " " });
+        for c in 0..16 {
+            if mask & 1 << c != 0 {
+                let _ = write!(line, "{c}");
+            }
+        }
+    }
+    let online = {
+        let mut n = 0;
+        crate::smp::each(|_| n += 1);
+        n
+    };
+    // With more than one CPU, at least one task has to have run on two of them.
+    let moved = online == 1 || cpus.iter().any(|m| m.count_ones() > 1);
+    let verdict = if wrong == 0 && moved { "PASS" } else { "FAIL" };
+    kprintln!(
+        "HELIX-KERNEL: M13.3-dev registers kept across CPUs: {verdict} (8 tasks at once, 4 with x87, SSE and AVX values of their own and 4 with them as at reset, 10000 turns each: {wrong} times not as left; the CPUs each ran on: {line})"
+    );
 }
 
 /// Mejora 13, S1: every CPU of the MADT started at boot (smp::start) and said it was up, as it
