@@ -324,7 +324,9 @@ pub fn run(info: &BootInfo) -> ! {
     cpus_ran("after N2");
     registers_across_cpus();
     crate::tests3::run(&mut r);
+    let waits = crate::tests_m13::lock_waits();
     crate::tests4::run(&mut r);
+    crate::tests_m13::tell_lock_waits("during N4's test (its cases and the rest)", &waits);
     crate::tests5::run(&mut r);
     crate::tests6::run(&mut r);
     crate::tests7::run(&mut r);
@@ -337,6 +339,7 @@ pub fn run(info: &BootInfo) -> ! {
     crate::tests_m11::run(&mut r, n11);
     crate::tests_m7::readonly(&mut r);
     crate::tests_m12::run(&mut r);
+    crate::tests_m13::run(&mut r);
     cpus_ran("in the whole boot");
     verdict(r)
 }
@@ -359,7 +362,7 @@ fn cpus_ran(when: &str) {
         );
     });
     let verdict = if all { "PASS" } else { "FAIL" };
-    kprintln!("HELIX-KERNEL: M13.2-dev tasks on every CPU, {when}: {verdict} ({line})");
+    kprintln!("HELIX-KERNEL: M13-dev tasks on every CPU, {when}: {verdict} ({line})");
 }
 
 /// Mejora 13, while it is built (no criterion, not part of the verdict): each task's x87, SSE and
@@ -398,7 +401,7 @@ fn registers_across_cpus() {
     let moved = online == 1 || cpus.iter().any(|m| m.count_ones() > 1);
     let verdict = if wrong == 0 && moved { "PASS" } else { "FAIL" };
     kprintln!(
-        "HELIX-KERNEL: M13.3-dev registers kept across CPUs: {verdict} (8 tasks at once, 4 with x87, SSE and AVX values of their own and 4 with them as at reset, 10000 turns each: {wrong} times not as left; the CPUs each ran on: {line})"
+        "HELIX-KERNEL: M13-dev registers kept across CPUs: {verdict} (8 tasks at once, 4 with x87, SSE and AVX values of their own and 4 with them as at reset, 10000 turns each: {wrong} times not as left; the CPUs each ran on: {line})"
     );
 }
 

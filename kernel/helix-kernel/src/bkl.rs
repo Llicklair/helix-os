@@ -47,12 +47,20 @@ pub fn enter() -> bool {
     true
 }
 
-/// Another CPU is inside: waits for `ticket`'s turn (out of the entry's way).
+/// Another CPU is inside: waits for `ticket`'s turn (out of the entry's way), with interrupts
+/// off. Meanwhile it does the TLB flushes the one inside may ask for and wait for (tlb.rs): it
+/// cannot take their interrupt, and the one inside would wait for it for ever. What it waited is
+/// counted for S6 (`PerCpu::lock_waits`, `lock_cycles`).
 #[inline(never)]
 fn wait_for(ticket: u32) {
+    let start = crate::arch::cycles();
     while NOW.load(Ordering::Acquire) != ticket {
+        smp::flush_if_asked();
         core::hint::spin_loop();
     }
+    let cpu = smp::this();
+    cpu.lock_waits.fetch_add(1, Ordering::Relaxed);
+    cpu.lock_cycles.fetch_add(crate::arch::cycles() - start, Ordering::Relaxed);
 }
 
 /// On the way out to `next`: if it is ring 3, or this CPU's idle loop, the lock goes (trap_common

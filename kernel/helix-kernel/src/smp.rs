@@ -12,7 +12,7 @@
 //! base (Wine's thread block, hito N9) waits in `KERNEL_GS_BASE` meanwhile.
 
 use core::fmt;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering, fence};
 
 use helix_bootinfo::BootInfo;
 
@@ -72,11 +72,18 @@ pub struct PerCpu {
     pub fs_now: u64,
     pub gs_now: u64,
     /// Since boot: switches to a task on it, and timer ticks that found ring 3 running on it
-    /// (M13.2-dev, in the boot test).
+    /// (M13-dev lines, in the boot test).
     pub to_task: u64,
     pub user_ticks: u64,
     /// It is in the scheduler: started, and in its idle loop or running threads.
     pub online: AtomicBool,
+    /// Phase 3 (S3, tlb.rs): flushes of its TLB other CPUs asked for, and the ones it has done.
+    /// While they differ it owes one.
+    pub flush_wanted: AtomicU64,
+    pub flush_done: AtomicU64,
+    /// S6: the times it waited for the big kernel lock, and the cycles it waited (bkl.rs).
+    pub lock_waits: AtomicU64,
+    pub lock_cycles: AtomicU64,
 }
 
 const _: () = assert!(
@@ -114,6 +121,10 @@ const NO_CPU: PerCpu = PerCpu {
     to_task: 0,
     user_ticks: 0,
     online: AtomicBool::new(false),
+    flush_wanted: AtomicU64::new(0),
+    flush_done: AtomicU64::new(0),
+    lock_waits: AtomicU64::new(0),
+    lock_cycles: AtomicU64::new(0),
 };
 static CPUS: Global<[PerCpu; MAX_CPUS]> = Global::new([const { NO_CPU }; MAX_CPUS]);
 /// How many blocks are in use: the boot CPU's and those of the others the kernel started.
@@ -153,19 +164,26 @@ pub fn any_other(mut f: impl FnMut(&PerCpu) -> bool) -> bool {
     })
 }
 
-/// Whether another CPU waits with nothing to run and has not been woken yet.
+/// The other CPUs that wait with nothing to run and have not been woken yet, one bit each.
 #[inline(always)]
-pub fn someone_idle() -> bool {
-    any_other(|c| c.current == IDLE && !c.kicked)
+pub fn idle_mask() -> u64 {
+    let me = this().index as usize;
+    (0..USED.load(Ordering::Relaxed))
+        .filter(|&i| {
+            let c = cpu(i);
+            i != me && c.online.load(Ordering::Acquire) && c.current == IDLE && !c.kicked
+        })
+        .fold(0, |mask, i| mask | 1 << i)
 }
 
-/// Wakes one CPU that waits with nothing to run, if there is one (a WAKE): it takes the big
-/// lock and looks for a thread, and wakes the next one if more are left (sched.rs).
-pub fn wake_one() {
+/// Wakes one of the CPUs of `mask` that waits with nothing to run, if there is one (a WAKE): it
+/// takes the big lock and looks for a thread, and wakes the next one if more are left
+/// (sched.rs).
+pub fn wake_one(mask: u64) {
     let me = this().index as usize;
     for i in 0..USED.load(Ordering::Relaxed) {
         let c = cpu(i);
-        if i != me && c.online.load(Ordering::Acquire) && c.current == IDLE && !c.kicked {
+        if mask & 1 << i != 0 && i != me && c.online.load(Ordering::Acquire) && c.current == IDLE && !c.kicked {
             c.kicked = true;
             apic::send_vector(c.apic_id, trap::WAKE as u8);
             return;
@@ -179,6 +197,26 @@ pub fn wake(index: usize) {
     if index != this().index as usize && c.online.load(Ordering::Acquire) {
         apic::send_vector(c.apic_id, trap::WAKE as u8);
     }
+}
+
+/// Phase 3 (S3, tlb.rs): if another CPU asked this one to flush its TLB, it does now (the whole
+/// TLB: CR3 again) and says so. From a FLUSH, and from the wait for the big kernel lock, where
+/// interrupts are off.
+#[inline(always)]
+pub fn flush_if_asked() {
+    let c = this();
+    let wanted = c.flush_wanted.load(Ordering::Acquire);
+    if c.flush_done.load(Ordering::Relaxed) != wanted {
+        unsafe { arch::set_cr3(arch::cr3()) };
+        c.flush_done.store(wanted, Ordering::Release);
+    }
+}
+
+/// The CPUs in the scheduler, one bit each (S4: what sched_getaffinity counts).
+pub fn online_mask() -> u64 {
+    (0..USED.load(Ordering::Relaxed))
+        .filter(|&i| cpu(i).online.load(Ordering::Acquire))
+        .fold(0, |mask, i| mask | 1 << i)
 }
 
 /// Every other CPU stops for good (a STOP): before powering off, rebooting or halting (power.rs),

@@ -21,6 +21,9 @@ pub const WAKE: u64 = 0x40;
 /// Mejora 13: another CPU powers the machine off, reboots it or halts it (power.rs): this one
 /// stops where it is, for good, without the big kernel lock.
 pub const STOP: u64 = 0x41;
+/// Mejora 13, phase 3 (tlb.rs): another CPU changed the address space this one runs, and waits
+/// until this one has flushed its TLB. Taken without the big kernel lock, which that one has.
+pub const FLUSH: u64 = 0x42;
 /// `int 0x81`: a kernel thread gives its turn up. Its gate is ring 0 only: from a task it
 /// is a general protection fault.
 pub const YIELD: u64 = 0x81;
@@ -228,6 +231,7 @@ stubs!(
     (47, 0),
     (64, 0),  // WAKE: from another CPU (mejora 13)
     (65, 0),  // STOP: from another CPU, which powers off (mejora 13)
+    (66, 0),  // FLUSH: from another CPU, which changed the address space (mejora 13)
     (129, 0), // YIELD: a kernel thread gives its turn up (sched::sleep)
     (255, 0), // the local APIC's spurious interrupt
 );
@@ -461,6 +465,13 @@ extern "sysv64" fn trap_entry(frame: *mut TrapFrame) -> *mut TrapFrame {
             }
         }
         WAKE => apic::end_of_interrupt(),
+        // Another CPU, which has the lock, waits for this one to flush its TLB (tlb.rs): done,
+        // and back to what it ran, without the lock.
+        FLUSH => {
+            smp::flush_if_asked();
+            apic::end_of_interrupt();
+            return frame;
+        }
         _ => {}
     }
     bkl::enter();
@@ -470,6 +481,11 @@ extern "sysv64" fn trap_entry(frame: *mut TrapFrame) -> *mut TrapFrame {
     }
     sched::bury();
     let next = handle(frame, from_user);
+    // Mejora 13, phase 3: a mapping that went or lost rights in this entry is flushed on every
+    // other CPU that runs its address space before anything goes back to ring 3 (tlb.rs).
+    if crate::tlb::owed() {
+        crate::tlb::finish();
+    }
     bkl::leave_for(next);
     next
 }
@@ -484,6 +500,11 @@ fn handle(frame: *mut TrapFrame, from_user: bool) -> *mut TrapFrame {
     // (PerCpu::leave), so that the usual entry costs one load.
     if from_user && smp::this().leave {
         if sched::must_leave() {
+            // A call it was making is not made here: one that runs again (stopped and continued,
+            // or moved to one of its own CPUs, S4) makes it then, as after a wait.
+            if f.vector == SYSCALL {
+                f.rip -= 2;
+            }
             return sched::tick(frame);
         }
         smp::this().leave = false; // it went on again (thawed, continued) before this entry

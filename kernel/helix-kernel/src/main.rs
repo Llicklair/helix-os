@@ -68,6 +68,7 @@ mod tests_k1;
 mod tests_m10;
 mod tests_m11;
 mod tests_m12;
+mod tests_m13;
 mod tests_m7;
 mod tests_m8;
 mod tests_m9;
@@ -79,6 +80,7 @@ mod tests_sys;
 mod tests_u1;
 mod tests_v1;
 mod timers;
+mod tlb;
 #[cfg(feature = "trace")]
 mod trace;
 mod trap;

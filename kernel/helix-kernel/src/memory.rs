@@ -233,6 +233,33 @@ fn drop_entry(entry: u64) {
     }
 }
 
+/// `drop_entry`, once no CPU can reach the frame any more (tlb.rs).
+pub fn drop_entry_now(entry: u64) {
+    drop_entry(entry);
+}
+
+/// Mejora 13, phase 3: a page entry of `root` that was there goes (`old`): its frame now, or, if
+/// another CPU runs `root` and may still translate with it, once that CPU has flushed (tlb.rs).
+fn gone(root: u64, old: u64) {
+    if crate::tlb::remote(root) {
+        crate::tlb::changed(root);
+        crate::tlb::drop_later(old);
+    } else {
+        drop_entry(old);
+    }
+}
+
+/// A frame that a page of task `root` had until now, held once more than it is mapped (a kept
+/// page of a file, mprotect): let go now, or once every CPU that may reach it has flushed.
+pub fn let_go_unmapped(root: u64, frame: u64) {
+    if crate::tlb::remote(root) {
+        crate::tlb::changed(root);
+        crate::tlb::drop_later(frame | PRESENT | SHARED);
+    } else {
+        let_go(frame);
+    }
+}
+
 /// (free frames, frames the kernel could ever hand out).
 pub fn frame_counts() -> (u64, u64) {
     without_interrupts(|| unsafe { ((*FRAMES.get()).free, (*FRAMES.get()).total) })
@@ -361,7 +388,7 @@ pub fn release(root: u64, virt_addr: u64) -> bool {
         }
         *entry = 0;
         arch::invlpg(virt_addr);
-        drop_entry(old);
+        gone(root, old);
         true
     })
 }
@@ -379,11 +406,24 @@ pub fn page(root: u64, virt_addr: u64) -> Option<(u64, u64)> {
 pub fn remap(root: u64, virt_addr: u64, phys: u64, flags: u64) -> bool {
     without_interrupts(|| {
         let Some(entry) = leaf(root, virt_addr) else { return false };
-        if *entry & PRESENT == 0 {
+        let old = *entry;
+        if old & PRESENT == 0 {
             return false;
         }
-        *entry = phys | PRESENT | flags;
+        let new = phys | PRESENT | flags;
+        *entry = new;
         arch::invlpg(virt_addr);
+        // Mejora 13, phase 3: another frame, or fewer rights (writing, ring 3, running), and
+        // another CPU that runs `root` flushes before the call returns (tlb.rs). More rights, or
+        // only the system's own bits, need nothing: a stale entry only faults, and the fault
+        // finds the page as it is.
+        let fewer = (old & ADDRESS) != phys
+            || (old & WRITABLE != 0 && new & WRITABLE == 0)
+            || (old & USER != 0 && new & USER == 0)
+            || (old & NO_EXECUTE == 0 && new & NO_EXECUTE != 0);
+        if fewer && crate::tlb::remote(root) {
+            crate::tlb::changed(root);
+        }
         true
     })
 }
@@ -458,6 +498,8 @@ pub fn destroy_address_space(root: u64) {
     }
     without_interrupts(|| {
         assert!(root != self::root(), "the kernel's address space is not a task's");
+        // Mejora 13: never one another CPU still runs (its tables would be freed under it).
+        assert!(!crate::tlb::remote(root), "address space {root:#x} freed while another CPU runs it");
         for i in 0..256 {
             let entry = unsafe { *(virt(root) as *const u64).add(i) };
             if entry & PRESENT != 0 {

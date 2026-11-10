@@ -24,10 +24,10 @@
 //! as on one CPU, and a CPU that switches and leaves a thread that can run behind wakes a CPU
 //! that waits (`switch_once`): a request and its answer stay on one CPU, not two with an
 //! interrupt between them each way. Only one CPU is in the kernel at a time, so the rest of this
-//! file is as it was on one CPU. Until phase 3 sends the other CPUs a TLB invalidation when an
-//! address space changes, two threads of one address space never run at once
-//! (`busy_elsewhere`), and every switch loads CR3, flushing the whole TLB, once off the old
-//! thread's stack (trap_common): a CPU never runs on a translation that another CPU took away.
+//! file is as it was on one CPU. Threads of one address space run on several CPUs at once
+//! (phase 3): a mapping that goes or loses rights is flushed on the others before the call
+//! returns (tlb.rs), and every switch loads CR3, flushing the whole TLB, once off the old
+//! thread's stack (trap_common). A thread runs only on the CPUs of its affinity (S4).
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -84,8 +84,11 @@ struct Thread {
     wake_at: u64,
     /// The CPU it runs on (its number), or NOWHERE (mejora 13).
     cpu: u32,
-    /// The CPUs it has run on, one bit each (the boot test, M13.3-dev).
+    /// The CPUs it has run on, one bit each (the boot test).
     ran_on: u16,
+    /// The CPUs it may run on, one bit each (S4, sched_setaffinity): all of them unless told,
+    /// and a new thread or process gets its maker's.
+    affinity: u64,
     /// `reap` freed it while it was still on a CPU that had not left it yet (another CPU ended
     /// it): to everyone it is gone, and its stack and what else it ran on go when that CPU has
     /// left it (`bury`).
@@ -141,6 +144,7 @@ impl Thread {
             wake_at: 0,
             cpu: NOWHERE,
             ran_on: 0,
+            affinity: u64::MAX,
             reaped: false,
             caps: [None; ipc::SLOTS],
             blocked_on: None,
@@ -472,6 +476,7 @@ fn new_linux_thread(frame: &TrapFrame, root: u64, fs_base: u64, linux: Box<Task>
     // As on Linux, a new thread or process starts with the GS base of the one that made it.
     thread.gs_base = current().map_or(0, |t| t.gs_base);
     thread.limited = limited;
+    thread.affinity = current().map_or(u64::MAX, |t| t.affinity); // as on Linux
     let Some((id, i)) = insert_at(thread) else {
         memory::free_kernel_stack(slot);
         return None;
@@ -527,27 +532,41 @@ fn switch_after(start: usize) -> *mut TrapFrame {
     }
 }
 
-/// Whether address space `root` (a task's) is the one another CPU runs now. Until phase 3 sends
-/// TLB invalidations to the other CPUs, two threads of one address space never run at once: a
-/// change one makes (munmap, mprotect, an exit that frees it all) is then never under another
-/// CPU still translating with the old entries.
+/// Whether `t` may run now (`now`) somewhere, but for a limited one's turn; `held`: the person's
+/// console is open (PERSON), and no Linux task runs.
 #[inline(always)]
-fn busy_elsewhere(root: u64) -> bool {
-    smp::any_other(|c| c.root == root)
-}
-
-/// Whether `t` may run now (`now`), on this CPU (`me`), but for a limited one's turn; `held`:
-/// the person's console is open (PERSON), and no Linux task runs.
-#[inline(always)]
-fn can_run(t: &Thread, me: u32, now: u64, held: bool) -> bool {
+fn ready(t: &Thread, now: u64, held: bool) -> bool {
     t.ending.is_none()
         && t.wake_at <= now
         && !t.frozen
         && !t.stopped
         && !(held && t.linux.is_some())
-        && (t.cpu == NOWHERE || t.cpu == me)
         && (t.blocked_on.is_none() || (t.deadline != 0 && t.deadline <= now))
-        && (t.cpu == me || !t.user || !busy_elsewhere(t.root))
+}
+
+/// Whether `t` may run now on this CPU (`me`): ready, on no other CPU, and one of its own (S4,
+/// sched_setaffinity). Since phase 3 (tlb.rs), threads of one address space run on several CPUs
+/// at once.
+#[inline(always)]
+fn can_run(t: &Thread, me: u32, now: u64, held: bool) -> bool {
+    ready(t, now, held) && (t.cpu == NOWHERE || t.cpu == me) && t.affinity & 1 << me != 0
+}
+
+/// A CPU that waits with nothing to run is woken when a thread that it could run is left for no
+/// CPU (smp::wake_one, among the thread's own CPUs). Not for a limited thread: it takes its turn
+/// when it comes.
+fn wake_for_left(s: &Scheduler, now: u64, held: bool) {
+    let idle = smp::idle_mask();
+    if idle == 0 {
+        return;
+    }
+    let found = s.slots.iter().flatten().find_map(|t| {
+        let mask = t.affinity & idle;
+        (t.cpu == NOWHERE && !t.limited && mask != 0 && ready(t, now, held)).then_some(mask)
+    });
+    if let Some(mask) = found {
+        smp::wake_one(mask);
+    }
 }
 
 #[inline(always)]
@@ -559,10 +578,13 @@ fn switch_once(start: usize) -> *mut TrapFrame {
     let now = TICKS.load(Ordering::Relaxed);
     let held = PERSON.load(Ordering::Relaxed);
     let mut next = None;
+    // A thread ready for no CPU but others (S4, its affinity): one of them is woken below.
+    let mut not_mine = false;
     for step in 1..=MAX_THREADS {
         let i = (start + step) % MAX_THREADS;
         let Some(t) = s.slots[i].as_mut() else { continue };
         if !can_run(t, me, now, held) {
+            not_mine |= t.cpu == NOWHERE && t.affinity & 1 << me == 0 && ready(t, now, held);
             continue;
         }
         if t.blocked_on.is_some() {
@@ -582,7 +604,11 @@ fn switch_once(start: usize) -> *mut TrapFrame {
     }
     let next = next.unwrap_or(IDLE);
     if next == from {
-        // The same thread (or the idle loop) goes on: nothing to change.
+        // The same thread (or the idle loop) goes on: nothing to change, but a thread that only
+        // other CPUs may run gets one of them.
+        if not_mine && !s.slots.get(next).and_then(Option::as_ref).is_some_and(|t| !t.user) {
+            wake_for_left(s, now, held);
+        }
         return match s.slots.get(next).and_then(Option::as_ref) {
             Some(t) => t.frame,
             None => cpu.idle_frame,
@@ -651,23 +677,16 @@ fn switch_once(start: usize) -> *mut TrapFrame {
         }
     };
     // A CPU that waits with nothing to run is woken when this one leaves a thread that can still
-    // run (its turn ended, or it gave it up): that one, or another left ready meanwhile, can go
-    // there. Not after a switch because the thread waits: this CPU took the next one, and any
-    // other woken meanwhile it takes at its next tick, at most one away, as on one CPU (looking
-    // every time cost every message's round trip, N3.6 and M11.1). Not while this CPU goes on
-    // with a kernel thread: it keeps the big lock, and the other would only wait for it at the
-    // entry (the switch that lets the lock go looks again). Nor for a limited thread: it takes
-    // its turn when it comes.
+    // run (its turn ended, or it gave it up), or passed over one that only other CPUs may run:
+    // that one, or another left ready meanwhile, can go there. Not after a switch because the
+    // thread waits: this CPU took the next one, and any other woken meanwhile it takes at its
+    // next tick, at most one away, as on one CPU (looking every time cost every message's round
+    // trip, N3.6 and M11.1). Not while this CPU goes on with a kernel thread: it keeps the big
+    // lock, and the other would only wait for it at the entry (the switch that lets the lock go
+    // looks again).
     let keeps_lock = s.slots.get(next).and_then(Option::as_ref).is_some_and(|t| !t.user);
-    if left_ready
-        && !keeps_lock
-        && smp::someone_idle()
-        && s.slots
-            .iter()
-            .flatten()
-            .any(|t| t.cpu == NOWHERE && !t.limited && can_run(t, me, now, held) && (!t.user || t.root != cpu.root))
-    {
-        smp::wake_one();
+    if (left_ready || not_mine) && !keeps_lock {
+        wake_for_left(s, now, held);
     }
     frame
 }
@@ -823,12 +842,44 @@ pub fn interrupt(id: u64) {
 }
 
 /// Mejora 13: whether the task this CPU runs must leave it at once: another CPU ended, froze or
-/// stopped it while it ran here, or the person's console opened and it is a Linux task (trap.rs,
-/// on every entry from ring 3).
+/// stopped it while it ran here, the person's console opened and it is a Linux task, or this
+/// CPU is no longer one of its own (S4) (trap.rs, on an entry from ring 3).
 #[inline(always)]
 pub fn must_leave() -> bool {
+    let me = smp::this().index;
     current().is_some_and(|t| {
-        t.ending.is_some() || t.frozen || t.stopped || (t.linux.is_some() && PERSON.load(Ordering::Relaxed))
+        t.ending.is_some()
+            || t.frozen
+            || t.stopped
+            || (t.linux.is_some() && PERSON.load(Ordering::Relaxed))
+            || t.affinity & 1 << me == 0
+    })
+}
+
+/// S4: the CPUs thread `id` (0: the running one) may run on, one bit each, of those there are.
+pub fn affinity(id: u64) -> Option<u64> {
+    without_interrupts(|| {
+        let t = if id == 0 { current()? } else { find(id)? };
+        Some(t.affinity & smp::online_mask())
+    })
+}
+
+/// S4: thread `id` (0: the running one) runs only on the CPUs of `mask` from now on, of those
+/// there are; false if that leaves none. One that runs elsewhere now leaves its CPU at once.
+pub fn set_affinity(id: u64, mask: u64) -> bool {
+    without_interrupts(|| {
+        let mask = mask & smp::online_mask();
+        let t = if id == 0 { current() } else { find(id) };
+        let Some(t) = t.filter(|_| mask != 0) else { return false };
+        t.affinity = mask;
+        // What it ran on from here (`ran_on`, the boot test of S4): the CPU it is on, if that is
+        // one of its own; if not, it leaves it at once.
+        let here = t.cpu != NOWHERE && mask & 1 << t.cpu != 0;
+        t.ran_on = if here { 1 << t.cpu } else { 0 };
+        if t.cpu != NOWHERE && !here {
+            leave_now(t);
+        }
+        true
     })
 }
 
