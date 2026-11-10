@@ -123,5 +123,17 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     arch::disable_interrupts();
     kprintln!("HELIX-KERNEL: PANIC: {info}");
     kprintln!("HELIX-KERNEL: FAIL");
+    if storage::on_stick() {
+        // Mejora 14: a PC has no isa-debug-exit, and nothing is saved after a panic. The screen
+        // keeps it for 15 s (by the TSC: the timer may be what failed), then the PC starts again
+        // by itself (P1). In QEMU the first line ends it.
+        arch::outl(0xf4, arch::EXIT_FAIL);
+        let hz = clock::rates().1.max(1_000_000_000);
+        let t0 = arch::cycles();
+        while arch::cycles() - t0 < 15 * hz {
+            core::hint::spin_loop();
+        }
+        power::reboot()
+    }
     arch::exit(arch::EXIT_FAIL)
 }
