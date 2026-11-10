@@ -29,8 +29,8 @@ pub const MAX_CPUS: usize = 16;
 pub const IDLE: usize = usize::MAX;
 
 /// A CPU's own block. What the entry code reads from assembly comes first, at fixed offsets
-/// (trap.rs): 0 `this`, 8 `kernel_rsp`, 16 `user_rsp`, 24 `release`, 32 `current`, 40 `leaving`,
-/// 48 `switched`, 56 `root`.
+/// (trap.rs): 0 `this`, 8 `kernel_rsp`, 16 `user_rsp`, 24 `exit`, 32 `current`, 40 `leaving`,
+/// 48 `root`.
 #[repr(C, align(64))]
 pub struct PerCpu {
     /// The block's own address: inside the kernel `gs:[0]` is a pointer to it.
@@ -40,19 +40,22 @@ pub struct PerCpu {
     pub kernel_rsp: u64,
     /// The task's own stack pointer while the system call entry swaps stacks.
     pub user_rsp: u64,
-    /// 1 when the way out lets the big kernel lock go (bkl.rs): trap_common does it once it is
-    /// on the stack of what it goes back to.
-    pub release: u64,
+    /// What trap_common does on the way out, once it is on the stack of what it goes back to,
+    /// in one word that is 0 on most ways out: EXIT_RELEASE, let the big kernel lock go (bkl.rs);
+    /// EXIT_SWITCHED, it switched (sched::switch_once): `root` into CR3, which flushes the whole
+    /// TLB, and `leaving` back to usize::MAX.
+    pub exit: u64,
     /// The slot of the thread it runs (sched.rs), or IDLE.
     pub current: usize,
     /// The slot of the thread it is leaving, until trap_common is off that thread's stack (then
     /// usize::MAX): nothing frees that stack meanwhile (sched::bury).
     pub leaving: usize,
-    /// 1 when it switched (sched::switch_once): trap_common loads `root` into CR3 once it is on
-    /// the next stack, which flushes the whole TLB.
-    pub switched: u64,
     /// The address space it runs now: its thread's, or the kernel's while idle.
     pub root: u64,
+    /// The thread it runs may have to leave it (another CPU ended, froze or stopped it, or the
+    /// person's console opened): the next entry from ring 3 looks (sched::must_leave). Only
+    /// then, so that the usual entry costs one load.
+    pub leave: bool,
     /// Its number: 0 is the boot CPU, the others go in the MADT's order.
     pub index: u32,
     /// Its local APIC id, as the MADT says.
@@ -80,23 +83,26 @@ const _: () = assert!(
     core::mem::offset_of!(PerCpu, this) == 0
         && core::mem::offset_of!(PerCpu, kernel_rsp) == 8
         && core::mem::offset_of!(PerCpu, user_rsp) == 16
-        && core::mem::offset_of!(PerCpu, release) == 24
+        && core::mem::offset_of!(PerCpu, exit) == 24
         && core::mem::offset_of!(PerCpu, current) == 32
         && core::mem::offset_of!(PerCpu, leaving) == 40
-        && core::mem::offset_of!(PerCpu, switched) == 48
-        && core::mem::offset_of!(PerCpu, root) == 56
+        && core::mem::offset_of!(PerCpu, root) == 48
 );
+
+/// `PerCpu::exit`'s bits.
+pub const EXIT_RELEASE: u64 = 1;
+pub const EXIT_SWITCHED: u64 = 2;
 
 #[allow(clippy::declare_interior_mutable_const)] // only to fill `CPUS`, one fresh copy each
 const NO_CPU: PerCpu = PerCpu {
     this: 0,
     kernel_rsp: 0,
     user_rsp: 0,
-    release: 0,
+    exit: 0,
     current: IDLE,
     leaving: usize::MAX,
-    switched: 0,
     root: 0,
+    leave: false,
     index: 0,
     apic_id: 0,
     holds_bkl: false,
@@ -497,6 +503,8 @@ pub fn start(info: &BootInfo) {
         *LIKE.get() = Like { cr4, efer: arch::rdmsr(EFER), xcr0: if cr4 & OSXSAVE != 0 { arch::xcr0() } else { 0 } }
     };
     let ids = unsafe { &*APIC_IDS.get() };
+    // From here on the lock is taken and let go (bkl.rs): this CPU holds it now, as it should.
+    crate::bkl::SOLO.store(false, Ordering::Release);
     for cpu in 1..s.cpus {
         let stacks = [0, 1, 2].map(|which| memory::alloc_cpu_stack(cpu, which));
         let [Some(stack), Some(double_fault), Some(nmi)] = stacks else {

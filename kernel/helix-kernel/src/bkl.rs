@@ -6,13 +6,16 @@
 //! stays protected: while it runs, no other CPU is in the kernel either.
 //!
 //! A ticket lock, so that the CPUs that wait get in in their order. It is let go by trap_common
-//! once the CPU is on the stack of what it goes back to (`PerCpu::release`): until then it is
-//! still on the stack of the thread it leaves, which another CPU could free (sched::reap) as soon
-//! as it had the lock.
+//! once the CPU is on the stack of what it goes back to (`PerCpu::exit`, EXIT_RELEASE): until
+//! then it is still on the stack of the thread it leaves, which another CPU could free
+//! (sched::reap) as soon as it had the lock.
+//!
+//! While the boot CPU is the only one in the scheduler (SOLO: always with -smp 1), it keeps the
+//! lock for good, and no entry pays for taking it and letting it go.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use crate::smp::{self, IDLE};
+use crate::smp::{self, EXIT_RELEASE, IDLE};
 use crate::trap::TrapFrame;
 
 /// The next ticket to hand out; the boot CPU has had ticket 0 since boot (it runs the boot
@@ -22,6 +25,10 @@ static NEXT: AtomicU32 = AtomicU32::new(1);
 /// The ticket whose CPU is inside. Only that CPU changes it, with one increment (trap_common).
 #[unsafe(link_section = ".data.hot")]
 pub static NOW: AtomicU32 = AtomicU32::new(0);
+/// Only the boot CPU is in the scheduler: it holds the lock all the time. smp::start clears it
+/// on the boot CPU, which holds the lock then, before it starts any other.
+#[unsafe(link_section = ".data.hot")]
+pub static SOLO: AtomicBool = AtomicBool::new(true);
 
 /// On every entry to the kernel: takes the lock if this CPU does not have it yet, and waits
 /// for it meanwhile, with interrupts off. Whether it took it now (the CPU came from ring 3 or
@@ -49,12 +56,16 @@ fn wait_for(ticket: u32) {
 }
 
 /// On the way out to `next`: if it is ring 3, or this CPU's idle loop, the lock goes (trap_common
-/// lets it go once it is on that frame's stack). A kernel thread keeps it.
+/// lets it go once it is on that frame's stack). A kernel thread keeps it, and so does the boot
+/// CPU while it is the only one (SOLO).
 #[inline(always)]
 pub fn leave_for(next: *const TrapFrame) {
+    if SOLO.load(Ordering::Relaxed) {
+        return;
+    }
     let cpu = smp::this();
     if cpu.holds_bkl && (unsafe { (*next).cs } & 3 == 3 || cpu.current == IDLE) {
         cpu.holds_bkl = false;
-        cpu.release = 1;
+        cpu.exit |= EXIT_RELEASE;
     }
 }

@@ -239,9 +239,11 @@ pub fn set_fpu_state(state: Option<&[u8; 512]>) {
 struct Scheduler {
     slots: Vec<Option<Thread>>,
     next_id: u64,
-    /// Slots `reap` left for `bury` (Thread::reaped).
-    unburied: usize,
 }
+
+/// Slots `reap` left for `bury` (Thread::reaped): one load on every entry to the kernel.
+#[unsafe(link_section = ".data.hot")]
+static UNBURIED: Global<usize> = Global::new(0);
 
 #[unsafe(link_section = ".data.hot")]
 static SCHED: Global<Option<Scheduler>> = Global::new(None);
@@ -315,7 +317,7 @@ pub fn init() {
         boot.cpu = 0;
         slots[0] = Some(boot);
         // Thread 1 was the idle thread until mejora 13: the numbers stay as they were.
-        unsafe { *SCHED.get() = Some(Scheduler { slots, next_id: 2, unburied: 0 }) };
+        unsafe { *SCHED.get() = Some(Scheduler { slots, next_id: 2 }) };
         let cpu = smp::this();
         cpu.root = memory::root();
         cpu.idle_frame = first_frame(top, idle as extern "sysv64" fn(u64) -> ! as usize as u64, None, 0);
@@ -600,11 +602,13 @@ fn switch_once(start: usize) -> *mut TrapFrame {
         cpu.leaving = from;
     }
     cpu.current = next;
+    // What made the old thread leave (`leave_now`) is not the new one's.
+    cpu.leave = false;
     // Its address space goes into CR3 in trap_common, once off the stack of the thread it
     // leaves: that flushes the whole TLB, also when the space is the same (another CPU may have
     // changed the kernel's half, a stack freed and handed out again, while this one kept
     // entries for it).
-    cpu.switched = 1;
+    cpu.exit |= smp::EXIT_SWITCHED;
     // A CPU other than the boot one has its timer only while it runs a thread (apic::timer).
     if me != 0 && (from == IDLE || next == IDLE) {
         crate::apic::timer(next != IDLE);
@@ -975,10 +979,13 @@ pub fn freeze(id: u64) {
     })
 }
 
-/// Mejora 13: thread `t` ended or was frozen; if another CPU runs it, that CPU leaves it at
-/// once (a WAKE: it makes no more calls, trap.rs).
+/// Mejora 13: thread `t` ended, was frozen or stopped, or may not run while the person's
+/// console is open: the CPU that runs it (this one too) looks at its next entry from ring 3
+/// (`PerCpu::leave`, `must_leave`), and another one at once (a WAKE: it makes no more calls,
+/// trap.rs).
 fn leave_now(t: &Thread) {
     if t.cpu != NOWHERE {
+        smp::cpu(t.cpu as usize).leave = true;
         smp::wake(t.cpu as usize);
     }
 }
@@ -1220,7 +1227,7 @@ fn reap_or_wait(id: u64, wait: bool) -> Option<(Ending, Option<Output>)> {
                 }
                 let t = s.slots[i].as_mut()?;
                 t.reaped = true;
-                s.unburied += 1;
+                unsafe { *UNBURIED.get() += 1 };
                 return Some(Some((ending, t.personality, t.linux.take(), Some(i))));
             }
             let t = s.slots[i].take()?;
@@ -1279,7 +1286,7 @@ fn free(t: Thread) -> Option<Box<Task>> {
 /// them. On every entry to the kernel (trap.rs), and so soon after.
 #[inline(always)]
 pub fn bury() {
-    if unsafe { (*SCHED.get()).as_ref() }.is_some_and(|s| s.unburied > 0) {
+    if unsafe { *UNBURIED.get() } > 0 {
         bury_now();
     }
 }
@@ -1291,7 +1298,7 @@ fn bury_now() {
     for i in 0..MAX_THREADS {
         if s.slots[i].as_ref().is_some_and(|t| t.reaped) && !on_a_cpu(i) {
             let t = s.slots[i].take().unwrap();
-            s.unburied -= 1;
+            unsafe { *UNBURIED.get() -= 1 };
             drop(free(t));
         }
     }

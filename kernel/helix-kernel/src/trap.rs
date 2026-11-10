@@ -90,25 +90,28 @@ core::arch::global_asm!(
     "cld",
     "call trap_entry",
     "mov rsp, rax",
-    // On the stack of what it goes back to now: the stack of a thread it left can be freed from
-    // now on (sched::bury). If it switched, the next address space goes into CR3 here, which
-    // flushes the whole TLB even when it is the same space. Not before: until here the CPU ran
-    // on the old thread's stack, and an entry for that stack taken after the switch outlived it;
-    // a new thread's first frame written on the reused slot then landed in the old frame (phase
-    // 2's first boot). The kernel reaches tasks' memory through its own walk of their tables
-    // (syscall::copy_user), never through CR3, so nothing in between needs the next space.
-    "mov qword ptr gs:[40], -1",
-    "cmp qword ptr gs:[48], 0",
-    "je 5f",
-    "mov qword ptr gs:[48], 0",
-    "mov rax, gs:[56]",
-    "mov cr3, rax",
-    "5:",
-    // The big kernel lock goes if trap_entry said so (bkl.rs). Only the CPU inside changes the
-    // lock's count.
-    "cmp qword ptr gs:[24], 0",
-    "je 3f",
+    // On the stack of what it goes back to now. What is left to do is in one word (PerCpu::exit),
+    // 0 on most ways out. If it switched (2): the stack of the thread it left can be freed from
+    // now on (sched::bury), and the next address space goes into CR3 here, which flushes the
+    // whole TLB even when it is the same space. Not before: until here the CPU ran on the old
+    // thread's stack, and an entry for that stack taken after the switch outlived it; a new
+    // thread's first frame written on the reused slot then landed in the old frame (phase 2's
+    // first boot). The kernel reaches tasks' memory through its own walk of their tables
+    // (syscall::copy_user), never through CR3, so nothing in between needs the next space. If
+    // trap_entry said so (1), the big kernel lock goes (bkl.rs): only the CPU inside changes
+    // the lock's count.
+    "mov rax, gs:[24]",
+    "test rax, rax",
+    "jz 3f",
     "mov qword ptr gs:[24], 0",
+    "test al, 2",
+    "jz 5f",
+    "mov qword ptr gs:[40], -1",
+    "mov rcx, gs:[48]",
+    "mov cr3, rcx",
+    "5:",
+    "test al, 1",
+    "jz 3f",
     "inc dword ptr [rip + {now}]",
     "3:",
     // Back into a system call's frame (ring 3, vector 0x80) at a canonical address: the
@@ -475,10 +478,15 @@ extern "sysv64" fn trap_entry(frame: *mut TrapFrame) -> *mut TrapFrame {
 #[inline(always)]
 fn handle(frame: *mut TrapFrame, from_user: bool) -> *mut TrapFrame {
     let f = unsafe { &mut *frame };
-    // Mejora 13: a task another CPU ended or froze while it ran here makes no more calls and
-    // takes no more faults: it leaves the CPU now.
-    if from_user && sched::must_leave() {
-        return sched::tick(frame);
+    // Mejora 13: a task ended, frozen or stopped while it ran here (from another CPU, or by its
+    // own call), or a Linux one once the person's console opened, makes no more calls and takes
+    // no more faults: it leaves the CPU now. Looked at only when something said so
+    // (PerCpu::leave), so that the usual entry costs one load.
+    if from_user && smp::this().leave {
+        if sched::must_leave() {
+            return sched::tick(frame);
+        }
+        smp::this().leave = false; // it went on again (thawed, continued) before this entry
     }
     match f.vector {
         TIMER | WAKE => sched::tick(frame),
