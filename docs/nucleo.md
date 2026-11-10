@@ -3384,3 +3384,45 @@ no cuentan, y el PC corría a la vez otras pruebas):
     lento.
 - Una prueba rota se arregló por el camino. `input-send-event` de QMP con `device` nombra una
   pantalla, no un teclado, y QEMU abortaba. Ahora va sin `device`, como `d5.py`.
+
+**La arrancada del PC** (escrita el 2026-11-10, antes de probarla en el PC):
+- **El pendrive lo hace `kernel/real-stick.sh`**, el mismo para el PC y para QEMU:
+  - la ESP de verdad (`out/esp` en FAT, con el cargador);
+  - los ficheros de arranque `stick.boot` y `real.boot`;
+  - el disco y la partición de resultados.
+- **`real.boot` hace en una sola arrancada lo que piden P1 a P6**, y nada más: N1 a N3, N5, N6 y
+  N11 sobre el pendrive, los discos internos (M14.5), las escrituras rechazadas (M14.2), la red
+  (M14.6) y, al final, el teclado (M14.4), que espera a una persona. Luego guarda el registro y
+  reinicia.
+  - Después de N3 apaga el motor del sistema inmune para las tareas de Hélix, como hace N4 al
+    empezar en una arrancada normal. En la primera prueba no lo hacía, y el motor aisló a `xhci`
+    por no parecerse al único servicio que había aprendido. El disco no llegó a servirse.
+  - Un vigilante la acaba si a los 30 minutos no ha terminado: dice FAIL, guarda el registro si
+    el pendrive aún responde y reinicia. En el PC, una arrancada colgada no guardaría nada y
+    dejaría el PC encendido.
+- **En QEMU, la tercera arrancada de `kernel/m14.sh` arranca solo desde ese pendrive**: es lo que
+  hará el PC, con los mismos discos internos, la e1000e de q35 y la red de QEMU.
+- **La red (P6)**: el disco sellado es el mismo en todas partes, así que no puede traer el DNS de
+  la red de casa. La prueba pregunta el nombre al DNS que da DHCP (`nslookup`) y `wget` baja de
+  esa dirección con el nombre en la cabecera `Host`. En QEMU, el paquete se sirve desde el
+  contenedor (10.0.2.2:8000), por su dirección.
+- **El I219-V** va en el `e1000` de D2 (`e1000/pch.rs`). Lo que cambia frente al 82574L, como en el
+  `e1000e` de Linux:
+  - el PHY sale del modo de muy bajo consumo (ULP), en el que Windows puede haberlo dejado;
+  - se resetea solo el MAC, con la bandera de software;
+  - la MAC se toma de RAR0, porque no hay EERD.
+
+  Solo se puede probar en el PC. Dice en el registro lo que encuentra en cada paso.
+- **`kernel/real.sh stick`** escribe el pendrive (`kernel/real-write.ps1`):
+  - solo en un disco que Windows dice que es USB;
+  - después de enseñar su modelo y su tamaño, y de que Marcos teclee otra vez su número;
+  - con permiso de administrador.
+
+  Comprueba otra vez el disco antes de escribir, pone la copia de la GPT al final del pendrive y
+  lo lee todo para comparar.
+- **`kernel/real.sh judge`** lee el fichero de resultados desde Windows, lo guarda en
+  `kernel/out/real/` y dice qué encontró cada criterio.
+- **Lo que falta para la primera arrancada que cuente en el PC**:
+  - las 12 CPUs de P1 (mejora 13);
+  - Hélix Live antes y después, para P5;
+  - las medidas de P8 en Linux.

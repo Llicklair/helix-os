@@ -56,6 +56,8 @@ def main():
     p.add_argument("--disk", required=True)
     p.add_argument("--results", help="a FAT image for the third partition")
     p.add_argument("--results-mib", type=int, default=16, help="else, an empty one of this size")
+    p.add_argument("--total", type=int, help="the real stick's size in bytes: then OUT ends with the "
+                   "last partition, and OUT.tail is its last 33 blocks (the GPT's backup), to be written there")
     a = p.parse_args()
 
     boot_bytes = int(a.boot) * MIB if a.boot.isdigit() else os.path.getsize(a.boot)
@@ -65,7 +67,10 @@ def main():
     for size in sizes:
         starts.append(at)
         at += -(-size // MIB) * MIB
-    total = at + MIB  # room for the backup table at the end
+    image = at
+    total = a.total // SECTOR * SECTOR if a.total else at + MIB  # room for the backup table at the end
+    if total < image + 33 * SECTOR:
+        raise SystemExit(f"stick: {total} bytes is too small for {image} bytes and the GPT's backup")
     sectors = total // SECTOR
     kinds = [(ESP, "HELIX-BOOT"), (HELIX_DISK, "HELIX-DISK"), (HELIX_RESULTS, "HELIX-RESULTS")]
     # Each partition as large as what it holds, to a sector: the disk's is the image, byte for byte.
@@ -76,9 +81,10 @@ def main():
     table_crc = zlib.crc32(table)
     disk_guid = uuid.uuid4()
     last_usable = sectors - 34
+    backup = table + header(sectors - 1, 1, sectors - 33, last_usable, disk_guid, table_crc)
 
     with open(a.out, "wb") as f:
-        f.truncate(total)
+        f.truncate(image if a.total else total)
         # The protective MBR: one partition of type EEh over the whole disk.
         mbr = bytearray(SECTOR)
         mbr[446:462] = struct.pack("<BBBBBBBBII", 0, 0, 2, 0, 0xEE, 0xFF, 0xFF, 0xFF, 1, min(sectors - 1, 0xFFFFFFFF))
@@ -86,9 +92,9 @@ def main():
         f.write(mbr)
         f.write(header(1, sectors - 1, 2, last_usable, disk_guid, table_crc))
         f.write(table)
-        f.seek((sectors - 33) * SECTOR)
-        f.write(table)
-        f.write(header(sectors - 1, 1, sectors - 33, last_usable, disk_guid, table_crc))
+        if not a.total:
+            f.seek((sectors - 33) * SECTOR)
+            f.write(backup)
         for path, start in zip([None if a.boot.isdigit() else a.boot, a.disk, a.results], starts):
             if path is None:
                 continue
@@ -96,6 +102,10 @@ def main():
             with open(path, "rb") as src:
                 while chunk := src.read(4 * MIB):
                     f.write(chunk)
+    if a.total:
+        with open(a.out + ".tail", "wb") as f:
+            f.write(backup)
+        print(f"stick: the GPT's backup in {a.out}.tail, for byte {(sectors - 33) * SECTOR} of the stick")
     for (kind, name), start, size in zip(kinds, starts, sizes):
         print(f"stick: {name} at {start // MIB} MiB, {size} bytes")
 

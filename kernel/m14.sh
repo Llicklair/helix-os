@@ -143,4 +143,67 @@ if saved=$(python3 /k/results.py read /tmp/m14-stick.img /tmp/m14-saved.log) &&
 else
   bad "P2: the results file does not hold what the kernel said (${saved:-0} bytes)"
 fi
+
+# The PC's boot, in QEMU (P7): the stick kernel/real.sh writes (kernel/real-stick.sh), and
+# nothing else to boot from. The firmware finds the loader on the stick's first partition; the
+# kernel then does in one boot what P1 to P6 ask (real.boot, tests_m14.rs), with the same
+# internal disks as the first boot, q35's e1000e card (D2's e1000) on QEMU's network, and, for
+# P6, N4.1's BusyBox package served from here (10.0.2.2:8000 to the guest) instead of
+# archive.ubuntu.com.
+deb=$(ls /out/busybox/*.deb | head -1)
+deb_sha=$(sha256sum < "$deb" | cut -d' ' -f1)
+rm -rf /tmp/m14-www && mkdir -p /tmp/m14-www && cp "$deb" /tmp/m14-www/
+python3 -m http.server 8000 --bind 127.0.0.1 --directory /tmp/m14-www > /tmp/m14-www.log 2>&1 &
+www=$!
+bash /k/real-stick.sh /tmp/m14-real.img "fetch http://10.0.2.2:8000/$(basename "$deb") $deb_sha" ||
+  { echo "[m14] the PC's stick was not made"; exit 1; }
+read -r _ _ real_before < <(python3 /k/results.py where /tmp/m14-real.img) || exit 1
+cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/vars-m14.fd
+rm -f /tmp/qmp-m14.sock "$OUT/m14-real-serial.log"
+timeout "${BOOT_TIMEOUT:-3600}" qemu-system-x86_64 -machine q35 -cpu max -m 1024 -no-reboot \
+  -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+  -drive if=pflash,format=raw,file=/tmp/vars-m14.fd \
+  -drive if=none,id=n0,format=raw,file=/tmp/m14-nvme-512.img \
+  -device nvme,drive=n0,serial=helix-m14-0 \
+  -drive if=none,id=n1,format=raw,file=/tmp/m14-nvme-4096.img \
+  -device nvme,drive=n1,serial=helix-m14-1,logical_block_size=4096,physical_block_size=4096 \
+  -drive if=none,id=s1,format=raw,file=/tmp/m14-sata-1.img -device ide-hd,drive=s1,bus=ide.1 \
+  -drive if=none,id=s2,format=raw,file=/tmp/m14-sata-2.img -device ide-hd,drive=s2,bus=ide.2 \
+  -device qemu-xhci,id=usb -drive if=none,id=stick,format=raw,file=/tmp/m14-real.img \
+  -device usb-storage,bus=usb.0,drive=stick,bootindex=0 -device usb-kbd,bus=usb.0 \
+  -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
+  -display none -vga std -serial file:$OUT/m14-real-serial.log -monitor none \
+  -qmp unix:/tmp/qmp-m14.sock,server=on,wait=off &
+qemu=$!
+python3 /k/m14.py type /tmp/qmp-m14.sock "$OUT/m14-real-serial.log" "hola desde helix" ||
+  bad "the PC's boot, P4: the phrase was not typed"
+wait $qemu
+code=$?
+kill $www 2> /dev/null
+grep -a "HELIX-KERNEL: M14\|HELIX-KERNEL: .*FAIL\|HELIX-KERNEL: disk:\|HELIX-TASK e1000\|^log:" \
+  "$OUT/m14-real-serial.log" | sed "s/\r//; s/^/  /" | cut -c1-400
+echo "[m14] the PC's boot: QEMU exit $code"
+if [ "$code" = 33 ] && grep -aq "^HELIX-KERNEL: PASS" "$OUT/m14-real-serial.log"; then
+  echo "[m14] the PC's boot: all its checks passed"
+else
+  bad "the PC's boot: not all its checks passed"
+fi
+for check in M14.2 M14.4 M14.5 M14.6; do
+  grep -aq "^HELIX-KERNEL: $check .*: PASS" "$OUT/m14-real-serial.log" || bad "the PC's boot: $check did not pass"
+done
+said=$(grep -a "^HELIX-KERNEL: M14.5 " "$OUT/m14-real-serial.log" | grep -ao "first MiB SHA-256 [0-9a-f]*" | cut -d' ' -f4)
+for name in $images; do
+  echo "$said" | grep -qx "$(cat "/tmp/m14-$name.first")" || bad "the PC's boot, P5: $name's first MiB not said"
+  [ "$(sha256sum < "/tmp/m14-$name.img" | cut -d' ' -f1)" = "$(cat "/tmp/m14-$name.whole")" ] ||
+    bad "the PC's boot, P5: $name changed"
+done
+read -r _ _ real_after < <(python3 /k/results.py where /tmp/m14-real.img)
+[ "$real_after" = "$real_before" ] || bad "the PC's boot: the stick changed outside the results file"
+if python3 /k/results.py read /tmp/m14-real.img /tmp/m14-real-saved.log > /dev/null &&
+  same=$(python3 /k/results.py same /tmp/m14-real-saved.log "$OUT/m14-real-serial.log"); then
+  echo "[m14] the PC's boot, P2: the results file: $same"
+  cp /tmp/m14-real-saved.log "$OUT/m14-real-saved.log"
+else
+  bad "the PC's boot, P2: the results file does not hold what the kernel said"
+fi
 [ "$fail" = 0 ]

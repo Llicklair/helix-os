@@ -260,6 +260,11 @@ pub fn run(info: &BootInfo) -> ! {
     // --- N1.6 is counted outside (kernel/run.sh): lines of code, and no dependencies.
 
     SPIN.store(false, Ordering::Relaxed);
+    // Mejora 14: the PC's boot (kernel/real.sh), what P1 to P6 ask after N1, and nothing else.
+    if let Some(boot) = crate::tests_m14::real_boot() {
+        crate::tests_m14::real(&mut r, &boot);
+        verdict(r)
+    }
     // A run for one hito while it is built (kernel/run.sh with ONLY=N10, N11, M9, M10, M11, M12 or SYS (the
     // system, docs/ampliacion.md), a
     // boot file `only`): the disk, then that hito alone (for M11, after N11's checks, its C4). It

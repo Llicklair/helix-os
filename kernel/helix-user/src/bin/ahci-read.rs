@@ -58,6 +58,8 @@ const PX_SSTS: u64 = 0x28;
 const PX_SERR: u64 = 0x30;
 const PX_CI: u64 = 0x38;
 const CMD_ST: u32 = 1 << 0;
+const CMD_SUD: u32 = 1 << 1;
+const CMD_POD: u32 = 1 << 2;
 const CMD_FRE: u32 = 1 << 4;
 const CMD_FR: u32 = 1 << 14;
 const CMD_CR: u32 = 1 << 15;
@@ -163,9 +165,26 @@ impl Port {
         write32(at + PX_SERR, u32::MAX);
         write32(at + PX_IS, u32::MAX);
         write32(at + PX_IE, 0);
-        write32(at + PX_CMD, read32(at + PX_CMD) | CMD_FRE);
+        // Spun up and powered on, with its FISes received (as D6's ahci): the firmware leaves a
+        // port it did not boot from as it found it, with no link. The link within a second;
+        // nothing at all there after a tenth of one, no device. A link is not a write.
+        write32(at + PX_CMD, read32(at + PX_CMD) | CMD_SUD | CMD_POD | CMD_FRE);
+        let since = time();
+        let linked = wait_until(1, || {
+            let det = read32(at + PX_SSTS) & 0xf;
+            det == 3 || (det == 0 && time() - since > TICKS_PER_SECOND / 10)
+        });
+        if !linked || read32(at + PX_SSTS) & 0xf != 3 {
+            Port::stop(at);
+            return None;
+        }
         if !wait_until(5, || read32(at + PX_TFD) & 0x88 == 0) {
             say(format_args!("ahci-read: the disk on port {number} stayed busy"));
+            Port::stop(at);
+            return None;
+        }
+        if read32(at + PX_SIG) != SATA_DISK {
+            Port::stop(at);
             return None;
         }
         write32(at + PX_CMD, read32(at + PX_CMD) | CMD_ST);
@@ -298,13 +317,14 @@ pub extern "C" fn _start(arg: u64) -> ! {
     }
     // AHCI mode, without the legacy interface; interrupts off.
     write32(DEVICE_AT + GHC, (read32(DEVICE_AT + GHC) | 1 << 31) & !(1 << 1));
-    // The ports with an ATA disk, stopped before their DMA pages exist: the kernel lets go of
-    // the pages a driver before this one had only now, when no port can write to them.
+    // Every port the controller has, stopped before their DMA pages exist: the kernel lets go
+    // of the pages a driver before this one had only now, when no port can write to them.
+    // Whether a disk is there is found as each starts (its link, then its signature).
     let implemented = read32(DEVICE_AT + PI);
     let mut with_disk = [false; PORTS];
     for (n, disk) in with_disk.iter_mut().enumerate() {
         let at = DEVICE_AT + 0x100 + n as u64 * 0x80;
-        if implemented & 1 << n != 0 && read32(at + PX_SSTS) & 0xf == 3 && read32(at + PX_SIG) == SATA_DISK {
+        if implemented & 1 << n != 0 {
             *disk = Port::stop(at);
         }
     }
@@ -321,9 +341,10 @@ pub extern "C" fn _start(arg: u64) -> ! {
         if !with_disk[n] || used == MOST_PORTS {
             continue;
         }
+        // A port with no disk is stopped again by `start`, and its pages go to the next one.
         let (list, table) = (PORT_PAGES + 2 * used, PORT_PAGES + 2 * used + 1);
-        used += 1;
         let Some(mut port) = Port::start(n, &dma, list, table) else { continue };
+        used += 1;
         if !port.identify(&dma) {
             Port::stop(port.at);
             continue;

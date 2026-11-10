@@ -9,9 +9,12 @@
 //!   after).
 //! - On the way to P1, a line that is not a check yet (`M14.1-dev`): a minute of the kernel's
 //!   ticks, against the RTC.
+//! - On a boot from the stick (stick.boot): P2's refusal (M14.2) and P4's keyboard (M14.4).
+//! - The PC's boot (real.boot with stick.boot, `real`): in one boot, what P1 to P6 ask.
 //!
-//! A boot with the boot file `m14-disks.boot` tests only this (kernel/m14.sh).
+//! A boot with the boot file `m14-disks.boot` tests only the internal disks (kernel/m14.sh).
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
@@ -21,7 +24,7 @@ use crate::linux::NS_PER_TICK;
 use crate::sched::{self, Ending};
 use crate::storage::block;
 use crate::tests::Report;
-use crate::{clock, files, pci, programs, task, tests, trap};
+use crate::{clock, files, net, pci, programs, task, tests, trap};
 
 /// The MiB of each disk read and timed, after its first MiB alone.
 const TIMED_MIB: u64 = 64;
@@ -31,6 +34,135 @@ const AHCI: [u8; 3] = [0x01, 0x06, 0x01];
 
 pub fn disks_boot() -> bool {
     files::get("m14-disks.boot").is_some()
+}
+
+/// The PC's boot (kernel/real.sh; kernel/m14.sh boots the same stick in QEMU): its boot file
+/// says what P6 downloads, "fetch URL SHA256".
+pub fn real_boot() -> Option<String> {
+    files::get("real.boot").map(|(f, _)| String::from_utf8_lossy(f).into_owned())
+}
+
+/// The PC's boot, after N1 (tests.rs): N2 and N3 (P1), N5, N6 and N11 on the stick's disk (P3),
+/// the internal disks only read and a minute against the RTC (P5, P1), the stick's driver
+/// refusing (P2), the network (P6), and last the keyboard (P4), which waits for a person. Then
+/// the verdict saves the log on the stick and starts the PC again.
+pub fn real(r: &mut Report, boot: &str) {
+    kprintln!("HELIX-KERNEL: M14: the kernel on a real PC (docs/nucleo.md, mejora 14)");
+    if sched::spawn_kernel("real watchdog", watchdog, 0, false).is_none() {
+        kprintln!("HELIX-KERNEL: M14: no thread for the watchdog");
+    }
+    crate::tests2::run(r);
+    crate::tests3::run(r);
+    // As N4 does first in a normal boot (tests4.rs): N3's engine for Hélix tasks learned one
+    // service, and the drivers that come next are not that: it would freeze them.
+    crate::immune::stop(crate::sched::Personality::Helix);
+    kprintln!("HELIX-KERNEL: immune: the engine for Hélix tasks stops here (N3 is done)");
+    crate::tests5::run(r);
+    crate::tests6::run(r);
+    crate::tests11::run(r);
+    disks(r);
+    stick(r);
+    network(r, boot);
+    keyboard(r);
+}
+
+/// The PC's boot ends in this long, or the watchdog ends it.
+const REAL_LIMIT_SECONDS: u64 = 1800;
+
+/// The PC's boot that has not ended in REAL_LIMIT_SECONDS ends anyway: a FAIL, the log saved
+/// if the stick still can be written, and the PC started again (P1). On the PC, a boot that
+/// hangs would otherwise leave nothing saved and the PC on.
+extern "sysv64" fn watchdog(_: u64) -> ! {
+    tests::wait_ticks(REAL_LIMIT_SECONDS * 1_000_000_000 / NS_PER_TICK);
+    kprintln!("HELIX-KERNEL: M14 watchdog: FAIL (the boot had not ended after {REAL_LIMIT_SECONDS} s)");
+    kprintln!("HELIX-KERNEL: FAIL");
+    let saved = crate::storage::save_log();
+    kprintln!("log: the watchdog's save: {saved:?}");
+    crate::arch::outl(0xf4, crate::arch::EXIT_FAIL);
+    crate::power::reboot()
+}
+
+/// The host and the path of an http:// URL.
+fn http(url: &str) -> Option<(&str, &str)> {
+    let rest = url.strip_prefix("http://")?;
+    let slash = rest.find('/')?;
+    Some((&rest[..slash], &rest[slash..]))
+}
+
+fn dotted(a: [u8; 4]) -> String {
+    format!("{}.{}.{}.{}", a[0], a[1], a[2], a[3])
+}
+
+/// P6: DHCP from whatever network the card is on (the router at home; QEMU's in kernel/m14.sh),
+/// `ping` to its gateway, and `wget` of the file the boot file names, with its SHA-256. The
+/// sealed disk is the same everywhere, so it has no /etc/resolv.conf for this network: the name
+/// is asked of the DNS server DHCP gave (`nslookup`), and `wget` goes to that address with the
+/// name in its Host header. The download is timed (P8).
+fn network(r: &mut Report, boot: &str) {
+    let mut words = boot.lines().find_map(|l| l.strip_prefix("fetch ")).unwrap_or("").split_whitespace();
+    let (Some(url), Some(sha)) = (words.next(), words.next()) else {
+        r.check("M14", 6, "the network", false, format_args!("real.boot does not say what to fetch"));
+        return;
+    };
+    let Some((host, path)) = http(url) else {
+        r.check("M14", 6, "the network", false, format_args!("not an http:// URL: {url}"));
+        return;
+    };
+    if let Err(why) = net::start().and_then(|_| net::up()) {
+        r.check("M14", 6, "the network", false, format_args!("the network did not start: {why}"));
+        return;
+    }
+    let mut config = None;
+    for _ in 0..60 {
+        config = net::config();
+        if config.is_some() {
+            break;
+        }
+        tests::wait_ticks(1907 / 2);
+    }
+    let Some((address, _, gateway, dns, _)) = config else {
+        r.check("M14", 6, "the network", false, format_args!("DHCP gave nothing in 30 s ({:?})", net::driver_name()));
+        return;
+    };
+    let ping = crate::tests_m7::sh(&format!("/usr/bin/busybox ping -c 3 -W 5 {}", dotted(gateway)));
+    let ping_out = String::from_utf8_lossy(&ping.stdout).into_owned();
+    let pinged = ping_out.contains("3 packets transmitted, 3 packets received");
+    // The name, if it is one, asked of DHCP's DNS server: the last address it says.
+    let ip = if host.bytes().all(|b| b.is_ascii_digit() || b == b'.' || b == b':') {
+        String::from(host)
+    } else {
+        let asked = crate::tests_m7::sh(&format!("/usr/bin/busybox nslookup {host} {}", dotted(dns)));
+        let said = String::from_utf8_lossy(&asked.stdout).into_owned();
+        let after_name = said.split("Name:").nth(1).unwrap_or("");
+        after_name
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("Address:"))
+            .map(|a| String::from(a.trim()))
+            .find(|a| a.contains('.'))
+            .unwrap_or_default()
+    };
+    let t0 = trap::TICKS.load(core::sync::atomic::Ordering::Relaxed);
+    let got = crate::tests_m7::sh(&format!(
+        "/usr/bin/busybox wget -q -O /tmp/m14.download --header 'Host: {host}' 'http://{ip}{path}' && /usr/bin/sha256sum /tmp/m14.download"
+    ));
+    let ticks = trap::TICKS.load(core::sync::atomic::Ordering::Relaxed) - t0;
+    let sum = String::from_utf8_lossy(&got.stdout).split_whitespace().next().map(String::from).unwrap_or_default();
+    let ms = ticks * NS_PER_TICK / 1_000_000;
+    r.check(
+        "M14",
+        6,
+        "the network",
+        pinged && sum == sha,
+        format_args!(
+            "{} gave by DHCP {} (gateway {}, DNS {}); ping to the gateway: {}; {host} is {ip}; wget of {url}: SHA-256 {sum} ({}), in {ms} ms",
+            net::driver_name().unwrap_or("?"),
+            dotted(address),
+            dotted(gateway),
+            dotted(dns),
+            ping_out.lines().find(|l| l.contains("packets")).unwrap_or("no answer"),
+            if sum == sha { "right" } else { "WRONG" }
+        ),
+    );
 }
 
 /// What one driver did: how it ended, and its report for each disk.
