@@ -3421,6 +3421,15 @@ El `sort` escribe lo mismo en todos los casos, en Hélix y en Linux: `a74b0b7f�
   entre arranques, y no se ha mirado de dónde sale.
 - **Con `-smp 1`**: ninguna espera. La CPU de arranque es la única y el cerrojo no se toma.
 
+**Dónde quedan los criterios** tras la fase 3, por los arranques de desarrollo (no es la pasada):
+- **S1, S2, S3 y S4** pasan en todos los arranques con `-smp 4` que llegaron hasta ellos. S1 pasa
+  también con `-smp 1`.
+- **S5 no se cumple**: M11.1 falla en todos, entre 458 153 y 499 331 ciclos, y M12.3 por él. Lo demás
+  de N1 a N11 y de las mejoras 6 a 12 pasa. N15 (`kernel/n15.sh`) y los tres arranques normales de
+  la pasada no se han corrido.
+- **S6**: las cifras están, en líneas de desarrollo. Las que cuentan saldrán de la pasada medida.
+  La espera de N4 se mide en toda su prueba, no solo en sus casos.
+
 ## Mejora 14 · el núcleo en un PC de verdad: este (fijada el 2026-11-10, antes de escribir el código)
 
 Hasta hoy el núcleo solo ha corrido en QEMU, y está hecho para eso:
