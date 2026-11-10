@@ -961,10 +961,10 @@ pub fn getsockopt(p: &mut Task, fd: u64, level: u64, option: u64, at: u64, len_a
         (SOL_SOCKET, 38) => 0u32.to_le_bytes().to_vec(), // SO_PROTOCOL
         (SOL_SOCKET, 39) => ((if s.inet { AF_INET } else { AF_UNIX }) as u32).to_le_bytes().to_vec(), // SO_DOMAIN
         (SOL_SOCKET, 17) => {
-            // SO_PEERCRED: who made the other end, and Hélix's one user.
-            let pid = s.peer().map_or(0, |o| o.borrow().owner) as u32;
-            let uid = crate::linux::UID as u32;
-            [pid.to_le_bytes(), uid.to_le_bytes(), uid.to_le_bytes()].concat()
+            // SO_PEERCRED: who made the other end, and who it is (U1).
+            let pid = s.peer().map_or(0, |o| o.borrow().owner);
+            let creds = crate::sched::linux_of(pid).map(|t| t.creds).unwrap_or_default();
+            [(pid as u32).to_le_bytes(), creds.euid.to_le_bytes(), creds.egid.to_le_bytes()].concat()
         }
         _ => return -ENOPROTOOPT,
     };

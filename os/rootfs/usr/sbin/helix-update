@@ -1,0 +1,109 @@
+#!/bin/sh
+# Updates Hélix into the system slot that is not in use (docs/sistema.md, hitos J, K and L):
+#
+#   helix-update /dev/vdb                 the update on that disk; the next boot is its version
+#   helix-update --reboot /dev/vdb        and restart now (--poweroff: power off now)
+#   helix-update status                   the version and slot running, and the boot entries
+#
+# An update is a disk with `version`, the slot's image (`root.img`), its UKI (`helix.efi`: the
+# kernel, the initrd and the command line, signed), SHA256SUMS and SHA256SUMS.sig. It is refused,
+# with nothing written, unless, in this order: SHA256SUMS is signed with this machine's update
+# key (/etc/helix/update-key.pem), its version is newer than the one running, the UKI is signed
+# with this machine's Secure Boot key (db: /etc/helix/secureboot-db.crt; the firmware would
+# refuse it anyway), and every piece matches its SHA-256. Then the image goes into the other slot
+# and its UKI into the EFI system partition's /EFI/Linux, with 3 tries in its name (systemd-boot's
+# boot counting): helix-health says whether a boot came up well, and a version that does not, 3
+# times, is left for the one before. The slot in use and its UKI are not touched. What was asked
+# stays in Datos (update.json), for the next boot to say how it went.
+# Hito L: root.img is the file system and its dm-verity hash tree, and the UKI's command line has
+# the tree's root hash: the image goes into the slot as it is, with nothing repaired or renamed
+# after (that would change what was signed, and the slot would not verify).
+set -eu
+. /usr/lib/helix/slot.sh
+
+say() { echo "helix-update: $*"; echo "HELIX-UPDATE: $*" > /dev/console 2> /dev/null || true; }
+refuse() { say "refused: $*: nothing written"; exit 1; }
+ESP=/efi
+UKIS=$ESP/EFI/Linux
+STATE=/var/lib/helix-data/update.json
+UPDATE_KEY=/etc/helix/update-key.pem
+DB=/etc/helix/secureboot-db.crt
+
+root_dev() { slot_partition; }
+slot_of() { # partition -> A or B
+  case "$(blkid -o value -s PARTLABEL "$1" 2> /dev/null || true)" in helix-a) echo A ;; helix-b) echo B ;; *) echo "?" ;; esac
+}
+esp_ready() { ls "$UKIS" > /dev/null 2>&1; } # the automount comes up on first use
+
+if [ "${1:-}" = status ]; then
+  esp_ready || true
+  echo "version $(cat /etc/helix/version 2> /dev/null || echo '?'), slot $(slot_of "$(root_dev)")"
+  ls "$UKIS" 2> /dev/null | sed 's/^/entry /'
+  exit 0
+fi
+
+AFTER=none
+case "${1:-}" in --reboot | --poweroff) AFTER=${1#--}; shift ;; esac
+DISK=${1:?usage: helix-update [--reboot|--poweroff] /dev/<disk> | helix-update status}
+[ -b "$DISK" ] || { say "$DISK is not a disk"; exit 2; }
+
+CURRENT=$(cat /etc/helix/version)
+ROOT_DEV=$(root_dev || true)
+RUNNING=$(slot_of "$ROOT_DEV")
+case "$RUNNING" in A) TARGET=B ;; B) TARGET=A ;; *) say "this system is not in a slot (root ${ROOT_DEV:-not found})"; exit 2 ;; esac
+TARGET_LABEL=helix-$(echo "$TARGET" | tr AB ab)
+# The other slot of this very disk: another disk may have slots with the same names.
+SYSTEM_DISK=/dev/$(disk_of "$ROOT_DEV")
+TARGET_DEV=$(lsblk -lnpo PATH,PARTLABEL "$SYSTEM_DISK" | awk -v l="$TARGET_LABEL" '$2 == l { print $1 }')
+[ -b "$TARGET_DEV" ] || { say "no slot $TARGET on $SYSTEM_DISK"; exit 2; }
+[ "$DISK" != "$SYSTEM_DISK" ] || { say "$DISK is the system's own disk, not an update"; exit 2; }
+esp_ready || { say "the EFI system partition is not at $ESP: nothing written"; exit 2; }
+
+WORK=$(mktemp -d)
+WRITING=no
+finish() {
+  code=$?
+  # Something failed half way: no entry may point at the slot.
+  if [ "$code" != 0 ] && [ "$WRITING" = yes ]; then
+    rm -f "$UKIS/$TARGET_LABEL"*.efi 2> /dev/null || true
+    say "failed while writing slot $TARGET (code $code): it has no entry, so nothing boots it; slot $RUNNING and its entry untouched"
+  fi
+  umount "$WORK" 2> /dev/null || true
+  rmdir "$WORK" 2> /dev/null || true
+}
+trap finish EXIT
+mount -o ro "$DISK" "$WORK"
+# The signature first: nothing on the disk is believed before it.
+[ -s "$WORK/SHA256SUMS.sig" ] || refuse "SHA256SUMS has no signature"
+openssl dgst -sha256 -verify "$UPDATE_KEY" -signature "$WORK/SHA256SUMS.sig" "$WORK/SHA256SUMS" > /dev/null 2>&1 ||
+  refuse "SHA256SUMS is not signed with this machine's update key"
+NEW=$(head -c 16 "$WORK/version" | tr -dc '0-9')
+[ -n "$NEW" ] || refuse "$DISK has no version"
+[ "$NEW" -gt "$CURRENT" ] || refuse "version $NEW is not newer than $CURRENT, which runs"
+sbverify --cert "$DB" "$WORK/helix.efi" > /dev/null 2>&1 ||
+  refuse "helix.efi is not signed with this machine's Secure Boot key (db)"
+# Every piece against its SHA-256, the small ones first.
+for piece in version helix.efi root.img; do
+  want=$(awk -v f="$piece" '$2 == f { print $1 }' "$WORK/SHA256SUMS")
+  have=$(sha256sum "$WORK/$piece" 2> /dev/null | cut -d' ' -f1)
+  [ -n "$want" ] && [ "$want" = "$have" ] || refuse "$piece does not match its SHA-256"
+done
+[ "$(stat -c %s "$WORK/root.img")" -le "$(blockdev --getsize64 "$TARGET_DEV")" ] ||
+  refuse "the image of version $NEW does not fit in slot $TARGET"
+say "version $NEW checked (signed, its UKI too); writing it into slot $TARGET (this one, $CURRENT, runs from slot $RUNNING)"
+# The other slot's old UKI goes first: no entry may point at a slot half written.
+WRITING=yes
+rm -f "$UKIS/$TARGET_LABEL"*.efi
+dd if="$WORK/root.img" of="$TARGET_DEV" bs=4M conv=fsync status=none
+ENTRY=$UKIS/$TARGET_LABEL+3.efi
+cp "$WORK/helix.efi" "$ENTRY"
+sync
+printf '{"from": %s, "from_slot": "%s", "to": %s, "to_slot": "%s", "time": %s}\n' \
+  "$CURRENT" "$RUNNING" "$NEW" "$TARGET" "$(date +%s)" > "$STATE.new"
+mv "$STATE.new" "$STATE"
+WRITING=no
+say "version $NEW written into slot $TARGET, its entry with 3 tries ($(basename "$ENTRY")); slot $RUNNING and its entry untouched"
+case "$AFTER" in
+  reboot) systemctl reboot ;;
+  poweroff) systemctl poweroff ;;
+esac

@@ -40,13 +40,16 @@ FIRMWARE() {
 # frame to every other port. The capture is on the card's port, so it is still exactly what the
 # guest sends and gets; it goes to the container's own /tmp, so that writing it does not slow
 # the network down.
+# ampliacion.md, D2: NIC=e1000 gives both machines Intel's e1000 instead (for development).
+nic="virtio-net-pci,netdev=hp0,disable-legacy=on,mac=52:54:00:12:34:56"
+[ "${NIC:-virtio}" = e1000 ] && nic="e1000,netdev=hp0,mac=52:54:00:12:34:56"
 net() {
   NET=(-netdev "user,id=u0,hostfwd=tcp:127.0.0.1:18080-10.0.2.15:8080"
     -netdev hubport,id=hp1,hubid=0,netdev=u0
     -netdev dgram,id=s0,local.type=inet,local.host=127.0.0.1,local.port=18100,remote.type=inet,remote.host=127.0.0.1,remote.port=18101
     -netdev hubport,id=hp2,hubid=0,netdev=s0
     -netdev hubport,id=hp0,hubid=0
-    -device virtio-net-pci,netdev=hp0,disable-legacy=on,mac=52:54:00:12:34:56
+    -device "$nic"
     -object "filter-dump,id=f0,netdev=hp0,file=/tmp/n15-$1.pcap,maxlen=600")
 }
 # The machine outside, for system $1, until stop.

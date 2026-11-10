@@ -31,6 +31,9 @@ struct Guid(u32, u16, u16, [u8; 8]);
 const GRAPHICS_OUTPUT: Guid = Guid(0x9042_a9de, 0x23dc, 0x4a38, [0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a]);
 const LOADED_IMAGE: Guid = Guid(0x5b1b_31a1, 0x9562, 0x11d2, [0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
 const SIMPLE_FILE_SYSTEM: Guid = Guid(0x964e_5b22, 0x6459, 0x11d2, [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
+// ampliacion.md, E1: ACPI's tables, 2.0 and later, and 1.0.
+const ACPI_20: Guid = Guid(0x8868_e871, 0xe4f1, 0x11d3, [0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81]);
+const ACPI_10: Guid = Guid(0xeb9d_2d30, 0x2d88, 0x11d3, [0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d]);
 
 #[repr(C)]
 struct TableHeader {
@@ -54,6 +57,29 @@ struct SystemTable {
     std_err: *mut c_void,
     runtime_services: *mut c_void,
     boot_services: *const BootServices,
+    /// The configuration table: its entries (a GUID and a pointer each).
+    table_entries: usize,
+    configuration_table: *const ConfigurationEntry,
+}
+
+#[repr(C)]
+struct ConfigurationEntry {
+    guid: Guid,
+    table: *const c_void,
+}
+
+/// Where the ACPI tables start (their RSDP), as the configuration table says: 2.0's if it has
+/// them, 1.0's otherwise; 0 for none.
+fn acpi(system: *const SystemTable) -> u64 {
+    let (count, entries) = unsafe { ((*system).table_entries, (*system).configuration_table) };
+    let same = |a: &Guid, b: &Guid| a.0 == b.0 && a.1 == b.1 && a.2 == b.2 && a.3 == b.3;
+    let find = |wanted: &Guid| {
+        (0..count).map(|i| unsafe { &*entries.add(i) }).find(|e| same(&e.guid, wanted)).map(|e| e.table as u64)
+    };
+    if entries.is_null() {
+        return 0;
+    }
+    find(&ACPI_20).or_else(|| find(&ACPI_10)).unwrap_or(0)
 }
 
 /// EFI_RUNTIME_SERVICES: only its first entry, GetTime (hito N13).
@@ -446,6 +472,9 @@ extern "efiapi" fn efi_main(image: Handle, system: *const SystemTable) -> Status
 
     // --- The wall clock, while the firmware can still say it (hito N13).
     let time = firmware_time(system);
+    // ampliacion.md, E1: the ACPI tables, while the firmware's table is surely there.
+    let acpi_at = acpi(system);
+    say!("helix-boot: the ACPI tables at {acpi_at:#x}");
     say!("helix-boot: the firmware's clock says {time} s since 1970");
 
     // --- The first kernel stack and the boot information, then the memory map.
@@ -507,6 +536,7 @@ extern "efiapi" fn efi_main(image: Handle, system: *const SystemTable) -> Status
         files,
         file_count: file_count as u64,
         time,
+        acpi: acpi_at,
     };
     // The kernel's view of the stack and of this information: through PHYSICAL_OFFSET. A
     // function expects its stack 8 bytes off a 16-byte boundary (a return address on it).

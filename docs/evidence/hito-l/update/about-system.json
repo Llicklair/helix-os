@@ -1,0 +1,30 @@
+{
+ "available": true,
+ "system": "Ubuntu 24.04 LTS",
+ "hostname": "helix",
+ "kernel": "6.8.0-147-generic",
+ "machine": "x86_64",
+ "cpu": "QEMU TCG CPU version 2.5+",
+ "cpus": 2,
+ "memory_total": 2022739968,
+ "memory_available": 1652162560,
+ "disk_total": 2534285312,
+ "disk_free": 1392779264,
+ "uptime_s": 78.64,
+ "helix": {
+  "version": 2,
+  "slot": "B",
+  "entries": {
+   "A": "helix-a+0-3.efi",
+   "B": "helix-b.efi"
+  },
+  "update": {
+   "state": "failed",
+   "text": "La versión 3 no arrancó bien en 3 intentos: el equipo volvió solo a la 2. No se ha perdido nada tuyo.",
+   "from": 2,
+   "to": 3,
+   "to_slot": "A",
+   "entry": "helix-a+0-3.efi"
+  }
+ }
+}

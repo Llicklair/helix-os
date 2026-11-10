@@ -1,0 +1,2 @@
+# docs/ampliacion.md, D4: the sound server, at /etc/helix/services.d/sonido. On demand, at a path.
+sonido   on-demand /tmp/helix/sound.sock  /usr/bin/helix-sound

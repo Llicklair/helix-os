@@ -1,0 +1,99 @@
+#!/bin/sh
+# Hitos K and L (docs/sistema.md): the root of this boot. The signed UKI is the same on every disk
+# and has no root= in it: the root is the slot of the entry systemd-boot started
+# (LoaderEntrySelected, helix-a… or helix-b…), on the disk of the EFI system partition the
+# firmware booted from (LoaderDevicePartUUID). Another Hélix disk in the machine has slots with
+# the same names, and is not looked at.
+# Hito L: the slot is not mounted itself, but through dm-verity, with the root hash the UKI's
+# command line carries: helix.verity=<data blocks>,<root hash>,<salt> (SHA-256, 4 KiB blocks, the
+# hash tree right after the data, no superblock). A block that does not match is never handed
+# over: the kernel restarts (restart_on_corruption), and that try counts (hito J). Without
+# helix.verity there is no root. Datos's PARTUUID goes on, for local-bottom/helix-state to make
+# the machine's identity from.
+# If anything is missing, the root stays unset, the initrd stops, and panic=10 restarts the
+# machine: that try counts. Only the shell, klibc's tools, and what hooks/helix-root brings
+# (tail, tr, blkid, dmsetup, the dm-verity and overlay modules).
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in prereqs) prereqs; exit 0 ;; esac
+
+# Hito M: the rescue entry's command line says helix.rescue. It has no root: the rescue runs
+# from memory, and never comes back (it restarts or powers off when the person asks).
+for x in $(cat /proc/cmdline); do
+  [ "$x" = helix.rescue ] && exec /bin/sh /usr/lib/helix/rescue.sh
+done
+[ -z "$ROOT" ] || exit 0 # a root= on the command line (no Secure Boot) is left as it is
+LOADER=4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+VARS=/sys/firmware/efi/efivars
+say() { echo "HELIX-ROOT: $*" > /dev/console; }
+
+mounted=no
+if [ ! -e "$VARS/LoaderEntrySelected-$LOADER" ]; then
+  mount -t efivarfs efivarfs "$VARS" 2> /dev/null && mounted=yes
+fi
+# A UEFI variable: 4 bytes of attributes, then UTF-16; these are ASCII.
+efivar() { [ -r "$VARS/$1-$LOADER" ] && tail -c +5 "$VARS/$1-$LOADER" | tr -d '\000'; }
+ENTRY=$(efivar LoaderEntrySelected)
+ESP_UUID=$(efivar LoaderDevicePartUUID | tr 'A-Z' 'a-z')
+[ "$mounted" = yes ] && umount "$VARS"
+VERITY=""
+for x in $(cat /proc/cmdline); do
+  case "$x" in helix.verity=*) VERITY=${x#helix.verity=} ;; esac
+done
+
+case "$ENTRY" in
+  helix-a*) LABEL=helix-a ;;
+  helix-b*) LABEL=helix-b ;;
+  *) say "the entry that booted ('$ENTRY') is not a slot's: no root"; exit 0 ;;
+esac
+# The disk's partitions may still be coming up.
+ESP=""
+tries=0
+while [ -z "$ESP" ] && [ $tries -lt 30 ]; do
+  set -- $(blkid -t PARTUUID="$ESP_UUID" -o device 2> /dev/null)
+  ESP=${1:-}
+  [ -n "$ESP" ] || sleep 1
+  tries=$((tries + 1))
+done
+[ -n "$ESP" ] || { say "no EFI system partition $ESP_UUID: no root"; exit 0; }
+DISK=""
+for d in /sys/block/*; do
+  [ -e "$d/${ESP##*/}" ] && DISK=${d##*/}
+done
+SLOT=""
+DATA_UUID=""
+for part in /sys/block/"$DISK"/"$DISK"*; do
+  dev=/dev/${part##*/}
+  case "$(blkid -s PARTLABEL -o value "$dev" 2> /dev/null)" in
+    "$LABEL") SLOT=$dev; uuid=$(blkid -s PARTUUID -o value "$dev") ;;
+    helix-data) DATA_UUID=$(blkid -s PARTUUID -o value "$dev") ;;
+  esac
+done
+[ -n "$SLOT" ] || { say "no $LABEL on ${DISK:-no disk}: no root"; exit 0; }
+[ -n "$VERITY" ] || { say "no helix.verity on the command line: slot $LABEL is not mounted unverified: no root"; exit 0; }
+BLOCKS=${VERITY%%,*}
+rest=${VERITY#*,}
+HASH=${rest%%,*}
+SALT=${rest#*,}
+modprobe dm-verity 2> /dev/null
+if ! dmsetup create helix-root --readonly \
+  --table "0 $((BLOCKS * 8)) verity 1 $SLOT $SLOT 4096 4096 $BLOCKS $BLOCKS sha256 $HASH $SALT 1 restart_on_corruption"; then
+  say "dm-verity did not take slot $LABEL ($SLOT): no root"
+  exit 0
+fi
+udevadm settle 2> /dev/null || true
+# The machine's identity: Datos's PARTUUID without its dashes (32 hexadecimal digits).
+ID=""
+if [ -n "$DATA_UUID" ]; then
+  IFS=-
+  for piece in $DATA_UUID; do ID=$ID$piece; done
+  unset IFS
+fi
+{
+  echo "ROOT=/dev/mapper/helix-root"
+  # No fsck: a read-only, verified file system has nothing to repair (and e2fsck would write).
+  echo "export fastboot=y"
+  echo "export HELIX_VERITY=yes"
+  [ -n "$ID" ] && echo "export HELIX_MACHINE_ID=$ID"
+} >> /conf/param.conf
+say "entry $ENTRY: $LABEL on $DISK ($SLOT, PARTUUID $uuid), the disk of the EFI system partition $ESP_UUID; verified: dm-verity over it, root hash $HASH, $BLOCKS blocks"

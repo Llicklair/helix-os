@@ -1,0 +1,10 @@
+[package]
+name = "helix-term"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# docs/ampliacion.md, K1: a terminal on the screen, a program of the user space on the Linux
+# personality (x86_64-unknown-linux-musl, the standard library, nothing from outside), on the
+# sealed disk at /usr/bin/helix-term, kept alive by helix-launch.
+[dependencies]

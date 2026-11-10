@@ -1,0 +1,1 @@
+qemu-system-x86_64: -drive file=/work/k2.img,format=raw,if=virtio: Could not open '/work/k2.img': No such file or directory

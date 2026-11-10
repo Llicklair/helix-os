@@ -1,0 +1,49 @@
+[boot] 00:13:52 QEMU, UEFI (OVMF, Secure Boot), KVM: no, software
+grep: /out/l-yardstick/boot1/serial.log: No data available
+grep: /out/l-yardstick/boot1/serial.log: No data available
+grep: /out/l-yardstick/boot1/serial.log: No data available
+grep: /out/l-yardstick/boot1/serial.log: No data available
+[boot] 00:21:28 sent the key semicolon (I2)
+[boot] 00:23:09 checks (SELFTEST QUIET DESKTOP USER SETUP-CHECK): pass
+HELIX-ROOT: entry helix-a.efi: helix-a on vda (/dev/vda2, PARTUUID 151a95f3-0d7d-48df-b1bb-75699e2167ca), the disk of the EFI system partition 2b07eafc-6670-4fb9-8cef-759b15170037; verified: dm-verity over it, root hash 27bb9aba77d558829d6ad53cfeb3b79c3d168894cee813313f56a70702fdf454, 647168 blocks[   22.178326] hrtimer: interrupt took 70000290 ns
+HELIX-STATE: / read-only (dm-verity under it); in memory over it: /etc /var; machine-id d38ebd4b22e14c1e9d3a6df052ad1379 (Datos's PARTUUID)
+helix: first boot: learning what is normal on this machine for 120s
+HELIX-UPDATE: version 1 runs from slot A; no update asked for
+helix login: HELIX-UPDATECHECK: boot 262b9c48: version 1 from slot A (entry helix-a.efi, counting none); entries helix-a.efi; learned again: True; G4 file: no mark; keyboard -, zone Etc/UTC; update: none
+HELIX-UPDATECHECK: boot 262b9c48: done on version 1
+helix: learned: learned 560 traces (304 set aside for calibration), 3 lineages, 3 programs with their own model
+HELIX-HEALTH: PASS: version 1 came up well: Hélix watches, the shell answers, the desktop loaded
+HELIX-SELFTEST: kernel 6.8.0-147-generic; watching (sensor /usr/lib/helix/helix-sensor); 6 policy rules (5 blocked in the kernel, the rest reactive); thresholds [0.5, 1.0, 2.0, 4.0] bits/syscall with evidence [1, 1, 10, 30]; 0 remembered threats
+HELIX-BOOT-GOOD: PASS: version 1 came up well from slot A: its entry has its 3 tries again (helix-a.efi -> helix-a+3.efi)
+HELIX-SELFTEST: inside watched, read /etc/shadow: blocked (want blocked); outside: read (want read); in the audit: yes (want yes); syscalls seen: 2856
+HELIX-SELFTEST: PASS
+HELIX-UPDATE: version 1 runs from slot A; no update asked for
+HELIX-QUIET: watching 300s of normal traffic
+HELIX-USER: G2 about this machine: kernel 6.8.0-147-generic, 2 processors, 1929 MiB, disk 2416 MiB, up 238 s: as /proc says
+HELIX-USER: G3 monitor: 127 processes listed, 127 in /proc (0 not listed: started since); the service ([1812]) marked watched: True; 13 using CPU
+HELIX-USER: G4 files: saved Documentos/prueba-G4.txt through the desktop's interface; the next boot checks it
+HELIX-USER: H1 lock: password set (200), the machine keeps a derivation and not the password (True); locked (200), the server refused {'GET /vfs': 423, 'GET /processes': 423, 'GET /system': 423, 'POST /power': 423}; a wrong password 403, the right one 200; the files again 200; password taken away (200)
+HELIX-USER: PASS
+HELIX-DESKTOP: loaded the shell: 1 time(s) (want 1 or more); it shows: Todo en calma | He revisado 25 mil llamadas y he bloqueado 1 intento de saltarse las reglas.
+HELIX-DESKTOP: what it shows changed after the self-test: yes (want yes)
+HELIX-DESKTOP: the page's request outside refused by its CSP: yes; the navigation outside refused: yes; sockets of the session: none (outside: 0)
+HELIX-DESKTOP: PASS
+HELIX-SETUP-CHECK: I1 the assistant was on the screen: True (11 reports)
+HELIX-SETUP-CHECK: I5 while learning it said: 'Estoy aprendiendo cómo es este equipo Me quedan 0:00. Miro qué hace normalmente para reconocer después lo que se salga de ahí. Mientras, las reglas ya bloquean en el núcleo.'; once learned: 'Ya he aprendido lo normal de este equipo He aprendido 560 trazas de 3 programas (python3, sh, wc). Ahora vigilo con eso: si algo se aparta, te lo explico.'; learn.txt: 'learned 560 traces (304 set aside for calibration), 3 lineages, 3 programs with their own model': the same numbers
+HELIX-SETUP: applied: keyboard es; the desktop's session starts again
+HELIX-SETUP: applied: keyboard es, time zone Europe/Madrid; the desktop's session starts again
+HELIX-SETUP-CHECK: I3 time zone: applied True; /etc/localtime Europe/Madrid; the page's clock in Europe/Madrid, showing 01:21 (the machine in Europe/Madrid: 01:21)
+HELIX-SETUP-CHECK: ready for the key
+HELIX-SETUP-CHECK: I2 keyboard: applied True; keyboard.conf 'XKB_DEFAULT_LAYOUT=es'; the session's layout es; the quick note got 'ñ' (want 'ñ')
+HELIX-SETUP-CHECK: I4 the name 'Ana' in the start menu, on the lock screen True; locked 200, the rest 423, a wrong password 403, the right one 200; kept: a derivation, not the password: True
+HELIX-SETUP: refused a keyboard layout not on the list ('xx'): nothing applied
+HELIX-SETUP: refused a time zone not on the list ('../../etc/passwd'): nothing applied
+HELIX-SETUP: refused a line that is not one keyboard= or timezone= ('shell=/bin/sh'): nothing applied
+HELIX-SETUP: refused a request that is a link: nothing applied
+HELIX-SETUP-CHECK: I6 refused: a layout off the list, a zone off the list, a line that is not theirs, a link: [True, True, True, True]; nothing applied: True
+HELIX-SETUP-CHECK: PASS (I1 True, I5 True, I3 True, I2 True, I4 True, I6 True)
+HELIX-QUIET: 0 legitimate processes reached limit or isolate since boot (want 0); syscalls seen in the 300s: 145637 (want 1000 or more)
+HELIX-QUIET: PASS
+[boot] picture: /out/l-yardstick/boot1/tty1.png (1280x800)
+[boot] picture: /out/l-yardstick/boot1/tty2.png (1280x800)
+exit 0

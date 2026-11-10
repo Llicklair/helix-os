@@ -1,0 +1,2 @@
+# docs/ampliacion.md, K1: a terminal on the screen, at /etc/helix/services.d/consola. Kept alive.
+consola  keep-alive  /usr/bin/helix-term

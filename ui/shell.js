@@ -9,12 +9,13 @@
 // log goes in as text, never as HTML.
 //
 // The lock is the shell server's (session.js): while it is locked, nothing of this desktop
-// loads. Notifications are kept on the machine (/notifications), alarms and timers too
+// loads. The first time, the assistant of the first boot covers it (setup.js, hito I). Notifications are kept on the machine (/notifications), alarms and timers too
 // (clock.js), and everything can be done with the keyboard.
 import { initClock } from "./clock.js";
 import { icon } from "./icons.js";
 import { makeApps, plain } from "./apps.js";
 import { lockedByServer, lockNow, startLocked, watchUse } from "./session.js";
+import { startSetup } from "./setup.js";
 import { flush, initVfs, vfs } from "./vfs.js";
 
 const $ = (id) => document.getElementById(id);
@@ -379,7 +380,7 @@ function learnedReport() {
   const m = (l.lines[0] || "").match(/learned (\d+) traces \((\d+) set aside for calibration\), (\d+) lineages, (\d+) programs/);
   const programs = l.lines.map((line) => line.match(/^\s+(\S+)\s+(\d+) traces\s+(\d+) syscalls/)).filter(Boolean)
     .map(([, name, traces, syscalls]) => ({ name, traces: +traces, syscalls: +syscalls }));
-  return { time_ms: l.time_ms, traces: m ? +m[1] : null, heldOut: m ? +m[2] : null, lineages: m ? +m[3] : null, programs };
+  return { time_ms: l.time_ms, traces: m ? +m[1] : null, heldOut: m ? +m[2] : null, lineages: m ? +m[3] : null, count: m ? +m[4] : null, programs };
 }
 
 function compact(n) {
@@ -827,6 +828,12 @@ async function main() {
     if (APPS[id]) openApp(id, undefined, page ? { page } : undefined);
   }
   await poll();
+  // Hito I: the first boot's assistant, over the desktop, until it is done.
+  await startSetup({
+    el, icon,
+    immune: () => ({ learning: watcher().learning, learned: learnedReport(), head: immuneHeadline(), summary: immuneSummary() }),
+    named: async () => { comp = await getJSON("/composition"); render(); },
+  });
   if (params.has("start")) openStart();
   if (params.has("search")) {
     $("search-input").focus();

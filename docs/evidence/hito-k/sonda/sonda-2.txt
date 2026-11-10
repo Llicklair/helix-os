@@ -1,0 +1,58 @@
+sbverify, a byte changed: Signature verification failed
+sbverify, another key: Signature verification failed
+[probe2] 09:32:18 a-byte-changed
+  kernels: 0; selftest: 
+  | [=3h[=3h[=3hBdsDxe: loading Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x2,0x0)
+  | BdsDxe: starting Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x2,0x0)
+  | Error loading \EFI\Linux\helix-a.efi: Access denied
+  | BdsDxe: failed to start Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x2,0x0): Access Denied
+  | Error loading \EFI\Linux\helix-a.efi: Access denied
+  | BdsDxe: No bootable option or device was found.
+  | BdsDxe: Press any key to enter the Boot Manager Menu.
+  ESP after: ::/EFI/Linux/helix-a.efi  
+[probe2] 09:34:48 a-other-key
+  kernels: 0; selftest: 
+  | [=3h[=3h[=3hBdsDxe: loading Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x2,0x0)
+  | BdsDxe: starting Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x2,0x0)
+  | Error loading \EFI\Linux\helix-a.efi: Access denied
+  | BdsDxe: failed to start Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x2,0x0): Access Denied
+  | Error loading \EFI\Linux\helix-a.efi: Access denied
+  | BdsDxe: No bootable option or device was found.
+  | BdsDxe: Press any key to enter the Boot Manager Menu.
+  ESP after: ::/EFI/Linux/helix-a.efi  
+[probe2] 09:37:19 type1-ubuntu-vmlinuz
+  kernels: 0; selftest: 
+  | [=3h[=3h[=3hBdsDxe: loading Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x2,0x0)
+  | BdsDxe: starting Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x2,0x0)
+  | Error loading \A\vmlinuz: Access denied
+  | BdsDxe: failed to start Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x2,0x0): Access Denied
+  | Error loading \A\vmlinuz: Access denied
+  | BdsDxe: No bootable option or device was found.
+  | BdsDxe: Press any key to enter the Boot Manager Menu.
+  ESP after:  ::/loader/entries/helix-a.conf 
+[probe2] 09:39:50 good-a-bad-b-3-tries
+  kernels: 0; selftest: 
+  | [=3h[=3h[=3hBdsDxe: loading Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x2,0x0)
+  | BdsDxe: starting Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x2,0x0)
+  | Error loading \EFI\Linux\helix-b+2-1.efi: Access denied
+  | BdsDxe: failed to start Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x2,0x0): Access Denied
+  | Error loading \EFI\Linux\helix-b+1-2.efi: Access denied
+  | BdsDxe: No bootable option or device was found.
+  | BdsDxe: Press any key to enter the Boot Manager Menu.
+  ESP after: ::/EFI/Linux/helix-a.efi ::/EFI/Linux/helix-b+1-2.efi  
+[probe2] 09:46:31 good-a-good-b-3-tries
+  kernels: 1; selftest: HELIX-SELFTEST: PASS
+  | [=3h[=3h[=3hBdsDxe: loading Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x2,0x0)
+  | BdsDxe: starting Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x2,0x0)
+  | EFI stub: Loaded initrd from LINUX_EFI_INITRD_MEDIA_GUID device path
+  | EFI stub: UEFI Secure Boot is enabled.
+  | Loading, please wait...
+  | Begin: Loading essential drivers ... done.
+  | Begin: Running /scripts/init-premount ... done.
+  | Begin: Mounting root file system ... Begin: Running /scripts/local-top ... done.
+  | Begin: Running /scripts/local-premount ... done.
+  | Warning: fsck not present, so skipping root file system
+  | done.
+  | Begin: Running /scripts/local-bottom ... done.
+  ESP after: ::/EFI/Linux/helix-a.efi ::/EFI/Linux/helix-b+2-1.efi  
+exit 0

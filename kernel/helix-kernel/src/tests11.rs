@@ -80,7 +80,7 @@ fn ok(b: bool) -> &'static str {
 }
 
 fn request(op: u8, length: u64) -> Request {
-    Request { op, slot: 0, tag: 0, handle: 0, position: 0, length, path: 0, confined: 0 }
+    Request { op, slot: 0, tag: 0, handle: 0, position: 0, length, path: 0, confined: 0, cred: 0 }
 }
 
 /// What the file server says of the seal (SEAL, fs-protocol.rs).

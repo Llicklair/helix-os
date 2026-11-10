@@ -1,0 +1,29 @@
+{
+  "about": "Hito I (docs/sistema.md): what the first boot's assistant may ask the machine for. The shell server (ui/serve.py), the page and the root unit that applies it (helix-setup) read this same file.",
+  "layouts": [
+    ["es", "Español"],
+    ["us", "Inglés (EE. UU.)"],
+    ["gb", "Inglés (Reino Unido)"],
+    ["fr", "Francés"],
+    ["de", "Alemán"],
+    ["it", "Italiano"],
+    ["pt", "Portugués"]
+  ],
+  "zones": [
+    ["Europe/Madrid", "España (península y Baleares)"],
+    ["Atlantic/Canary", "España (Canarias)"],
+    ["Europe/Lisbon", "Portugal"],
+    ["Europe/London", "Reino Unido"],
+    ["Europe/Paris", "Francia"],
+    ["Europe/Berlin", "Alemania"],
+    ["Europe/Rome", "Italia"],
+    ["America/Mexico_City", "México (centro)"],
+    ["America/Bogota", "Colombia"],
+    ["America/Lima", "Perú"],
+    ["America/Santiago", "Chile"],
+    ["America/Argentina/Buenos_Aires", "Argentina"],
+    ["America/New_York", "EE. UU. (este)"],
+    ["America/Los_Angeles", "EE. UU. (pacífico)"],
+    ["UTC", "UTC (tiempo universal)"]
+  ]
+}

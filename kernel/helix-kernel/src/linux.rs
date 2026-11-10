@@ -53,15 +53,18 @@ use crate::sched::{self, Ending, Personality};
 use crate::seal;
 use crate::signals::{self, Actions, Info, Mask, SI_USER, SIGPIPE};
 use crate::sockets::{self, Extra, Got, Socket};
-use crate::storage::protocol::{Attributes, LAYER_INODES, NO_FOLLOW, Request, SLOT_DATA, TO_CONNECT, op};
+use crate::storage::protocol::{
+    Attributes, LAYER_INODES, NO_FOLLOW, Request, SLOT_DATA, TO_CONNECT, VOLUME_INODES, op,
+};
 use crate::storage::{self, NotSent, Pages};
 use crate::syscall::{copy_from_user, copy_to_user, copy_user};
 use crate::task::STACK_TOP;
 use crate::trap::{TICKS, TrapFrame};
 use crate::{immune, input, processes, screen};
 
-/// The user and group every Linux program sees itself run as. Hélix has no root.
-pub const UID: u64 = 1000;
+/// The user and group every Linux program the kernel starts is (U1: `users::HELIX`). Hélix has
+/// no root.
+pub const UID: u64 = crate::users::HELIX as u64;
 
 /// The stack grows on its own (a fault below it maps another page) down to this, 8 MiB as
 /// on Linux; the page under it is never mapped.
@@ -116,6 +119,16 @@ pub(crate) enum What {
     Framebuffer,
     /// /dev/input/eventN: a keyboard's or a mouse's events, as Linux's evdev (input.rs).
     Event(usize),
+    /// /dev/snd/pcmC0D0p: ALSA's device to play sound (sound.rs, ampliacion.md D4).
+    Sound,
+    /// /dev/helix/proposals (person.rs, ampliacion.md P1): what reading it gives (every
+    /// proposal when it was opened, or the last one this descriptor made), and how much was read.
+    Proposals(RefCell<(Vec<u8>, usize)>),
+    /// U1: /dev/helix/login, where a process asks to become a user (login.rs).
+    Login,
+    /// Y1: a pseudo-terminal's master (/dev/ptmx) and its slave (/dev/pts/N, /dev/tty; tty.rs).
+    PtyMaster(Rc<RefCell<crate::tty::Pty>>),
+    PtySlave(Rc<RefCell<crate::tty::Pty>>),
     /// /dev/urandom and /dev/random (hito N13): what getrandom gives.
     Random,
     /// An eventfd, and a timerfd (timers.rs, hito N13).
@@ -156,6 +169,9 @@ impl Drop for Open {
             What::Disk { handle, .. } => storage::close_handle(*handle),
             What::Reads(pipe) => pipe.borrow_mut().close_reader(),
             What::Writes(pipe) => pipe.borrow_mut().close_writer(),
+            What::Sound => crate::sound::close(),
+            What::PtyMaster(t) => crate::tty::close_master(t),
+            What::PtySlave(t) => crate::tty::close_slave(t),
             _ => {}
         }
     }
@@ -215,6 +231,25 @@ pub struct Process {
     /// Mejora 10: what its profiles let it do (none: everything), kept through fork, clone and
     /// execve; only a program with a profile of its own adds to it.
     pub confinement: Option<Rc<crate::profiles::Confinement>>,
+    /// G1 (docs/ampliacion.md): its process group and its session (0 until it has its pid: then
+    /// both are it, for one the kernel started); whether it has run execve (setpgid on it, from
+    /// its parent, gives EACCES then); and whether it is stopped.
+    pub pgid: u64,
+    pub sid: u64,
+    pub execed: bool,
+    pub stop: StopState,
+    /// U1 (docs/ampliacion.md): who it is, as Linux's credentials: kept through fork and
+    /// execve; only the kernel makes it another user (login.rs).
+    pub creds: crate::users::Credentials,
+}
+
+/// G1: a process stopped by a signal, and what its parent's wait4 has not seen yet: that it
+/// stopped (WUNTRACED), or that it went on (WCONTINUED).
+#[derive(Clone, Copy, Default)]
+pub struct StopState {
+    pub stopped: Option<u8>,
+    pub unseen_stop: bool,
+    pub unseen_continue: bool,
 }
 
 /// In /proc/<pid>/maps (procfs.rs): the program break's part.
@@ -349,6 +384,11 @@ impl Task {
             borrowed_root: false,
             vfork_parent: None,
             confinement: None,
+            pgid: 0,
+            sid: 0,
+            execed: false,
+            stop: StopState::default(),
+            creds: Default::default(),
         };
         process.start_image(program_end, stack_low);
         Task::of(Rc::new(UnsafeCell::new(process)), Mask::new())
@@ -404,6 +444,11 @@ impl Task {
             borrowed_root: false,
             vfork_parent: None,
             confinement: p.confinement.clone(),
+            pgid: p.pgid,
+            sid: p.sid,
+            execed: false,
+            stop: StopState::default(),
+            creds: p.creds,
         };
         Task::of(Rc::new(UnsafeCell::new(process)), self.signals.forked())
     }
@@ -556,6 +601,14 @@ const GETGID: u64 = 104;
 const GETEUID: u64 = 107;
 const GETEGID: u64 = 108;
 const GETPPID: u64 = 110;
+// E1: powering off and rebooting.
+const REBOOT: u64 = 169;
+// G1: process groups and sessions.
+const SETPGID: u64 = 109;
+const GETPGRP: u64 = 111;
+const SETSID: u64 = 112;
+const GETPGID: u64 = 121;
+const GETSID: u64 = 124;
 const RT_SIGPENDING: u64 = 127;
 const RT_SIGSUSPEND: u64 = 130;
 const SIGALTSTACK: u64 = 131;
@@ -623,6 +676,17 @@ const FLOCK: u64 = 73;
 const SYSINFO: u64 = 99;
 const GETRESUID: u64 = 118;
 const GETRESGID: u64 = 120;
+// U1: changing who a process is, by Linux's rules for who is not root.
+const SETUID: u64 = 105;
+const SETGID: u64 = 106;
+const SETREUID: u64 = 113;
+const SETREGID: u64 = 114;
+const GETGROUPS: u64 = 115;
+const SETGROUPS: u64 = 116;
+const SETRESUID: u64 = 117;
+const SETRESGID: u64 = 119;
+const SETFSUID: u64 = 122;
+const SETFSGID: u64 = 123;
 const STATFS: u64 = 137;
 const FSTATFS: u64 = 138;
 const GETPRIORITY: u64 = 140;
@@ -786,6 +850,16 @@ pub const IMPLEMENTED: &[u64] = &[
     SYSINFO,
     GETRESUID,
     GETRESGID,
+    SETUID,
+    SETGID,
+    SETREUID,
+    SETREGID,
+    GETGROUPS,
+    SETGROUPS,
+    SETRESUID,
+    SETRESGID,
+    SETFSUID,
+    SETFSGID,
     STATFS,
     FSTATFS,
     GETPRIORITY,
@@ -819,6 +893,14 @@ pub const IMPLEMENTED: &[u64] = &[
     EPOLL_PWAIT,
     SENDMMSG,
     RECVMMSG,
+    // E1: powering off and rebooting.
+    REBOOT,
+    // G1 (docs/ampliacion.md): process groups and sessions.
+    SETPGID,
+    GETPGRP,
+    SETSID,
+    GETPGID,
+    GETSID,
 ];
 
 // Linux's error numbers, returned negated.
@@ -844,6 +926,8 @@ const ESPIPE: i64 = 29;
 const EPIPE: i64 = 32;
 const ERANGE: i64 = 34;
 const ENAMETOOLONG: i64 = 36;
+/// V1: a rename from the data volume to the system's, or back.
+const EXDEV: i64 = 18;
 const ENOSYS: i64 = 38;
 const ENOTSOCK: i64 = 88;
 
@@ -860,6 +944,7 @@ const O_APPEND: u64 = 0o2000;
 const O_NOFOLLOW: u64 = 0o400000;
 const O_DIRECTORY: u64 = 0o200000;
 const O_NONBLOCK: u64 = 0o4000;
+const O_NOCTTY: u64 = 0o400;
 const O_CLOEXEC: u64 = 0o2000000;
 /// Linux's __O_TMPFILE (O_TMPFILE is it with O_DIRECTORY): a file with no name (hito N12).
 const O_TMPFILE: u64 = 0o20000000;
@@ -953,7 +1038,10 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         GETTID => id as i64,
         GETPPID if p.parent == processes::ORPHAN => 0,
         GETPPID => p.parent as i64,
-        GETUID | GETGID | GETEUID | GETEGID => UID as i64,
+        GETUID => p.creds.uid as i64,
+        GETGID => p.creds.gid as i64,
+        GETEUID => p.creds.euid as i64,
+        GETEGID => p.creds.egid as i64,
         CLOCK_GETTIME => clock(a, b, false),
         _ => return other(p, id, name, nr, frame),
     };
@@ -977,7 +1065,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         POLL | PPOLL => return poll_wait(p, frame, nr),
         PWRITE64 | CREAT | TRUNCATE | FTRUNCATE | FSYNC | FDATASYNC | RENAME | MKDIR | RMDIR | UNLINK | SYMLINK
         | CHMOD | FCHMOD | MKDIRAT | UNLINKAT | RENAMEAT | SYMLINKAT | FCHMODAT | UTIMENSAT | RENAMEAT2 | SYNC
-        | SYNCFS | MEMFD_CREATE | FALLOCATE | STATX | STATFS => {
+        | SYNCFS | MEMFD_CREATE | FALLOCATE | STATX | STATFS | CHOWN | FCHOWN | LCHOWN | FCHOWNAT => {
             let step = files(p, id, name, nr, f);
             return finish(p, frame, step);
         }
@@ -1058,6 +1146,42 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
                 };
                 if copied { 0 } else { -EFAULT }
             }
+            // ampliacion.md, Y1: a pseudo-terminal's calls; TIOCGPTPEER opens the master's slave.
+            (Some(open), _) if matches!(open.what, What::PtyMaster(_) | What::PtySlave(_)) => {
+                let step = match &open.what {
+                    What::PtyMaster(t) if b == 0x5441 => {
+                        let number = t.borrow().number as usize;
+                        match (p.free_fd(0), crate::tty::open_slave(p, number, c & O_NOCTTY != 0)) {
+                            (None, _) => Step::Done(-EMFILE),
+                            (_, Err(e)) => Step::Done(e),
+                            (Some(fd), Ok(slave)) => {
+                                let open = Open::new(What::PtySlave(slave));
+                                open.nonblocking.set(c & O_NONBLOCK != 0);
+                                p.put(fd, Fd { open, cloexec: c & O_CLOEXEC != 0 });
+                                Step::Done(fd as i64)
+                            }
+                        }
+                    }
+                    What::PtyMaster(t) => crate::tty::ioctl(p, t, true, b, c),
+                    What::PtySlave(t) => crate::tty::ioctl(p, t, false, b, c),
+                    _ => Step::Done(-ENOTTY),
+                };
+                return finish(p, frame, step);
+            }
+            // ampliacion.md, D4: ALSA's calls, to play sound. They may wait (for the device, for
+            // room in the buffer, for the end of a drain) and are made again.
+            (Some(open), _) if matches!(open.what, What::Sound) => {
+                let step = crate::sound::ioctl(id, b, c, open.nonblocking.get(), p.written);
+                if let Step::Done(_) = step {
+                    p.written = 0;
+                }
+                return finish(p, frame, step);
+            }
+            // ampliacion.md, D5: what an input device is, as Linux's evdev says it.
+            (Some(open), _) if matches!(open.what, What::Event(_)) => match &open.what {
+                What::Event(n) => evdev_ioctl(*n, b, c),
+                _ => -ENOTTY,
+            },
             (Some(_), _) => -ENOTTY, // nothing here is a terminal
         },
         FCNTL => fcntl(p, a, b, c),
@@ -1078,6 +1202,12 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         RT_SIGSUSPEND => return signals::suspend(frame),
         RT_SIGRETURN => return signals::sigreturn(frame),
         KILL => return signals::kill(frame, id, a, b),
+        REBOOT => reboot(p, a, b, c),
+        SETPGID => processes::setpgid(p, a, b),
+        GETPGRP => p.pgid as i64,
+        SETSID => processes::setsid(p),
+        GETPGID => processes::group_of(p, a, false),
+        GETSID => processes::group_of(p, a, true),
         TKILL => return signals::tgkill(frame, id, None, a, b),
         TGKILL => return signals::tgkill(frame, id, Some(a), b, c),
         CLONE | FORK | VFORK => match processes::fork(p, f, nr == CLONE) {
@@ -1148,11 +1278,32 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         FSTATFS => -EBADF,
         CLOSE_RANGE => close_range(p, a, b, c),
         GETRESUID | GETRESGID => {
-            let ok = [a, b, c].iter().all(|&at| copy_to_user(at, &(UID as u32).to_le_bytes()));
+            let c3 = p.creds;
+            let ids = if nr == GETRESUID { [c3.uid, c3.euid, c3.suid] } else { [c3.gid, c3.egid, c3.sgid] };
+            let ok = [a, b, c].iter().zip(ids).all(|(&at, id)| copy_to_user(at, &id.to_le_bytes()));
             if ok { 0 } else { -EFAULT }
         }
-        // One user, and nothing of it to change: done, as root would be told.
-        CHOWN | FCHOWN | LCHOWN | FCHOWNAT => 0,
+        // U1: who it is, by Linux's rules for a process without CAP_SETUID or CAP_SETGID.
+        SETUID => p.creds.setuid(a as u32),
+        SETGID => p.creds.setgid(a as u32),
+        SETREUID => p.creds.setreuid(a as u32, b as u32),
+        SETREGID => p.creds.setregid(a as u32, b as u32),
+        SETRESUID => p.creds.setresuid(a as u32, b as u32, c as u32),
+        SETRESGID => p.creds.setresgid(a as u32, b as u32, c as u32),
+        SETFSUID => p.creds.setfsuid(a as u32),
+        SETFSGID => p.creds.setfsgid(a as u32),
+        SETGROUPS => -EPERM,
+        GETGROUPS => {
+            let groups = p.creds.groups().to_vec();
+            if a == 0 {
+                groups.len() as i64
+            } else if (a as usize) < groups.len() {
+                -EINVAL
+            } else {
+                let bytes: Vec<u8> = groups.iter().flat_map(|g| g.to_le_bytes()).collect();
+                if copy_to_user(b, &bytes) { groups.len() as i64 } else { -EFAULT }
+            }
+        }
         // Whole-file locks of flock, between the processes of one user on one machine: taken.
         FLOCK if p.open(a) => 0,
         FLOCK => -EBADF,
@@ -1219,6 +1370,37 @@ fn written_so_far(p: &mut Task, frame: *mut TrapFrame, n: u64) -> *mut TrapFrame
         return signals::done(frame, n as i64);
     }
     signals::block(frame, true)
+}
+
+/// E1 (docs/ampliacion.md): reboot(magic1, magic2, cmd): POWER_OFF, RESTART and HALT, for the
+/// system's manager (helix-launch) and for a person, a process whose session has a terminal of
+/// control (Hélix has no root: as Linux's CAP_SYS_BOOT, EPERM comes first); CAD_ON and CAD_OFF do
+/// nothing. Before it goes, the kernel says which Linux processes are left.
+#[inline(never)]
+fn reboot(p: &Task, magic1: u64, magic2: u64, cmd: u64) -> i64 {
+    if p.pid != crate::system::manager().0 && !crate::tty::has_control(p.sid) {
+        return -EPERM;
+    }
+    if magic1 as u32 != 0xfee1_dead || ![672_274_793, 85_072_278, 369_367_448, 537_993_216].contains(&(magic2 as u32)) {
+        return -EINVAL;
+    }
+    let order = cmd as u32;
+    if matches!(order, 0x4321_fedc | 0x0123_4567 | 0xcdef_0123) {
+        let mut left = Vec::new();
+        sched::each_linux(|id, ended, t| {
+            if !ended && id == t.pid {
+                left.push(alloc::format!("{id} {}", sched::name_of(id).unwrap_or("?")));
+            }
+        });
+        kprintln!("HELIX-KERNEL: power: asked by process {}; the Linux processes left: {}", p.pid, left.join(", "));
+    }
+    match order {
+        0x4321_fedc => crate::power::power_off(),
+        0x0123_4567 => crate::power::reboot(),
+        0xcdef_0123 => crate::power::halt(),
+        0x89ab_cdef | 0 => 0,
+        _ => -EINVAL,
+    }
 }
 
 /// nanosleep and clock_nanosleep: until the time asked for, or a signal (EINTR, and what was
@@ -1543,7 +1725,15 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
     let Some(open) = p.file(fd) else { return Step::Done(-EBADF) };
     let input = match &open.what {
         What::Null(access) if access & 3 != 1 => return Step::Done(0),
-        What::Input(_) | What::Reads(_) | What::Socket(_) | What::Counter(_) | What::Timer(_) | What::Made(_)
+        What::Input(_)
+        | What::Reads(_)
+        | What::Socket(_)
+        | What::Counter(_)
+        | What::Timer(_)
+        | What::Made(_)
+        | What::Proposals(_)
+        | What::PtyMaster(_)
+        | What::PtySlave(_)
             if at.is_some() =>
         {
             return Step::Done(-ESPIPE);
@@ -1556,7 +1746,7 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
             let (ptr, len) = buffers.first().copied().unwrap_or((0, 0));
             return crate::timers::read_timer(t, id, open.nonblocking.get(), ptr, len);
         }
-        What::Made(made) => made,
+        What::Made(made) | What::Proposals(made) => made,
         What::Socket(socket) => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
                 return Step::Done(-EFAULT);
@@ -1575,7 +1765,11 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
         What::Disk { handle, path, .. } => {
             let step = read_disk(p, id, *handle, buffers, at);
             // Hito N11: a content of the sealed disk that does not match its inode.
-            if seal::sealed() && matches!(step, Step::Done(e) if e == -EIO) && storage::serving() {
+            if seal::sealed()
+                && matches!(step, Step::Done(e) if e == -EIO)
+                && storage::serving()
+                && storage::volume_of(path) == storage::SYSTEM
+            {
                 seal::broken(path);
             }
             return step;
@@ -1587,6 +1781,17 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
             return pipe.borrow_mut().read(id, buffers, open.nonblocking.get());
         }
         What::Event(n) => return read_events(id, *n, buffers, open.nonblocking.get()),
+        // ampliacion.md, Y1: a pseudo-terminal.
+        What::PtyMaster(t) | What::PtySlave(t) => {
+            if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
+                return Step::Done(-EFAULT);
+            }
+            return if matches!(open.what, What::PtyMaster(_)) {
+                crate::tty::read_master(t, id, buffers, open.nonblocking.get())
+            } else {
+                crate::tty::read_slave(p, t, id, buffers, open.nonblocking.get())
+            };
+        }
         What::Random => {
             let mut total = 0;
             for &(ptr, len) in buffers {
@@ -1617,6 +1822,10 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
 /// A read of /dev/input/eventN (hito N12): whole events only, as evdev gives them; with none,
 /// EAGAIN, or the task waits for the next ones.
 fn read_events(id: u64, n: usize, buffers: &[(u64, u64)], nonblocking: bool) -> Step {
+    // ampliacion.md, D5: one that was unplugged, as Linux's evdev says it.
+    if input::gone(n) {
+        return Step::Done(-ENODEV);
+    }
     let room: u64 = buffers.iter().map(|b| b.1).sum();
     let most = (room / input::EVENT as u64) as usize;
     if most == 0 {
@@ -1639,6 +1848,75 @@ fn read_events(id: u64, n: usize, buffers: &[(u64, u64)], nonblocking: bool) -> 
         done += k;
     }
     Step::Done(done as i64)
+}
+
+/// ampliacion.md, D5: evdev's questions of what a device is (linux/input.h, and its answers as
+/// drivers/input/evdev.c gives them), for a device whose driver said it, a USB one. A virtio one
+/// gives ENOTTY, as in N12. Nothing is changed by one of these (no EVIOCGRAB, no EVIOCS*).
+#[inline(never)]
+fn evdev_ioctl(n: usize, request: u64, at: u64) -> i64 {
+    let Some((id, name)) = input::identity(n) else { return -ENOTTY };
+    if input::gone(n) {
+        return -ENODEV;
+    }
+    let (read, size, kind, nr) =
+        (request >> 30 == 2, (request >> 16 & 0x3fff) as usize, request >> 8 & 0xff, request & 0xff);
+    if kind != b'E' as u64 || !read {
+        return -EINVAL;
+    }
+    // What evdev's bits_to_user and str_to_user give: as much as fits, and how much.
+    let give = |bytes: &[u8]| -> i64 {
+        let k = bytes.len().min(size);
+        if copy_to_user(at, &bytes[..k]) { k as i64 } else { -EFAULT }
+    };
+    let long = |bits: u64| bits.to_le_bytes();
+    match nr {
+        // EVIOCGVERSION, EVIOCGID: 0.
+        0x01 if size == 4 => give(&0x0001_0001u32.to_le_bytes()).min(0),
+        0x02 if size == 8 => {
+            let mut v = [0u8; 8];
+            for (i, x) in [id.bus, id.vendor, id.product, id.version].iter().enumerate() {
+                v[i * 2..i * 2 + 2].copy_from_slice(&x.to_le_bytes());
+            }
+            give(&v).min(0)
+        }
+        // EVIOCGNAME, with its ending 0; EVIOCGPHYS and EVIOCGUNIQ: none.
+        0x06 => {
+            let mut v = name.clone();
+            v.push(0);
+            give(&v)
+        }
+        0x07 | 0x08 => -ENOENT,
+        // EVIOCGPROP, EVIOCGLED, EVIOCGSND, EVIOCGSW: none of them.
+        0x09 | 0x19 | 0x1a | 0x1b => give(&[0; 8]),
+        // EVIOCGKEY: the keys down now.
+        0x18 => give(&input::keys(n, true)),
+        // EVIOCGBIT of type nr - 0x20 (0: the types).
+        0x20..=0x3f => match nr - 0x20 {
+            0 => give(&long(id.events as u64)),
+            1 => give(&input::keys(n, false)),
+            2 => give(&long(id.rel as u64)),
+            3 => give(&long(id.abs)),
+            4 => give(&long(id.msc as u64)),
+            0x05 | 0x11 | 0x12 => give(&[0; 8]),
+            0x15 => give(&[0; 16]),
+            _ => -EINVAL,
+        },
+        // EVIOCGABS of axis nr - 0x40: its value, least, most, fuzz, flat and resolution; 0.
+        0x40..=0x7f => {
+            if id.abs == 0 {
+                return -EINVAL;
+            }
+            let code = (nr - 0x40) as u16;
+            let (lo, hi) = id.range(code).unwrap_or((0, 0));
+            let mut v = [0u8; 24];
+            for (i, x) in [input::abs_value(n, code), lo, hi].iter().enumerate() {
+                v[i * 4..i * 4 + 4].copy_from_slice(&x.to_le_bytes());
+            }
+            give(&v).min(0)
+        }
+        _ => -EINVAL,
+    }
 }
 
 /// write and writev: standard output or error, or a pipe.
@@ -1684,6 +1962,67 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
                 return Step::Done(-EFAULT);
             }
             Step::Done(buffers.iter().map(|&(_, len)| len as i64).sum())
+        }
+        // ampliacion.md, Y1: a pseudo-terminal.
+        What::PtyMaster(t) => crate::tty::write_master(t, buffers),
+        What::PtySlave(t) => crate::tty::write_slave(p, t, id, buffers),
+        // U1: "user", a new line and the password, all in one write: the process becomes that
+        // user if the password is right (the kernel's login thread says, and it waits meanwhile),
+        // and EACCES if not.
+        What::Login => {
+            let total: u64 = buffers.iter().map(|b| b.1).sum();
+            if let Some(answer) = crate::login::answer(id) {
+                return match answer {
+                    Ok(creds) => {
+                        p.creds = creds;
+                        Step::Done(total as i64)
+                    }
+                    Err(e) => Step::Done(e),
+                };
+            }
+            if crate::login::waiting(id) {
+                return Step::Block;
+            }
+            if total > 512 {
+                return Step::Done(-EINVAL);
+            }
+            let mut bytes = alloc::vec![0u8; total as usize];
+            let mut at = 0;
+            for &(ptr, len) in buffers {
+                if !copy_from_user(ptr, &mut bytes[at..at + len as usize]) {
+                    return Step::Done(-EFAULT);
+                }
+                at += len as usize;
+            }
+            let mut lines = bytes.split(|&c| c == b'\n');
+            let (user, password) = (lines.next().unwrap_or(&[]), lines.next().unwrap_or(&[]));
+            let asked = !user.is_empty() && crate::login::ask(id, user, password);
+            bytes.fill(0);
+            if asked { Step::Block } else { Step::Done(-EINVAL) }
+        }
+        // ampliacion.md, P1: a proposal, all of it in one write; reading the same descriptor then
+        // gives what the kernel kept of it. Who made it is the kernel's to say.
+        What::Proposals(made) => {
+            let total: u64 = buffers.iter().map(|b| b.1).sum();
+            if total > 8192 {
+                return Step::Done(-EINVAL);
+            }
+            let mut bytes = alloc::vec![0u8; total as usize];
+            let mut at = 0;
+            for &(ptr, len) in buffers {
+                if !copy_from_user(ptr, &mut bytes[at..at + len as usize]) {
+                    return Step::Done(-EFAULT);
+                }
+                at += len as usize;
+            }
+            let by = alloc::string::String::from_utf8_lossy(&crate::procfs::comm_of(p)).into_owned();
+            match crate::person::propose(&bytes, p.pid, &by) {
+                Ok(kept) => {
+                    *made.borrow_mut() = (kept, 0);
+                    Step::Done(total as i64)
+                }
+                Err(e) => Step::Done(e),
+            }
         }
         What::Writes(pipe) => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, false, |_, _, _| {})) {
@@ -1792,7 +2131,12 @@ pub(crate) fn ask_with(
             None => Err(Step::Wait),
         };
     }
-    let request = Request { confined: p.confinement.as_ref().map_or(0, |c| c.id), ..request };
+    // U1: under its credentials too.
+    let request = Request {
+        confined: p.confinement.as_ref().map_or(0, |c| c.id),
+        cred: crate::users::id_of(&p.creds),
+        ..request
+    };
     match storage::ask_with(id, request, path, data) {
         Ok(slot) => {
             p.waiting = Some(slot);
@@ -1804,7 +2148,7 @@ pub(crate) fn ask_with(
 }
 
 fn request(op: u8, handle: u64, position: u64, length: u64) -> Request {
-    Request { op, slot: 0, tag: 0, handle, position, length, path: 0, confined: 0 }
+    Request { op, slot: 0, tag: 0, handle, position, length, path: 0, confined: 0, cred: 0 }
 }
 
 /// The server's errors are the POSIX numbers, the same as Linux's.
@@ -1890,8 +2234,16 @@ fn device(path: &[u8]) -> Option<What> {
     if path == b"/dev/fb0" {
         return screen::framebuffer().map(|_| What::Framebuffer);
     }
+    // ampliacion.md, P1: proposals for the person to approve, anyone's to make and read.
+    if path == b"/dev/helix/proposals" {
+        return Some(What::Proposals(RefCell::new((crate::person::listing(), 0))));
+    }
+    // U1: asking to become a user, anyone's.
+    if path == b"/dev/helix/login" {
+        return Some(What::Login);
+    }
     let n: usize = core::str::from_utf8(path.strip_prefix(b"/dev/input/event")?).ok()?.parse().ok()?;
-    (n < input::count()).then_some(What::Event(n))
+    input::exists(n).then_some(What::Event(n))
 }
 
 /// memfd_create (hito N12): a file of the layer with no name, in /tmp (O_TMPFILE), to read and
@@ -1916,6 +2268,53 @@ fn open_path(p: &mut Task, id: u64, program: &'static str, full: Vec<u8>, folder
         && !immune::law_allows_file(id, program, path, writes)
     {
         return Step::Done(-EACCES);
+    }
+    // ampliacion.md, Y1: the pseudo-terminals: a new pair, a slave, and the terminal of control.
+    if full == b"/dev/ptmx" || full == b"/dev/tty" || full.starts_with(b"/dev/pts/") {
+        if p.free_fd(0).is_none() {
+            return Step::Done(-EMFILE);
+        }
+        let what = if full == b"/dev/ptmx" {
+            match crate::tty::open_master() {
+                Some(t) => What::PtyMaster(t),
+                None => return Step::Done(-28), // ENOSPC
+            }
+        } else if full == b"/dev/tty" {
+            match crate::tty::open_control(p) {
+                Ok(t) => What::PtySlave(t),
+                Err(e) => return Step::Done(e),
+            }
+        } else {
+            let Some(n) = core::str::from_utf8(&full[9..]).ok().and_then(|n| n.parse::<usize>().ok()) else {
+                return Step::Done(-ENOENT);
+            };
+            match crate::tty::open_slave(p, n, flags & O_NOCTTY != 0) {
+                Ok(t) => What::PtySlave(t),
+                Err(e) => return Step::Done(e),
+            }
+        };
+        let fd = p.free_fd(0).expect("checked above");
+        let open = Open::new(what);
+        open.nonblocking.set(flags & O_NONBLOCK != 0);
+        p.put(fd, Fd { open, cloexec: flags & O_CLOEXEC != 0 });
+        return Step::Done(fd as i64);
+    }
+    // ampliacion.md, D4: ALSA's device to play, one at a time: a second open with O_NONBLOCK
+    // gives EBUSY, and without it waits for the first to close it, as snd_pcm_open.
+    if full == b"/dev/snd/pcmC0D0p" && crate::sound::present() {
+        if p.free_fd(0).is_none() {
+            return Step::Done(-EMFILE);
+        }
+        match crate::sound::open(id, flags & O_NONBLOCK != 0) {
+            Err(e) => return Step::Done(e),
+            Ok(false) => return Step::Block,
+            Ok(true) => {}
+        }
+        let fd = p.free_fd(0).expect("checked above");
+        let open = Open::new(What::Sound);
+        open.nonblocking.set(flags & O_NONBLOCK != 0);
+        p.put(fd, Fd { open, cloexec: flags & O_CLOEXEC != 0 });
+        return Step::Done(fd as i64);
     }
     if let Some(what) = device(&full) {
         let Some(fd) = p.free_fd(0) else { return Step::Done(-EMFILE) };
@@ -2217,8 +2616,9 @@ fn entries(p: &mut Task, id: u64, fd: u64, at: u64, count: u64) -> Step {
 fn stat_of(a: &Attributes) -> [u8; 144] {
     let mut st = [0u8; 144];
     let mut put = |at: usize, v: u64| st[at..at + 8].copy_from_slice(&v.to_le_bytes());
-    put(0, DISK_DEVICE); // st_dev
-    put(8, a.inode);
+    // V1: the data volume, /home, is another device, as another file system is on Linux.
+    put(0, DISK_DEVICE + (a.inode & VOLUME_INODES != 0) as u64); // st_dev
+    put(8, a.inode & !VOLUME_INODES);
     put(16, a.links as u64);
     put(40, 0); // st_rdev
     put(48, a.size);
@@ -2275,6 +2675,20 @@ fn look_up_as(p: &mut Task, id: u64, dirfd: u64, name: &[u8], follow: bool, why:
 /// of a link itself).
 #[inline(never)]
 fn stat_path(p: &mut Task, id: u64, dirfd: u64, at: u64, out: u64, follow: bool) -> Step {
+    // ampliacion.md, Y1: /dev/ptmx, /dev/tty and the slaves there are, character devices.
+    if let Ok(name) = path(at)
+        && let Ok((full, _)) = absolute(p, dirfd, &name)
+        && let Some(rdev) = crate::tty::device_number(&full)
+    {
+        let mut st = [0u8; 144];
+        st[8..16].copy_from_slice(&(0x2000 + rdev).to_le_bytes()); // st_ino
+        st[16..24].copy_from_slice(&1u64.to_le_bytes()); // st_nlink
+        st[24..28].copy_from_slice(&0o020620u32.to_le_bytes()); // st_mode: crw--w----
+        st[28..32].copy_from_slice(&p.creds.euid.to_le_bytes());
+        st[40..48].copy_from_slice(&rdev.to_le_bytes()); // st_rdev
+        st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
+        return Step::Done(if copy_to_user(out, &st) { 0 } else { -EFAULT });
+    }
     // Hito N13: a file or folder of /proc the personality makes.
     if let Ok(name) = path(at)
         && let Ok((full, _)) = absolute(p, dirfd, &name)
@@ -2284,8 +2698,8 @@ fn stat_path(p: &mut Task, id: u64, dirfd: u64, at: u64, out: u64, follow: bool)
         st[8..16].copy_from_slice(&(0x9000 + full.len() as u64).to_le_bytes()); // st_ino
         st[16..24].copy_from_slice(&1u64.to_le_bytes()); // st_nlink
         st[24..28].copy_from_slice(&mode.to_le_bytes()); // st_mode
-        st[28..32].copy_from_slice(&(UID as u32).to_le_bytes());
-        st[32..36].copy_from_slice(&(UID as u32).to_le_bytes());
+        st[28..32].copy_from_slice(&p.creds.euid.to_le_bytes());
+        st[32..36].copy_from_slice(&p.creds.egid.to_le_bytes());
         st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
         return Step::Done(if copy_to_user(out, &st) { 0 } else { -EFAULT });
     }
@@ -2323,9 +2737,12 @@ fn fstat(p: &mut Task, id: u64, fd: u64, at: u64) -> Step {
         st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
         return Step::Done(if copy_to_user(at, &st) { 0 } else { -EFAULT });
     }
-    if let What::Framebuffer | What::Event(_) = what {
+    if let What::Framebuffer | What::Event(_) | What::Sound | What::PtyMaster(_) | What::PtySlave(_) = what {
         let rdev: u64 = match what {
             What::Event(n) => 13 << 8 | (64 + *n as u64),
+            What::Sound => 116 << 8 | 16,
+            What::PtyMaster(_) => 5 << 8 | 2,
+            What::PtySlave(t) => 136 << 8 | t.borrow().number as u64,
             _ => 29 << 8,
         };
         let mut st = [0u8; 144];
@@ -2342,6 +2759,7 @@ fn fstat(p: &mut Task, id: u64, fd: u64, at: u64) -> Step {
         // Hito N13: a file of /proc is r--r--r--, and says it is empty, as Linux's; a folder r-xr-xr-x;
         // an eventfd and a timerfd, rw------- with no kind, as Linux's anonymous inodes.
         What::Made(_) => (fd + 1, 0o100444),
+        What::Proposals(_) => (fd + 1, 0o100666),
         What::MadeFolder(_) => (fd + 1, 0o040555),
         What::Counter(_) | What::Timer(_) => (fd + 1, 0o600),
         _ => (fd + 1, 0o010600),
@@ -2350,15 +2768,15 @@ fn fstat(p: &mut Task, id: u64, fd: u64, at: u64) -> Step {
     st[8..16].copy_from_slice(&inode.to_le_bytes()); // st_ino
     st[16..24].copy_from_slice(&1u64.to_le_bytes()); // st_nlink
     st[24..28].copy_from_slice(&mode.to_le_bytes()); // st_mode: a pipe, rw-------, or a socket
-    st[28..32].copy_from_slice(&(UID as u32).to_le_bytes());
-    st[32..36].copy_from_slice(&(UID as u32).to_le_bytes());
+    st[28..32].copy_from_slice(&p.creds.euid.to_le_bytes());
+    st[32..36].copy_from_slice(&p.creds.egid.to_le_bytes());
     st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
     Step::Done(if copy_to_user(at, &st) { 0 } else { -EFAULT })
 }
 
-/// access and faccessat: whether the task may read (4), write (2) or run (1) the path, by
-/// its owner's bits (every Linux task is its owner, 1000). Since hito N9 a file of the disk
-/// can be written too: in the writable layer.
+/// access and faccessat: whether the task may read (4), write (2) or run (1) the path, with
+/// its real uid and gid (U1), by Linux's rules for who is not root. Since hito N9 a file of the
+/// disk can be written too: in the writable layer.
 #[inline(never)]
 fn access(p: &mut Task, id: u64, dirfd: u64, at: u64, mode: u64) -> Step {
     if mode > 7 {
@@ -2366,8 +2784,8 @@ fn access(p: &mut Task, id: u64, dirfd: u64, at: u64, mode: u64) -> Step {
     }
     match look_up(p, id, dirfd, at, true) {
         Ok(a) => {
-            let own = if a.uid as u64 == UID { (a.mode >> 6) & 7 } else { a.mode & 7 } as u64;
-            Step::Done(if own & mode == mode { 0 } else { -EACCES })
+            let may = p.creds.may(a.uid, a.gid, a.mode, mode as u32, true);
+            Step::Done(if may { 0 } else { -EACCES })
         }
         Err(step) => step,
     }
@@ -2558,8 +2976,9 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
         // Mejora 7: a file of the disk (or its folder) asks the server to keep what is written,
         // all of it, as one commit; on a disk it cannot write, that is 0 at once, as on a tmpfs.
         // Anything else is in memory only.
+        // V1: with its handle, so that it goes to the file's volume.
         FSYNC | FDATASYNC | SYNCFS => match p.disk(a) {
-            Some(_) => done(p, id, request(op::SYNC, 0, 0, 0), None),
+            Some((handle, _)) => done(p, id, request(op::SYNC, handle, 0, 0), None),
             None => Step::Done(if p.open(a) { 0 } else { -EBADF }),
         },
         // sync(2) cannot fail: whatever the server says, 0.
@@ -2588,6 +3007,19 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
         UNLINKAT => on_path(p, id, program, a, b, request(op::UNLINK, 0, 0, (c & AT_REMOVEDIR != 0) as u64)),
         CHMOD => on_path(p, id, program, AT_FDCWD as u64, a, request(op::CHMOD, 0, b & 0o7777, 0)),
         FCHMODAT => on_path(p, id, program, a, b, request(op::CHMOD, 0, c & 0o7777, 0)),
+        // U1: the owner and the group, as the file server lets (-1: as it is).
+        CHOWN | LCHOWN => {
+            on_path(p, id, program, AT_FDCWD as u64, a, request(op::CHOWN, 0, b as u32 as u64, c as u32 as u64))
+        }
+        FCHOWNAT => on_path(p, id, program, a, b, request(op::CHOWN, 0, c as u32 as u64, d as u32 as u64)),
+        FCHOWN => match p.what(a) {
+            Some(What::Disk { handle, .. }) => {
+                let handle = *handle;
+                done(p, id, request(op::CHOWN, handle, b as u32 as u64, c as u32 as u64), None)
+            }
+            Some(_) => Step::Done(0), // a pipe, a socket: nothing to keep
+            None => Step::Done(-EBADF),
+        },
         SYMLINK => symlink(p, id, program, a, AT_FDCWD as u64, b),
         SYMLINKAT => symlink(p, id, program, a, b, c),
         RENAME => rename(p, id, program, AT_FDCWD as u64, a, AT_FDCWD as u64, b),
@@ -2670,6 +3102,8 @@ fn rename(p: &mut Task, id: u64, program: &'static str, from_dir: u64, from: u64
     let from = path(from).and_then(|name| to_write(p, id, program, from_dir, &name));
     let to = path(to).and_then(|name| to_write(p, id, program, to_dir, &name));
     match (from, to) {
+        // V1: from one volume to the other, as from one file system to another on Linux.
+        (Ok(from), Ok(to)) if storage::volume_of(&from) != storage::volume_of(&to) => Step::Done(-EXDEV),
         (Ok(from), Ok(to)) => match both(&from, &to) {
             Ok(both) => done(p, id, request(op::RENAME, 0, 0, 0), Some(&both)),
             Err(e) => Step::Done(e),
@@ -2760,6 +3194,7 @@ fn poll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
             Some(What::Reads(pipe) | What::Writes(pipe)) => pipe.borrow_mut().wait(id),
             Some(What::Socket(socket)) => sockets::register_poll(socket, id),
             Some(What::Event(n)) => input::wait(*n, id),
+            Some(What::PtyMaster(t) | What::PtySlave(t)) => t.borrow_mut().wait(id),
             Some(What::Counter(c)) => c.borrow_mut().wait(id),
             Some(What::Timer(t)) => {
                 let mut t = t.borrow_mut();
@@ -2809,6 +3244,7 @@ fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
         Some(What::Disk { .. }) => events & 5, // a file is always ready, as on Linux
         Some(What::Output(_)) => events & 4,   // POLLOUT
         Some(What::Null(_)) => events & 5,     // always ready, as on Linux
+        Some(What::Login) => events & 4,       // U1: written, never read
         Some(What::Socket(socket)) => socket.borrow().events(events),
         // A pipe, as Linux says: POLLIN with bytes, POLLHUP with no writers; POLLOUT with
         // room, POLLERR with no readers.
@@ -2821,11 +3257,17 @@ fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
             (if pipe.len() < crate::pipes::SIZE { events & 4 } else { 0 }) | if pipe.readers() == 0 { 8 } else { 0 }
         }
         Some(What::Framebuffer) => events & 5,
-        Some(What::Made(_) | What::MadeFolder(_) | What::Random) => events & 5,
+        // ampliacion.md, D4: POLLOUT with room in the buffer, POLLERR when it ran dry.
+        Some(What::Sound) => crate::sound::poll(events),
+        Some(What::PtyMaster(t)) => crate::tty::poll(t, true, events),
+        Some(What::PtySlave(t)) => crate::tty::poll(t, false, events),
+        Some(What::Made(_) | What::MadeFolder(_) | What::Random | What::Proposals(_)) => events & 5,
         Some(What::Counter(c)) => c.borrow().events(events),
         Some(What::Timer(t)) => t.borrow_mut().events(events),
         Some(What::Event(n)) => {
-            if input::ready(*n) {
+            if input::gone(*n) {
+                0x18 // POLLERR | POLLHUP: unplugged (D5)
+            } else if input::ready(*n) {
                 events & 1
             } else {
                 0
@@ -3006,6 +3448,7 @@ fn epoll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
             Some(What::Reads(pipe) | What::Writes(pipe)) => pipe.borrow_mut().wait(id),
             Some(What::Socket(socket)) => sockets::register_poll(socket, id),
             Some(What::Event(n)) => input::wait(*n, id),
+            Some(What::PtyMaster(t) | What::PtySlave(t)) => t.borrow_mut().wait(id),
             Some(What::Counter(c)) => c.borrow_mut().wait(id),
             Some(What::Timer(t)) => {
                 let mut t = t.borrow_mut();
@@ -3214,7 +3657,17 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
                 What::Input(_) | What::Reads(_) => 0,
                 What::Disk { access, .. } => 0o100000 | *access as i64,
                 What::Null(access) => (*access as i64) | 0o100000,
-                What::Socket(_) | What::Framebuffer | What::Counter(_) | What::Random => 2, // O_RDWR
+                What::Socket(_)
+                | What::Framebuffer
+                | What::Counter(_)
+                | What::Random
+                | What::Sound
+                | What::Proposals(_)
+                | What::PtyMaster(_)
+                | What::PtySlave(_) => {
+                    2 // O_RDWR
+                }
+                What::Login => 1, // O_WRONLY
                 What::Event(_) | What::Timer(_) | What::Made(_) | What::MadeFolder(_) | What::Epoll(_) => 0,
                 What::Output(_) | What::Writes(_) => 1,
             };
@@ -4023,13 +4476,16 @@ fn map_file(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, f
         }
     };
     if inode >= LAYER_INODES {
-        // Hito N11: with a seal, no code from a file that is not on the sealed disk.
+        // Hito N11: with a seal, no code from a file that is not on the sealed disk: the
+        // writable layer's, or (V1) the data volume's.
         if seal::sealed() && prot & PROT_EXEC != 0 {
             p.filling = None;
             seal::refused("code from", &path);
             return Step::Done(-EACCES);
         }
-        return map_layer(p, id, fill, prot, flags, handle);
+        if inode & !VOLUME_INODES >= LAYER_INODES {
+            return map_layer(p, id, fill, prot, flags, handle);
+        }
     }
     // The answer for the run asked last time.
     if let Some(slot) = p.waiting {
@@ -4038,7 +4494,7 @@ fn map_file(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, f
         storage::free(slot);
         if n < 0 {
             p.filling = None;
-            if n == -EIO && seal::sealed() && storage::serving() {
+            if n == -EIO && seal::sealed() && storage::serving() && inode < LAYER_INODES {
                 seal::broken(&path);
             }
             return Step::Done(errno(n));
@@ -4109,7 +4565,8 @@ fn map_kept(p: &mut Task, fill: Fill, prot: u64, inode: u64, first: u64, in_file
             return -ENOMEM;
         }
     }
-    p.regions.push((fill.start, fill.start + fill.size, prot));
+    // V1: a file of the data volume is not on the sealed disk either.
+    p.regions.push((fill.start, fill.start + fill.size, prot | if inode >= LAYER_INODES { FROM_LAYER } else { 0 }));
     fill.start as i64
 }
 
@@ -4144,13 +4601,15 @@ fn map_layer(p: &mut Task, id: u64, fill: Fill, prot: u64, flags: u64, handle: u
     }
     let mut at = vec![0u8; n as usize * 8];
     storage::data(slot, 0, &mut at);
+    // V1: the pages are in the address space of the server that answered, either volume's.
+    let server = storage::server_root_of(slot);
     storage::free(slot);
     let pages: Vec<u64> = at.chunks(8).map(|b| u64::from_le_bytes(b.try_into().unwrap())).collect();
-    Step::Done(map_pages(p, fill, prot, flags & MAP_SHARED != 0, &pages))
+    let Some(server) = server else { return Step::Done(-EIO) };
+    Step::Done(map_pages(p, fill, prot, flags & MAP_SHARED != 0, server, &pages))
 }
 
-fn map_pages(p: &mut Task, fill: Fill, prot: u64, shared: bool, pages: &[u64]) -> i64 {
-    let Some(server) = storage::server_root() else { return -EIO };
+fn map_pages(p: &mut Task, fill: Fill, prot: u64, shared: bool, server: u64, pages: &[u64]) -> i64 {
     let root = sched::current_root();
     let flags = page_flags(prot);
     for i in 0..fill.size / PAGE {

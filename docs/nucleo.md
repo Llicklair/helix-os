@@ -180,6 +180,10 @@ derecho.
 | N16 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
 | N17 | **La unificación**: un programa de Linux y uno de Windows, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, en el sistema sellado, y medidos frente a cada sistema original | — |
 
+Desde el 2026-11-07, a petición de Marcos, se construye primero y las tandas medidas se pasan
+juntas más adelante: drivers, servicios, una API y un servidor MCP, en
+[`ampliacion.md`](ampliacion.md), con lo que cada pieza tiene que hacer escrito antes.
+
 El 2026-11-02, antes de empezarlo, el antiguo N2 se partió en dos (N2 y N3): era
 demasiado para un solo paso, y cada mitad se puede comprobar sola. Ese mismo día, con N3
 cumplido, la hoja de ruta se rehízo con la unificación como objetivo: N4 a N10 sustituyen a

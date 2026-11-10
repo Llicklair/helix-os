@@ -2,8 +2,9 @@
 //! disk or file code: it starts two tasks and passes messages between them and the Linux
 //! personality.
 //!
-//! - `virtio-blk`, the driver, gets the disk's device by a capability (pci.rs) and serves
-//!   reads of sectors into its window, pages it shares with the file server.
+//! - `virtio-blk` (or `nvme`, ampliacion.md D1, or `ahci`, D6), the driver, gets the disk's device by a
+//!   capability (pci.rs) and serves reads of sectors into its window, pages it shares with the
+//!   file server.
 //! - `fs`, the file server, reads helixfs (docs/helixfs.md) by asking the driver for
 //!   sectors, and answers requests about files (fs-protocol.rs).
 //! - A Linux task's file calls on /disk come here (linux.rs): the request goes to `fs`
@@ -30,6 +31,14 @@
 //! Mejora 7: a disk the server writes (helixfs version 2) changes at each commit (SYNC), so
 //! the kept pages of the inodes a commit changed or freed are forgotten when its answer comes
 //! (the answer says which). The kernel still knows nothing of the format.
+//!
+//! ampliacion.md, V1: two volumes, as macOS has: the sealed system, and a data volume on a
+//! second virtio-blk, /home, with a driver, a file server and a keeper of its own. Each server
+//! sees paths from its own root; the kernel sends each request to its volume: by its path, by
+//! its handle (those of the data volume's server marked with DATA_HANDLE), and SYNC with
+//! neither to the data volume (the sealed system has nothing to keep). The slots the kernel
+//! gives out are the system's, then the data volume's; the inodes of the data volume are
+//! marked with VOLUME_INODES, so that the kept pages of the two never mix.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -53,12 +62,35 @@ pub mod block {
 
 use protocol::{
     ATTRIBUTES, Answer, Attributes, DATA_OFFSET, LAYER_INODES, LOAN_SIZE, NO_SLOT, Request, SLOT_DATA, SLOT_PAGES,
-    SLOTS, loan_at, op,
+    SLOTS, VOLUME_INODES, loan_at, op,
 };
+
+/// ampliacion.md, V1: the volumes, the system's and the data volume, and where the data
+/// volume is.
+pub const SYSTEM: usize = 0;
+pub const DATA: usize = 1;
+const VOLUMES: usize = 2;
+const HOME: &[u8] = b"/home";
+/// V1: a handle of the data volume's server, as the kernel gives it out.
+const DATA_HANDLE: u64 = 1 << 40;
 
 /// The disk of hito N5: QEMU's virtio-blk, the modern (virtio 1.0) one.
 const VIRTIO_VENDOR: u16 = 0x1af4;
 const VIRTIO_BLOCK: u16 = 0x1042;
+/// ampliacion.md, D1: an NVMe controller, by its class code (mass storage, non-volatile
+/// memory, NVM Express), whoever made it.
+const NVME_CLASS: [u8; 3] = [0x01, 0x08, 0x02];
+/// ampliacion.md, D6: an AHCI controller, for SATA disks (mass storage, SATA, AHCI 1.0).
+const AHCI_CLASS: [u8; 3] = [0x01, 0x06, 0x01];
+
+/// The driver of disk device `device`: its task's name and its program.
+fn driver_program(device: u16) -> (&'static str, &'static [u8]) {
+    match pci::get(device) {
+        Some(d) if d.vendor == VIRTIO_VENDOR && d.device == VIRTIO_BLOCK => ("virtio-blk", programs::VIRTIO_BLK),
+        Some(d) if d.class == AHCI_CLASS => ("ahci", programs::AHCI),
+        _ => ("nvme", programs::NVME),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Slot {
@@ -104,6 +136,8 @@ struct Disk {
     /// The disk's size, as the driver's self-test found it.
     disk_bytes: u64,
     next_tag: u64,
+    /// U1: the credentials its server has been told (CREDENTIALS), by number.
+    told: Vec<u16>,
 }
 
 /// Bytes `fs` has written into lent pages so far.
@@ -132,14 +166,97 @@ const HOLDER: u64 = 0;
 /// answer. No more than the server has (64): a fixed table, never the heap.
 static TO_CLOSE: Global<([u64; 64], usize)> = Global::new(([0; 64], 0));
 
-static DISK: Global<Option<Disk>> = Global::new(None);
-/// The channel the kernel takes the server's answers from (u16::MAX before it starts):
-/// apart from DISK, because every send looks at it.
+static DISKS: Global<[Option<Disk>; VOLUMES]> = Global::new([None, None]);
+/// The channels the kernel takes the servers' answers from (u16::MAX before each starts):
+/// apart from DISKS, because every send looks at them.
 #[unsafe(link_section = ".data.hot")]
-static LISTENING: AtomicU16 = AtomicU16::new(u16::MAX);
+static LISTENING: [AtomicU16; VOLUMES] = [AtomicU16::new(u16::MAX), AtomicU16::new(u16::MAX)];
 
+/// The system's volume.
 fn disk() -> Option<&'static mut Disk> {
-    unsafe { (*DISK.get()).as_mut() }
+    volume(SYSTEM)
+}
+
+/// Volume `v` (V1), if it has started.
+fn volume(v: usize) -> Option<&'static mut Disk> {
+    unsafe { (*DISKS.get()).get_mut(v)?.as_mut() }
+}
+
+/// A slot as the kernel gives it out: (its volume, its slot in that volume's server).
+fn split(slot: u8) -> (usize, usize) {
+    (slot as usize / SLOTS, slot as usize % SLOTS)
+}
+
+/// V1: whether there is a data volume.
+pub fn data_volume() -> bool {
+    volume(DATA).is_some()
+}
+
+/// V1: the volume `path` (absolute) is on: /home and what is below it are the data volume's,
+/// if there is one.
+pub fn volume_of(path: &[u8]) -> usize {
+    let below = path.starts_with(HOME) && matches!(path.get(HOME.len()), None | Some(b'/'));
+    if below && data_volume() { DATA } else { SYSTEM }
+}
+
+/// V1: a path of the data volume as its server sees it, from its own root.
+fn from_home(path: &[u8]) -> Vec<u8> {
+    match &path[HOME.len()..] {
+        b"" => b"/".to_vec(),
+        rest => rest.to_vec(),
+    }
+}
+
+/// V1: the path (or the two of RENAME and SYMLINK) of a request for the data volume, as its
+/// server sees it. A link's target stays as it is.
+fn inside_data(op: u8, path: &[u8]) -> Vec<u8> {
+    let strip = |p: &[u8]| if volume_of(p) == DATA { from_home(p) } else { p.to_vec() };
+    if op != op::RENAME && op != op::SYMLINK {
+        return strip(path);
+    }
+    let mut parts = path.splitn(2, |&c| c == 0);
+    let first = parts.next().unwrap_or(&[]);
+    let mut out = if op == op::SYMLINK { first.to_vec() } else { strip(first) };
+    if let Some(second) = parts.next() {
+        out.push(0);
+        out.extend(strip(second));
+    }
+    out
+}
+
+/// V1: which volume a request goes to: by its path (a link's own, for SYMLINK), by its handle,
+/// and SYNC with neither to the data volume; anything else to the system's.
+fn route(request: &Request, path: Option<&[u8]>) -> usize {
+    if !data_volume() {
+        return SYSTEM;
+    }
+    if let Some(path) = path {
+        let mut parts = path.splitn(2, |&c| c == 0);
+        let first = parts.next().unwrap_or(path);
+        let key = if request.op == op::SYMLINK { parts.next().unwrap_or(first) } else { first };
+        return volume_of(key);
+    }
+    if request.handle & DATA_HANDLE != 0 || (request.op == op::SYNC && request.handle == 0) { DATA } else { SYSTEM }
+}
+
+/// V1: a confinement's lines (mejora 10) for the data volume's server: its places below /home,
+/// from its root; "/" stays "/"; the others are not its.
+fn confinement_inside_data(text: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for line in text.split(|&c| c == b'\n').filter(|l| l.len() > 2) {
+        let (kind, place) = (line[0], &line[2..]);
+        let inside = if place == b"/" {
+            b"/".to_vec()
+        } else if place.starts_with(HOME) && matches!(place.get(HOME.len()), None | Some(b'/')) {
+            from_home(place)
+        } else {
+            continue;
+        };
+        out.extend_from_slice(&[kind, b' ']);
+        out.extend(inside);
+        out.push(b'\n');
+    }
+    out
 }
 
 fn channel() -> Result<u16, &'static str> {
@@ -147,9 +264,10 @@ fn channel() -> Result<u16, &'static str> {
 }
 
 fn spawn_driver(d: &Disk, arg: u64) -> Result<u64, &'static str> {
+    let (name, program) = driver_program(d.device);
     task::spawn(
-        "virtio-blk",
-        programs::VIRTIO_BLK,
+        name,
+        program,
         arg,
         false,
         &[
@@ -161,10 +279,14 @@ fn spawn_driver(d: &Disk, arg: u64) -> Result<u64, &'static str> {
     )
 }
 
-/// The disk's device on the PCI bus.
+/// The disk's device on the PCI bus: a virtio-blk, or else an NVMe controller (D1), or else an
+/// AHCI controller (D6).
 pub fn find_device() -> Result<u16, &'static str> {
     pci::init();
-    pci::find(VIRTIO_VENDOR, VIRTIO_BLOCK).ok_or("no virtio-blk device (modern) on the PCI bus")
+    pci::find(VIRTIO_VENDOR, VIRTIO_BLOCK)
+        .or_else(|| pci::find_class(NVME_CLASS))
+        .or_else(|| pci::find_class(AHCI_CLASS))
+        .ok_or("no disk on the PCI bus (neither a modern virtio-blk, nor an NVMe or AHCI controller)")
 }
 
 /// The driver started to misbehave (N5.1): with its device and nothing else, it touches the
@@ -172,13 +294,8 @@ pub fn find_device() -> Result<u16, &'static str> {
 pub fn rogue_driver() -> Result<u64, &'static str> {
     let device = find_device()?;
     let none = Cap { channel: 0, rights: 0 };
-    task::spawn(
-        "virtio-blk",
-        programs::VIRTIO_BLK,
-        block::start::ROGUE,
-        false,
-        &[none, none, Cap { channel: device, rights: DEVICE }],
-    )
+    let (name, program) = driver_program(device);
+    task::spawn(name, program, block::start::ROGUE, false, &[none, none, Cap { channel: device, rights: DEVICE }])
 }
 
 /// Where the driver maps BAR `bar` of its device (virtio-blk.rs, DEVICE_AT).
@@ -192,6 +309,26 @@ pub fn start() -> Result<(), &'static str> {
         return Err("started already");
     }
     let device = find_device()?;
+    start_volume(SYSTEM, device)?;
+    // V1: a second virtio-blk is the data volume, /home.
+    if let Some(data) = data_device(device) {
+        match start_volume(DATA, data) {
+            Ok(()) => kprintln!("HELIX-KERNEL: disk: the data volume, /home, on the second virtio-blk"),
+            Err(why) => kprintln!("HELIX-KERNEL: disk: the data volume did not start: {why}"),
+        }
+    }
+    Ok(())
+}
+
+/// V1: the data volume's device: a second virtio-blk, after the system's.
+fn data_device(system: u16) -> Option<u16> {
+    let all = pci::find_all(VIRTIO_VENDOR, VIRTIO_BLOCK);
+    if all.first() == Some(&system) { all.get(1).copied() } else { None }
+}
+
+/// Starts volume `v` on `device`: its driver (the system's with its self-test), its file
+/// server (the system's with the seal) and its keeper.
+fn start_volume(v: usize, device: u16) -> Result<(), &'static str> {
     let mut frames = [[0u64; SLOT_PAGES as usize]; SLOTS];
     for slot in frames.iter_mut() {
         for frame in slot.iter_mut() {
@@ -218,8 +355,12 @@ pub fn start() -> Result<(), &'static str> {
         fills: [None; SLOTS],
         disk_bytes: 0,
         next_tag: 1,
+        told: Vec::new(),
     };
-    d.driver = spawn_driver(&d, block::start::SELF_TEST)?;
+    d.driver = spawn_driver(&d, if v == SYSTEM { block::start::SELF_TEST } else { 0 })?;
+    if let Some(p) = pci::get(device).filter(|_| v == SYSTEM) {
+        kprintln!("HELIX-KERNEL: disk: {} for {:04x}:{:04x}", driver_program(device).0, p.vendor, p.device);
+    }
     // The transfer slots, the kernel's pages, in the server's half: it reads paths there and
     // writes what it answers. Borrowed: they are not the server's to free.
     let mut pages = Vec::new();
@@ -231,7 +372,7 @@ pub fn start() -> Result<(), &'static str> {
     // Hito N11: the seal this kernel carries, on a page the server may only read. It stays
     // while the machine runs.
     let mut start = 0;
-    if let Some(seal) = crate::seal::SEAL {
+    if let Some(seal) = crate::seal::SEAL.filter(|_| v == SYSTEM) {
         let frame = memory::alloc_frame().ok_or("out of memory")?;
         unsafe {
             core::ptr::write_bytes(memory::virt(frame), 0, PAGE as usize);
@@ -254,10 +395,10 @@ pub fn start() -> Result<(), &'static str> {
         &pages,
     )?;
     let driver = d.driver;
-    LISTENING.store(d.answers, Ordering::Relaxed);
-    without_interrupts(|| unsafe { *DISK.get() = Some(d) });
-    let keeper = sched::spawn_kernel("disk keeper", keeper, 0, false).ok_or("no thread for the keeper")?;
-    without_interrupts(|| disk().unwrap().keeper = keeper);
+    LISTENING[v].store(d.answers, Ordering::Relaxed);
+    without_interrupts(|| unsafe { (*DISKS.get())[v] = Some(d) });
+    let keeper = sched::spawn_kernel("disk keeper", keeper, v as u64, false).ok_or("no thread for the keeper")?;
+    without_interrupts(|| volume(v).unwrap().keeper = keeper);
     sched::keep(driver, keeper);
     Ok(())
 }
@@ -275,11 +416,12 @@ pub fn cut_power(count: u64, code: u32) -> bool {
 
 /// The keeper: whenever the driver has ended, its device stops reaching memory, and a new
 /// one starts with the same capabilities.
-extern "sysv64" fn keeper(_: u64) -> ! {
+extern "sysv64" fn keeper(v: u64) -> ! {
+    let v = v as usize;
     loop {
-        let d = disk().expect("the disk is started");
+        let d = volume(v).expect("the disk is started");
         let cut = CUT.load(Ordering::SeqCst);
-        if cut != 0 && !sched::running(d.driver) {
+        if v == SYSTEM && cut != 0 && !sched::running(d.driver) {
             kprintln!("HELIX-KERNEL: M7: the driver stopped in the middle of a request, and the power goes off now");
             crate::arch::exit((cut - 1) as u32);
         }
@@ -295,7 +437,10 @@ extern "sysv64" fn keeper(_: u64) -> ! {
                 Ok(id) => {
                     without_interrupts(|| d.driver = id);
                     sched::keep(id, d.keeper);
-                    kprintln!("HELIX-KERNEL: disk: the driver ended ({ending:?}); started again (start {number})");
+                    let which = if v == DATA { " of the data volume" } else { "" };
+                    kprintln!(
+                        "HELIX-KERNEL: disk: the driver{which} ended ({ending:?}); started again (start {number})"
+                    );
                 }
                 Err(why) => kprintln!("HELIX-KERNEL: disk: the driver ended and cannot start again: {why}"),
             }
@@ -311,6 +456,11 @@ pub fn report() -> Option<block::Report> {
     let report = block::read_report(&m.data[..m.len])?;
     d.disk_bytes = report.bytes;
     Some(report)
+}
+
+/// The disk's driver's name, once the disk is started (ampliacion.md, A1).
+pub fn driver_name() -> Option<&'static str> {
+    disk().map(|d| driver_program(d.device).0)
 }
 
 /// The disk's size in bytes, once the driver's self-test has reported.
@@ -343,14 +493,15 @@ pub fn tasks() -> (u64, u64) {
 /// Whether the kernel takes the messages sent to `channel` (the server's answers).
 #[inline(always)]
 pub fn listens(channel: u16) -> bool {
-    LISTENING.load(Ordering::Relaxed) == channel
+    LISTENING[SYSTEM].load(Ordering::Relaxed) == channel || LISTENING[DATA].load(Ordering::Relaxed) == channel
 }
 
-/// An answer of the file server: its slot gets it, and whoever waits runs.
-pub fn answer(m: &Message) {
+/// An answer of a file server, on `channel`: its slot gets it, and whoever waits runs.
+pub fn answer(channel: u16, m: &Message) {
+    let Some(v) = (0..VOLUMES).find(|&v| LISTENING[v].load(Ordering::Relaxed) == channel) else { return };
     let Some(a) = Answer::decode(&m.data[..m.len]) else { return };
-    let Some(d) = disk() else { return };
-    flush_closes(d);
+    flush_closes();
+    let Some(d) = volume(v) else { return };
     let s = a.slot as usize;
     let Some(slot) = d.slots.get_mut(s) else { return };
     let ours = matches!(*slot, Slot::Waiting { tag, .. } | Slot::Abandoned { tag } if tag == a.tag);
@@ -386,7 +537,7 @@ pub fn answer(m: &Message) {
         _ => false,
     };
     if ours && forgets {
-        forget_changed(&d.frames[s]);
+        forget_changed(v, &d.frames[s]);
     }
     match *slot {
         Slot::Waiting { owner, tag } if tag == a.tag => {
@@ -399,9 +550,10 @@ pub fn answer(m: &Message) {
 }
 
 /// Forgets the kept pages of the inodes a SYNC's answer in the slot of `frames` lists (all of
-/// the disk's, for u64::MAX). Pages mapped by a process stay with it; none is kept for the
-/// next.
-fn forget_changed(frames: &[u64; SLOT_PAGES as usize]) {
+/// the disk's, for u64::MAX), of volume `v`. Pages mapped by a process stay with it; none is
+/// kept for the next.
+fn forget_changed(v: usize, frames: &[u64; SLOT_PAGES as usize]) {
+    let mark = if v == DATA { VOLUME_INODES } else { 0 };
     let word = |i: usize| -> u64 {
         let at = DATA_OFFSET + i * 8;
         let page = memory::virt(frames[at / PAGE as usize]);
@@ -409,7 +561,11 @@ fn forget_changed(frames: &[u64; SLOT_PAGES as usize]) {
     };
     let count = word(0);
     if count == u64::MAX {
-        let mut inodes: Vec<u64> = kept_pages().keys().map(|&(inode, _)| inode).filter(|&i| i < LAYER_INODES).collect();
+        let mut inodes: Vec<u64> = kept_pages()
+            .keys()
+            .map(|&(inode, _)| inode)
+            .filter(|&i| i & VOLUME_INODES == mark && i & !VOLUME_INODES < LAYER_INODES)
+            .collect();
         inodes.dedup();
         for inode in inodes {
             forget(inode);
@@ -417,7 +573,7 @@ fn forget_changed(frames: &[u64; SLOT_PAGES as usize]) {
         return;
     }
     for i in 0..count.min((SLOT_DATA / 8 - 1) as u64) as usize {
-        forget(word(1 + i));
+        forget(word(1 + i) | mark);
     }
 }
 
@@ -502,7 +658,8 @@ pub fn fill(owner: u64, handle: u64, inode: u64, first: u64, count: u64) -> Resu
         for (i, &frame) in frames.iter().enumerate() {
             kept.insert((inode, first + i as u64), Kept::Filling(frame));
         }
-        disk().expect("sent").fills[slot as usize] = Some((inode, first));
+        let (v, s) = split(slot);
+        volume(v).expect("sent").fills[s] = Some((inode, first));
         Ok(slot)
     })
 }
@@ -532,21 +689,63 @@ pub fn ask_with(owner: u64, request: Request, path: Option<&[u8]>, data: &[u8]) 
     send(owner, request, path, &[], data)
 }
 
-/// The file server's address space (hito N9: where the pages of its writable layer are).
-pub fn server_root() -> Option<u64> {
-    sched::root_of(disk()?.fs)
+/// The address space of the file server that answered in `slot` (hito N9: where the pages of
+/// its writable layer are; V1: either volume's).
+pub fn server_root_of(slot: u8) -> Option<u64> {
+    sched::root_of(volume(split(slot).0)?.fs)
 }
 
-fn send(owner: u64, mut request: Request, path: Option<&[u8]>, lend: &[u64], data: &[u8]) -> Result<u8, NotSent> {
+/// V1: the data volume's tasks: (driver, file server).
+pub fn data_tasks() -> (u64, u64) {
+    volume(DATA).map_or((0, 0), |d| (d.driver, d.fs))
+}
+
+fn send(owner: u64, request: Request, path: Option<&[u8]>, lend: &[u64], data: &[u8]) -> Result<u8, NotSent> {
+    send_to(route(&request, path), owner, request, path, lend, data)
+}
+
+/// `send`, to volume `v`'s server: the slot it got, as the kernel gives it out.
+fn send_to(
+    v: usize,
+    owner: u64,
+    mut request: Request,
+    path: Option<&[u8]>,
+    lend: &[u64],
+    data: &[u8],
+) -> Result<u8, NotSent> {
+    let inside = if v == DATA { path.map(|p| inside_data(request.op, p)) } else { None };
+    let path = inside.as_deref().or(path);
+    request.handle &= !DATA_HANDLE;
     without_interrupts(|| {
-        let d = disk().ok_or(NotSent::Down)?;
+        flush_closes();
+        let d = volume(v).ok_or(NotSent::Down)?;
         if !sched::running(d.fs) {
             return Err(NotSent::Down);
         }
-        flush_closes(d);
         let s = d.slots.iter().position(|s| *s == Slot::Free).ok_or(NotSent::Busy)?;
         if ipc::queued(d.to_fs) == ipc::QUEUE {
             return Err(NotSent::Busy);
+        }
+        // U1: the credentials the request carries, told to this server before it, once.
+        if request.cred != 0 && !d.told.contains(&request.cred) {
+            let Some((uid, gid, g, n)) = crate::users::set(request.cred) else { return Err(NotSent::Down) };
+            if ipc::queued(d.to_fs) + 1 >= ipc::QUEUE {
+                return Err(NotSent::Busy);
+            }
+            let pair = |a: u32, b: u32| a as u64 | (b as u64) << 32;
+            let tell = Request {
+                op: op::CREDENTIALS,
+                slot: NO_SLOT,
+                tag: 0,
+                handle: request.cred as u64,
+                position: pair(uid, gid),
+                length: pair(g[0], g[1]),
+                path: pair(g[2], g[3]),
+                confined: n as u16,
+                cred: 0,
+            };
+            ipc::push(d.to_fs, message_of(&tell));
+            d.told.push(request.cred);
         }
         let tag = d.next_tag;
         d.next_tag += 1;
@@ -588,7 +787,7 @@ fn send(owner: u64, mut request: Request, path: Option<&[u8]>, lend: &[u64], dat
         d.slots[s] = Slot::Waiting { owner, tag };
         d.ops[s] = request.op;
         sched::wake(d.to_fs);
-        Ok(s as u8)
+        Ok((v * SLOTS + s) as u8)
     })
 }
 
@@ -608,54 +807,78 @@ pub fn close_handle(handle: u64) {
             handles[*count] = handle;
             *count += 1;
         }
-        if let Some(d) = disk() {
-            flush_closes(d);
-        }
+        flush_closes();
     })
 }
 
-/// Sends the closes that wait, while the server's queue has room.
-fn flush_closes(d: &mut Disk) {
+/// Sends the closes that wait, each to its handle's volume, while that server's queue has room.
+fn flush_closes() {
     let (handles, count) = unsafe { &mut *TO_CLOSE.get() };
-    while *count > 0 {
-        if ipc::queued(d.to_fs) == ipc::QUEUE {
-            return;
+    let mut i = *count;
+    while i > 0 {
+        i -= 1;
+        let handle = handles[i];
+        if let Some(d) = volume(if handle & DATA_HANDLE != 0 { DATA } else { SYSTEM }) {
+            if ipc::queued(d.to_fs) == ipc::QUEUE {
+                continue;
+            }
+            let handle = handle & !DATA_HANDLE;
+            let close = Request {
+                op: op::CLOSE,
+                slot: NO_SLOT,
+                tag: 0,
+                handle,
+                position: 0,
+                length: 0,
+                path: 0,
+                confined: 0,
+                cred: 0,
+            };
+            ipc::push(d.to_fs, message_of(&close));
+            sched::wake(d.to_fs);
         }
-        let handle = handles[*count - 1];
-        let close =
-            Request { op: op::CLOSE, slot: NO_SLOT, tag: 0, handle, position: 0, length: 0, path: 0, confined: 0 };
-        ipc::push(d.to_fs, message_of(&close));
-        sched::wake(d.to_fs);
+        // Sent, or its volume is not there: out of the list.
         *count -= 1;
+        handles[i] = handles[*count];
     }
 }
 
 /// The result in `slot`, once its answer has come (the slot stays the caller's until
 /// `free`).
 pub fn collect(slot: u8) -> Option<i64> {
-    without_interrupts(|| match disk()?.slots[slot as usize] {
-        Slot::Answered { result, .. } => Some(result),
-        _ => None,
+    let (v, s) = split(slot);
+    without_interrupts(|| {
+        let d = volume(v)?;
+        match d.slots[s] {
+            // V1: a handle of the data volume's server, marked.
+            Slot::Answered { result, .. } if v == DATA && result >= 0 && matches!(d.ops[s], op::OPEN | op::CREATE) => {
+                Some(result | DATA_HANDLE as i64)
+            }
+            Slot::Answered { result, .. } => Some(result),
+            _ => None,
+        }
     })
 }
 
 pub fn free(slot: u8) {
+    let (v, s) = split(slot);
     without_interrupts(|| {
-        if let Some(d) = disk() {
-            d.slots[slot as usize] = Slot::Free;
+        if let Some(d) = volume(v) {
+            d.slots[s] = Slot::Free;
         }
     })
 }
 
 /// `out.len()` bytes of the data `slot` holds, from `offset`.
 pub fn data(slot: u8, offset: usize, out: &mut [u8]) {
-    let Some(d) = disk() else { return };
+    let (v, slot) = split(slot);
+    let Some(d) = volume(v) else { return };
     let mut done = 0;
     while done < out.len() && offset + done < SLOT_DATA {
         let at = DATA_OFFSET + offset + done;
         let (page, within) = (at / PAGE as usize, at % PAGE as usize);
         let n = (PAGE as usize - within).min(out.len() - done).min(SLOT_DATA - offset - done);
-        let src = unsafe { memory::virt(d.frames[slot as usize][page]).add(within) };
+        let src = unsafe { memory::virt(d.frames[slot][page]).add(within) };
         unsafe { core::ptr::copy_nonoverlapping(src, out[done..].as_mut_ptr(), n) };
         done += n;
     }
@@ -663,18 +886,31 @@ pub fn data(slot: u8, offset: usize, out: &mut [u8]) {
 
 /// The attributes the server wrote in `slot`.
 pub fn attributes(slot: u8) -> Attributes {
-    let Some(d) = disk() else { return Attributes::default() };
-    let page = unsafe { core::slice::from_raw_parts(memory::virt(d.frames[slot as usize][0]), ATTRIBUTES) };
-    Attributes::decode(page)
+    let (v, slot) = split(slot);
+    let Some(d) = volume(v) else { return Attributes::default() };
+    let page = unsafe { core::slice::from_raw_parts(memory::virt(d.frames[slot][0]), ATTRIBUTES) };
+    let mut a = Attributes::decode(page);
+    if v == DATA {
+        a.inode |= VOLUME_INODES;
+    }
+    a
 }
 
 /// The path the server says a file it opened is, its links followed (OPEN and CREATE, hito
 /// N10): after the attributes in `slot`.
 pub fn resolved_path(slot: u8) -> Vec<u8> {
-    let Some(d) = disk() else { return Vec::new() };
-    let page = unsafe { core::slice::from_raw_parts(memory::virt(d.frames[slot as usize][0]), PAGE as usize) };
+    let (v, slot) = split(slot);
+    let Some(d) = volume(v) else { return Vec::new() };
+    let page = unsafe { core::slice::from_raw_parts(memory::virt(d.frames[slot][0]), PAGE as usize) };
     let rest = &page[ATTRIBUTES..];
-    rest[..rest.iter().position(|&c| c == 0).unwrap_or(0)].to_vec()
+    let path = rest[..rest.iter().position(|&c| c == 0).unwrap_or(0)].to_vec();
+    // V1: a path of the data volume, from the system's root.
+    match path.as_slice() {
+        b"" => path,
+        _ if v == SYSTEM => path,
+        b"/" => HOME.to_vec(),
+        _ => [HOME, path.as_slice()].concat(),
+    }
 }
 
 /// From a kernel thread: asks and waits for the answer. Gives (result, slot); the caller
@@ -685,9 +921,22 @@ pub fn call(request: Request, path: Option<&[u8]>) -> Result<(i64, u8), &'static
 
 /// `call`, with `data` in the slot's data (mejora 10: CONFINE).
 pub fn call_with(request: Request, path: Option<&[u8]>, data: &[u8]) -> Result<(i64, u8), &'static str> {
+    // V1: a confinement goes to both servers; to the data volume's, with its places from its
+    // root. The slot given back is the system's.
+    if request.op == op::CONFINE && data_volume() {
+        let (n, slot) = call_on(DATA, request, None, &confinement_inside_data(data))?;
+        free(slot);
+        let (m, slot) = call_on(SYSTEM, request, path, data)?;
+        return Ok((if n != 0 { n } else { m }, slot));
+    }
+    call_on(route(&request, path), request, path, data)
+}
+
+/// `call_with`, to volume `v`'s server (V1).
+pub fn call_on(v: usize, request: Request, path: Option<&[u8]>, data: &[u8]) -> Result<(i64, u8), &'static str> {
     let me = sched::current_task().0;
     let slot = loop {
-        match send(me, request, path, &[], data) {
+        match send_to(v, me, request, path, &[], data) {
             Ok(slot) => break slot,
             Err(NotSent::Busy) => sched::sleep(1),
             Err(NotSent::Down) => return Err("the file server is not running"),
@@ -752,7 +1001,7 @@ pub fn verify() -> Result<(i64, Vec<u8>), &'static str> {
 }
 
 fn request(op: u8, handle: u64, position: u64, length: u64) -> Request {
-    Request { op, slot: 0, tag: 0, handle, position, length, path: 0, confined: 0 }
+    Request { op, slot: 0, tag: 0, handle, position, length, path: 0, confined: 0, cred: 0 }
 }
 
 /// Why a file could not be read whole: Linux's error number (as execve gives it), and why.
@@ -853,13 +1102,15 @@ pub fn drop_file(frames: Vec<u64>) {
 
 /// A Linux task was freed: its slots are let go (its files were closed when it ended).
 pub fn ended(id: u64) {
-    let Some(d) = disk() else { return };
     without_interrupts(|| {
-        for slot in d.slots.iter_mut() {
-            match *slot {
-                Slot::Waiting { owner, tag } if owner == id => *slot = Slot::Abandoned { tag },
-                Slot::Answered { owner, .. } if owner == id => *slot = Slot::Free,
-                _ => {}
+        for v in 0..VOLUMES {
+            let Some(d) = volume(v) else { continue };
+            for slot in d.slots.iter_mut() {
+                match *slot {
+                    Slot::Waiting { owner, tag } if owner == id => *slot = Slot::Abandoned { tag },
+                    Slot::Answered { owner, .. } if owner == id => *slot = Slot::Free,
+                    _ => {}
+                }
             }
         }
     });

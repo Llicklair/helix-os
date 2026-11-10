@@ -1,0 +1,16 @@
+[Unit]
+Description=Hélix: whether this boot came up well (hito J); if not, the machine restarts
+Documentation=file:///usr/share/doc/helix/sistema.md
+After=helix.service helix-shell.service helix-desktop.service
+Before=boot-complete.target
+# A boot that does not come up well goes round again: systemd-boot counts it.
+FailureAction=reboot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/helix/health.sh
+RemainAfterExit=yes
+TimeoutStartSec=20min
+
+[Install]
+RequiredBy=boot-complete.target

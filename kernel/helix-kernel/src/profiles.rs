@@ -194,7 +194,7 @@ pub fn programs() -> Vec<Vec<u8>> {
 }
 
 fn request(op: u8, handle: u64, position: u64, length: u64) -> protocol::Request {
-    protocol::Request { op, slot: 0, tag: 0, handle, position, length, path: 0, confined: 0 }
+    protocol::Request { op, slot: 0, tag: 0, handle, position, length, path: 0, confined: 0, cred: 0 }
 }
 
 /// The file's text from the disk, through the file server's slot (not the pages the kernel

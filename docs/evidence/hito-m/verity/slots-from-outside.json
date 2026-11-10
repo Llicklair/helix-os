@@ -1,0 +1,26 @@
+{
+ "built: helix-a+2-1.efi": {
+  "slot": "helix-a",
+  "version": "1",
+  "verified": true,
+  "said": ""
+ },
+ "live, after the updates: helix-b+3.efi": {
+  "slot": "helix-b",
+  "version": "2",
+  "verified": true,
+  "said": ""
+ },
+ "live, after the updates: helix-a+0-3.efi": {
+  "slot": "helix-a",
+  "version": "3",
+  "verified": true,
+  "said": ""
+ },
+ "installed: helix-a+3.efi": {
+  "slot": "helix-a",
+  "version": "2",
+  "verified": true,
+  "said": ""
+ }
+}

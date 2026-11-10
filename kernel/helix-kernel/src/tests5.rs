@@ -139,8 +139,10 @@ pub fn run(r: &mut Report) {
     };
     let image = hex(&report.sha256);
     let image_ok = image == expected_image;
+    // virtio-blk, or nvme (ampliacion.md, D1), or ahci (D6).
+    let name = storage::driver_name().unwrap_or("?");
     r.check("N5", 1, "the driver, outside", rogue_stopped && image_ok && sched::running(driver), format_args!(
-        "no disk code in ring 0: the kernel enumerated PCI and gave `virtio-blk` (task {driver}) its device by a capability, its registers mapped and {} pages for DMA; it read the whole image in ring 3, {} bytes, SHA-256 {image}, the host's {expected_image} ({}); a `virtio-blk` that touched the byte after its device's registers: {rogue:?} ({}); the driver and the kernel went on",
+        "no disk code in ring 0: the kernel enumerated PCI and gave `{name}` (task {driver}) its device by a capability, its registers mapped and {} pages for DMA; it read the whole image in ring 3, {} bytes, SHA-256 {image}, the host's {expected_image} ({}); a `{name}` that touched the byte after its device's registers: {rogue:?} ({}); the driver and the kernel went on",
         pci::dma_frames(device), report.bytes, ok(image_ok), ok(rogue_stopped)));
 
     // --- N5.2 every file read by `fs` from helixfs, checked against its inode and the host.
@@ -279,6 +281,7 @@ fn cold_cache() {
         length: 1,
         path: 0,
         confined: 0,
+        cred: 0,
     };
     if let Ok((_, slot)) = storage::call(request, None) {
         storage::free(slot);

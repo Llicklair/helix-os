@@ -1,13 +1,23 @@
 #!/bin/sh
-# Installs the running Hélix Live onto a disk (docs/sistema.md, hito B):
+# Installs the running Hélix Live onto a disk (docs/sistema.md, hitos B, J, K and L):
 #
 #   helix-install /dev/vdb          asks for confirmation
 #   helix-install --yes /dev/vdb    does not ask
 #
-# GPT with an EFI system partition (systemd-boot, kernel and initrd) and an ext4 root;
-# the running system is copied over, without this live session's audit log and evidence,
-# and the boot entry points at the new root by its PARTUUID. The disk is wiped.
+# The same disk as Hélix Live's own (hito J): GPT with the EFI system partition (systemd-boot),
+# Hélix A and Hélix B (the two system slots, as big as the one running) and Datos (the rest).
+# The running slot is copied into A byte for byte (hito L: its file system and its dm-verity hash
+# tree, the very bytes the UKI's root hash names); B stays empty until the first update. Datos
+# gets what the person and the machine have now, without this live session's audit log and
+# evidence, nor its record of updates; it is a new partition, so the machine's identity (made from
+# Datos's PARTUUID) is a new one. The EFI system partition gets this one's systemd-boot and the
+# running slot's UKI, as they are, signed with the person's db (hito K): the UKI names no root
+# (the initrd finds the entry's slot on the disk it booted from), so nothing is signed here.
+# Hito M: A's entry with its 3 tries (every boot counts), the rescue entry as it is, and
+# systemd-boot's reboot-on-error; Datos without the live disk's record of what came up well. The
+# disk is wiped.
 set -eu
+. /usr/lib/helix/slot.sh
 
 YES=no
 [ "${1:-}" = "--yes" ] && { YES=yes; shift; }
@@ -16,49 +26,69 @@ ESP_MB=256
 say() { echo "helix-install: $*"; }
 
 [ -b "$DISK" ] || { say "$DISK is not a disk"; exit 2; }
-LIVE=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")
+SLOT=$(slot_partition || true)
+[ -b "$SLOT" ] || { say "the running system is not in a slot (root $(findmnt -no SOURCE /))"; exit 2; }
+LIVE=$(disk_of "$SLOT")
 [ "/dev/$LIVE" != "$DISK" ] || { say "$DISK holds the running system: refusing"; exit 2; }
+SLOT_MB=$(( $(blockdev --getsize64 "$SLOT") / 1048576 ))
+NEED_MB=$(( 2 + ESP_MB + 2 * SLOT_MB + 256 ))
+HAVE_MB=$(( $(blockdev --getsize64 "$DISK") / 1048576 ))
+[ "$HAVE_MB" -ge "$NEED_MB" ] || { say "$DISK has $HAVE_MB MiB: two slots of $SLOT_MB MiB and Datos need $NEED_MB"; exit 2; }
 if [ "$YES" != yes ]; then
   printf 'helix-install: this wipes %s (%s). Type YES to go on: ' "$DISK" "$(lsblk -dno SIZE,MODEL "$DISK")"
   read -r answer
   [ "$answer" = YES ] || { say "nothing done"; exit 1; }
 fi
 
-say "partitioning $DISK (GPT: EFI system ${ESP_MB} MiB, root the rest)"
-ROOT_UUID=$(cat /proc/sys/kernel/random/uuid)
+say "partitioning $DISK (GPT: EFI system ${ESP_MB} MiB, Hélix A and B ${SLOT_MB} MiB each, Datos the rest)"
+A_UUID=$(cat /proc/sys/kernel/random/uuid)
+B_UUID=$(cat /proc/sys/kernel/random/uuid)
 # Not sgdisk -q: with it, the new partitions are silently dropped.
 sgdisk -Z "$DISK" > /dev/null
-sgdisk -n 1:2048:+${ESP_MB}M -t 1:ef00 -c 1:"EFI system" \
-       -n 2:0:0 -t 2:8304 -c 2:"Helix root" -u 2:"$ROOT_UUID" "$DISK" > /dev/null
+sgdisk -n 1:2048:+${ESP_MB}M -t 1:ef00 -c 1:helix-esp \
+       -n 2:0:+${SLOT_MB}M -t 2:8304 -c 2:helix-a -u 2:"$A_UUID" \
+       -n 3:0:+${SLOT_MB}M -t 3:8304 -c 3:helix-b -u 3:"$B_UUID" \
+       -n 4:0:0 -t 4:8300 -c 4:helix-data "$DISK" > /dev/null
 udevadm settle
 case "$DISK" in *[0-9]) P="${DISK}p" ;; *) P="$DISK" ;; esac
 ESP=${P}1
-ROOT=${P}2
+A=${P}2
+DATA=${P}4
 
-say "formatting"
+say "formatting the EFI system partition and Datos"
 mkfs.vfat -F 32 -n HELIX-ESP "$ESP" > /dev/null
-mkfs.ext4 -q -F -L helix-root "$ROOT"
+mkfs.ext4 -q -F -L helix-data "$DATA"
 
-TARGET=$(mktemp -d)
-mount "$ROOT" "$TARGET"
-trap 'umount "$TARGET/boot/efi" 2> /dev/null; umount "$TARGET" 2> /dev/null; rmdir "$TARGET" 2> /dev/null' EXIT
+say "copying the system into slot A, byte for byte (version $(cat /etc/helix/version), verified by its UKI's root hash)"
+# Read-only under dm-verity, the slot does not change while it is read.
+dd if="$SLOT" of="$A" bs=4M conv=fsync status=none
 
-say "copying the system"
-cp -ax / "$TARGET/"
-# A fresh machine: its own identity, an empty audit log, no evidence from the live session.
-: > "$TARGET/etc/machine-id"
-rm -rf "$TARGET/var/lib/helix/audit.jsonl" "$TARGET/var/lib/helix/evidence" "$TARGET/tmp/"* 2> /dev/null || true
+WORK=$(mktemp -d)
+mkdir "$WORK/data" "$WORK/esp"
+trap 'umount "$WORK/esp" 2> /dev/null; umount "$WORK/data" 2> /dev/null; rmdir "$WORK/esp" "$WORK/data" "$WORK" 2> /dev/null' EXIT
 
-say "boot loader (systemd-boot) on the EFI system partition"
-mkdir -p "$TARGET/boot/efi"
-mount "$ESP" "$TARGET/boot/efi"
-E=$TARGET/boot/efi
-mkdir -p "$E/EFI/BOOT" "$E/loader/entries"
-cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi "$E/EFI/BOOT/BOOTX64.EFI"
-cp "$(ls /boot/vmlinuz-* | sort -V | tail -1)" "$E/vmlinuz"
-cp "$(ls /boot/initrd.img-* | sort -V | tail -1)" "$E/initrd.img"
-printf 'default helix.conf\ntimeout 0\n' > "$E/loader/loader.conf"
-printf 'title Hélix\nlinux /vmlinuz\ninitrd /initrd.img\noptions root=PARTUUID=%s rw console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1\n' \
-  "$ROOT_UUID" > "$E/loader/entries/helix.conf"
-echo "PARTUUID=$ROOT_UUID / ext4 defaults 0 1" > "$TARGET/etc/fstab"
-say "installed on $DISK (root PARTUUID $ROOT_UUID): boot from it"
+say "Datos: what the person and the machine have"
+mount "$DATA" "$WORK/data"
+D=$WORK/data
+cp -a /var/lib/helix-data/. "$D/"
+rm -rf "$D/helix/audit.jsonl" "$D/helix/evidence" "$D/update.json" \
+  "$D/updatecheck.jsonl" "$D/updatecheck-password" "$D/boot-good" 2> /dev/null || true
+
+say "boot loader on the EFI system partition: this one's systemd-boot and the running slot's UKI, signed"
+RUNNING_LABEL=$(blkid -o value -s PARTLABEL "$SLOT")
+UKI=$(ls /efi/EFI/Linux/"$RUNNING_LABEL"*.efi 2> /dev/null | head -n 1)
+[ -n "$UKI" ] || { say "the running slot ($RUNNING_LABEL) has no UKI in /efi/EFI/Linux: nothing to boot with"; exit 2; }
+mount "$ESP" "$WORK/esp"
+E=$WORK/esp
+mkdir -p "$E/EFI/BOOT" "$E/EFI/Linux" "$E/loader"
+cp /efi/EFI/BOOT/BOOTX64.EFI "$E/EFI/BOOT/BOOTX64.EFI"
+cp "$UKI" "$E/EFI/Linux/helix-a+3.efi"
+if [ -e /efi/EFI/Linux/helix-rescue.efi ]; then
+  cp /efi/EFI/Linux/helix-rescue.efi "$E/EFI/Linux/helix-rescue.efi"
+else
+  say "this disk has no rescue entry (/efi/EFI/Linux/helix-rescue.efi): the installed one has none either"
+fi
+printf 'default helix-*\ntimeout 0\nreboot-on-error auto\n' > "$E/loader/loader.conf"
+sync
+VERSION=$(cat /etc/helix/version)
+say "installed on $DISK (slot A PARTUUID $A_UUID, version $VERSION, with $(basename "$UKI") as helix-a+3.efi, and the rescue entry; slot B empty): boot from it"

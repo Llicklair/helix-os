@@ -11,7 +11,7 @@ use crate::ipc::{self, Cap, DEVICE, GRANT, GRANT_PAGES, Grant, MESSAGE, Message,
 use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, RECEIVED, SHARED, USER, USER_END, WRITABLE};
 use crate::sched::{self, Personality};
 use crate::trap::{TICKS, TrapFrame};
-use crate::{immune, input, linux, net, pci, storage};
+use crate::{immune, input, linux, net, pci, sound, storage};
 
 const WRITE: u64 = 0;
 const YIELD: u64 = 1;
@@ -32,6 +32,9 @@ const MEMORY: u64 = 13;
 /// Hito N12: sleeping until a tick (a driver that polls, between looks). Woken, the call runs
 /// again, so it is given the tick and not a length.
 const SLEEP: u64 = 14;
+/// ampliacion.md, D7: a port of a legacy device's (the i8042's 0x60 and 0x64), read and written.
+const PORT_IN: u64 = 15;
+const PORT_OUT: u64 = 16;
 
 const NO_RIGHT: i64 = -1;
 const BAD_CAP: i64 = -9;
@@ -78,6 +81,17 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         SHARE => share(f),
         UNMAP => unmap(f.rdi, f.rsi),
         MEMORY => memory_call(f.rdi, f.rsi),
+        PORT_IN => match legacy_port(f.rdi, f.rsi) {
+            Some(port) => crate::arch::inb(port) as i64,
+            None => NO_RIGHT,
+        },
+        PORT_OUT => match legacy_port(f.rdi, f.rsi) {
+            Some(port) => {
+                crate::arch::outb(port, f.rdx as u8);
+                0
+            }
+            None => NO_RIGHT,
+        },
         SLEEP if TICKS.load(Ordering::Relaxed) < f.rdi => return sched::wait_until(f.rdi, frame),
         SLEEP => 0,
         _ => NO_CALL,
@@ -195,11 +209,16 @@ fn send(f: &TrapFrame) -> i64 {
 #[inline(always)]
 fn deliver(channel: u16, message: Message) -> i64 {
     if storage::listens(channel) {
-        storage::answer(&message);
+        storage::answer(channel, &message);
         return 0;
     }
     if input::listens(channel) {
         input::deliver(channel, &message);
+        return 0;
+    }
+    // ampliacion.md, D4: the sound card's driver: its pages, its answers, what it played.
+    if sound::listens(channel) {
+        sound::deliver(&message);
         return 0;
     }
     // Hito N15: the network stack's answers fill their slot, and its events update the
@@ -272,6 +291,13 @@ fn map_grant(i: u8) -> (u64, u64) {
 /// The device capability in `slot`: its device's number.
 fn device(slot: u64) -> Option<u16> {
     sched::cap(slot).filter(|c| c.rights & DEVICE != 0).map(|c| c.channel)
+}
+
+/// D7: `port`, if the device capability in `slot` is a legacy device's that has it (the i8042:
+/// 0x60 and 0x64). No task touches any other port: `in` and `out` themselves fault in ring 3.
+#[inline(never)]
+fn legacy_port(slot: u64, port: u64) -> Option<u16> {
+    (device(slot) == Some(pci::LEGACY_I8042) && (port == 0x60 || port == 0x64)).then_some(port as u16)
 }
 
 /// device_config(slot, buffer): the device's configuration space, 256 bytes.

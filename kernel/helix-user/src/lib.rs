@@ -29,6 +29,16 @@ pub mod net {
     include!("../../net-protocol.rs");
 }
 
+/// How an input driver and the kernel talk (hito N12; ampliacion.md, D5).
+pub mod input {
+    include!("../../input-protocol.rs");
+}
+
+/// How the sound driver and the kernel talk (ampliacion.md, D4).
+pub mod sound {
+    include!("../../sound-protocol.rs");
+}
+
 pub mod call {
     pub const WRITE: u64 = 0;
     pub const YIELD: u64 = 1;
@@ -45,6 +55,8 @@ pub mod call {
     pub const UNMAP: u64 = 12;
     pub const MEMORY: u64 = 13;
     pub const SLEEP: u64 = 14;
+    pub const PORT_IN: u64 = 15;
+    pub const PORT_OUT: u64 = 16;
 }
 
 /// What a capability lets its holder do with the channel.
@@ -209,6 +221,17 @@ pub fn memory(at: u64, pages: u64) -> i64 {
 /// Sleeps until timer tick `tick` (hito N12: a driver that polls, between looks).
 pub fn sleep_until(tick: u64) {
     unsafe { syscall(call::SLEEP, tick, 0, 0) };
+}
+
+/// A port of the legacy device in `slot` (ampliacion.md, D7: the i8042's 0x60 and 0x64): its
+/// byte, or `error::NO_RIGHT`.
+pub fn port_in(slot: u64, port: u16) -> i64 {
+    unsafe { syscall(call::PORT_IN, slot, port as u64, 0) }
+}
+
+/// Writes `value` to a port of the legacy device in `slot`: 0, or `error::NO_RIGHT`.
+pub fn port_out(slot: u64, port: u16, value: u8) -> i64 {
+    unsafe { syscall(call::PORT_OUT, slot, port as u64, value as u64) }
 }
 
 /// Lets go of `pages` pages at `at`; how many were mapped.

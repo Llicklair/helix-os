@@ -20,7 +20,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::mem::size_of;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::arch::{self, Global, without_interrupts};
 use crate::gdt::{self, KERNEL_CS, KERNEL_DS};
@@ -82,6 +82,8 @@ struct Thread {
     passed_over: u8,
     /// The immune system isolated it: no turns, kept as it is (the evidence).
     frozen: bool,
+    /// G1: a signal stopped its process (SIGSTOP, SIGTSTP...): no turns until SIGCONT.
+    stopped: bool,
     personality: Personality,
     /// Its thread pointer (arch_prctl).
     fs_base: u64,
@@ -125,6 +127,7 @@ impl Thread {
             limited: false,
             passed_over: 0,
             frozen: false,
+            stopped: false,
             personality: Personality::Helix,
             fs_base: 0,
             gs_base: 0,
@@ -303,6 +306,40 @@ fn find(id: u64) -> Option<&'static mut Thread> {
     sched().slots.iter_mut().flatten().find(|t| t.id == id)
 }
 
+/// What a task is, as /proc/helix/tasks says it (ampliacion.md, A1).
+pub struct TaskInfo {
+    pub id: u64,
+    pub name: &'static str,
+    pub personality: Personality,
+    pub user: bool,
+    pub ended: bool,
+    pub frozen: bool,
+    pub limited: bool,
+    pub syscalls: u64,
+}
+
+/// Every task there is now (not the idle thread), in the order of the slots.
+pub fn tasks() -> Vec<TaskInfo> {
+    without_interrupts(|| {
+        sched()
+            .slots
+            .iter()
+            .flatten()
+            .filter(|t| !t.idle)
+            .map(|t| TaskInfo {
+                id: t.id,
+                name: t.name,
+                personality: t.personality,
+                user: t.user,
+                ended: t.ending.is_some(),
+                frozen: t.frozen,
+                limited: t.limited,
+                syscalls: t.syscalls,
+            })
+            .collect()
+    })
+}
+
 /// The name of task `id`, if it is there.
 pub fn name_of(id: u64) -> Option<&'static str> {
     without_interrupts(|| find(id).map(|t| t.name))
@@ -354,6 +391,11 @@ fn insert_at(mut thread: Thread) -> Option<(u64, usize)> {
             && l.pid == 0
         {
             l.pid = id;
+            // G1: one the kernel starts leads its own group and session; fork's child has its
+            // parent's.
+            if l.pgid == 0 {
+                (l.pgid, l.sid) = (id, id);
+            }
         }
         s.slots[free] = Some(thread);
         Some((id, free))
@@ -533,11 +575,12 @@ fn switch_once() -> *mut TrapFrame {
     let s = sched();
     let from = s.current;
     let now = TICKS.load(Ordering::Relaxed);
+    let held = PERSON.load(Ordering::Relaxed);
     let mut next = None;
     for step in 1..=MAX_THREADS {
         let i = (from + step) % MAX_THREADS;
         let Some(t) = s.slots[i].as_mut() else { continue };
-        if t.ending.is_some() || t.idle || t.wake_at > now || t.frozen {
+        if t.ending.is_some() || t.idle || t.wake_at > now || t.frozen || t.stopped || (held && t.linux.is_some()) {
             continue;
         }
         if t.blocked_on.is_some() {
@@ -874,6 +917,21 @@ pub fn freeze(id: u64) {
     without_interrupts(|| each_of_process(id, |t| t.frozen = true))
 }
 
+/// Only a person undoes them (R3; docs/ampliacion.md, P1): task `id`, and every thread of its
+/// process, runs as any other again.
+pub fn thaw(id: u64) {
+    without_interrupts(|| {
+        each_of_process(id, |t| {
+            t.frozen = false;
+            t.limited = false;
+        })
+    })
+}
+
+/// While the person's console is open (P1), no Linux task runs: nothing can draw over it, or
+/// imitate it.
+pub static PERSON: AtomicBool = AtomicBool::new(false);
+
 /// `f` for thread `id`, and for every other thread of its process if it is a Linux task.
 fn each_of_process(id: u64, mut f: impl FnMut(&mut Thread)) {
     let pid = find(id).and_then(|t| t.linux.as_deref().map(|l| l.pid));
@@ -886,6 +944,15 @@ fn each_of_process(id: u64, mut f: impl FnMut(&mut Thread)) {
             f(t);
         }
     }
+}
+
+/// G1: Linux thread `id` stops (its process was stopped by a signal), or goes on (SIGCONT).
+pub fn set_stopped(id: u64, stopped: bool) {
+    without_interrupts(|| {
+        if let Some(t) = find(id) {
+            t.stopped = stopped;
+        }
+    })
 }
 
 pub fn frozen(id: u64) -> bool {

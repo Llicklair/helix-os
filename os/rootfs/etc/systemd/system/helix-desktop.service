@@ -30,6 +30,8 @@ RuntimeDirectoryMode=0700
 Environment=LIBSEAT_BACKEND=seatd XDG_RUNTIME_DIR=/run/helix-desktop XDG_SESSION_TYPE=wayland
 Environment=WLR_RENDERER=pixman WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1
 EnvironmentFile=-/etc/helix/desktop.conf
+# Hito I: the keyboard layout the first boot's assistant chose (helix-setup writes it).
+EnvironmentFile=-/etc/helix/keyboard.conf
 ExecStart=/usr/bin/cage -d -- /usr/bin/python3 /usr/lib/helix/desktop/kiosk.py
 Restart=always
 RestartSec=3

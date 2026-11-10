@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Boots Hélix Live in QEMU (UEFI with OVMF, no network) and waits on the serial console for
 # the checks that run inside it (docs/sistema.md): the boot self-test (A3), the quiet check
-# (C2), the desktop check (D2, D3) and the user check (G2-G4). Then it takes a picture of
-# the first screen, the desktop (D1), and of the second console, helix top (A4).
+# (C2), the desktop check (D2, D3), the user check (G2-G4) and the first boot's assistant (hito
+# I), to which it sends one key through the monitor when it says it is ready for it (I2). Then
+# it takes a picture of the first screen, the desktop (D1), and of the second console, helix
+# top (A4).
 #   boot-test.sh <disk image> <out dir> [minutes]     CHECKS="SELFTEST QUIET" waits on fewer
 # With POWER=1 the machine gets the helix.powertest credential: the desktop's shell is
 # asked to power it off (G1), and the boot passes if it goes down by itself.
@@ -11,22 +13,20 @@ set -uo pipefail
 DISK=$1
 OUT=$2
 MINUTES=${3:-40}
-CHECKS=${CHECKS:-SELFTEST QUIET DESKTOP USER}
+# Hito M: BOOT-GOOD too, so that a boot the test ends has given its entry its tries back (every
+# boot counts: three boots cut before it would leave the slot without tries).
+CHECKS=${CHECKS:-SELFTEST QUIET DESKTOP USER SETUP-CHECK BOOT-GOOD}
 EXTRA=()
 [ -n "${POWER:-}" ] && EXTRA=(-smbios type=11,value=io.systemd.credential:helix.powertest=1)
-# UEFI firmware as two flash chips, code (read-only) and this machine's own variables:
-# OVMF_CODE cannot be loaded with -bios.
-CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
-VARS=/tmp/ovmf-vars-$$.fd
-cp /usr/share/OVMF/OVMF_VARS_4M.fd "$VARS"
-FIRMWARE=(-drive if=pflash,format=raw,readonly=on,file="$CODE" -drive if=pflash,format=raw,file="$VARS")
+# Hito K: another Hélix disk in the same machine (ALSO=<image>, read-only), that must not be booted from.
+[ -n "${ALSO:-}" ] && EXTRA+=(-drive file="$ALSO",format=raw,if=virtio,readonly=on)
+. "$(dirname "$0")/firmware.sh"
+firmware "/tmp/ovmf-vars-$$.fd"
 mkdir -p "$OUT"
 SERIAL=$OUT/serial.log
 : > "$SERIAL"
-echo "[boot] $(date +%T) QEMU, UEFI (OVMF), KVM: $([ -e /dev/kvm ] && echo yes || echo no, software)"
-ACCEL=tcg
-[ -e /dev/kvm ] && ACCEL=kvm
-qemu-system-x86_64 -machine q35,accel=$ACCEL -cpu max -smp 2 -m 2048 "${FIRMWARE[@]}" \
+echo "[boot] $(date +%T) QEMU, UEFI (OVMF, Secure Boot), KVM: $([ "$ACCEL" = kvm ] && echo yes || echo no, software)"
+qemu-system-x86_64 -machine "$MACHINE" -cpu max -smp 2 -m 2048 "${FIRMWARE[@]}" \
   -drive file="$DISK",format=raw,if=virtio -nic none -display none -vga std \
   -serial file:"$SERIAL" -monitor unix:/tmp/qemu-monitor,server,nowait "${EXTRA[@]}" 2> "$OUT/qemu.err" &
 QEMU=$!
@@ -82,7 +82,14 @@ if [ -n "${POWER:-}" ]; then
   [ "$result" = pass ]
   exit
 fi
+key_sent=no
 for _ in $(seq $((MINUTES * 12))); do
+  # Hito I2: the key that is `;` on an English keyboard, to the quick note.
+  if [ "$key_sent" = no ] && grep -aq "HELIX-SETUP-CHECK: ready for the key" "$SERIAL"; then
+    monitor "sendkey semicolon"
+    key_sent=yes
+    echo "[boot] $(date +%T) sent the key semicolon (I2)"
+  fi
   # Every check has to pass; any one failing ends the boot.
   passed=yes
   for c in $CHECKS; do

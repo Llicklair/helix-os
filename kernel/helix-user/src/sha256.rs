@@ -12,6 +12,7 @@ const K: [u32; 64] = [
     0xc67178f2,
 ];
 
+#[derive(Clone)]
 pub struct Sha256 {
     state: [u32; 8],
     block: [u8; 64],

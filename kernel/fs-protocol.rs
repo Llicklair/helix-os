@@ -172,6 +172,14 @@ pub mod op {
     /// driver, blocks it holds now, and the most it holds. With length 1, the cache is emptied
     /// first: what is read next comes from the disk (N5.5 and N5.6, which are about the driver).
     pub const CACHE: u8 = 40;
+    /// U1: credentials number `handle` from now on: the uid in `position`'s low half and the gid
+    /// in its high one; up to four supplementary groups in `length` and `path` (two in each, low
+    /// half first); how many, in `confined`. With NO_SLOT: nobody waits for it, and the kernel
+    /// sends it before the first request that carries that number.
+    pub const CREDENTIALS: u8 = 41;
+    /// U1: the owner becomes `position` and the group `length` (u32::MAX for either: as it is),
+    /// of the path in the slot or, with no path, of the handle's.
+    pub const CHOWN: u8 = 42;
 }
 
 /// One snapshot in SNAPSHOTS's answer (and in the disk's list, docs/helixfs.md).
@@ -294,6 +302,9 @@ pub const NO_FOLLOW: u64 = 1;
 pub const TO_CONNECT: u64 = 2;
 /// Inode numbers of the writable layer start here (the disk's are below).
 pub const LAYER_INODES: u64 = 1 << 32;
+/// ampliacion.md, V1: the kernel marks the inodes of the data volume (/home) with this bit, so
+/// that they are not taken for the system's; a file server never sees it.
+pub const VOLUME_INODES: u64 = 1 << 60;
 
 /// No slot: an answer nobody waits for.
 pub const NO_SLOT: u8 = 0xff;
@@ -318,6 +329,8 @@ pub mod error {
     pub const READ_ONLY: i64 = -30;
     /// Mejora 10: outside the request's confinement. The kernel says EACCES to the program.
     pub const CONFINED: i64 = -1013;
+    /// U1: what only root could do (EPERM), which nobody is.
+    pub const NOT_PERMITTED: i64 = -1;
 }
 
 #[derive(Clone, Copy)]
@@ -333,6 +346,9 @@ pub struct Request {
     pub path: u64,
     /// Mejora 10: the confinement the request is under (CONFINE), 0 for none.
     pub confined: u16,
+    /// U1: the credentials the request is under (CREDENTIALS), 0 for the kernel's own, which
+    /// nothing is denied.
+    pub cred: u16,
 }
 
 pub const REQUEST: usize = 48;
@@ -343,6 +359,7 @@ impl Request {
         b[0] = self.op;
         b[1] = self.slot;
         b[2..4].copy_from_slice(&self.confined.to_le_bytes());
+        b[4..6].copy_from_slice(&self.cred.to_le_bytes());
         for (i, v) in [self.tag, self.handle, self.position, self.length, self.path].iter().enumerate() {
             b[8 + i * 8..16 + i * 8].copy_from_slice(&v.to_le_bytes());
         }
@@ -363,6 +380,7 @@ impl Request {
             length: word(3),
             path: word(4),
             confined: u16::from_le_bytes([b[2], b[3]]),
+            cred: u16::from_le_bytes([b[4], b[5]]),
         })
     }
 }
@@ -433,9 +451,15 @@ impl Attributes {
         self.mode & 0o170000 == MODE_SOCKET
     }
 
-    /// Of the writable layer, so its pages can change (hito N9).
+    /// Of the writable layer, so its pages can change (hito N9); of either volume (V1).
     pub fn writable(&self) -> bool {
-        self.inode >= LAYER_INODES
+        self.inode & !VOLUME_INODES >= LAYER_INODES
+    }
+
+    /// On the sealed disk itself (hito N11): neither the writable layer's nor (V1) the data
+    /// volume's.
+    pub fn on_system_disk(&self) -> bool {
+        self.inode < LAYER_INODES
     }
 
     pub fn encode(&self) -> [u8; ATTRIBUTES] {

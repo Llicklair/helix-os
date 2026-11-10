@@ -1,0 +1,11 @@
+[Unit]
+Description=Hélix test image: the first boot's assistant, applied on the machine (hito I)
+After=helix-selftest.service helix-shell.service helix-desktopcheck.service helix-usercheck.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/lib/helix/setupcheck.py
+StandardOutput=journal
+
+[Install]
+WantedBy=graphical.target

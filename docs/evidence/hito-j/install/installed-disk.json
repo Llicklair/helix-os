@@ -1,0 +1,63 @@
+{
+ "partitions": {
+  "helix-esp": {
+   "number": 1,
+   "offset": 1048576,
+   "bytes": 268435456,
+   "type": "EFI system partition",
+   "partuuid": "e64eee10-8e14-4b3d-bd8f-461d27a2694d"
+  },
+  "helix-a": {
+   "number": 2,
+   "offset": 269484032,
+   "bytes": 2684354560,
+   "type": "Linux x86-64 root (/",
+   "partuuid": "e13f4f52-3bcd-45ac-9ebf-c032e6ba81f5"
+  },
+  "helix-b": {
+   "number": 3,
+   "offset": 2953838592,
+   "bytes": 2684354560,
+   "type": "Linux x86-64 root (/",
+   "partuuid": "c55aea1f-caa0-486c-adf0-2802ce72737c"
+  },
+  "helix-data": {
+   "number": 4,
+   "offset": 5638193152,
+   "bytes": 2951724544,
+   "type": "Linux filesystem",
+   "partuuid": "d4bafe32-c9d0-459d-8eff-9260705bc043"
+  }
+ },
+ "esp": {
+  "EFI/BOOT/BOOTX64.EFI": {
+   "sha256": "7249f158361155d814533d6771aa9734ae7a5041fd4bfbc5990479baf9571a22"
+  },
+  "loader/loader.conf": {
+   "sha256": "c57eb71f54087db6cda80d680d667b4324ea9989157ca680b9fa33ba541f3008",
+   "text": "default helix-*\ntimeout 0\n"
+  },
+  "loader/entries/helix-a.conf": {
+   "sha256": "fa81af01ce676d4162eba7c1c01307421dc6a896428f54445fe70a4b98651e64",
+   "text": "title H\u00e9lix 2 (ranura A)\nsort-key helix\nversion 2\nlinux /A/vmlinuz\ninitrd /A/initrd.img\noptions root=PARTUUID=e13f4f52-3bcd-45ac-9ebf-c032e6ba81f5 rw console=tty1 console=ttyS0,115200 lsm=landlock,lockdown,yama,integrity,apparmor,bpf systemd.show_status=1 panic=10\n"
+  },
+  "A/vmlinuz": {
+   "sha256": "41ba36d860aa0b0cd995f4ca8856d80249b244577e704929b55be13fbd1ebd2f"
+  },
+  "A/initrd.img": {
+   "sha256": "fb23d2b37365806c7fd3f049d12e675885c223642e1e4b933c4856088f472957"
+  }
+ },
+ "slots": {
+  "A": {
+   "sha256": "97bef8f2cdd62ad67afda481b861a18879ec834b3b070a591bdc5f50bdd95284",
+   "version": "2",
+   "fsck": 0
+  },
+  "B": {
+   "sha256": "9679aa8d70d80446e83955c51d2fe0cbc0af409a5202ee4c977a59a117372cff",
+   "version": null,
+   "fsck": null
+  }
+ }
+}

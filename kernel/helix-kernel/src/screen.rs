@@ -1,7 +1,10 @@
 //! The firmware's framebuffer, as the kernel leaves it: the Hélix ground and one bar per
-//! check of the boot test, which turns green when it passes and red when it fails. Text
-//! on screen comes later; the serial port says the details.
+//! check of the boot test, which turns green when it passes and red when it fails. And the
+//! person's console (docs/ampliacion.md, P1): a box of text the kernel draws over whatever is on
+//! the screen, in its own letters (font.txt), and puts back what it covered when it closes.
 
+use alloc::string::String;
+use alloc::vec::Vec;
 use helix_bootinfo::{BootInfo, Framebuffer};
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -106,6 +109,127 @@ fn fill(x: u32, y: u32, w: u32, h: u32, rgb: u32) {
     for row in y..(y + h).min(fb.height) {
         for col in x..(x + w).min(fb.width) {
             unsafe { base.add((row * fb.stride + col) as usize).write_volatile(pixel) };
+        }
+    }
+}
+
+/// The kernel's letters, the printable ASCII from ' ' on: each a row of 5 dots a byte, 7 rows,
+/// and how many dots it drops below the line, as font.txt draws them (read the first time they
+/// are needed).
+static GLYPHS: Global<Option<Vec<([u8; 7], u32)>>> = Global::new(None);
+const FONT: &str = include_str!("font.txt");
+/// Each dot is SCALE pixels square; a letter takes 6 dots across and 9 down, with its spaces.
+const SCALE: u32 = 2;
+const CELL_W: u32 = 6 * SCALE;
+const CELL_H: u32 = 9 * SCALE;
+const MARGIN: u32 = 12;
+const MOST_COLUMNS: u32 = 96;
+const TEXT: u32 = 0xe8eef7;
+const BOX: u32 = 0x0b1220;
+
+fn glyphs() -> &'static Vec<([u8; 7], u32)> {
+    let g = unsafe { &mut *GLYPHS.get() };
+    g.get_or_insert_with(|| {
+        let mut out = alloc::vec![([0u8; 7], 0); 95];
+        for line in FONT.lines().filter(|l| !l.starts_with("//") && l.len() >= 2) {
+            let c = line.as_bytes()[0];
+            if !(b' '..=b'~').contains(&c) {
+                continue;
+            }
+            let glyph = &mut out[(c - b' ') as usize];
+            let mut rows = line[2..].split_whitespace().peekable();
+            if let Some(drop) = rows.peek().and_then(|r| r.strip_prefix('+')).and_then(|d| d.parse().ok()) {
+                glyph.1 = drop;
+                rows.next();
+            }
+            for (row, dots) in rows.take(7).enumerate() {
+                glyph.0[row] = dots.bytes().fold(0, |m, d| m << 1 | (d == b'#') as u8);
+            }
+        }
+        out
+    })
+}
+
+/// What the console covers: where, its size, and the pixels that were there.
+struct Under {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    pixels: Vec<u32>,
+}
+
+static UNDER: Global<Option<Under>> = Global::new(None);
+
+fn pixel(fb: &Framebuffer, x: u32, y: u32) -> *mut u32 {
+    unsafe { (memory::virt(fb.base) as *mut u32).add((y * fb.stride + x) as usize) }
+}
+
+/// How many letters a line of the console holds.
+pub fn console_columns() -> usize {
+    framebuffer().map_or(0, |fb| ((fb.width.saturating_sub(4 * MARGIN) / CELL_W).min(MOST_COLUMNS)) as usize)
+}
+
+/// Draws the person's console with `lines` (each at most `console_columns` letters; anything
+/// out of the printable ASCII is a '?'), over whatever is on the screen: what it covers is kept
+/// the first time. False with no screen.
+pub fn console(lines: &[String]) -> bool {
+    let Some(fb) = framebuffer() else { return false };
+    let columns = console_columns() as u32;
+    let rows = (lines.len() as u32).min(fb.height.saturating_sub(4 * MARGIN) / CELL_H);
+    let (w, h) = (columns * CELL_W + 2 * MARGIN, rows * CELL_H + 2 * MARGIN + 6);
+    let (x, y) = ((fb.width - w) / 2, (fb.height - h) / 2);
+    let under = unsafe { &mut *UNDER.get() };
+    if under.as_ref().is_some_and(|u| (u.x, u.y, u.w, u.h) != (x, y, w, h)) {
+        console_close();
+    }
+    if under.is_none() {
+        let mut pixels = Vec::with_capacity((w * h) as usize);
+        for row in y..y + h {
+            for col in x..x + w {
+                pixels.push(unsafe { pixel(&fb, col, row).read_volatile() });
+            }
+        }
+        *under = Some(Under { x, y, w, h, pixels });
+    }
+    fill(x, y, w, h, BOX);
+    fill(x, y, w, 6, ACCENT);
+    let font = glyphs();
+    let color = if fb.format == 1 { TEXT } else { (TEXT & 0xff) << 16 | (TEXT & 0xff00) | (TEXT >> 16) };
+    for (r, line) in lines.iter().take(rows as usize).enumerate() {
+        let top = y + 6 + MARGIN + r as u32 * CELL_H;
+        for (i, c) in line.chars().take(columns as usize).enumerate() {
+            let c = if (' '..='~').contains(&c) { c as u8 } else { b'?' };
+            let left = x + MARGIN + i as u32 * CELL_W;
+            let (rows, drop) = &font[(c - b' ') as usize];
+            for (dy, bits) in rows.iter().enumerate() {
+                let dy = dy as u32 + drop;
+                for dx in 0..5 {
+                    if bits >> (4 - dx) & 1 == 0 {
+                        continue;
+                    }
+                    for sy in 0..SCALE {
+                        for sx in 0..SCALE {
+                            let (px, py) = (left + dx * SCALE + sx, top + dy * SCALE + sy);
+                            unsafe { pixel(&fb, px, py).write_volatile(color) };
+                        }
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+/// The console closes: what it covered is back as it was.
+pub fn console_close() {
+    let Some(fb) = framebuffer() else { return };
+    let Some(u) = (unsafe { &mut *UNDER.get() }).take() else { return };
+    let mut i = 0;
+    for row in u.y..u.y + u.h {
+        for col in u.x..u.x + u.w {
+            unsafe { pixel(&fb, col, row).write_volatile(u.pixels[i]) };
+            i += 1;
         }
     }
 }

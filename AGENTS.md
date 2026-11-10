@@ -378,6 +378,117 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     cero al darlo: las pilas del núcleo, desde la mejora 12. Una orden que va varias veces más
     lenta solo en arranques completos se mira con `perf` junto a QEMU, con los símbolos de su
     versión (`tb_invalidate_phys_page_range`, `notdirty_write`): así se encontró en la mejora 11.
+  - Desde el 2026-11-07 (docs/ampliacion.md) se construye primero y las tandas van después. Un
+    arranque del sistema es `ONLY=SYS RUNS=1 bash kernel/run.sh`: el núcleo arranca `helix-launch`
+    (`system.rs`, con su guardián) y `tests_sys.rs` lo usa como una persona en la consola. Los
+    arranques de prueba no lo arrancan: cuentan las tareas de Linux que quedan.
+  - `helix-launch` lee también `/etc/helix/services.d/*` (`kernel/services.d/`). Lo que escribe cada
+    servicio va a `/tmp/helix/log/NOMBRE.log`, y `helix-launchctl` le pregunta por
+    `/tmp/helix/launch.sock`. Todo en `/tmp/helix` porque el sistema sellado solo escribe en sus
+    sitios de datos. Un servicio bajo demanda puede escuchar en `tcp:127.0.0.1:PUERTO`, nunca en otra
+    dirección.
+  - `helix-api` y `helix-mcp` (`kernel/helix-api`) llevan su propio JSON y su propio HTTP: el
+    espacio de trabajo del núcleo no toma nada de fuera (N1.6). Leen `/proc/helix` (`procfs.rs`,
+    `helix_file`) y hablan con el gestor por su socket. Ninguno cambia la ley, el sistema inmune ni
+    los perfiles: eso solo se propone (`/dev/helix/proposals`, P1), y lo aprueba una persona (R3).
+  - P1, el canal de la persona (`helix-kernel/src/person.rs`): las propuestas las guarda el núcleo, y
+    quién propone lo anota él. Solo se aprueba en la consola de la persona, que abre Ctrl+Alt+H visto
+    en `input::deliver`, antes que ningún programa.
+    - Mientras está abierta, `sched::PERSON` deja sin turno a todas las tareas de Linux, y sus
+      teclas no llegan a nadie. Al cerrarla, `let_keys_go` suelta las teclas que los programas vieron
+      bajar.
+    - El núcleo dibuja con su propia letra (`helix-kernel/src/font.txt`) y devuelve lo que tapó.
+    - Solo `person.rs` crea una `HumanAuthorization` en el núcleo (`check.sh`).
+    - Se prueba con `ONLY=P1 RUNS=0 bash kernel/run.sh`: QMP hace de persona.
+    - No añadas ficheros a `/proc/helix`: SYS.5 cuenta 8.
+  - El disco puede ir en un NVMe (`DISK=nvme`) y la red en una e1000 (`NIC=e1000`), solo para
+    desarrollo: los arranques que cuentan siguen con virtio.
+  - D5, USB: un driver `xhci` por controlador (`helix-user/src/bin/xhci.rs`) para todo lo HID de
+    sus puertos raíz; dice qué es cada dispositivo con `kernel/input-protocol.rs` (NAME, KEYS, HELLO
+    y GONE), que incluyen el núcleo y los drivers. El núcleo numera `/dev/input/eventN` por orden de
+    aparición, detrás de los virtio (los de N12 no cambian de número). `xhci/hid.rs` imita a
+    `hid-input` de Linux y a su núcleo de entrada (`MSC_SCAN` antes de cada tecla, la rueda en clics
+    y en alta resolución, nada de lo repetido): un cambio ahí se compara con Linux con
+    `ONLY=D5 RUNS=0 bash kernel/run.sh` (`D5_TRACE=1` añade la traza del xHCI de QEMU).
+  - El nombre y la versión de un dispositivo USB son los de `usbhid`: el fabricante y el producto
+    (sin sufijo de aplicación), y la versión es el `bcdHID` del descriptor HID, no `bcdDevice`.
+  - QEMU da cada evento de QMP al dispositivo activo de su clase: un teclado USB se activa al
+    crearse, un ratón o una tableta la primera vez que se le piden informes. Los botones y la rueda
+    van al último que se activó (la tableta en los dos sistemas). Y con un solo puerto libre, QEMU
+    enchufa un hub suyo: por eso `qemu-xhci,p2=8,p3=8`.
+  - En la prueba de D5 el núcleo lee `/tmp/d5.log` de `linux-check teclas` cada cuarto de segundo
+    y lo pasa al puerto serie, para que el host vea «D5 ready» y «D5 device d» mientras corre. No uses
+    `tests_m7::text` para eso: recorta el final y la última línea esperaría a la siguiente.
+  - D4, sonido: el driver `virtio-snd` (`helix-user/src/bin/virtio-snd.rs`) comparte su búfer con
+    el **núcleo** (`kernel/sound-protocol.rs`): es el único canal en el que el núcleo toma páginas
+    (`sound::deliver` se queda la concesión) y escribe en ellas por el mapa directo. Hasta dónde
+    llegan las muestras va en la página de control (GIVEN), no en mensajes: la cola de órdenes del
+    driver tiene 16 sitios.
+  - `sound.rs` sigue los estados de ALSA. Las llamadas que esperan (HW_PARAMS, PREPARE, DRAIN y
+    WRITEI_FRAMES) se repiten al despertar: HW_PARAMS vuelve a elegir con la misma estructura, las
+    órdenes al driver recuerdan `pending` y `answer`, y WRITEI guarda lo escrito en `p.written`,
+    el mismo campo que las tuberías.
+  - Al driver solo van periodos enteros, como el `virtio_snd` de Linux 6.8, y DRAIN completa el
+    último con silencio. Por eso un *xrun* solo se ve cuando lo tocado alcanza a lo escrito.
+  - `linux-check sonido` y `helix-sound` usan el mismo `helix-sound/src/alsa.rs` (`#[path]`), las
+    llamadas de ALSA sin `alsa-lib`. Las señales de `linux-check/src/d4.rs` y de `kernel/d4.py`
+    tienen que ser las mismas. Se prueba con `ONLY=D4 RUNS=0 bash kernel/run.sh`.
+  - El `virtio_snd` de Linux está en `linux-modules-extra` (113 MB): `run.sh` lo baja solo con
+    `ONLY=D4`. QEMU graba lo que suena con `-audiodev wav` a 48000 Hz: con su frecuencia por defecto,
+    44100, remuestrearía y las muestras no cuadrarían. El aviso «Could not create a backend for
+    voice virtio-sound.in» es del WAV, que no graba.
+  - La segunda tanda (docs/ampliacion.md, «un sistema de verdad») compara con Linux por
+    `kernel/both.sh`: `ONLY=BOTH PIECE=G1 RUN="/usr/bin/linux-check grupos" RUNS=0 bash
+    kernel/run.sh`. Hélix corre la orden desde el fichero de arranque `both.boot`
+    (`tests_both.rs`), y Linux, desde su init. `both.py` compara las líneas «PIECE ...» y quita
+    antes los códigos de terminal que OVMF escribe por el puerto serie.
+  - G1: cada proceso que arranca el núcleo lidera su grupo y su sesión (`sched.rs`, al darle su
+    pid), y `fork` los hereda. Las señales de parar paran todo el proceso en el acto, como un
+    final (`signals::stop_group`): un hilo parado no recibe turno (`stopped`, aparte del
+    `frozen` del sistema inmune). `SIGCONT` lo reanuda al mandarse, antes de mirar qué hace con
+    él.
+  - Un proceso que hace `setsid` deja su grupo huérfano (su padre está en otra sesión): ahí
+    `SIGTSTP`, `SIGTTIN` y `SIGTTOU` se descartan, como en Linux. Una prueba que quiera parar
+    con ellas pone al hijo en un grupo suyo.
+  - Y1, los pseudoterminales (`tty.rs`): la disciplina de línea sigue a la de Linux, carácter a
+    carácter (`receive`, `erase`, `output_char`). Un cambio ahí se compara con
+    `ONLY=BOTH PIECE=Y1 RUN="/usr/bin/linux-check tty" RUNS=0`, que también corre el `sh`
+    interactivo de BusyBox y compara lo que escribe byte a byte.
+  - El terminal de control es de la sesión (`Pty::session`), no del proceso: `/dev/tty` busca el
+    que tiene la sesión. Las señales de ^C, ^Z y `SIGWINCH` van al grupo en primer plano con
+    `signals::send_group`.
+  - Una prueba de terminales que corra en Linux tiene que cerrar el maestro en los hijos que hace:
+    lo heredan con `fork`, y el esclavo no se cuelga mientras quede uno abierto.
+  - K1, `helix-term` (`kernel/helix-term`): dibuja con la misma `font.txt` que el núcleo, y
+    `kernel/k1.py` lee las capturas de QMP letra a letra con ella. Si cambias la letra o el
+    tamaño de la celda (12 por 18), cambia los dos.
+  - El servicio `consola` (`kernel/services.d/consola`) se mantiene vivo en todo arranque del
+    sistema: sin pantalla, `helix-term` espera sin hacer nada.
+  - E1: `reboot` (169) lo pueden pedir el gestor (`system::manager`) y una persona, un proceso
+    cuya sesión tiene terminal de control (`tty::has_control`). Un servicio o un agente, no.
+    `power.rs` lee de AML solo el paquete detrás de `_S5_`. Un arranque que apaga no llega a su
+    veredicto: `kernel/e1.sh` mira la salida de QEMU y el evento `SHUTDOWN` de QMP.
+  - U1, los usuarios, sin root: un proceso solo cambia de usuario por `/dev/helix/login`
+    (`login.rs`), con la contraseña. Ningún `fs` deja a nadie saltarse los permisos, salvo al
+    propio núcleo (credenciales 0): las peticiones de un hilo del núcleo no miran permisos, las
+    de un programa de Linux sí (`linux.rs`, `ask_with`). Las contraseñas de prueba están en
+    `kernel/accounts.py`, y `/etc/shadow` es del usuario 0, que no es nadie. `helix-term` entra
+    antes del intérprete: una prueba de pantalla tiene que entrar primero (`k1.py`, `login`).
+  - V1, el volumen de datos: `storage.rs` lleva dos volúmenes (`SYSTEM` y `DATA`), y cada
+    petición va al suyo por la ruta (`/home`), por el *handle* (`DATA_HANDLE`, el bit 40) o, si es
+    `SYNC` sin *handle*, al de datos. Los inodos del de datos llevan `VOLUME_INODES` (el bit 60):
+    para saber si un fichero está en el disco sellado, `Attributes::on_system_disk`, no
+    `writable`. Una ranura (`slot`) que da `storage` es la del sistema o, desde `SLOTS`, la del de
+    datos: no la uses como índice de un solo volumen.
+  - D6, AHCI: el driver de un disco SATA elige el puerto por lo que hay en el disco (el primero
+    con la marca de helixfs en el bloque 0 o 1). En QEMU, la partición de arranque va siempre en
+    el puerto 0 del AHCI de q35, y el disco de Hélix en el 2 (`DISK=ahci`). QEMU no deja un disco
+    IDE de solo lectura: el sellado va con `snapshot=on`.
+  - D7, el teclado PS/2: el único driver que toca puertos, y solo 0x60 y 0x64, por `port_in` y
+    `port_out` con la capacidad `pci::LEGACY_I8042`. Ninguna otra tarea del anillo 3 debe tocar
+    puertos: no le des a nadie `IOPL` ni un mapa de E/S en la TSS. Lo que una tarea escribe sale
+    por el puerto serie detrás de `HELIX-TASK <nombre>: `, y las pruebas que lo buscan no lo
+    anclan al principio de la línea.
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).
