@@ -1,4 +1,5 @@
-//! The first serial port (COM1): the kernel's console and its test report.
+//! The first serial port (COM1): the kernel's console and its test report. Everything it says
+//! is also kept (log.rs, mejora 14), for a PC with nobody at the other end of the port.
 
 use core::fmt::{self, Write};
 
@@ -21,6 +22,7 @@ struct Port;
 
 impl Write for Port {
     fn write_str(&mut self, s: &str) -> fmt::Result {
+        crate::log::keep(s); // mejora 14: kept, for the stick and the screen
         for b in s.bytes() {
             if b == b'\n' {
                 send(b'\r');

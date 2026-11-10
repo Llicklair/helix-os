@@ -47,3 +47,7 @@ program!(VIRTIO_NET, "virtio-net");
 program!(NET, "net");
 // ampliacion.md, D2: the driver of Intel's e1000 cards, which speaks to `net` as virtio-net does.
 program!(E1000, "e1000");
+// Mejora 14: the internal disks' drivers, which only read: no command of theirs writes
+// (tests_m14.rs; check.sh looks). D1's `nvme` and D6's `ahci` also write.
+program!(NVME_READ, "nvme-read");
+program!(AHCI_READ, "ahci-read");

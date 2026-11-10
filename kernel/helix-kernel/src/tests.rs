@@ -11,7 +11,7 @@ use helix_bootinfo::BootInfo;
 
 use crate::arch::{self, EXIT_FAIL, EXIT_PASS};
 use crate::memory::{self, PAGE, WRITABLE};
-use crate::{heap, sched, screen, trap};
+use crate::{heap, sched, trap};
 
 const STRESS_ALLOCATIONS: u64 = 100_000;
 const STRESS_SWITCHES: u64 = 10_000;
@@ -21,28 +21,10 @@ pub struct Report {
 }
 
 impl Report {
-    /// Check `n` of hito `hito` ("N1", "N2"): a line on the serial port and a bar on screen.
+    /// Check `n` of hito `hito` ("N1", "N2"): a line on the serial port, which the screen shows
+    /// too (screen.rs, mejora 14).
     pub fn check(&mut self, hito: &str, n: u32, name: &str, ok: bool, detail: core::fmt::Arguments) {
         kprintln!("HELIX-KERNEL: {hito}.{n} {name}: {} ({detail})", if ok { "PASS" } else { "FAIL" });
-        let bar = match hito {
-            "N1" => n - 1,
-            "N2" => 6 + n - 1,
-            "N3" => 12 + n - 1,
-            "N4" => 18 + n - 1,
-            "N5" => 24 + n - 1,
-            "N6" => 30 + n - 1,
-            "N7" => 42 + n - 1,
-            "N8" => 48 + n - 1,
-            "N9" => 54 + n - 1,
-            "N10" => 59 + n - 1,
-            "N11" => 64 + n - 1,
-            _ => 36 + n - 1,
-        };
-        if ok {
-            screen::passed(bar)
-        } else {
-            screen::failed(bar)
-        }
         self.failed |= !ok;
     }
 
@@ -184,6 +166,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_d4::run(&mut r);
         verdict(r)
     }
+    // Mejora 14: the boot of the internal disks (kernel/m14.sh) tests only those.
+    if crate::tests_m14::disks_boot() {
+        arch::enable_interrupts();
+        crate::tests_m14::disks(&mut r);
+        verdict(r)
+    }
     // Mejora 11: the boot of a disk that can be written (kernel/m11.sh) tests only its C3.
     if crate::tests_m11::written_boot() {
         arch::enable_interrupts();
@@ -270,7 +258,6 @@ pub fn run(info: &BootInfo) -> ! {
         ok(verified)));
 
     // --- N1.6 is counted outside (kernel/run.sh): lines of code, and no dependencies.
-    screen::passed(5);
 
     SPIN.store(false, Ordering::Relaxed);
     // A run for one hito while it is built (kernel/run.sh with ONLY=N10, N11, M9, M10, M11, M12 or SYS (the
@@ -333,6 +320,11 @@ pub fn run(info: &BootInfo) -> ! {
     crate::tests_m11::run(&mut r, n11);
     crate::tests_m7::readonly(&mut r);
     crate::tests_m12::run(&mut r);
+    // Mejora 14: on a boot from the stick, its driver writes nowhere but its results (P2).
+    if crate::storage::on_stick() {
+        crate::tests_m14::stick(&mut r);
+        crate::tests_m14::keyboard(&mut r);
+    }
     verdict(r)
 }
 
@@ -345,12 +337,25 @@ fn n11_passed(r: &mut Report) -> bool {
 }
 
 fn verdict(r: Report) -> ! {
-    if r.failed {
-        kprintln!("HELIX-KERNEL: FAIL");
-        arch::exit(EXIT_FAIL);
+    let code = if r.failed { EXIT_FAIL } else { EXIT_PASS };
+    kprintln!("HELIX-KERNEL: {}", if r.failed { "FAIL" } else { "PASS" });
+    if crate::storage::on_stick() {
+        // Mejora 14: all of it saved on the stick first (P2), said after without HELIX-, so
+        // that the screen keeps what was saved. Then QEMU ends; a PC, which has no
+        // isa-debug-exit, starts again (P1).
+        match crate::storage::save_log() {
+            Some(bytes) => {
+                let (kept, dropped) = crate::log::kept();
+                kprintln!(
+                    "log: {bytes} bytes saved on the stick's third partition, of {kept} kept ({dropped} did not fit)"
+                )
+            }
+            None => kprintln!("log: the stick's driver did not say it saved the log"),
+        }
+        arch::outl(0xf4, code);
+        crate::power::reboot()
     }
-    kprintln!("HELIX-KERNEL: PASS");
-    arch::exit(EXIT_PASS)
+    arch::exit(code)
 }
 
 fn ok(b: bool) -> &'static str {

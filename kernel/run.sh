@@ -44,6 +44,7 @@
 #   ONLY=BOTH PIECE=G1 RUN="/usr/bin/linux-check grupos" RUNS=0 bash kernel/run.sh   kernel/both.sh: one order on Hélix and on Linux
 #   ONLY=K1 RUNS=0 bash kernel/run.sh    kernel/k1.sh alone: helix-term on the screen, QMP as the person (ampliacion.md, K1)
 #   ONLY=E1 RUNS=0 bash kernel/run.sh    kernel/e1.sh alone: powering off and rebooting (ampliacion.md, E1)
+#   ONLY=M14 RUNS=0 bash kernel/run.sh   kernel/m14.sh alone: the internal disks, only read, and the stick (docs/nucleo.md, mejora 14)
 #   bash kernel/run.sh        RUNS=1 bash kernel/run.sh        M7_ONLY=1 bash kernel/run.sh        M8_ONLY=1 bash kernel/run.sh
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -320,6 +321,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEO
     [ "$ONLY" = BOTH ] && bash /k/both.sh
     [ "$ONLY" = K1 ] && bash /k/k1.sh
     [ "$ONLY" = E1 ] && bash /k/e1.sh
+    [ "$ONLY" = M14 ] && bash /k/m14.sh
     exit 1
   fi
   # Hito N11: the boots of two disks the host changed.

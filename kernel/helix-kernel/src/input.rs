@@ -94,6 +94,37 @@ fn controllers() -> &'static mut Vec<(u16, u64)> {
     unsafe { &mut *CONTROLLERS.get() }
 }
 
+/// Mejora 14: the xHCI controllers whose driver the disk starts (storage.rs), as (device,
+/// channel): that driver serves the USB stick, and says what its input devices say too.
+static TAKEN: Global<Vec<(u16, u16)>> = Global::new(Vec::new());
+
+fn taken(device: u16) -> bool {
+    without_interrupts(|| unsafe { &*TAKEN.get() }.iter().any(|t| t.0 == device))
+}
+
+/// Mejora 14: the channel for what the input devices of xHCI controller `device` say, when its
+/// driver is the disk's: made the first time, the same for a driver started again.
+pub fn usb_channel(device: u16) -> Result<u16, &'static str> {
+    without_interrupts(|| {
+        let taken = unsafe { &mut *TAKEN.get() };
+        if let Some(&(_, channel)) = taken.iter().find(|t| t.0 == device) {
+            return Ok(channel);
+        }
+        let channel = ipc::create().ok_or("no room for another channel")?;
+        CHANNELS.fetch_or(1 << (channel % 64), Ordering::Relaxed);
+        taken.push((device, channel));
+        Ok(channel)
+    })
+}
+
+/// Mejora 14: that controller's driver, started (again) by the disk.
+pub fn usb_driver(channel: u16, driver: u64) {
+    without_interrupts(|| match controllers().iter_mut().find(|c| c.0 == channel) {
+        Some(c) => c.1 = driver,
+        None => controllers().push((channel, driver)),
+    })
+}
+
 /// Starts a driver for every virtio-input device and every xHCI controller there is, once: how
 /// many virtio-input devices there are (the USB ones come when their driver finds them).
 pub fn start() -> Result<usize, &'static str> {
@@ -125,7 +156,8 @@ pub fn start() -> Result<usize, &'static str> {
         )?;
         PS2.store(driver, Ordering::Relaxed);
     }
-    for n in pci::find_all_class(XHCI_CLASS) {
+    // A controller whose driver the disk started (mejora 14) has its driver already.
+    for n in pci::find_all_class(XHCI_CLASS).into_iter().filter(|n| !taken(*n)) {
         let channel = ipc::create().ok_or("no room for another channel")?;
         CHANNELS.fetch_or(1 << (channel % 64), Ordering::Relaxed);
         let driver = task::spawn(

@@ -42,7 +42,7 @@ struct Device {
 }
 
 /// /dev/input/event`n`, if it is a USB device: it, its name and its four numbers.
-fn usb(n: u32) -> Option<(File, String, [u16; 4])> {
+pub(crate) fn usb(n: u32) -> Option<(File, String, [u16; 4])> {
     let file =
         std::fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(format!("/dev/input/event{n}")).ok()?;
     let fd = file.as_raw_fd() as u64;

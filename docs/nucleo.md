@@ -3312,3 +3312,75 @@ apunta como pasó.
 - **Las interrupciones**: los drivers sondean, como hoy. Lo que eso cuesta, se mide en P8.
 - **Otros PCs**: solo este. Otro PC puede necesitar otros drivers.
 - **Hélix Live** no cambia: su Linux ya tiene todos estos drivers.
+
+**Al escribir el código: lo que ya había en `main` (2026-11-10).** Los criterios se fijaron sin
+mirar `main`. Allí, desde el 7 y el 8 de noviembre, ya había drivers que la mejora 14 iba a escribir
+([`ampliacion.md`](ampliacion.md)):
+- D1, `nvme`; D2, `e1000`, que ya conoce el 82574L; D5, `xhci`, para teclados y ratones; D6, `ahci`;
+- D7, el teclado PS/2; E1, apagar y reiniciar por ACPI.
+
+El código que se había empezado los repetía, y no se llegó a guardar. Marcos decidió el mismo día
+usar los de `main`. Los criterios no se mueven; el diseño cambia así:
+- **`xhci` es el de D5**, una tarea por controladora, y se le añade el pendrive: almacenamiento
+  masivo (Bulk-Only y SCSI) y su GPT. Tiene que ser el mismo driver: en el PC, el teclado y el
+  pendrive van por la misma controladora. El teclado va por el HID de D5, con el protocolo de
+  informes, como en Linux, y no por el de arranque. P4 pide lo mismo.
+- **Los discos internos no los leen `nvme` ni `ahci`.** Los de D1 y D6 escriben, y P5 pide que en el
+  código no haya ninguna orden de escritura. Los leen otros dos drivers, `nvme-read` y `ahci-read`,
+  que solo leen, y `check.sh` lo comprueba en ellos.
+- **`e1000e` es el `e1000` de D2**, y se le añade el I219-V.
+- **El reinicio** al acabar es el de E1.
+- **La letra**: la consola de P1 ([`ampliacion.md`](ampliacion.md)) ya tiene una, de 5×7 puntos
+  (`font.txt`). Las líneas de las pruebas van con la de 8×16 (`font.rs`), como dice el diseño.
+- **En el PC, el disco del sistema es el pendrive.** Hoy, sin `virtio-blk`, el núcleo toma como disco
+  del sistema el NVMe o el SATA (D1 y D6). En el PC son los discos de Windows: allí el disco del
+  sistema es la segunda partición del pendrive, y a los discos internos solo llegan `nvme-read` y
+  `ahci-read`.
+
+**Cómo se hace, lo que los criterios dejaban abierto** (2026-11-10, antes de probarlo):
+- **El disco del sistema desde el pendrive**: un fichero de arranque, `stick.boot`, se lo dice al
+  núcleo. Entonces el núcleo arranca `xhci` una sola vez por la controladora, con lo de los dos:
+  - el canal de su teclado (lo que `input.rs` daba a D5);
+  - los tres canales de un driver de disco.
+  `xhci` sirve la segunda partición a `fs` como `virtio-blk` sirve su disco, de solo lectura,
+  porque está sellado. Con `stick.boot`, ningún disco de dentro del PC es nunca el del sistema.
+- **La tercera partición es FAT**, para que Windows la monte y `kernel/real.sh` lea un fichero sin
+  ser administrador. Lleva un solo fichero, `RESULTS.LOG` (`kernel/results-image.sh`), hecho de
+  una vez cuando la FAT está vacía, así que sus bloques van seguidos. Su primer bloque empieza por
+  «HELIX-RESULTS 1 CAPACIDAD»: así lo encuentra `xhci`, sin leer la FAT.
+- **El registro**: el núcleo le presta a `xhci` sus páginas, de solo lectura. La primera dice
+  cuántos bytes hay y si ya es el final.
+  - `xhci` lo escribe en el fichero mientras crece, como mucho cada medio segundo.
+  - Al final, el núcleo dice el veredicto, pide que se guarde todo y espera a que `xhci` diga que
+    está guardado. Después, QEMU acaba; en el PC, que no tiene `isa-debug-exit`, se reinicia (E1).
+  - Lo que dice el núcleo después de guardar no empieza por `HELIX-`, así que la pantalla se queda
+    con lo guardado.
+- **«El driver se niega»** (P2): `xhci` solo escribe en los bloques del fichero (`write_blocks`).
+  - El núcleo le pide escribir en el MBR protector, en la cabecera de la GPT, en el primer bloque
+    de la partición de arranque y más allá del final del pendrive, y cada vez tiene que oír que no.
+  - El host comprueba que el pendrive no ha cambiado fuera del fichero.
+- **La frase de P4** es «hola desde helix»: solo letras y espacios, que están en el mismo sitio en
+  un teclado español y en uno inglés. Lee la frase `linux-check frase`, por `/dev/input` (el de
+  D5). En QEMU la teclea `kernel/m14.py` por QMP, en el teclado USB.
+
+**Los primeros arranques de desarrollo en QEMU** (2026-11-10, `ONLY=M14 RUNS=0 bash kernel/run.sh`;
+no cuentan, y el PC corría a la vez otras pruebas):
+- **El tiempo**: contra el PIT, el temporizador del APIC cuenta a unos 1 000 300 000 por segundo (QEMU
+  usa 1 GHz) y el TSC a 3,19 GHz. Un minuto del núcleo son 60 s del RTC.
+- **P5**: `nvme-read` lee los dos NVMe, uno con bloques de 512 bytes y otro de 4096, y `ahci-read`
+  los tres SATA. El host encuentra los SHA-256 del primer MiB de sus 4 imágenes, y ninguna
+  cambió.
+- **P3**: desde el pendrive, por `xhci`, pasan las 16 pruebas de N5, N6 y N11, también la de N5.5,
+  que para el driver a mitad de una lectura y lo arranca otra vez.
+- **P2**: `xhci` dijo que no a las 4 escrituras de fuera, y el pendrive no cambió fuera del
+  fichero. El fichero tenía lo que había dicho el núcleo, hasta su veredicto: 72 820 bytes y 365
+  líneas `HELIX-`, igual que el puerto serie. Leído por la FAT, el fichero es esos mismos bloques.
+- **P4**: `linux-check` recibió «hola desde helix».
+- **Lo que fallaba en el arranque desde el pendrive**, ninguna de P2 a P5:
+  - **M11.1**, que también falla en `main` sin el pendrive (473 675 ciclos el 2026-11-08), en uno
+    de los arranques.
+  - **M9.5 (c)**, que vio un fichero abierto de más en `fs`. Es la fuga que la mejora 13 arregla
+    en su rama (`11b5a23`); el orden en que llegan las cosas la destapa, y por USB llega más
+    lento.
+- Una prueba rota se arregló por el camino. `input-send-event` de QMP con `device` nombra una
+  pantalla, no un teclado, y QEMU abortaba. Ahora va sin `device`, como `d5.py`.

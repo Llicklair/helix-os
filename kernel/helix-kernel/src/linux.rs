@@ -2319,7 +2319,7 @@ fn open_path(p: &mut Task, id: u64, program: &'static str, full: Vec<u8>, folder
     if let Some(what) = device(&full) {
         let Some(fd) = p.free_fd(0) else { return Step::Done(-EMFILE) };
         if matches!(what, What::Framebuffer) {
-            screen::give_away(); // the kernel's bars end: the screen is the program's now
+            screen::give_away(); // the kernel's text ends: the screen is the program's now
         }
         let open = Open::new(what);
         open.nonblocking.set(flags & O_NONBLOCK != 0);

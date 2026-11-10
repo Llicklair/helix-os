@@ -42,6 +42,8 @@
 //! - ampliacion.md, P1 (p1.rs): `reloj <file>`, `pulsadas <device> <file>` and `intenta`.
 //! - ampliacion.md, G1 (g1.rs): `grupos`, process groups, sessions, stop and continue (said the same
 //!   on Hélix and Linux).
+//! - nucleo.md, mejora 14, P4 (m14.rs): `frase [seconds]`, what is typed on a USB keyboard until
+//!   Enter.
 
 mod d4;
 mod d5;
@@ -49,6 +51,7 @@ mod e1;
 mod g1;
 mod m10;
 mod m11;
+mod m14;
 mod m7;
 mod m9;
 mod n13;
@@ -154,6 +157,7 @@ fn main() {
         ),
         Some("reescribe") => m11::reescribe(args.get(2).map_or("/tmp/m11.txt", |s| s)),
         Some("modulo") => modulo(args.get(2).map_or("", |s| s)),
+        Some("frase") => m14::frase(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(600)),
         Some("teclas") => d5::teclas(
             args.get(2).and_then(|n| n.parse().ok()).unwrap_or(3),
             args.get(3).and_then(|n| n.parse().ok()).unwrap_or(3),

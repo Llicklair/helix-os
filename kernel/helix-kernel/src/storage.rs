@@ -48,7 +48,7 @@ use crate::arch::{Global, without_interrupts};
 use crate::ipc::{self, Cap, DEVICE, MESSAGE, Message, RECEIVE, SEND};
 use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, SHARED, USER, WRITABLE};
 use crate::sched::{self, Ending};
-use crate::{pci, programs, task};
+use crate::{input, pci, programs, task};
 
 // Both sides include the same files, and each uses its half.
 #[allow(dead_code)]
@@ -82,12 +82,22 @@ const VIRTIO_BLOCK: u16 = 0x1042;
 const NVME_CLASS: [u8; 3] = [0x01, 0x08, 0x02];
 /// ampliacion.md, D6: an AHCI controller, for SATA disks (mass storage, SATA, AHCI 1.0).
 const AHCI_CLASS: [u8; 3] = [0x01, 0x06, 0x01];
+/// Mejora 14: an xHCI controller (serial bus, USB, xHCI), whose driver serves the USB stick's
+/// second partition as the disk, on the boots whose boot files have `stick.boot`.
+const XHCI_CLASS: [u8; 3] = [0x0c, 0x03, 0x30];
+
+/// Mejora 14: whether the system's disk is the USB stick's (kernel/m14.sh, kernel/real.sh). Then
+/// no disk inside the PC is ever the system's: those are only read, by nvme-read and ahci-read.
+pub fn on_stick() -> bool {
+    crate::files::get("stick.boot").is_some()
+}
 
 /// The driver of disk device `device`: its task's name and its program.
 fn driver_program(device: u16) -> (&'static str, &'static [u8]) {
     match pci::get(device) {
         Some(d) if d.vendor == VIRTIO_VENDOR && d.device == VIRTIO_BLOCK => ("virtio-blk", programs::VIRTIO_BLK),
         Some(d) if d.class == AHCI_CLASS => ("ahci", programs::AHCI),
+        Some(d) if d.class == XHCI_CLASS => ("xhci", programs::XHCI),
         _ => ("nvme", programs::NVME),
     }
 }
@@ -265,6 +275,37 @@ fn channel() -> Result<u16, &'static str> {
 
 fn spawn_driver(d: &Disk, arg: u64) -> Result<u64, &'static str> {
     let (name, program) = driver_program(d.device);
+    if name == "xhci" {
+        // Mejora 14: the controller's driver is also its keyboard's (input.rs): its first
+        // slot, the channel of what its input devices say, then the controller, then the
+        // disk's three (xhci/stick.rs). And it is lent the kernel's log, read only, to save it
+        // on the stick's third partition (log.rs, P2).
+        let events = input::usb_channel(d.device)?;
+        let pages: Vec<(u64, u64, u64)> = crate::log::frames()
+            .into_iter()
+            .enumerate()
+            .map(|(i, frame)| (block::LOG_AT + i as u64 * PAGE, frame, USER | NO_EXECUTE | BORROWED))
+            .collect();
+        if pages.len() != crate::log::PAGES {
+            return Err("the kernel's log is not where its pages say");
+        }
+        let driver = task::spawn_with(
+            name,
+            program,
+            arg | block::start::STICK,
+            false,
+            &[
+                Cap { channel: events, rights: SEND },
+                Cap { channel: d.device, rights: DEVICE },
+                Cap { channel: d.to_driver, rights: RECEIVE },
+                Cap { channel: d.from_driver, rights: SEND },
+                Cap { channel: d.reports, rights: SEND },
+            ],
+            &pages,
+        )?;
+        input::usb_driver(events, driver);
+        return Ok(driver);
+    }
     task::spawn(
         name,
         program,
@@ -280,9 +321,13 @@ fn spawn_driver(d: &Disk, arg: u64) -> Result<u64, &'static str> {
 }
 
 /// The disk's device on the PCI bus: a virtio-blk, or else an NVMe controller (D1), or else an
-/// AHCI controller (D6).
+/// AHCI controller (D6). On a boot from the USB stick (mejora 14), the xHCI controller, and
+/// never a disk inside the PC.
 pub fn find_device() -> Result<u16, &'static str> {
     pci::init();
+    if on_stick() {
+        return pci::find_class(XHCI_CLASS).ok_or("a boot from the USB stick, and no xHCI controller");
+    }
     pci::find(VIRTIO_VENDOR, VIRTIO_BLOCK)
         .or_else(|| pci::find_class(NVME_CLASS))
         .or_else(|| pci::find_class(AHCI_CLASS))
@@ -290,12 +335,16 @@ pub fn find_device() -> Result<u16, &'static str> {
 }
 
 /// The driver started to misbehave (N5.1): with its device and nothing else, it touches the
-/// first byte after its device's registers.
+/// first byte after its device's registers. (`xhci` has its controller in its second slot.)
 pub fn rogue_driver() -> Result<u64, &'static str> {
     let device = find_device()?;
     let none = Cap { channel: 0, rights: 0 };
     let (name, program) = driver_program(device);
-    task::spawn(name, program, block::start::ROGUE, false, &[none, none, Cap { channel: device, rights: DEVICE }])
+    let its = Cap { channel: device, rights: DEVICE };
+    if name == "xhci" {
+        return task::spawn(name, program, block::start::ROGUE, false, &[none, its]);
+    }
+    task::spawn(name, program, block::start::ROGUE, false, &[none, none, its])
 }
 
 /// Where the driver maps BAR `bar` of its device (virtio-blk.rs, DEVICE_AT).
@@ -447,6 +496,56 @@ extern "sysv64" fn keeper(v: u64) -> ! {
         }
         sched::sleep(2000);
     }
+}
+
+/// Mejora 14, P2: on a boot from the stick, the end of what the kernel says. `xhci` saves all
+/// of it on the stick's third partition, and the kernel waits up to 20 s for it to say so: the
+/// bytes it saved, if it did.
+pub fn save_log() -> Option<u64> {
+    let d = disk().filter(|_| on_stick())?;
+    crate::log::end();
+    for _ in 0..40 {
+        while let Some(m) = ipc::pop(d.reports) {
+            if let Some(bytes) = block::read_log_saved(&m.data[..m.len]) {
+                return Some(bytes);
+            }
+        }
+        sched::sleep(1000);
+    }
+    None
+}
+
+/// Mejora 14, P2's test: the kernel asks the stick's driver to write block `at` of the whole
+/// stick, tagged so that it answers the kernel (on its report channel) and not `fs`: its
+/// answer, within 10 s. Outside the results on the third partition, it must be a no.
+pub fn ask_stick_to_write(at: u64) -> Option<u8> {
+    let d = disk().filter(|_| on_stick())?;
+    let tag = block::KERNEL_TAG | at;
+    let data = block::write_request(tag, at, 1);
+    let mut message = Message { len: data.len(), data: [0; MESSAGE], from: 0, cap: None, grant: None };
+    message.data[..data.len()].copy_from_slice(&data);
+    if !ipc::push(d.to_driver, message) {
+        return None;
+    }
+    for _ in 0..20 {
+        // Anything else on the report channel stays there, in its order.
+        let mut others = Vec::new();
+        let mut answer = None;
+        while let Some(m) = ipc::pop(d.reports) {
+            match block::read_done(&m.data[..m.len]) {
+                Some((t, status)) if t == tag => answer = Some(status),
+                _ => others.push(m),
+            }
+        }
+        for m in others {
+            ipc::push(d.reports, m);
+        }
+        if answer.is_some() {
+            return answer;
+        }
+        sched::sleep(1000);
+    }
+    None
 }
 
 /// The driver's self-test report, once it has come.
