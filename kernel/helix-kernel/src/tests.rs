@@ -256,6 +256,7 @@ pub fn run(info: &BootInfo) -> ! {
         arch::exit(EXIT_FAIL);
     }
     crate::tests2::run(&mut r);
+    cpus_ran("after N2");
     crate::tests3::run(&mut r);
     crate::tests4::run(&mut r);
     crate::tests5::run(&mut r);
@@ -270,7 +271,29 @@ pub fn run(info: &BootInfo) -> ! {
     crate::tests_m11::run(&mut r, n11);
     crate::tests_m7::readonly(&mut r);
     crate::tests_m12::run(&mut r);
+    cpus_ran("in the whole boot");
     verdict(r)
+}
+
+/// Mejora 13, phase 2, while it is built (none of its criteria, and not part of the verdict):
+/// which CPUs ran tasks so far, and how much. With more than one, every CPU should have.
+fn cpus_ran(when: &str) {
+    use core::fmt::Write;
+    let mut line = alloc::string::String::new();
+    let mut all = true;
+    crate::smp::each(|c| {
+        all &= c.to_task > 0 && c.user_ticks > 0;
+        let _ = write!(
+            line,
+            "{}cpu {}: {} switches to a task, {} ticks in ring 3",
+            if line.is_empty() { "" } else { "; " },
+            c.index,
+            c.to_task,
+            c.user_ticks
+        );
+    });
+    let verdict = if all { "PASS" } else { "FAIL" };
+    kprintln!("HELIX-KERNEL: M13.2-dev tasks on every CPU, {when}: {verdict} ({line})");
 }
 
 /// Mejora 13, S1: every CPU of the MADT started at boot (smp::start) and said it was up, as it

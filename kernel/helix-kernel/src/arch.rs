@@ -4,9 +4,9 @@ use core::arch::asm;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-/// A kernel global. The kernel runs on one CPU for now (mejora 13's other CPUs only start and
-/// park), and whoever touches one does it with interrupts off (`without_interrupts`) or before
-/// they are on.
+/// A kernel global. Only one CPU at a time is inside the kernel (the big kernel lock, bkl.rs,
+/// mejora 13), and whoever touches one does it with interrupts off (`without_interrupts`) or
+/// before they are on.
 pub struct Global<T>(UnsafeCell<T>);
 unsafe impl<T> Sync for Global<T> {}
 impl<T> Global<T> {
@@ -140,11 +140,11 @@ pub const REGISTERS: usize = 1024;
 
 /// The base of the FS segment in ring 3: where a task's thread-local storage starts.
 pub const FS_BASE: u32 = 0xc000_0100;
-/// The base of the GS segment in ring 3 (hito N9: Wine keeps the Windows thread block there).
-/// The kernel never uses GS itself, and never swaps it.
+/// The base of the GS segment: in ring 3 the task's (hito N9: Wine keeps the Windows thread
+/// block there), inside the kernel this CPU's own block (smp.rs, mejora 13).
 pub const GS_BASE: u32 = 0xc000_0101;
-/// The base `swapgs` swaps in: each CPU's own block (smp.rs, mejora 13). Nothing swaps it yet,
-/// so the kernel reads it with `rdmsr`.
+/// The base `swapgs` swaps with GS's: inside the kernel, the task's own GS base, which goes
+/// back into GS on the way to ring 3 (trap.rs).
 pub const KERNEL_GS_BASE: u32 = 0xc000_0102;
 
 /// The extended control register 0: which register states XSAVE keeps. Only with CR4.OSXSAVE.

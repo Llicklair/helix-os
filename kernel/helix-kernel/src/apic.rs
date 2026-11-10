@@ -1,7 +1,8 @@
 //! The local APIC: the timer that lets the kernel take the CPU back from a thread that
 //! never gives it up. The old PIC is set aside: remapped, so that its spurious interrupts
-//! land on known vectors (39, 47), and masked. Mejora 13: each CPU's id, and the interrupts
-//! that start the other CPUs (INIT and start-up).
+//! land on known vectors (39, 47), and masked. Mejora 13: each CPU's id, the interrupts that
+//! start the other CPUs (INIT and start-up), each CPU's own timer, and the interrupts by which
+//! one wakes another (trap::WAKE).
 
 use crate::arch::{outb, rdmsr};
 use crate::memory;
@@ -24,6 +25,8 @@ const ICR_PENDING: u32 = 1 << 12;
 const ICR_INIT: u32 = 0x4500;
 /// Start-up, asserted: the CPU starts in real mode at the page the vector (bits 0 to 7) names.
 const ICR_STARTUP: u32 = 0x4600;
+/// An interrupt, asserted, with the vector in bits 0 to 7.
+const ICR_FIXED: u32 = 0x4000;
 
 /// Counts of the APIC timer between interrupts, divided by 16. QEMU counts at 1 GHz, so
 /// this is a tick about every 0.5 ms; a real machine counts at its own bus speed.
@@ -70,6 +73,11 @@ pub fn send_startup(to: u32, page: u8) {
     send(to, ICR_STARTUP | page as u32);
 }
 
+/// An interrupt with `vector` to the CPU `to` (fixed delivery, asserted).
+pub fn send_vector(to: u32, vector: u8) {
+    send(to, ICR_FIXED | vector as u32);
+}
+
 /// Waits `periods` periods of this CPU's timer, busy (`wait`).
 pub fn delay(periods: u32) {
     wait(periods, || false);
@@ -105,11 +113,23 @@ pub fn init() {
     }
     outb(0x21, 0xff);
     outb(0xa1, 0xff);
-    // The APIC on, its spurious interrupts on their own vector, and a periodic timer.
+    init_cpu();
+}
+
+/// The local APIC of the CPU that calls it on, its spurious interrupts on their own vector, and
+/// a periodic timer: the boot CPU's in `init`, each other one's as it starts (mejora 13).
+pub fn init_cpu() {
     write(SPURIOUS_VECTOR, 0x100 | SPURIOUS as u32);
     write(TIMER_DIVIDE, 0x3);
     write(LVT_TIMER, TIMER as u32 | 1 << 17);
-    write(TIMER_INITIAL, TIMER_COUNT);
+    timer(true);
+}
+
+/// This CPU's timer on (from a whole period) or stopped. Mejora 13: another CPU stops its own
+/// while it waits with nothing to run (a WAKE wakes it): under emulation every interrupt and its
+/// end take the emulator's global lock, which the CPUs that do run need too.
+pub fn timer(on: bool) {
+    write(TIMER_INITIAL, if on { TIMER_COUNT } else { 0 });
 }
 
 #[unsafe(link_section = ".text.hot")]

@@ -29,8 +29,8 @@ struct TaskState {
 const NO_STATE: TaskState =
     TaskState { _reserved0: 0, rsp: [0; 3], _reserved1: 0, ist: [0; 7], _reserved2: 0, _reserved3: 0, io_map: 0 };
 
-/// The boot CPU's, as before mejora 13 (every interrupt from ring 3 reads it, every switch
-/// writes it); the other CPUs' are filled when they start (`prepare`).
+/// The boot CPU's, as before mejora 13 (every interrupt from ring 3 reads it, every switch on
+/// it writes it); the other CPUs' are filled when they start (`prepare`).
 static TSS: Global<TaskState> = Global::new(TaskState { io_map: size_of::<TaskState>() as u16, ..NO_STATE });
 static OTHER_TSS: Global<[TaskState; MAX_CPUS - 1]> = Global::new([NO_STATE; MAX_CPUS - 1]);
 
@@ -51,6 +51,7 @@ const TABLE: Table =
 static GDT: Global<Table> = Global::new(TABLE);
 static OTHER_GDT: Global<[Table; MAX_CPUS - 1]> = Global::new([[0; 7]; MAX_CPUS - 1]);
 
+#[inline(always)]
 fn task_state(cpu: usize) -> *mut TaskState {
     if cpu == 0 { TSS.get() } else { unsafe { &raw mut (*OTHER_TSS.get())[cpu - 1] } }
 }
@@ -65,10 +66,11 @@ struct Pointer {
     base: u64,
 }
 
-/// The stack the CPU switches to when an interrupt comes while ring 3 runs: the kernel
-/// stack of the task that runs. The boot CPU's: only it runs threads for now.
-pub fn set_kernel_stack(top: u64) {
-    unsafe { (*TSS.get()).rsp[0] = top };
+/// The stack CPU `cpu` switches to when an interrupt comes while ring 3 runs on it: the kernel
+/// stack of the task it runs.
+#[inline(always)]
+pub fn set_kernel_stack(cpu: usize, top: u64) {
+    unsafe { (*task_state(cpu)).rsp[0] = top };
 }
 
 /// The boot CPU's GDT and task state, on the boot CPU.

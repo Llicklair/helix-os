@@ -103,11 +103,11 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     directamente desde `target/<triple>/release`, que cargo deja como enlace duro. Hay que
     copiarlo antes a otra carpeta (`kernel/run.sh` lo copia a `kernel/out/`).
   - Los registros de coma flotante y SSE son de la tarea, nunca del núcleo, que se compila
-    sin SSE. Una tarea los recibe la primera vez que los usa (#NM con CR0.TS,
-    `sched::fpu_first_use`); desde entonces `sched::switch` se los guarda y repone. Una
-    tarea que no los usa corre con ellos limpios, nunca con los de otra (LazyFP). El
-    ensamblador acepta instrucciones SSE en `asm!` aunque el target no las tenga
-    (`helix-user/src/bin/fpu.rs`).
+    sin SSE. Desde la mejora 13, `sched::switch_once` se los guarda cada vez que la tarea deja
+    una CPU y se los repone cada vez que la toma (no al primer uso: con varias CPUs, los de una
+    tarea podían seguir en la FPU de otra). CR0.TS no se pone nunca. Una tarea nueva empieza con
+    ellos como al arrancar, nunca con los de otra (LazyFP). El ensamblador acepta instrucciones
+    SSE en `asm!` aunque el target no las tenga (`helix-user/src/bin/fpu.rs`).
   - En la máquina emulada, cada llamada y cada retorno del camino de una interrupción o
     de una llamada al sistema cuestan una búsqueda en la caché de traducción de QEMU. Por
     eso los ayudantes pequeños de ese camino llevan `#[inline(always)]`, y el camino va
@@ -381,18 +381,54 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).
   - Mejora 13, fase 1 (S1): el cargador pasa la RSDP de ACPI y una página por debajo de 1 MiB
-    (`MEMORY_TRAMPOLINE`). Las demás CPUs arrancan en `smp::start`, antes de las pruebas, dicen que
-    están y se quedan paradas con `cli; hlt`: no toman interrupciones ni corren el anillo 3, y el
-    núcleo sigue en una sola CPU. No pueden tocar el montón ni nada de `without_interrupts`.
+    (`MEMORY_TRAMPOLINE`). Las demás CPUs arrancan en `smp::start`, antes de las pruebas, y dicen que
+    están. Desde la fase 2 entran luego en el planificador: esperan en su bucle ocioso, en la pila con
+    la que arrancaron, hasta que otra las despierta (un `WAKE`, `smp::wake_one`), y desde entonces
+    corren hilos como la de arranque.
   - El trampolín (`smp.rs`) está en `.rodata` y se copia a esa página; el núcleo escribe en la copia
     lo que solo se sabe al arrancar. Corre sobre unas tablas de páginas suyas (la mitad del núcleo y
     la página uno a uno: las del núcleo no mapean la mitad baja), que se sueltan cuando han llegado
     todas.
-  - El bloque de cada CPU (`smp::PerCpu`) está en `KERNEL_GS_BASE`, no en `GS_BASE`, que sigue siendo
-    el de la tarea (Wine) mientras nada haga `swapgs` (fase 2). Sus pilas van en ranuras propias, después
+  - Dentro del núcleo, GS es el bloque de la CPU (`smp::PerCpu`): `swapgs` al entrar desde el anillo 3
+    y antes de volver (`trap_common`, `syscall_entry`). Mientras, el GS de la tarea (el de Wine) está
+    en `KERNEL_GS_BASE`, y es ahí donde lo escribe `sched`. Cargar un selector en GS (`gdt::load`) pone
+    su base a cero: el bloque se escribe después. Las pilas de cada CPU van en ranuras propias, después
     de las de los hilos (`memory::alloc_cpu_stack`): un caso de N8 corre 48 hilos, de 64 ranuras.
   - `serial::print` toma un cerrojo por línea (el id de APIC de quien escribe). Una CPU que falla a mitad
     de su propia línea sigue escribiendo, para decir por qué.
+  - Mejora 13, fase 2: el cerrojo grande (`bkl.rs`, de turnos). Lo toma toda entrada al núcleo de una
+    CPU que no lo tiene ya, y lo suelta `trap_common` al volver al anillo 3 o al bucle ocioso, ya en la
+    pila de lo que retoma (`PerCpu::release`). Un hilo del núcleo lo tiene mientras corre: con hilos del
+    núcleo listos, las demás CPUs esperan a la entrada, con las interrupciones apagadas. Por eso un hilo
+    del núcleo que espera algo de otra CPU duerme al menos un tic (`sched::sleep`), nunca cede en bucle.
+  - Solo la CPU de arranque cuenta `TICKS`, y antes de tomar el cerrojo: una CPU que lo espera no para
+    el tiempo. Las demás, sin nada que hacer, paran su temporizador (`apic::timer`: en la máquina
+    emulada cada interrupción y su fin toman el cerrojo global de QEMU, que necesitan también las CPUs
+    que corren) y esperan un `WAKE`. Un hilo que se despierta espera al siguiente cambio de la CPU que
+    lo despertó (como con una CPU; como mucho un tic), y `switch_once` despierta otra CPU con un `WAKE`
+    cuando deja un hilo que aún podría correr (se le acabó el turno o lo cedió) y hay alguno que otra
+    CPU podría tomar. Con un `WAKE` en cada despertar, una petición y su respuesta (N3.6) iban de una
+    CPU a otra con una interrupción en cada sentido: 551 275 ciclos la ida y vuelta, en vez de unos
+    91 000. Mirar los 64 huecos en cada cambio también se notaba en cada ida y vuelta (M11.1).
+  - Cada CPU tiene su hilo en marcha (`PerCpu::current`, que `smp::current` lee de una vez: vale en un
+    hilo del núcleo con interrupciones, que puede seguir en otra CPU) y su bucle ocioso, que no es una
+    ranura (la CPU de arranque lo tiene en su pila de CPU). `smp::this()` solo con las interrupciones
+    apagadas. Un hilo corre en una sola CPU a la vez (`Thread::cpu`).
+  - Hasta la fase 3 (S3: invalidar la TLB de las demás CPUs), dos hilos de un mismo espacio de
+    direcciones no corren a la vez (`sched::busy_elsewhere`), y al cambiar de hilo `trap_common` carga
+    CR3 (toda la TLB, también con el mismo espacio) ya fuera de la pila del que deja: cargado antes en
+    `switch_once`, la CPU volvía a tomar entradas de esa pila, y escribir luego el primer marco de un
+    hilo nuevo en la ranura reutilizada iba a parar al marco viejo. Entre medias nada necesita el
+    espacio siguiente: el núcleo llega a la memoria de una tarea recorriendo él sus tablas
+    (`syscall::copy_user`), nunca por CR3. El bucle ocioso corre sobre las tablas del núcleo. Así
+    ninguna CPU traduce con lo que otra quitó, pero los hilos de un proceso de Linux aún no corren en
+    paralelo.
+  - Una tarea que otra CPU termina o congela mientras corre deja su CPU en su siguiente entrada al núcleo
+    (`sched::must_leave`, y un `WAKE` para que sea ya): no hace ni una llamada más. Si se recoge
+    (`reap`) antes, desde una llamada al sistema, queda libre para todos (`Thread::reaped`) y su pila, el
+    espacio de una tarea de Hélix y su `linux::Task` (que puede soltar el del proceso) los suelta
+    `sched::bury` en una entrada al núcleo, cuando ninguna CPU está ya en ella. Un hilo del núcleo que
+    recoge espera un tic.
 - El escritorio (`ui/`):
   - El servidor de la shell (`ui/serve.py`) no ejecuta programas, y no debe poder hacerlo:
     la prueba del hito H lo comprueba buscando en su código.

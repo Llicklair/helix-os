@@ -2,15 +2,22 @@
 //! saves the registers as a `TrapFrame` on the current stack, calls `trap_entry`, and
 //! resumes whatever frame that returns. Returning another thread's frame is how the
 //! scheduler switches threads (sched.rs).
+//!
+//! Mejora 13: on every entry from ring 3 and before every way back to it, `swapgs`, so that
+//! inside the kernel GS is this CPU's block (smp.rs); and every entry takes the big kernel lock,
+//! which the way back to ring 3 lets go (bkl.rs).
 
 use core::mem::size_of;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::arch::{self, Global};
-use crate::{apic, gdt, sched, syscall};
+use crate::{apic, bkl, gdt, sched, smp, syscall};
 
 pub const TIMER: u64 = 32;
 pub const SPURIOUS: u64 = 255;
+/// Mejora 13: an interrupt from another CPU: look at what this one runs (it waited with nothing
+/// to run and a thread may be ready, or its thread ended or was frozen meanwhile).
+pub const WAKE: u64 = 0x40;
 /// `int 0x81`: a kernel thread gives its turn up. Its gate is ring 0 only: from a task it
 /// is a general protection fault.
 pub const YIELD: u64 = 0x81;
@@ -44,7 +51,7 @@ pub struct TrapFrame {
     pub ss: u64,
 }
 
-// trap_common is ~130 bytes: aligned to 256, it never straddles two pages. Under emulation
+// trap_common is ~190 bytes: aligned to 256, it never straddles two pages. Under emulation
 // QEMU cannot chain straight from one page of code to another, so a straddling trap_common
 // made every interrupt and system call dearer (hito N5: the empty call went from ~590 to
 // ~730 cycles when the code before it shrank).
@@ -53,6 +60,14 @@ core::arch::global_asm!(
     ".balign 256",
     ".global trap_common",
     "trap_common:",
+    // From ring 3 (the CS the CPU pushed, above the vector and the error code): GS becomes this
+    // CPU's block. syscall_entry has done it already, and comes in below.
+    "test byte ptr [rsp + 24], 3",
+    "jz 1f",
+    "swapgs",
+    "1:",
+    ".global trap_common_swapped",
+    "trap_common_swapped:",
     "push rax",
     "push rbx",
     "push rcx",
@@ -72,6 +87,27 @@ core::arch::global_asm!(
     "cld",
     "call trap_entry",
     "mov rsp, rax",
+    // On the stack of what it goes back to now: the stack of a thread it left can be freed from
+    // now on (sched::bury). If it switched, the next address space goes into CR3 here, which
+    // flushes the whole TLB even when it is the same space. Not before: until here the CPU ran
+    // on the old thread's stack, and an entry for that stack taken after the switch outlived it;
+    // a new thread's first frame written on the reused slot then landed in the old frame (phase
+    // 2's first boot). The kernel reaches tasks' memory through its own walk of their tables
+    // (syscall::copy_user), never through CR3, so nothing in between needs the next space.
+    "mov qword ptr gs:[40], -1",
+    "cmp qword ptr gs:[48], 0",
+    "je 5f",
+    "mov qword ptr gs:[48], 0",
+    "mov rax, gs:[56]",
+    "mov cr3, rax",
+    "5:",
+    // The big kernel lock goes if trap_entry said so (bkl.rs). Only the CPU inside changes the
+    // lock's count.
+    "cmp qword ptr gs:[24], 0",
+    "je 3f",
+    "mov qword ptr gs:[24], 0",
+    "inc dword ptr [rip + {now}]",
+    "3:",
     // Back into a system call's frame (ring 3, vector 0x80) at a canonical address: the
     // short way, sysretq, which is what system calls are for. Anything else, iretq. The
     // address check matters: sysretq to a non-canonical address faults in ring 0, on the
@@ -99,8 +135,13 @@ core::arch::global_asm!(
     "mov rcx, [rsp + 16]", // where the task goes on
     "mov r11, [rsp + 32]", // its flags
     "mov rsp, [rsp + 40]", // its stack
+    "swapgs",              // the task's GS again
     "sysretq",
     "2:",
+    "test byte ptr [rsp + 18*8], 3", // to ring 3: the task's GS again
+    "jz 4f",
+    "swapgs",
+    "4:",
     "pop r15",
     "pop r14",
     "pop r13",
@@ -119,6 +160,7 @@ core::arch::global_asm!(
     "add rsp, 16", // the vector and the error code
     "iretq",
     ".popsection",
+    now = sym bkl::NOW,
 );
 
 /// One stub per vector: the vectors where the CPU pushes no error code get a 0 instead, so
@@ -178,6 +220,7 @@ stubs!(
     (32, 0), // the local APIC timer
     (39, 0), // the old PIC's spurious interrupts (it is masked, but they can still come)
     (47, 0),
+    (64, 0),  // WAKE: from another CPU (mejora 13)
     (129, 0), // YIELD: a kernel thread gives its turn up (sched::sleep)
     (255, 0), // the local APIC's spurious interrupt
 );
@@ -252,34 +295,28 @@ pub static TICKS: AtomicU64 = AtomicU64::new(0);
 /// The vector `trap_entry` sees for a system call (no interrupt has it).
 pub const SYSCALL: u64 = 0x80;
 
-/// The top of the running task's kernel stack, where a system call lands (sched.rs keeps it
-/// up to date), and the task's own stack pointer while the entry swaps them.
-#[unsafe(link_section = ".data.hot")]
-pub static SYSCALL_KERNEL_RSP: AtomicU64 = AtomicU64::new(0);
-#[unsafe(link_section = ".data.hot")]
-static SYSCALL_USER_RSP: AtomicU64 = AtomicU64::new(0);
-
-// `syscall` comes from ring 3 on the task's own stack, with interrupts off (FMASK): onto the
-// task's kernel stack, then the same frame an interrupt from ring 3 would leave, so that
-// the way back (iretq) and switching tasks are the same as for interrupts.
+// `syscall` comes from ring 3 on the task's own stack, with interrupts off (FMASK): GS becomes
+// this CPU's block, whose `kernel_rsp` is the running task's kernel stack (sched.rs keeps it up
+// to date) and whose `user_rsp` keeps the task's stack pointer meanwhile (smp::PerCpu); onto
+// that stack, then the same frame an interrupt from ring 3 would leave, so that the way back
+// (iretq) and switching tasks are the same as for interrupts.
 core::arch::global_asm!(
     ".pushsection .text.hot.0, \"ax\"",
-    ".balign 64", // it is ~40 bytes: within one page, as trap_common
+    ".balign 64", // it is ~50 bytes: within one page, as trap_common
     ".global syscall_entry",
     "syscall_entry:",
-    "mov [rip + {user_rsp}], rsp",
-    "mov rsp, [rip + {kernel_rsp}]",
+    "swapgs",
+    "mov gs:[16], rsp",
+    "mov rsp, gs:[8]",
     "push {user_ds}",
-    "push qword ptr [rip + {user_rsp}]",
+    "push qword ptr gs:[16]",
     "push r11", // the task's flags
     "push {user_cs}",
     "push rcx", // where the task goes on
     "push 0",
     "push {vector}",
-    "jmp trap_common",
+    "jmp trap_common_swapped",
     ".popsection",
-    user_rsp = sym SYSCALL_USER_RSP,
-    kernel_rsp = sym SYSCALL_KERNEL_RSP,
     user_ds = const gdt::USER_DS,
     user_cs = const gdt::USER_CS,
     vector = const SYSCALL,
@@ -391,19 +428,57 @@ extern "sysv64" fn trap_entry(frame: *mut TrapFrame) -> *mut TrapFrame {
     let f = unsafe { &mut *frame };
     let from_user = f.cs & 3 == 3;
     match f.vector {
-        TIMER => {
-            TICKS.fetch_add(1, Ordering::Relaxed);
-            apic::end_of_interrupt();
-            sched::tick(frame)
+        // Before anything reads GS. An NMI, a machine check or a fault of the way back itself
+        // (iretq's) can come in ring 0 after the swapgs to ring 3, with the task's GS: then GS
+        // is not a kernel address, and becomes this CPU's block again (the kernel stops anyway).
+        2 | 8 | 11 | 12 | 13 | 18 if !from_user && (arch::rdmsr(arch::GS_BASE) as i64) >= 0 => {
+            unsafe { core::arch::asm!("swapgs", options(nostack, preserves_flags)) };
         }
+        TIMER => {
+            let cpu = smp::this();
+            if cpu.index == 0 {
+                TICKS.fetch_add(1, Ordering::Relaxed); // only the boot CPU counts time
+            }
+            apic::end_of_interrupt();
+            cpu.user_ticks += from_user as u64;
+            // Another CPU with nothing to run waits for a WAKE, with its timer stopped (a tick
+            // already on its way does nothing): only the boot CPU's ticks wake the threads that
+            // sleep, and nothing runs here for the timer to take back.
+            if cpu.current == smp::IDLE && cpu.index != 0 {
+                return frame;
+            }
+        }
+        WAKE => apic::end_of_interrupt(),
+        _ => {}
+    }
+    bkl::enter();
+    if f.vector == WAKE {
+        // Woken, and with the lock: another WAKE may come from now on (smp::wake_one).
+        smp::this().kicked = false;
+    }
+    sched::bury();
+    let next = handle(frame, from_user);
+    bkl::leave_for(next);
+    next
+}
+
+/// What `trap_entry` does with the big kernel lock taken.
+#[inline(always)]
+fn handle(frame: *mut TrapFrame, from_user: bool) -> *mut TrapFrame {
+    let f = unsafe { &mut *frame };
+    // Mejora 13: a task another CPU ended or froze while it ran here makes no more calls and
+    // takes no more faults: it leaves the CPU now.
+    if from_user && sched::must_leave() {
+        return sched::tick(frame);
+    }
+    match f.vector {
+        TIMER | WAKE => sched::tick(frame),
         // A Linux task's call goes straight to its personality: the way of a call stays on one
         // page of code (trap_common, trap_entry, linux::dispatch), which matters under emulation.
         SYSCALL if sched::current_personality() == sched::Personality::Linux => crate::linux::dispatch(frame),
         SYSCALL => syscall::dispatch(frame),
         39 | 47 | SPURIOUS => frame, // spurious: nothing happened, and no end of interrupt
         YIELD if !from_user => sched::tick(frame),
-        // A task's first use of the floating point or SSE registers (sched.rs).
-        7 if from_user && sched::fpu_first_use() => frame,
         // A Linux task's stack grows down on its own, and its anonymous memory gets its pages
         // when first touched, as on Linux.
         14 if from_user && crate::linux::fault(arch::cr2(), f.error) => frame,

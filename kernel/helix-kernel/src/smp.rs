@@ -1,58 +1,193 @@
-//! Mejora 13, phase 1: the other CPUs (docs/nucleo.md). The MADT says which there are (acpi.rs).
+//! Mejora 13: the other CPUs (docs/nucleo.md). The MADT says which there are (acpi.rs).
 //! Each one starts with INIT, start-up, start-up, in real mode in the page the loader kept below
 //! 1 MiB; the trampoline copied there takes it to long mode, on page tables of its own that map
 //! that page one to one and share the kernel's half, and on to `ap_main`, on a stack of its own.
 //! There it loads its own GDT and task state (with its own interrupt stacks), the shared IDT and
-//! the kernel's page tables, says it is up, and parks: for now the kernel runs on the boot CPU
-//! alone, as before, and the others never take an interrupt or run ring 3.
+//! the kernel's page tables, says it is up, and joins the scheduler (phase 2): it waits with
+//! nothing to run until another CPU wakes it (`wake_one`), and from then on runs threads as the
+//! boot CPU does, with one CPU at a time inside the kernel (bkl.rs).
 //!
-//! Each CPU has a block of its own (`PerCpu`), at `KERNEL_GS_BASE`: the base `swapgs` will bring
-//! into GS on every entry from ring 3 (phase 2). GS itself is still the running task's (Wine's
-//! thread block, hito N9) while the kernel runs, so until then the kernel reads the MSR.
+//! Each CPU has a block of its own (`PerCpu`). Inside the kernel GS is that block: `swapgs` on
+//! every entry from ring 3 and before every way back to it (trap.rs), so that a task's own GS
+//! base (Wine's thread block, hito N9) waits in `KERNEL_GS_BASE` meanwhile.
 
 use core::fmt;
-use core::sync::atomic::{AtomicU8, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering, fence};
 
 use helix_bootinfo::BootInfo;
 
 use crate::arch::{self, Global};
 use crate::memory::{self, BORROWED, KERNEL_STACK_PAGES, PAGE, WRITABLE};
+use crate::trap::TrapFrame;
 use crate::{acpi, apic, gdt, trap};
 
 /// The most CPUs the kernel uses. Any more in the MADT are left as the firmware left them, and
 /// said (`Summary::left_out`).
 pub const MAX_CPUS: usize = 16;
 
-/// A CPU's own block. The fields phase 2's entry code reads from assembly come first, at fixed
-/// offsets: 0 `this`, 8 `kernel_rsp`, 16 `user_rsp`.
-#[repr(C)]
+/// `PerCpu::current` while a CPU runs no thread: it waits in its idle loop.
+pub const IDLE: usize = usize::MAX;
+
+/// A CPU's own block. What the entry code reads from assembly comes first, at fixed offsets
+/// (trap.rs): 0 `this`, 8 `kernel_rsp`, 16 `user_rsp`, 24 `release`, 32 `current`, 40 `leaving`,
+/// 48 `switched`, 56 `root`.
+#[repr(C, align(64))]
 pub struct PerCpu {
-    /// The block's own address: once GS is swapped in, `gs:[0]` is a pointer to it.
+    /// The block's own address: inside the kernel `gs:[0]` is a pointer to it.
     pub this: u64,
-    /// The top of this CPU's kernel stack, where a system call lands (the boot CPU's still goes
-    /// by `trap::SYSCALL_KERNEL_RSP`, the running thread's, until phase 2).
+    /// The top of the running thread's kernel stack, where a system call lands (sched.rs keeps
+    /// it up to date).
     pub kernel_rsp: u64,
     /// The task's own stack pointer while the system call entry swaps stacks.
-    #[allow(dead_code)] // phase 2: syscall_entry, from assembly
     pub user_rsp: u64,
+    /// 1 when the way out lets the big kernel lock go (bkl.rs): trap_common does it once it is
+    /// on the stack of what it goes back to.
+    pub release: u64,
+    /// The slot of the thread it runs (sched.rs), or IDLE.
+    pub current: usize,
+    /// The slot of the thread it is leaving, until trap_common is off that thread's stack (then
+    /// usize::MAX): nothing frees that stack meanwhile (sched::bury).
+    pub leaving: usize,
+    /// 1 when it switched (sched::switch_once): trap_common loads `root` into CR3 once it is on
+    /// the next stack, which flushes the whole TLB.
+    pub switched: u64,
+    /// The address space it runs now: its thread's, or the kernel's while idle.
+    pub root: u64,
     /// Its number: 0 is the boot CPU, the others go in the MADT's order.
     pub index: u32,
     /// Its local APIC id, as the MADT says.
     pub apic_id: u32,
+    /// Whether it has the big kernel lock (bkl.rs).
+    pub holds_bkl: bool,
+    /// It was sent a WAKE it has not taken yet: no other is sent to it meanwhile.
+    pub kicked: bool,
+    /// Where its idle loop goes on: a frame on the CPU's own stack.
+    pub idle_frame: *mut TrapFrame,
+    /// The slot its round of the threads goes on from.
+    pub turn: usize,
+    /// The FS base and the task's GS base it last wrote (sched.rs writes them only on change).
+    pub fs_now: u64,
+    pub gs_now: u64,
+    /// Since boot: switches to a task on it, and timer ticks that found ring 3 running on it
+    /// (M13.2-dev, in the boot test).
+    pub to_task: u64,
+    pub user_ticks: u64,
+    /// It is in the scheduler: started, and in its idle loop or running threads.
+    pub online: AtomicBool,
 }
 
 const _: () = assert!(
     core::mem::offset_of!(PerCpu, this) == 0
         && core::mem::offset_of!(PerCpu, kernel_rsp) == 8
         && core::mem::offset_of!(PerCpu, user_rsp) == 16
+        && core::mem::offset_of!(PerCpu, release) == 24
+        && core::mem::offset_of!(PerCpu, current) == 32
+        && core::mem::offset_of!(PerCpu, leaving) == 40
+        && core::mem::offset_of!(PerCpu, switched) == 48
+        && core::mem::offset_of!(PerCpu, root) == 56
 );
 
-const NO_CPU: PerCpu = PerCpu { this: 0, kernel_rsp: 0, user_rsp: 0, index: 0, apic_id: 0 };
-static CPUS: Global<[PerCpu; MAX_CPUS]> = Global::new([NO_CPU; MAX_CPUS]);
+#[allow(clippy::declare_interior_mutable_const)] // only to fill `CPUS`, one fresh copy each
+const NO_CPU: PerCpu = PerCpu {
+    this: 0,
+    kernel_rsp: 0,
+    user_rsp: 0,
+    release: 0,
+    current: IDLE,
+    leaving: usize::MAX,
+    switched: 0,
+    root: 0,
+    index: 0,
+    apic_id: 0,
+    holds_bkl: false,
+    kicked: false,
+    idle_frame: core::ptr::null_mut(),
+    turn: 0,
+    fs_now: 0,
+    gs_now: 0,
+    to_task: 0,
+    user_ticks: 0,
+    online: AtomicBool::new(false),
+};
+static CPUS: Global<[PerCpu; MAX_CPUS]> = Global::new([const { NO_CPU }; MAX_CPUS]);
+/// How many blocks are in use: the boot CPU's and those of the others the kernel started.
+static USED: AtomicUsize = AtomicUsize::new(1);
 
-/// This CPU's block (what `init` and `ap_main` put in `KERNEL_GS_BASE`).
-pub fn this() -> &'static PerCpu {
-    unsafe { &*(arch::rdmsr(arch::KERNEL_GS_BASE) as *const PerCpu) }
+/// This CPU's block. With interrupts on, a kernel thread may go on on another CPU after any
+/// instruction: so only with them off (or in the entry path, where they are).
+#[inline(always)]
+pub fn this() -> &'static mut PerCpu {
+    let at: u64;
+    unsafe { core::arch::asm!("mov {}, gs:[0]", out(reg) at, options(nostack, preserves_flags, readonly)) };
+    unsafe { &mut *(at as *mut PerCpu) }
+}
+
+/// The slot of the thread running here (sched.rs), in one load: right even in a kernel thread
+/// with interrupts on, which may go on on another CPU right after (its slot is the same there).
+#[inline(always)]
+pub fn current() -> usize {
+    let slot: usize;
+    unsafe { core::arch::asm!("mov {}, gs:[32]", out(reg) slot, options(nostack, preserves_flags, readonly)) };
+    slot
+}
+
+/// CPU `index`'s block: what another CPU changes in it, only under the big kernel lock.
+#[inline(always)]
+pub fn cpu(index: usize) -> &'static mut PerCpu {
+    unsafe { &mut (*CPUS.get())[index] }
+}
+
+/// Whether `f` holds for some CPU in the scheduler other than this one.
+#[inline(always)]
+pub fn any_other(mut f: impl FnMut(&PerCpu) -> bool) -> bool {
+    let me = this().index as usize;
+    (0..USED.load(Ordering::Relaxed)).any(|i| {
+        let c = cpu(i);
+        i != me && c.online.load(Ordering::Acquire) && f(c)
+    })
+}
+
+/// Whether another CPU waits with nothing to run and has not been woken yet.
+#[inline(always)]
+pub fn someone_idle() -> bool {
+    any_other(|c| c.current == IDLE && !c.kicked)
+}
+
+/// Wakes one CPU that waits with nothing to run, if there is one (a WAKE): it takes the big
+/// lock and looks for a thread, and wakes the next one if more are left (sched.rs).
+pub fn wake_one() {
+    let me = this().index as usize;
+    for i in 0..USED.load(Ordering::Relaxed) {
+        let c = cpu(i);
+        if i != me && c.online.load(Ordering::Acquire) && c.current == IDLE && !c.kicked {
+            c.kicked = true;
+            apic::send_vector(c.apic_id, trap::WAKE as u8);
+            return;
+        }
+    }
+}
+
+/// Makes CPU `index` look at what it runs at once (a WAKE): its thread ended or was frozen.
+pub fn wake(index: usize) {
+    let c = cpu(index);
+    if index != this().index as usize && c.online.load(Ordering::Acquire) {
+        apic::send_vector(c.apic_id, trap::WAKE as u8);
+    }
+}
+
+/// Whether some CPU is still on the kernel stack of thread slot `slot`, leaving it.
+pub fn on_stack_of(slot: usize) -> bool {
+    (0..USED.load(Ordering::Relaxed)).any(|i| cpu(i).leaving == slot)
+}
+
+/// Each CPU in the scheduler, in order (the boot test, M13.2-dev).
+pub fn each(mut f: impl FnMut(&PerCpu)) {
+    for i in 0..USED.load(Ordering::Relaxed) {
+        let c = cpu(i);
+        if c.online.load(Ordering::Acquire) {
+            f(c);
+        }
+    }
 }
 
 /// What the MADT says and what came of starting the others, for the boot test (M13.1).
@@ -112,8 +247,21 @@ impl fmt::Display for Ids<'_> {
     }
 }
 
+/// On the boot CPU, first of all (once its GDT is loaded, which zeroes the GS base): its block
+/// in GS, before anything that may take an exception (trap.rs reads it on every entry). It runs
+/// the boot thread with the big kernel lock (bkl.rs).
+pub fn early() {
+    let block = cpu(0);
+    block.this = block as *const PerCpu as u64;
+    block.current = 0;
+    block.holds_bkl = true;
+    block.online.store(true, Ordering::Release);
+    arch::wrmsr(arch::GS_BASE, block.this);
+    arch::wrmsr(arch::KERNEL_GS_BASE, 0);
+}
+
 /// On the boot CPU, early (before any memory is handed out, in case the firmware left a table
-/// in memory the kernel may take): the MADT's CPUs, and the boot CPU's own block.
+/// in memory the kernel may take): the MADT's CPUs.
 pub fn init(info: &BootInfo) {
     let me = apic::id();
     let s = unsafe { &mut *SUMMARY.get() };
@@ -135,9 +283,7 @@ pub fn init(info: &BootInfo) {
             s.left_out += 1;
         }
     });
-    let block = unsafe { &mut (*CPUS.get())[0] };
-    *block = PerCpu { this: block as *const PerCpu as u64, kernel_rsp: 0, user_rsp: 0, index: 0, apic_id: me };
-    arch::wrmsr(arch::KERNEL_GS_BASE, block.this);
+    cpu(0).apic_id = me;
     match s.listed {
         Some(n) => kprintln!(
             "HELIX-KERNEL: cpus: {n} in the MADT (APIC ids {}), this one is {me}",
@@ -345,14 +491,13 @@ pub fn start(info: &BootInfo) {
             break;
         };
         gdt::prepare(cpu, double_fault, nmi);
-        let block = unsafe { &mut (*CPUS.get())[cpu] };
-        *block = PerCpu {
-            this: block as *const PerCpu as u64,
-            kernel_rsp: stack,
-            user_rsp: 0,
-            index: cpu as u32,
-            apic_id: ids[cpu],
-        };
+        let block = self::cpu(cpu);
+        block.this = block as *const PerCpu as u64;
+        block.kernel_rsp = stack;
+        block.index = cpu as u32;
+        block.apic_id = ids[cpu];
+        block.root = memory::root();
+        USED.store(cpu + 1, Ordering::Release);
         set_args(page, [root, stack, cpu as u64, ap_main as extern "sysv64" fn(u64) -> ! as usize as u64]);
         // Everything above in memory before the CPU starts reading it.
         fence(Ordering::SeqCst);
@@ -380,11 +525,12 @@ pub fn start(info: &BootInfo) {
 /// page tables and GDT, and its own kernel stack.
 extern "sysv64" fn ap_main(cpu: u64) -> ! {
     let cpu = cpu as usize;
-    let block = unsafe { &(*CPUS.get())[cpu] };
-    gdt::load(cpu);
+    let block = self::cpu(cpu);
+    gdt::load(cpu); // which zeroes the GS base: the block goes in after
     trap::load_idt();
     unsafe { arch::set_cr3(memory::root()) };
-    arch::wrmsr(arch::KERNEL_GS_BASE, block.this);
+    arch::wrmsr(arch::GS_BASE, block.this);
+    arch::wrmsr(arch::KERNEL_GS_BASE, 0);
     // The boot CPU's CR4 (what the firmware set on it, and SSE and AVX for tasks), and XCR0.
     unsafe { arch::set_cr4((*LIKE.get()).cr4) };
     arch::enable_sse();
@@ -392,10 +538,16 @@ extern "sysv64" fn ap_main(cpu: u64) -> ! {
     trap::init_syscalls();
     let sound = as_it_should_be(cpu, block);
     kprintln!("HELIX-KERNEL: cpu {cpu} (APIC id {}) is up", apic::id());
+    // Its own timer, as the boot CPU's: what takes the CPU back from a thread that never gives
+    // it up. It runs only while the CPU runs a thread (sched::switch_once): it starts idle.
+    apic::init_cpu();
+    apic::timer(false);
+    block.online.store(true, Ordering::Release);
     STATE[cpu].store(if sound { SOUND } else { ODD }, Ordering::Release);
-    // Parked: phase 2 gives it threads to run.
+    // Its idle loop, on the stack it started on, without the big lock: the first WAKE takes it
+    // into the scheduler, which keeps this frame as where the loop goes on (sched::tick).
+    arch::enable_interrupts();
     loop {
-        arch::disable_interrupts();
         arch::halt();
     }
 }

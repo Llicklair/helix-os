@@ -4,7 +4,8 @@
 //! and the immune engine inside the kernel), N4 (the Linux personality), N5 (the disk and
 //! its files, outside the kernel), N6 (dynamic Linux programs, from the disk), N7 (Linux
 //! processes: fork, execve, wait, pipes and signals) and N8 (Linux threads and local sockets).
-//! Mejora 13 starts the other CPUs (smp.rs); for now they only say so and park.
+//! Mejora 13 starts the other CPUs (smp.rs), which run threads too, with one CPU at a time inside
+//! the kernel (bkl.rs).
 #![no_std]
 #![no_main]
 
@@ -16,6 +17,7 @@ mod acpi;
 mod alarms;
 mod apic;
 mod arch;
+mod bkl;
 mod files;
 mod futex;
 mod gdt;
@@ -77,6 +79,7 @@ extern "sysv64" fn _start(info: &'static BootInfo) -> ! {
         panic!("not started by helix-boot (boot information magic {:#x})", info.magic);
     }
     gdt::init();
+    smp::early(); // mejora 13: this CPU's block in GS, before any exception can come
     arch::enable_sse();
     if arch::enable_avx() {
         kprintln!("HELIX-KERNEL: AVX on: its registers are kept with XSAVE");
@@ -91,7 +94,7 @@ extern "sysv64" fn _start(info: &'static BootInfo) -> ! {
     apic::init();
     sched::init();
     linux::set_realtime_base(info.time); // hito N13: the wall clock, from the firmware
-    smp::start(info); // mejora 13: the other CPUs start, say so and park
+    smp::start(info); // mejora 13: the other CPUs start, say so and wait for threads to run
     tests::run(info)
 }
 
