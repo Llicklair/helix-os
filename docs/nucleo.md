@@ -3235,6 +3235,52 @@ En QEMU con OVMF, sin KVM (cada CPU emulada es un hilo de QEMU):
   poner CPUs en marcha.
 - **Hélix Live** no cambia: corre sobre Linux, que ya usa todas las CPUs.
 
+### Fase 2: lo que se encontró, como pasó (2026-11-06 a 2026-11-10)
+
+La fase 2 es el cerrojo grande, `swapgs` en cada entrada y salida, un planificador con el hilo de
+cada CPU y la FPU guardada y recuperada en cada cambio de hilo. Todo con `kernel/m13.sh`, sobre un
+disco de un `kernel/run.sh` anterior, y nunca como pasada.
+
+- **El primer arranque con `-smp 4` se paró en N8**: un `iretq` con un marco a cero. La CPU cargaba
+  CR3 en `switch_once` y seguía en la pila del hilo que dejaba, así que volvía a tomar entradas de
+  esa pila. Cuando la ranura de la pila se daba a un hilo nuevo, su primer marco iba a parar al marco
+  viejo, y el nuevo se quedaba a cero. Ahora CR3 se carga en `trap_common`, ya en la pila siguiente.
+- **Un `WAKE` en cada despertar** hacía que una petición y su respuesta fueran de una CPU a otra, con
+  una interrupción en cada sentido: N3.6 pasó de unos 91 000 ciclos a 551 275. Ahora un hilo
+  despertado espera al siguiente cambio de la CPU que lo despertó, como con una sola CPU.
+- **M11.1** (como mucho 450 000 ciclos por apertura de `abre`) falló en los arranques de la fase 2
+  con `-smp 4`, entre 454 215 y 566 903 ciclos. El informe de la fase 2 lo achacó a la carga del
+  ordenador, porque el núcleo sin cambiar, arrancado la misma tarde con otro QEMU al lado, dio 569 081.
+  **Eso era falso.** Tras unir main (9c32dc3) el 2026-11-10, con un disco nuevo, el núcleo de main dio
+  432 142 con `-smp 1`. El de la mejora 13 dio 555 149 con `-smp 1` y 511 656 con `-smp 4`: el coste
+  era de la fase 2, también con una sola CPU.
+- **De dónde salía.** Un núcleo de prueba que no guardaba ni recuperaba la FPU (nunca subido) dio
+  N3.6 en 98 041 ciclos, frente a 127 269. En QEMU (TCG), XSAVE y XRSTOR con AVX son bucles de unas
+  90 lecturas o escrituras cada uno: unos 15 000 ciclos por cambio de hilo. Las dos tareas de N3.6 no
+  tocan la FPU y en main no pagaban nada. Lo demás era la entrada al núcleo: N2.6 pasó de 613 a 1 056
+  ciclos por el cerrojo, `swapgs` y lo de cada CPU.
+- **Marcos decidió mantener la FPU en cada cambio**, nunca al primer uso, porque así se evita LazyFP
+  (CVE-2018-3665), que afecta al i7-8700 de este PC, y abaratarla:
+  - **Paso 1** (e1c3d91). XSAVEOPT donde lo hay: QEMU `-cpu max` tiene XSAVEOPT y XGETBV con ECX
+    1, no XSAVEC ni XSAVES. Además, cada parte que queda como al arrancar se marca así en la cabecera
+    del área, y XRSTOR la deja como al arrancar en vez de leerla. TCG no lleva la cuenta de las partes
+    en uso: XSAVEOPT las escribe todas, y XINUSE dice que todas se usan. Lo que ahorra allí es esa
+    marca. La recuperación sigue pidiendo todas las partes: una que no pidiera conservaría la del hilo
+    anterior, que es LazyFP otra vez. Resultado: N3.6 119 785 con `-smp 1` y 131 032 con `-smp 4`;
+    M11.1 486 237 y 502 628.
+  - **Paso 2** (54efe16). Mientras la CPU de arranque es la única, el cerrojo no se toma ni se suelta.
+    Lo que hace `trap_common` a la salida va en una sola palabra. Lo que obliga a una tarea a dejar su
+    CPU se mira solo cuando algo lo marca. Resultado: N2.6 881 con `-smp 1` y 1 002 con `-smp 4`;
+    N3.6 122 309 y 127 195; M11.1 474 117 y 506 435.
+- **El núcleo de main, arrancado justo después de los del paso 2**, con el mismo QEMU ajeno al lado,
+  dio M11.1 467 088 (dos horas antes, 432 142), N2.6 582 y N3.6 87 530. Con carga, el margen de
+  M11.1 cae dentro del ruido. Aun así, **S5 no se cumple**: M11.1 no pasa con `-smp 4` ni con
+  `-smp 1`, y no se ha cambiado nada más para esconderlo.
+- **M13.3-dev**, una línea de desarrollo y no un criterio: ocho tareas `fpu-wide` a la vez, cuatro
+  con valores propios de x87, SSE y AVX y cuatro con ellos como al arrancar. En 10 000 turnos cada
+  una, ninguna encontró nada distinto de lo que dejó, y con `-smp 4` cada una pasó por las cuatro
+  CPUs.
+
 ## Mejora 14 · el núcleo en un PC de verdad: este (fijada el 2026-11-10, antes de escribir el código)
 
 Hasta hoy el núcleo solo ha corrido en QEMU, y está hecho para eso:

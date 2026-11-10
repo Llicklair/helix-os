@@ -106,8 +106,12 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     sin SSE. Desde la mejora 13, `sched::switch_once` se los guarda cada vez que la tarea deja
     una CPU y se los repone cada vez que la toma (no al primer uso: con varias CPUs, los de una
     tarea podían seguir en la FPU de otra). CR0.TS no se pone nunca. Una tarea nueva empieza con
-    ellos como al arrancar, nunca con los de otra (LazyFP). El ensamblador acepta instrucciones
-    SSE en `asm!` aunque el target no las tenga (`helix-user/src/bin/fpu.rs`).
+    ellos como al arrancar, nunca con los de otra (LazyFP). Se guardan con XSAVEOPT si la CPU lo
+    tiene, y `arch::save_registers` marca en la cabecera las partes que quedan como al arrancar:
+    XRSTOR las deja así sin leerlas (en QEMU, XSAVE y XRSTOR cuestan unos 15 000 ciclos por cambio
+    de hilo, docs/nucleo.md, mejora 13). La recuperación pide siempre todas las partes: una que no
+    pidiera conservaría la del hilo anterior. El ensamblador acepta instrucciones SSE y AVX en
+    `asm!` aunque el target no las tenga (`helix-user/src/bin/fpu.rs`, `fpu-wide.rs`).
   - En la máquina emulada, cada llamada y cada retorno del camino de una interrupción o
     de una llamada al sistema cuestan una búsqueda en la caché de traducción de QEMU. Por
     eso los ayudantes pequeños de ese camino llevan `#[inline(always)]`, y el camino va
@@ -512,7 +516,9 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     de su propia línea sigue escribiendo, para decir por qué.
   - Mejora 13, fase 2: el cerrojo grande (`bkl.rs`, de turnos). Lo toma toda entrada al núcleo de una
     CPU que no lo tiene ya, y lo suelta `trap_common` al volver al anillo 3 o al bucle ocioso, ya en la
-    pila de lo que retoma (`PerCpu::release`). Un hilo del núcleo lo tiene mientras corre: con hilos del
+    pila de lo que retoma (`PerCpu::exit`, una palabra con todo lo que hace la salida, casi siempre 0).
+    Mientras la CPU de arranque es la única en el planificador (`bkl::SOLO`, siempre con `-smp 1`), lo
+    tiene para siempre y ninguna entrada paga por él. Un hilo del núcleo lo tiene mientras corre: con hilos del
     núcleo listos, las demás CPUs esperan a la entrada, con las interrupciones apagadas. Por eso un hilo
     del núcleo que espera algo de otra CPU duerme al menos un tic (`sched::sleep`), nunca cede en bucle.
   - Solo la CPU de arranque cuenta `TICKS`, y antes de tomar el cerrojo: una CPU que lo espera no para
@@ -540,6 +546,8 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
   - Una tarea que otra CPU termina, congela o para (G1, `sched::set_stopped`) mientras corre, o una de
     Linux cuando se abre la consola de la persona (P1, `sched::PERSON`), deja su CPU en su siguiente
     entrada al núcleo (`sched::must_leave`, y un `WAKE` para que sea ya): no hace ni una llamada más.
+    Solo se mira cuando `sched::leave_now` lo marca (`PerCpu::leave`): quien termine, congele o pare
+    un hilo, o cierre el paso a las tareas de Linux, pasa por ahí.
     Apagar, reiniciar o parar (E1, `power.rs`) para antes las demás CPUs con un `STOP`
     (`smp::stop_others`): ningún programa sigue corriendo en ellas. Si se recoge
     (`reap`) antes, desde una llamada al sistema, queda libre para todos (`Thread::reaped`) y su pila, el
