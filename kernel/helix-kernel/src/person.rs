@@ -218,6 +218,7 @@ pub fn open() {
         return;
     }
     sched::PERSON.store(true, Ordering::Relaxed);
+    without_interrupts(sched::person_holds); // mejora 13: and on the other CPUs, now
     OPENED_MS.store(now_ms(), Ordering::Relaxed);
     without_interrupts(|| unsafe { *SHOWING.get() = first_pending(0).unwrap_or(0) });
     kprintln!("HELIX-PERSON: the console is open; no program runs while it is");

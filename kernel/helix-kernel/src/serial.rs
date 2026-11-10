@@ -2,6 +2,7 @@
 //! is also kept (log.rs, mejora 14), for a PC with nobody at the other end of the port.
 
 use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::arch::{inb, outb, without_interrupts};
 
@@ -38,10 +39,23 @@ fn send(b: u8) {
     outb(COM1, b);
 }
 
-/// A whole line at a time: an interrupt in the middle does not cut it.
+/// The CPU writing a line (its local APIC id + 1), or 0: mejora 13's other CPUs write too.
+static WRITER: AtomicU32 = AtomicU32::new(0);
+
+/// A whole line at a time: an interrupt in the middle does not cut it, and another CPU waits for
+/// the end of it. A CPU that faults in the middle of its own line (a panic while formatting) goes
+/// on writing, so that it still says why.
 pub fn print(args: fmt::Arguments) {
     without_interrupts(|| {
+        let me = crate::apic::id() + 1;
+        let nested = WRITER.load(Ordering::Relaxed) == me;
+        while !nested && WRITER.compare_exchange_weak(0, me, Ordering::Acquire, Ordering::Relaxed).is_err() {
+            core::hint::spin_loop();
+        }
         let _ = Port.write_fmt(args);
+        if !nested {
+            WRITER.store(0, Ordering::Release);
+        }
     });
 }
 

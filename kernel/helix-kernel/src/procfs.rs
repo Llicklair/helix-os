@@ -9,8 +9,9 @@
 //!   WebKit reads statm for its memory; BusyBox's ps and pidof, and the shell server's list of
 //!   processes, the rest;
 //! - /proc/meminfo and /proc/uptime;
-//! - and of /sys, the CPUs there are (/sys/devices/system/cpu/online and possible: one, the
-//!   first), which glibc, GLib and WebKit read to know how many threads to start.
+//! - and of /sys, the CPUs there are (/sys/devices/system/cpu/online and possible: those the
+//!   kernel started, mejora 13), which glibc, GLib and WebKit read to know how many threads to
+//!   start.
 //!
 //! - and /proc/helix (docs/ampliacion.md, A1): what Hélix's kernel knows, one thing a line,
 //!   for a program or a person to read: its tasks, the law, the immune system, the profiles, the
@@ -99,11 +100,35 @@ pub fn comm_of(t: &Task) -> Vec<u8> {
     base[..base.len().min(15)].to_vec()
 }
 
+/// Mejora 13, S4: the CPUs of `mask` as Linux's cpulist says them ("0-3", "0,2-3"), with its
+/// new line: online and possible are both the CPUs the kernel started (it never takes one out
+/// or puts one in).
+fn cpu_list(mask: u64) -> Vec<u8> {
+    use core::fmt::Write;
+    let mut out = alloc::string::String::new();
+    let mut i = 0;
+    while i < 64 {
+        if mask & 1 << i == 0 {
+            i += 1;
+            continue;
+        }
+        let first = i;
+        while i + 1 < 64 && mask & 1 << (i + 1) != 0 {
+            i += 1;
+        }
+        let comma = if out.is_empty() { "" } else { "," };
+        let _ = if first == i { write!(out, "{comma}{first}") } else { write!(out, "{comma}{first}-{i}") };
+        i += 1;
+    }
+    out.push('\n');
+    out.into_bytes()
+}
+
 /// What `path` (absolute, made plain) is if it is the personality's: the file or folder, or an
 /// error; none if it is not (a link of N10, or nothing: the file server says so).
 pub fn open(p: &Task, path: &[u8], writes: bool) -> Option<Result<What, i64>> {
     if CPUS.contains(&path) {
-        let made = b"0\n".to_vec();
+        let made = cpu_list(crate::smp::online_mask());
         return Some(if writes { Err(-EACCES) } else { Ok(What::Made(core::cell::RefCell::new((made, 0)))) });
     }
     let made = match place(p, path)? {

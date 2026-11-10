@@ -1,6 +1,7 @@
 //! What helix-boot hands to helix-kernel: where memory is, where the kernel landed, where
-//! the screen is and the programs it brought along. Both sides use this one definition (`repr(C)`, physical addresses
-//! only, nothing that points into the loader).
+//! the screen is, the programs it brought along, the ACPI tables and the page the other CPUs
+//! start in. Both sides use this one definition (`repr(C)`, physical addresses only, nothing
+//! that points into the loader).
 #![no_std]
 
 /// "HELIXBOO": the kernel refuses anything else.
@@ -19,6 +20,8 @@ pub const MEMORY_KERNEL: u32 = 0x8000_0000;
 pub const MEMORY_BOOT: u32 = 0x8000_0001;
 /// The files the loader read for the kernel (`files`).
 pub const MEMORY_FILES: u32 = 0x8000_0002;
+/// Mejora 13: the page below 1 MiB where the other CPUs start (`trampoline`).
+pub const MEMORY_TRAMPOLINE: u32 = 0x8000_0003;
 
 /// UEFI memory types the kernel may take once the firmware is gone.
 pub const MEMORY_BOOT_SERVICES_CODE: u32 = 3;
@@ -82,8 +85,13 @@ pub struct BootInfo {
     /// GetTime), in seconds since 1970, UTC; 0 if it said nothing.
     pub time: u64,
     /// ampliacion.md, E1: where the ACPI tables start (the RSDP, from UEFI's configuration
-    /// table), physical; 0 if the firmware has none.
+    /// table), physical; 0 if the firmware has none. Mejora 13 reads the MADT through it too.
     pub acpi: u64,
+    // Mejora 13. New fields go at the end: the loader's page for this is zeroed, so a kernel
+    // started by an older loader reads 0 in them (one CPU), and an older kernel ignores them.
+    /// The physical address of a page below 1 MiB, of type `MEMORY_TRAMPOLINE`, for the code the
+    /// other CPUs start in (a start-up IPI names a page there); 0 if none.
+    pub trampoline: u64,
 }
 
 /// One UEFI memory descriptor.

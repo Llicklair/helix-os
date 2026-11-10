@@ -5,8 +5,9 @@
 //! and at PHYSICAL_OFFSET for the kernel; the kernel at KERNEL_BASE), records the memory
 //! map, leaves the firmware (ExitBootServices) and jumps to the kernel. On the way it reads
 //! the files of `\HELIX\PROGRAMS` on its own partition into memory, for the kernel to run
-//! (there is no disk driver yet). Only the few firmware calls it needs are declared here,
-//! from the UEFI specification: no crates.
+//! (there is no disk driver yet). It also passes on where ACPI's tables are, and a page below
+//! 1 MiB for the other CPUs to start in (mejora 13). Only the few firmware calls it needs are
+//! declared here, from the UEFI specification: no crates.
 #![no_std]
 #![no_main]
 
@@ -23,6 +24,7 @@ type Status = usize;
 const SUCCESS: Status = 0;
 const BUFFER_TOO_SMALL: Status = (1 << 63) | 5;
 const ALLOCATE_ANY_PAGES: u32 = 0;
+const ALLOCATE_MAX_ADDRESS: u32 = 1;
 const LOADER_DATA: u32 = 2;
 const PAGE: u64 = 4096;
 
@@ -31,7 +33,7 @@ struct Guid(u32, u16, u16, [u8; 8]);
 const GRAPHICS_OUTPUT: Guid = Guid(0x9042_a9de, 0x23dc, 0x4a38, [0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a]);
 const LOADED_IMAGE: Guid = Guid(0x5b1b_31a1, 0x9562, 0x11d2, [0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
 const SIMPLE_FILE_SYSTEM: Guid = Guid(0x964e_5b22, 0x6459, 0x11d2, [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
-// ampliacion.md, E1: ACPI's tables, 2.0 and later, and 1.0.
+// ampliacion.md, E1: ACPI's tables, 2.0 and later, and 1.0 (mejora 13 reads the MADT in them).
 const ACPI_20: Guid = Guid(0x8868_e871, 0xe4f1, 0x11d3, [0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81]);
 const ACPI_10: Guid = Guid(0xeb9d_2d30, 0x2d88, 0x11d3, [0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d]);
 
@@ -477,6 +479,16 @@ extern "efiapi" fn efi_main(image: Handle, system: *const SystemTable) -> Status
     say!("helix-boot: the ACPI tables at {acpi_at:#x}");
     say!("helix-boot: the firmware's clock says {time} s since 1970");
 
+    // --- Mejora 13: a page for the other CPUs to start in (the MADT that lists them is in the
+    // ACPI tables above): a start-up IPI starts a CPU in real mode at a page it names below 1 MiB
+    // (and this one is below 0xa0000, where the VGA window starts). A type the kernel never hands
+    // out keeps it. None (no low memory free) means one CPU.
+    let mut trampoline = 0x9_ffffu64; // the highest address the page may end at
+    if unsafe { (bs.allocate_pages)(ALLOCATE_MAX_ADDRESS, bi::MEMORY_TRAMPOLINE, 1, &mut trampoline) } != SUCCESS {
+        trampoline = 0;
+    }
+    say!("helix-boot: the page the other CPUs start in at {trampoline:#x}");
+
     // --- The first kernel stack and the boot information, then the memory map.
     let stack_pages = 16;
     let stack = boot.pages(stack_pages, bi::MEMORY_BOOT);
@@ -537,6 +549,7 @@ extern "efiapi" fn efi_main(image: Handle, system: *const SystemTable) -> Status
         file_count: file_count as u64,
         time,
         acpi: acpi_at,
+        trampoline,
     };
     // The kernel's view of the stack and of this information: through PHYSICAL_OFFSET. A
     // function expects its stack 8 bytes off a 16-byte boundary (a return address on it).

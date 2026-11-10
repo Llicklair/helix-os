@@ -160,7 +160,7 @@ bash /k/real-stick.sh /tmp/m14-real.img "fetch http://10.0.2.2:8000/$(basename "
 read -r _ _ real_before < <(python3 /k/results.py where /tmp/m14-real.img) || exit 1
 cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/vars-m14.fd
 rm -f /tmp/qmp-m14.sock "$OUT/m14-real-serial.log"
-timeout "${BOOT_TIMEOUT:-3600}" qemu-system-x86_64 -machine q35 -cpu max -m 1024 -no-reboot \
+timeout "${BOOT_TIMEOUT:-3600}" qemu-system-x86_64 -machine q35 -cpu max -smp 4 -m 1024 -no-reboot \
   -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
   -drive if=pflash,format=raw,file=/tmp/vars-m14.fd \
   -drive if=none,id=n0,format=raw,file=/tmp/m14-nvme-512.img \

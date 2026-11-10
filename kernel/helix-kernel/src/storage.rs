@@ -638,14 +638,31 @@ pub fn answer(channel: u16, m: &Message) {
     if ours && forgets {
         forget_changed(v, &d.frames[s]);
     }
-    match *slot {
+    let left = match *slot {
         Slot::Waiting { owner, tag } if tag == a.tag => {
             *slot = Slot::Answered { owner, tag, result: a.result };
             sched::wake_task(owner);
+            None
         }
-        Slot::Abandoned { tag } if tag == a.tag => *slot = Slot::Free,
-        _ => {}
+        Slot::Abandoned { tag } if tag == a.tag => {
+            *slot = Slot::Free;
+            opened(v, d.ops[s], a.result)
+        }
+        _ => None,
+    };
+    // Its task ended before the answer: a handle the server opened for it is nobody's, and goes
+    // back (once a session of N10 left one open, when a process was killed in its open).
+    if let Some(handle) = left {
+        queue_close(handle);
+        flush_closes();
     }
+}
+
+/// The handle that the answer `result` to a request `op` of volume `v` opened, if it opened
+/// one: marked as `collect` gives it (DATA_HANDLE for the data volume's), for the closes.
+fn opened(v: usize, op: u8, result: i64) -> Option<u64> {
+    let mark = if v == DATA { DATA_HANDLE } else { 0 };
+    (matches!(op, op::OPEN | op::CREATE) && result >= 0).then_some(result as u64 | mark)
 }
 
 /// Forgets the kept pages of the inodes a SYNC's answer in the slot of `frames` lists (all of
@@ -901,13 +918,17 @@ fn message_of(request: &Request) -> Message {
 /// last of the processes that shared a file let it go (hito N7).
 pub fn close_handle(handle: u64) {
     without_interrupts(|| {
-        let (handles, count) = unsafe { &mut *TO_CLOSE.get() };
-        if *count < handles.len() {
-            handles[*count] = handle;
-            *count += 1;
-        }
+        queue_close(handle);
         flush_closes();
     })
+}
+
+fn queue_close(handle: u64) {
+    let (handles, count) = unsafe { &mut *TO_CLOSE.get() };
+    if *count < handles.len() {
+        handles[*count] = handle;
+        *count += 1;
+    }
 }
 
 /// Sends the closes that wait, each to its handle's volume, while that server's queue has room.
@@ -1199,18 +1220,25 @@ pub fn drop_file(frames: Vec<u64>) {
     }
 }
 
-/// A Linux task was freed: its slots are let go (its files were closed when it ended).
+/// A Linux task was freed: its slots are let go (its files were closed when it ended), and a
+/// handle an answer it never took had opened goes back.
 pub fn ended(id: u64) {
     without_interrupts(|| {
         for v in 0..VOLUMES {
             let Some(d) = volume(v) else { continue };
-            for slot in d.slots.iter_mut() {
-                match *slot {
-                    Slot::Waiting { owner, tag } if owner == id => *slot = Slot::Abandoned { tag },
-                    Slot::Answered { owner, .. } if owner == id => *slot = Slot::Free,
+            for s in 0..SLOTS {
+                match d.slots[s] {
+                    Slot::Waiting { owner, tag } if owner == id => d.slots[s] = Slot::Abandoned { tag },
+                    Slot::Answered { owner, result, .. } if owner == id => {
+                        d.slots[s] = Slot::Free;
+                        if let Some(handle) = opened(v, d.ops[s], result) {
+                            queue_close(handle);
+                        }
+                    }
                     _ => {}
                 }
             }
         }
+        flush_closes();
     });
 }

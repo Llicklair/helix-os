@@ -123,7 +123,7 @@ judge() {
       fail=1
     fi
   }
-  check "P1, N1 to N3" N1.1 N1.2 N1.3 N1.4 N1.5 N2.1 N2.2 N2.3 N2.4 N2.5 N2.6 N3.1 N3.2 N3.3 N3.4 N3.5 N3.6
+  check "P1, the CPUs (mejora 13, S1), N1 to N3" M13.1 N1.1 N1.2 N1.3 N1.4 N1.5 N2.1 N2.2 N2.3 N2.4 N2.5 N2.6 N3.1 N3.2 N3.3 N3.4 N3.5 N3.6
   grep -a "^HELIX-KERNEL: M14.1-dev\|^HELIX-KERNEL: clock:\|^HELIX-KERNEL: M13" "$kept" | cut -c1-300 | sed 's/^/[real] P1: /'
   check "P2, the stick's driver writes only the results" M14.2
   check "P3, N5, N6 and N11 from the stick" N5.1 N5.2 N5.3 N5.4 N5.5 N5.6 N6.1 N6.2 N6.3 N6.4 N6.5 N6.6 N11.1 N11.4 N11.5 N11.6
