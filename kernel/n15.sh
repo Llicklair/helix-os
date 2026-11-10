@@ -18,7 +18,8 @@
 #    N15), 2 GiB.
 # 2. Linux: Ubuntu's 6.8 (the helix-os-work volume), booted with OVMF, 2 GiB, its init
 #    kernel/n15-init.sh, with the same tree (/out/n15-root).
-# 3. n15.py judge: R2, R3, R4, R5 and R8; and the Hélix boot's own checks have to pass.
+# 3. n15.py judge: R2, R3, R4, R5, R7's part on the wire and R8; and the Hélix boot's own checks
+#    have to pass.
 #   bash /k/n15.sh                    (N15_TIMEOUT: each boot cut at so many seconds, 1800)
 set -uo pipefail
 OUT=/out
@@ -115,7 +116,7 @@ fi
 # 3. What the host judges.
 python3 /k/n15.py judge /tmp/n15-helix.log /tmp/n15-helix.json /tmp/n15-helix.pcap \
   /tmp/n15-linux.log /tmp/n15-linux.json /tmp/n15-linux.pcap | tee "$OUT/n15-judge.log"
-[ "${PIPESTATUS[0]}" = 0 ] || bad "R2, R3, R4, R5 or R8: not met"
+[ "${PIPESTATUS[0]}" = 0 ] || bad "R2, R3, R4, R5, R7 or R8: not met"
 # The captures, last: they are large, and /out is the host's folder.
 cp /tmp/n15-helix.pcap /tmp/n15-linux.pcap "$OUT/" 2> /dev/null
 [ "$fail" = 0 ]

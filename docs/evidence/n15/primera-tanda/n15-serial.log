@@ -1,0 +1,69 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: failed to load Boot0001 "UEFI Misc Device" from PciRoot(0x0)/Pci(0x2,0x0): Not Found
+BdsDxe: loading Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+BdsDxe: starting Boot0002 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+HELIX-BOOT: helix-boot: kernel of 2050048 bytes inside
+HELIX-BOOT: helix-boot: 4 kernel segments loaded, entry 0xffffffff8008a140
+HELIX-BOOT: helix-boot: program disk.manifest (532168 bytes)
+HELIX-BOOT: helix-boot: program n15.boot (2 bytes)
+HELIX-BOOT: helix-boot: program linux-check (964408 bytes)
+HELIX-BOOT: helix-boot: program busybox (2124608 bytes)
+HELIX-BOOT: helix-boot: program disk.sha256 (65 bytes)
+HELIX-BOOT: helix-boot: program disk.seal (65 bytes)
+HELIX-BOOT: helix-boot: the firmware's clock says 1793989315 s since 1970
+HELIX-BOOT: helix-boot: physical memory mapped up to 4 GiB; leaving the firmware
+HELIX-KERNEL: Hélix kernel 0.1.0 starting
+HELIX-KERNEL: AVX on: its registers are kept with XSAVE
+HELIX-KERNEL: N15: the network, a driver and a stack of its own (hito N15, kernel/n15.sh)
+HELIX-KERNEL: task `virtio-net` stopped: page fault (error 0x4) at 0x4007d2, address 0x5004004000
+HELIX-N15: a ROGUE driver, before the network: Ok(Some(Stopped { vector: 14, error: 4, rip: 4196306, address: 343664508928, overflow: false }))
+HELIX-N15: the driver is task 6, the stack task 7
+HELIX-KERNEL: N15 network off: 10 s with the driver and the stack running
+HELIX-TASK net: net: ready
+HELIX-TASK virtio-net: virtio-net: ready, MAC 52:54:00:12:34:56, start 0
+HELIX-TASK fs: fs: the disk matches the seal the kernel carries; data places: /tmp /w /wine
+HELIX-KERNEL: N15 network on
+HELIX-KERNEL: N15 network: address 10.0.2.15 gateway 10.0.2.2 dns 10.0.2.3 (lease 86400s)
+N15 ready
+HELIX-KERNEL: profiles: 1 read from /etc/helix/profiles: /usr/bin/caja
+HELIX-KERNEL: linux: `sh` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `sh` asked for setgid (106), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `sh` asked for setuid (105), not in Hélix yet: ENOSYS
+N15 start
+HELIX-KERNEL: linux: `sh` asked for sendfile (40), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `python3.12` asked for rseq (334), not in Hélix yet: ENOSYS
+N15 wget sha256 11244d579e6d34a63e0c106bc86d7d8de8547585ffccfba3cbe27d97e6079d52
+N15 urllib sha256 11244d579e6d34a63e0c106bc86d7d8de8547585ffccfba3cbe27d97e6079d52
+N15-MEASURED urllib seconds 2.155
+N15 nslookup Address: 10.0.2.2
+N15-OUT nslookup: Server:		10.0.2.2
+N15-OUT nslookup: Address:	10.0.2.2:53
+N15-OUT nslookup: 
+N15-OUT nslookup: Name:	helix-prueba.lan
+N15-OUT nslookup: Address: 10.0.2.2
+N15-OUT nslookup: 
+N15-OUT nslookup: 
+N15 ping PING 10.0.2.2 (10.0.2.2): 56 data bytes
+N15 ping 64 bytes from 10.0.2.2: seq=0 ttl=255
+N15 ping 64 bytes from 10.0.2.2: seq=1 ttl=255
+N15 ping 64 bytes from 10.0.2.2: seq=2 ttl=255
+N15 ping 3 packets transmitted, 3 packets received, 0% packet loss
+N15-MEASURED ping round-trip min/avg/max = 1.048/1.572/2.621 ms
+HELIX-N15: the driver is told to stop after 2000 more frames (true)
+HELIX-KERNEL: task `virtio-net` stopped: page fault (error 0x4) at 0x401be6, address 0x5004004000
+HELIX-KERNEL: net: the driver ended (Some(Stopped { vector: 14, error: 4, rip: 4201446, address: 343664508928, overflow: false })); started again (start 1)
+HELIX-TASK virtio-net: virtio-net: ready, MAC 52:54:00:12:34:56, start 1
+N15-HELIX restart first: exit 0, sha256 11244d579e6d34a63e0c106bc86d7d8de8547585ffccfba3cbe27d97e6079d52
+N15 restart sha256 11244d579e6d34a63e0c106bc86d7d8de8547585ffccfba3cbe27d97e6079d52
+N15 server ready
+N15 server served
+HELIX-N15: the immune system watches during `law` (176 traces learned; it acts on the law alone)
+HELIX-KERNEL: law: `sh` connecting to port 25 BLOCKED in the kernel by "no process can connect to port 25"
+HELIX-KERNEL: immune: pid 159 (`sh`) normal → isolate: tried to break the policy rule "no process can connect to port 25"; the kernel blocked the call. Measure: frozen in quarantine, evidence preserved.
+N15-HELIX law port 25: state T
+N15-HELIX law port 8000: nc exit 0
+N15 end
+HELIX-N15: the driver was started again 1 time(s) (last ended Some(Stopped { vector: 14, error: 4, rip: 4201446, address: 343664508928, overflow: false })); the network came back (R1)
+HELIX-KERNEL: N15.1 the driver, outside and with only its device: PASS (a ROGUE driver stopped by a page fault: true (Ok(Some(Stopped { vector: 14, error: 4, rip: 4196306, address: 343664508928, overflow: false }))); stopped in the middle of a download and started again 1 time(s), the last ended Some(Stopped { vector: 14, error: 4, rip: 4201446, address: 343664508928, overflow: false }); the next download ended well: true)
+HELIX-KERNEL: N15.3 the network: PASS (DHCP configured the stack (true); the steps start/client/server/law/end of n15-steps.sh ran and ended well (true); client saw false, server saw true; kernel/n15.sh compares what they said with Linux and the capture with R5)
+HELIX-KERNEL: N15.6 under the law: PASS (with the rule "no process can connect to port 25", the `law` step's connect to port 25 was blocked in the kernel (1 block(s) told), its nc isolated (true); to port 8000 it connected (true))
+HELIX-KERNEL: PASS

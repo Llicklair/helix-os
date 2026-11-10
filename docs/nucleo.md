@@ -3099,6 +3099,41 @@ En QEMU con OVMF:
 - **Más de una tarjeta, rutas, cortafuegos y fragmentos de IP.** Una sola tarjeta, una sola puerta,
   y los paquetes que llegan partidos se descartan.
 
+**Antes de la tanda: lo que R7 encontró.** Los arranques normales fallaban desde que los árboles
+de N13 y N15 van en el disco, y se arregló antes de medir (commits `9156a2c`, `3991ded` y
+`38136ae`):
+- **N4.3** pedía `ENOSYS` a `close_range`, y N13 lo implementó: ahora se lo salta.
+- **VERIFY** ya no cabía en la ranura (4584 ficheros, unos 530 KB de líneas), y fallaban N5.2,
+  N11.1 y las mejoras 7 y 8, y con ellas M10.5, M11.4 y M12.3. Ahora escribe en páginas prestadas,
+  y el manifiesto con el que se compara sale del disco entero, no solo del árbol.
+- **N6.4**: el árbol de N13 traía una segunda glibc en `/usr/lib`, y el cargador la encontraba
+  cuando la ley le negaba la primera. Ahora la glibc está una sola vez en el disco.
+
+**Primera tanda medida (2026-11-06, de 16:47 a 19:25): no cumplido.** `bash kernel/run.sh` entero,
+con el PC libre y Windows vigilado ([`evidence/n15/primera-tanda/`](evidence/n15/primera-tanda/);
+las grabaciones del cable, de 117 MB cada una, no se guardan: lo que el host vio en ellas está en
+`run.log`).
+- **Pasan** R1, R2, R3, R4, R5 y R8, y los 3 arranques normales, con 90 pruebas cada uno y ninguna
+  que falle.
+- **R6, a medias.** El núcleo bloqueó la conexión al puerto 25 y dijo qué regla lo hizo, y el
+  sistema inmune aisló el proceso (congelado, `State: T`). Pero un proceso congelado no dice nada:
+  la tanda no enseña que `nc` recibiera `EACCES`, y R6 lo pide.
+- **R7, a medias.** Ningún programa de la tanda usa 127.0.0.1, así que no enseña que siga dentro
+  del núcleo.
+- **N13 falla**, como ya fallaba; no es parte de N15. Su lado de Linux no arranca todavía: el núcleo
+  de Linux no puede desempaquetar el initramfs de 479 MiB («Initramfs unpacking failed: write error»).
+
+Los criterios no se mueven. La prueba añade lo que faltaba por enseñar:
+- **Un paso `refused`**, antes de `law`, con la ley sola (el sistema inmune solo aprende): `nc` al
+  puerto 25 recibe `EACCES` y lo dice («Permission denied»). N15.6 lo pide también.
+- **Un paso `local`**: el `httpd` de BusyBox en 127.0.0.1:8081 y `wget` a él, los dos en Hélix.
+  - El núcleo cuenta las conexiones que van por su tubería (N15.7).
+  - El host comprueba que el fichero es el correcto y que no hay en el cable ni una trama de
+    127.0.0.0/8 (su R7).
+- En un arranque de desarrollo (2026-11-10, solo Hélix, que no cuenta), `nc` dijo «can't connect to
+  remote host (10.0.2.2): Permission denied», `wget` bajó por 127.0.0.1 el fichero de 1 MiB con su
+  SHA-256 por 1 conexión de la tubería, y el cable no tuvo ninguna trama de 127.0.0.0/8.
+
 ## Mejora 13 · varios núcleos de la CPU, con un cerrojo grande (fijada el 2026-11-06, antes de escribir el código)
 
 Hoy el núcleo corre en una sola CPU, y está hecho para eso:
