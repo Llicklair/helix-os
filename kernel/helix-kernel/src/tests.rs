@@ -281,6 +281,8 @@ pub fn run(info: &BootInfo) -> ! {
     // is never a pass.
     if let Some((only, _)) = crate::files::get("only") {
         let sys = only.starts_with(b"SYS");
+        // Mejora 13 (kernel/m13.sh with ONLY=M13): N8's threads four times, then S2 to S4.
+        let m13 = only.starts_with(b"M13");
         let (n11, m9, m10, m11, m12) = (
             only.starts_with(b"N11"),
             only.starts_with(b"M9"),
@@ -298,6 +300,8 @@ pub fn run(info: &BootInfo) -> ! {
             "M11"
         } else if m12 {
             "M12"
+        } else if m13 {
+            "M13"
         } else if sys {
             "SYS"
         } else {
@@ -313,6 +317,12 @@ pub fn run(info: &BootInfo) -> ! {
                 crate::tests_m11::run(&mut r, n11)
             }
             Ok(()) if m12 => crate::tests_m12::run(&mut r),
+            Ok(()) if m13 => {
+                for _ in 0..4 {
+                    crate::tests8::run(&mut r);
+                }
+                crate::tests_m13::run(&mut r);
+            }
             Ok(()) if sys => crate::tests_sys::run(&mut r),
             Ok(()) => crate::tests10::run(&mut r),
             Err(why) => kprintln!("HELIX-KERNEL: the disk did not start: {why}"),
