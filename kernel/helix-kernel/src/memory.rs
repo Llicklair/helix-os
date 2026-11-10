@@ -592,8 +592,14 @@ pub fn free_kernel_stack(slot: usize) {
         let base = KERNEL_STACKS + slot as u64 * STACK_SLOT_PAGES * PAGE;
         for p in 1..=KERNEL_STACK_PAGES {
             if let Some(frame) = unmap(root(), base + p * PAGE) {
-                free_frame(frame);
+                // Mejora 13: freed once no other CPU can still reach it through its TLB (tlb.rs).
+                crate::tlb::kernel_stack_gone(frame);
             }
+        }
+        // Now, and not at the end of the entry: a kernel thread that reaps is in none, and what
+        // it counts (the boot tests' free frames) is then as it should be.
+        if crate::tlb::owed() {
+            crate::tlb::finish();
         }
         unsafe { (*STACK_USED.get())[slot] = false };
     })

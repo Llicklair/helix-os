@@ -15,6 +15,15 @@
 //!
 //! Every switch already loads CR3 (trap_common), which flushes the whole TLB: a CPU holds entries
 //! only of the address space it runs now (`PerCpu::root`), and only those are asked.
+//!
+//! The kernel's own half too, for one thing: kernel stacks (`kernel_stack_gone`). The CPU that
+//! makes a thread writes its first frame on the thread's stack, and so holds that stack in its
+//! TLB until it next switches. Meanwhile the thread may run on another CPU, end, and have its
+//! stack freed and its slot given to a new thread: through the old entry, the first frame of the
+//! new one went to the old frame (freed, and someone else's by then), and the new thread started
+//! from a frame of zeros (phase 3's third boot, a general protection fault at iretq in N8.5). So
+//! a freed kernel stack's frames go once every CPU that is not in its idle loop has flushed (one
+//! in its idle loop loaded CR3 on its way there, and has touched no thread's stack since).
 
 use core::sync::atomic::Ordering;
 
@@ -27,11 +36,14 @@ use crate::{apic, memory, smp, trap};
 struct Pending {
     roots: [u64; 4],
     count: usize,
+    /// Every CPU not in its idle loop flushes (a kernel stack went).
+    everyone: bool,
     entries: [u64; 512],
     held: usize,
 }
 
-static PENDING: Global<Pending> = Global::new(Pending { roots: [0; 4], count: 0, entries: [0; 512], held: 0 });
+static PENDING: Global<Pending> =
+    Global::new(Pending { roots: [0; 4], count: 0, everyone: false, entries: [0; 512], held: 0 });
 
 /// Whether a CPU other than this one runs address space `root` now (and so may translate with
 /// its entries). Under the big kernel lock.
@@ -57,7 +69,8 @@ pub fn changed(root: u64) {
 
 /// The frame of page entry `entry`, which another CPU may still reach through its TLB, goes (as
 /// memory::release lets an entry go) once every CPU has flushed: at `finish`. The mapping is
-/// already gone (or changed) when it comes here, and `changed` was told first. With the table
+/// already gone (or changed) when it comes here, and `changed` (or `kernel_stack_gone`) was told
+/// first. With the table
 /// full, the flush is done now, and it covers this entry too: its frame goes at once. Kept
 /// instead, it would wait with nothing owed (`owed` is false after a flush) for the next flush
 /// of some later entry: the first boot of phase 3 saw it as a frame N8.5 found free only after.
@@ -72,10 +85,23 @@ pub fn drop_later(entry: u64) {
     p.held += 1;
 }
 
+/// A page of a kernel stack, unmapped here (with its entry in this CPU's TLB gone), had frame
+/// `frame`: it is freed once every other CPU that may still hold it has flushed
+/// (memory::free_kernel_stack asks for that flush at once).
+pub fn kernel_stack_gone(frame: u64) {
+    if smp::any_other(|_| true) {
+        unsafe { (*PENDING.get()).everyone = true };
+        drop_later(frame | memory::PRESENT);
+    } else {
+        memory::drop_entry_now(frame | memory::PRESENT);
+    }
+}
+
 /// Whether a flush is owed (on every way out of the kernel: one load).
 #[inline(always)]
 pub fn owed() -> bool {
-    unsafe { (*PENDING.get()).count != 0 }
+    let p = unsafe { &*PENDING.get() };
+    p.count != 0 || p.everyone
 }
 
 /// The flush: each other CPU that runs one of the changed address spaces flushes its TLB, and
@@ -88,7 +114,8 @@ pub fn finish() {
     let mut asked = [0u64; smp::MAX_CPUS];
     for i in 0..smp::MAX_CPUS {
         let c = smp::cpu(i);
-        if i == me || !c.online.load(Ordering::Acquire) || !roots.contains(&c.root) {
+        let runs_one = roots.contains(&c.root) || (p.everyone && c.current != smp::IDLE);
+        if i == me || !c.online.load(Ordering::Acquire) || !runs_one {
             continue;
         }
         asked[i] = c.flush_wanted.fetch_add(1, Ordering::AcqRel) + 1;
@@ -104,6 +131,7 @@ pub fn finish() {
     }
     let held = p.held;
     p.count = 0;
+    p.everyone = false;
     p.held = 0;
     for &entry in &p.entries[..held] {
         memory::drop_entry_now(entry);

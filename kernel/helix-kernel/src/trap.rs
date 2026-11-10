@@ -571,5 +571,32 @@ fn unexpected(f: &TrapFrame) -> ! {
     }
     let name = NAMES.get(v as usize).copied().unwrap_or("interrupt");
     let at = if v == 14 { arch::cr2() } else { 0 };
+    // In ring 0, which CPU and thread, and the five words at the faulting stack: for a fault of
+    // iretq (trap_common's last instruction), the frame it was going back to.
+    if f.cs & 3 == 0 {
+        let c = smp::this();
+        let words = if f.rsp >= 0xffff_8000_0000_0000 {
+            unsafe { core::ptr::read_volatile(f.rsp as *const [u64; 5]) }
+        } else {
+            [0; 5]
+        };
+        kprintln!(
+            "HELIX-KERNEL: on cpu {} (slot {}, leaving {}, root {:#x}, cr3 {:#x}); at rsp {:#x}: {:#x} {:#x} {:#x} {:#x} {:#x}; rax {:#x} rcx {:#x} r11 {:#x}",
+            c.index,
+            c.current,
+            c.leaving as i64,
+            c.root,
+            arch::cr3(),
+            f.rsp,
+            words[0],
+            words[1],
+            words[2],
+            words[3],
+            words[4],
+            f.rax,
+            f.rcx,
+            f.r11
+        );
+    }
     panic!("unexpected {name} (vector {v}, error {:#x}) at rip {:#x}, address {at:#x}", f.error, f.rip);
 }
