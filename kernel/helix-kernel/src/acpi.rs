@@ -58,30 +58,58 @@ fn tables(rsdp: u64) -> Option<impl Iterator<Item = u64>> {
     Some(list[36..].chunks_exact(width).map(move |c| if width == 8 { u64_at(c, 0) } else { u32_at(c, 0) as u64 }))
 }
 
-/// The local APIC ids of the CPUs the MADT lists as enabled (its entries of type 0, in its
-/// order), given to `each`; how many it listed. `None` if there is no MADT. A CPU listed only as
-/// one that could be put in later (online capable, not enabled) is not counted: mejora 13 does not
-/// put CPUs in or take them out while the machine runs. Nor are x2APIC entries (type 9): only
-/// the xAPIC.
-pub fn cpus(rsdp: u64, mut each: impl FnMut(u32)) -> Option<usize> {
+/// The MADT's entries, each as (its type, its bytes), given to `each`. `None` if there is no MADT.
+fn madt_entries(rsdp: u64, mut each: impl FnMut(u8, &[u8])) -> Option<()> {
     if rsdp == 0 {
         return None;
     }
     let madt = tables(rsdp)?.find_map(|phys| table(phys, b"APIC"))?;
     // After the header: the local APIC's address and flags, then entries of (type, length, ...).
     let mut at = 44;
-    let mut count = 0;
     while at + 2 <= madt.len() {
         let (kind, len) = (madt[at], madt[at + 1] as usize);
         if len < 2 || at + len > madt.len() {
             break;
         }
-        // Processor local APIC: its ACPI processor id, its APIC id, then flags (bit 0: enabled).
-        if kind == 0 && len >= 8 && u32_at(madt, at + 4) & 1 != 0 {
-            each(madt[at + 3] as u32);
-            count += 1;
-        }
+        each(kind, &madt[at..at + len]);
         at += len;
     }
+    Some(())
+}
+
+/// The local APIC ids of the CPUs the MADT lists as enabled, in its order, given to `each`; how
+/// many it listed. `None` if there is no MADT. Its entries of type 0 (a processor's local APIC:
+/// its ACPI processor id, an 8-bit APIC id, then flags, bit 0 enabled) and, for mejora 14's PC,
+/// of type 9 (a processor's local x2APIC: a 32-bit id at byte 4, flags at byte 8), which a
+/// firmware gives for every CPU or only for those whose id does not fit in 8 bits; a CPU listed
+/// in both counts once. A CPU listed only as one that could be put in later (online capable, not
+/// enabled) is not counted: mejora 13 does not put CPUs in or take them out while the machine
+/// runs.
+pub fn cpus(rsdp: u64, mut each: impl FnMut(u32)) -> Option<usize> {
+    let mut seen = [0u32; 64];
+    let mut count = 0;
+    madt_entries(rsdp, |kind, e| {
+        let id = match kind {
+            0 if e.len() >= 8 && u32_at(e, 4) & 1 != 0 => e[3] as u32,
+            9 if e.len() >= 16 && u32_at(e, 8) & 1 != 0 => u32_at(e, 4),
+            _ => return,
+        };
+        if seen[..count.min(seen.len())].contains(&id) {
+            return;
+        }
+        if count < seen.len() {
+            seen[count] = id;
+        }
+        count += 1;
+        each(id);
+    })?;
     Some(count)
+}
+
+/// Mejora 14 (the boot line of what the firmware left): how many entries of each type the MADT
+/// has, types 0 to 15, the last counting every type above it too. `None` if there is no MADT.
+pub fn madt_kinds(rsdp: u64) -> Option<[u32; 16]> {
+    let mut kinds = [0u32; 16];
+    madt_entries(rsdp, |kind, _| kinds[(kind as usize).min(15)] += 1)?;
+    Some(kinds)
 }

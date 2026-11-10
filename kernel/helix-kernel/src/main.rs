@@ -133,6 +133,7 @@ extern "sysv64" fn _start(info: &'static BootInfo) -> ! {
     linux::set_realtime_base(info.time); // hito N13: the wall clock, from the firmware
     power::init(info.acpi); // ampliacion.md, E1: the ACPI tables
     smp::start(info); // mejora 13: the other CPUs start, say so and wait for threads to run
+    smp::tell_firmware(); // mejora 14: what the firmware left (x2APIC, the MADT) and what started
     tests::run(info)
 }
 

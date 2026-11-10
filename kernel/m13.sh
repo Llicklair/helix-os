@@ -8,6 +8,8 @@
 # kernel/out/m13/serial-smpN.log. It fails if S1's check (M13.1) did not pass in each boot.
 #   bash kernel/m13.sh                         -smp 4, then -smp 1
 #   SMP=4 M13_TIMEOUT=300 bash kernel/m13.sh   only -smp 4, cut at 300 s
+#   X2APIC=1 SMP=4 bash kernel/m13.sh          the same, the local APICs in x2APIC mode (a boot
+#                                              file `x2apic`), as mejora 14's firmware may leave them
 set -euo pipefail
 cd "$(dirname "$0")"
 HERE=$(pwd -W 2> /dev/null || pwd)
@@ -26,12 +28,13 @@ mkdir -p out/m13
 # A copy, not the file cargo leaves as a hard link (AGENTS.md: Docker Desktop can serve it stale).
 cp target/x86_64-unknown-uefi/release/helix-boot.efi out/m13/BOOTX64.EFI
 
-MSYS_NO_PATHCONV=1 docker run --rm -e SMP="$SMP" -e M13_TIMEOUT="${M13_TIMEOUT:-1200}" \
+MSYS_NO_PATHCONV=1 docker run --rm -e SMP="$SMP" -e M13_TIMEOUT="${M13_TIMEOUT:-1200}" -e X2APIC="${X2APIC:-0}" \
   -v "$HERE/out:/out" helix-os-builder bash -c '
   status=0
   for n in $SMP; do
     # The boot partition of the earlier run, with the new loader and without a file "only".
     rm -rf /tmp/esp && cp -r /out/esp /tmp/esp && rm -f /tmp/esp/HELIX/PROGRAMS/only
+    [ "$X2APIC" = 1 ] && echo on > /tmp/esp/HELIX/PROGRAMS/x2apic
     mkdir -p /tmp/esp/EFI/BOOT && cp /out/m13/BOOTX64.EFI /tmp/esp/EFI/BOOT/BOOTX64.EFI
     cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/vars.fd
     log=/out/m13/serial-smp$n.log
@@ -45,7 +48,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -e SMP="$SMP" -e M13_TIMEOUT="${M13_TIMEOUT:-
       -display none -vga std -serial file:$log -monitor none
     code=$?
     # The CPUs, and every check that did not pass (the whole log is in out/m13).
-    grep -a "HELIX-BOOT: helix-boot: the ACPI\|HELIX-BOOT: helix-boot: the page\|HELIX-KERNEL: cpu\|HELIX-KERNEL: M13\|: FAIL\|PANIC" $log | sed "s/\r//; s/^/  /"
+    grep -a "HELIX-BOOT: helix-boot: the ACPI\|HELIX-BOOT: helix-boot: the page\|HELIX-KERNEL: cpu\|HELIX-KERNEL: firmware\|HELIX-KERNEL: apic\|HELIX-KERNEL: mejora 13\|HELIX-KERNEL: M13\|: FAIL\|PANIC" $log | sed "s/\r//; s/^/  /"
     echo "[m13] -smp $n: QEMU exit $code; $(grep -ac "^HELIX-KERNEL: [A-Z][0-9]*\.[0-9]* .*: PASS" $log) checks passed, $(grep -ac "^HELIX-KERNEL: [A-Z][0-9]*\.[0-9]* .*: FAIL" $log) failed"
     grep -aq "HELIX-KERNEL: M13.1 the CPUs start: PASS" $log || status=1
   done

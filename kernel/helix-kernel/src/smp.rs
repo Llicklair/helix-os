@@ -270,6 +270,10 @@ pub struct Summary {
     pub slowest: u64,
     /// Why the others did not all start, if they did not.
     pub stopped: Option<&'static str>,
+    /// Mejora 14: IA32_APIC_BASE as the firmware left it, and how many entries of each type the
+    /// MADT has (acpi::madt_kinds).
+    pub apic_base: u64,
+    pub kinds: Option<[u32; 16]>,
 }
 
 static SUMMARY: Global<Summary> = Global::new(Summary {
@@ -283,6 +287,8 @@ static SUMMARY: Global<Summary> = Global::new(Summary {
     sound: 0,
     slowest: 0,
     stopped: None,
+    apic_base: 0,
+    kinds: None,
 });
 
 pub fn summary() -> Summary {
@@ -320,8 +326,10 @@ pub fn early() {
 /// On the boot CPU, early (before any memory is handed out, in case the firmware left a table
 /// in memory the kernel may take): the MADT's CPUs.
 pub fn init(info: &BootInfo) {
-    let me = apic::id();
     let s = unsafe { &mut *SUMMARY.get() };
+    s.apic_base = apic::learn_mode();
+    s.kinds = acpi::madt_kinds(info.acpi);
+    let me = apic::id();
     let ids = unsafe { &mut *APIC_IDS.get() };
     s.this = me;
     ids[0] = me;
@@ -580,11 +588,71 @@ pub fn start(info: &BootInfo) {
     memory::destroy_address_space(root);
 }
 
+/// What the MADT's entry types are (ACPI 6.5, 5.2.12): the ones up to 10 by name.
+const KINDS: [&str; 11] = [
+    "local APIC",
+    "I/O APIC",
+    "interrupt source override",
+    "NMI source",
+    "local APIC NMI",
+    "local APIC address override",
+    "I/O SAPIC",
+    "local SAPIC",
+    "platform interrupt sources",
+    "local x2APIC",
+    "local x2APIC NMI",
+];
+
+/// The MADT's entries by type, as the boot line says them.
+struct Kinds(Option<[u32; 16]>);
+
+impl fmt::Display for Kinds {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let Some(kinds) = self.0 else { return f.write_str("no MADT") };
+        write!(f, "{} entries", kinds.iter().sum::<u32>())?;
+        for (kind, n) in kinds.iter().enumerate() {
+            // Types 0 and 9 always, even as none: they are the CPUs.
+            if *n > 0 || kind == 0 || kind == 9 {
+                match KINDS.get(kind) {
+                    Some(name) => write!(f, ", {n} of type {kind} ({name})")?,
+                    None if kind == 15 => write!(f, ", {n} of type 15 or above")?,
+                    None => write!(f, ", {n} of type {kind}")?,
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Mejora 14: one line of what the firmware left, for a PC the kernel has not run on yet (an
+/// i7-8700 on a Z390): IA32_APIC_BASE and whether it has x2APIC mode on (EXTD), the MADT's
+/// entries by type, and how many CPUs started. With x2APIC mode on the kernel uses it (apic.rs).
+pub fn tell_firmware() {
+    let s = summary();
+    let mode = match (s.apic_base & apic::X2APIC != 0, apic::x2apic()) {
+        (true, _) => "x2APIC mode on (EXTD set): the kernel reaches the local APICs by their MSRs",
+        (false, true) => "x2APIC mode off (EXTD clear), put on by the dev switch",
+        (false, false) => "x2APIC mode off (EXTD clear): the local APICs' memory window",
+    };
+    kprintln!(
+        "HELIX-KERNEL: firmware: IA32_APIC_BASE {:#x}, {mode}; the MADT has {}; {} CPU(s) listed as enabled, {} running (this one and {} of the {} others the kernel uses){}{}",
+        s.apic_base,
+        Kinds(s.kinds),
+        s.listed.unwrap_or(0),
+        1 + s.up,
+        s.up,
+        s.cpus - 1,
+        if s.stopped.is_some() { ": stopped, " } else { "" },
+        s.stopped.unwrap_or("")
+    );
+}
+
 /// Where each other CPU comes from the trampoline: long mode, interrupts off, the trampoline's
 /// page tables and GDT, and its own kernel stack.
 extern "sysv64" fn ap_main(cpu: u64) -> ! {
     let cpu = cpu as usize;
     let block = self::cpu(cpu);
+    apic::match_mode(); // before anything else of its APIC (apic.rs)
     gdt::load(cpu); // which zeroes the GS base: the block goes in after
     trap::load_idt();
     unsafe { arch::set_cr3(memory::root()) };
