@@ -459,6 +459,20 @@ como los de la primera tanda, y V1 y U1 piden antes decidir cómo se monta un se
 Lo que sigue a esta lista (un instalador, más tarjetas de red, el sonido de Wine) se fija cuando
 llegue. Los nombres no son los de N11, cuyos arranques T1 y T2 son otra cosa.
 
+## La tercera tanda (desde el 2026-11-14)
+
+Con la segunda tanda construida, sigue lo que le falta a un sistema que alguien usa a diario. Se
+deja lo que ya llevan otras líneas de trabajo: varias CPUs (mejora 13, rama `m13`) y el PC de
+Marcos, con sus drivers de NVMe, AHCI, USB y el I219-V (mejora 14, rama `m14`). Tampoco D3, las
+interrupciones, hasta que la mejora 13 llegue a `main`.
+
+| Pieza | Qué es | Estado |
+|---|---|---|
+| A1 | Programas instalados: corre lo que la persona aprueba, sin romper el sello | por construir |
+| U2 | Cambiar la contraseña, y cuentas nuevas con la aprobación de la persona | por construir |
+| I1 | Un instalador: el sistema sellado y el volumen de datos, a un disco vacío | por construir |
+| W1 | El sonido de los programas de Windows (Wine, por el servidor de D4) | por construir |
+
 Las piezas que se comparan con Linux usan un arranque común, `kernel/both.sh PIEZA ORDEN`: Hélix
 corre la orden en un arranque con el fichero `both.boot`, y Linux (el 6.8 de Ubuntu, con un init
 de BusyBox) la misma. Las líneas que empiezan por «PIEZA » tienen que ser las mismas en los dos
@@ -1132,3 +1146,51 @@ No probado: que se cumpla un `chown` de grupo a uno suplementario (las cuentas d
 tienen grupos suplementarios), y el bit setgid de una carpeta.
 
 No cuenta: falta su tanda.
+
+## A1 · Programas instalados: corre lo que la persona aprueba
+
+Con el sello (N11), solo es código lo que está en el disco sellado. Es lo que hace que nada extraño
+corra, pero también que nadie pueda instalar un programa: en `/home` o en `/tmp`, un programa no
+corre, y una biblioteca no se puede cargar.
+
+**Diseño** (fijado el 2026-11-14, antes de construirlo). Es la idea de macOS, Gatekeeper: un
+programa de fuera corre si alguien responde por él. Aquí responde la persona, por su canal (P1),
+como pide R3.
+- **Lo que se aprueba es el contenido**: el SHA-256 del fichero entero, no su nombre. Si se cambia
+  un byte, ya no es el aprobado.
+- **Proponer.** Una propuesta de un tipo nuevo, `program <ruta>`, en `/dev/helix/proposals`:
+  - el núcleo lee el fichero con las credenciales de quien propone (U1): si no lo puede leer, no
+    hay propuesta (`EACCES` o `ENOENT`);
+  - el núcleo anota la ruta, el tamaño y el SHA-256 que tiene en ese momento. La consola de la
+    persona lo muestra, junto con quién lo pide y por qué;
+  - lo calcula un hilo del núcleo, y el proceso espera sin ocupar el procesador.
+- **Aprobar.** Con A, el SHA-256 pasa a la lista de aprobados del núcleo:
+  - se guarda en el volumen de datos (V1), en `/home/.helix/programs`, del usuario 0 y 0600, para
+    que ningún programa lo lea ni lo cambie. El núcleo la lee al arrancar;
+  - sin volumen de datos, la lista vive en memoria, hasta que se apague.
+- **Correr.** Con sello, lo que no está en el disco sellado:
+  - `execve` lo corre si su SHA-256 está en la lista. El núcleo ya lee el programa entero para
+    cargarlo, y lo calcula entonces;
+  - `mmap` con `PROT_EXEC` lo deja si el SHA-256 del fichero está en la lista (las bibliotecas de un
+    programa instalado). Lo calcula el hilo del núcleo, mientras el proceso espera;
+  - lo que se mapeó de un fichero aprobado, `mprotect` puede hacerlo ejecutable; lo demás, como
+    hoy, no.
+- Lo del disco sellado corre como hoy, sin mirar la lista, y los guiones (`#!`) siguen como en
+  N11.
+- Fuera de A1: quitar un programa de la lista, aprobar una carpeta entera de una vez, y las firmas
+  de quien hace el programa (la notarización de macOS).
+
+**Cómo se probará** (`kernel/a1.sh`, `ONLY=A1`, en Hélix: Linux no tiene nada igual). Dos
+arranques con el disco sellado y un volumen de datos; QMP hace de persona, como en P1:
+- **Arranque 1**:
+  - `/tmp/lc`, una copia de `linux-check` con un byte de más al final, no corre: `EACCES`;
+  - `helix` propone `program /tmp/lc`. La propuesta dice el tamaño y el SHA-256 que el anfitrión
+    calculó de esa copia. La persona la aprueba (Ctrl+Alt+H, A, Esc), y entonces `/tmp/lc` corre;
+  - con otro byte más, ya no corre;
+  - una biblioteca copiada a `/tmp` con un byte de más, por `LD_LIBRARY_PATH`, no se carga (como en
+    N11.4). Propuesta y aprobada, el mismo programa corre con ella;
+  - `ana` copia `/tmp/lc` a su casa;
+  - una propuesta de un fichero que quien propone no puede leer no se hace (`EACCES`).
+- **Arranque 2**: la copia de `ana` corre sin aprobarla otra vez, porque la lista se guardó. Lo
+  que nadie aprobó sigue sin correr.
+- Durante los dos, el sello cuadra, y el disco sellado no cambia.
