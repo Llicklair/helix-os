@@ -85,7 +85,7 @@ case "$1" in
     wait_for "$SERVE_LOG" "Hélix shell:" 1 6000 || exit 1
     echo "N13-MEASURED kiosk starts: $(linux-check now)"
     launch kiosk "$KIOSK_LOG" helix-kiosk
-    wait_for "$KIOSK_LOG" "shell loaded" 1 36000 || exit 1
+    wait_for "$KIOSK_LOG" "shell loaded: http://127.0.0.1:8090/" 1 36000 || exit 1
     echo "N13-MEASURED desktop loaded: $(linux-check now)"
     # The probe goes 5 s after the load; then the page is left to finish what it asks.
     wait_for "$KIOSK_LOG" "refused to leave the machine" 1 6000 || exit 1
@@ -97,8 +97,11 @@ case "$1" in
   kill)
     wait_for "$DISPLAY_LOG" "key 87 up" 1 18000 || exit 1
     linux-check kill-named WebKitWebProcess | sed "s/^/N13 /"
-    wait_for "$KIOSK_LOG" "shell loaded" 2 36000 || exit 1
-    sleep 10
+    wait_for "$KIOSK_LOG" "shell loaded: http://127.0.0.1:8090/" 2 36000 || exit 1
+    # The page goes on starting after its load (it waits for the shell server, then opens the
+    # windows of the address): on Linux, 10 s after the reload, the Seguridad window was not
+    # open yet (2026-11-14). Settling stops the page's timers, so it gets 30 s first.
+    sleep 30
     settle 2 || exit 1
     kiosk_from 1 "the web process ended"
     ;;
@@ -123,5 +126,6 @@ case "$1" in
     # What the programs said besides: not compared.
     grep -v "helix-desktop:" "$KIOSK_LOG" | sed "s/^/N13-STDERR kiosk: /"
     sed "s/^/N13-STDERR serve: /" "$SERVE_LOG"
+    grep -v "key \|button \|pointer at" "$DISPLAY_LOG" | sed "s/^/N13-STDERR display: /"
     ;;
 esac
