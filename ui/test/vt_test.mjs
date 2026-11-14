@@ -296,7 +296,8 @@ test("a lot of output: lines scroll and the scrollback keeps its size", () => {
   let s = "";
   for (let i = 0; i < 6000; i++) s += `línea ${i}\r\n`;
   t.write(s);
-  assert.equal(t.scrollback.length, 5000);
+  assert.ok(t.scrollback.length >= 5000 && t.scrollback.length <= 5256, `${t.scrollback.length}`); // cut 256 at a time
   assert.equal(row(t, 8), "línea 5999");
-  assert.equal(t.pushed - t.dropped, 5000);
+  assert.equal(t.pushed - t.dropped, t.scrollback.length);
+  assert.equal(Terminal.text(t.scrollback.at(-1)).trim(), "línea 5990");
 });

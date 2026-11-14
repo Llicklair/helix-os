@@ -14,6 +14,7 @@
 export const BOLD = 1, DIM = 2, ITALIC = 4, UNDERLINE = 8, BLINK = 16, INVERSE = 32, HIDDEN = 64, STRIKE = 128;
 export const TRUECOLOR = 0x1000000; // a color >= this is 0xRRGGBB + TRUECOLOR; -1 is the default; 0-255 the palette
 const SCROLLBACK = 5000;
+const TRIM = 256; // the scrollback is cut this many lines at a time: one shift per line costs the whole array
 
 // DEC's special graphics (ESC ( 0): the line drawing characters, from 0x5f to 0x7e.
 const DEC_GRAPHICS = {
@@ -734,7 +735,7 @@ export class Terminal {
       if (!this.altScreen && this.top === 0) {
         this.scrollback.push(out);
         this.pushed++;
-        if (this.scrollback.length > SCROLLBACK) { this.scrollback.shift(); this.dropped++; }
+        if (this.scrollback.length > SCROLLBACK + TRIM) this.trim();
       }
       this.lines.splice(this.bottom, 0, new Line(this.cols, s));
     }
@@ -778,6 +779,14 @@ export class Terminal {
 
   dirtyAll() { for (const line of this.lines) line.dirty = true; }
 
+  /** The scrollback back to SCROLLBACK lines, the oldest out. */
+  trim() {
+    const n = this.scrollback.length - SCROLLBACK;
+    this.scrollback.splice(0, n);
+    this.dropped += n;
+    this.moved = true;
+  }
+
   // --- size ------------------------------------------------------------------------------------
   /** A new size: lines cut or made longer (not flowed again); when there are fewer rows, the top
    *  ones go to the scrollback, as long as the cursor stays on the screen. */
@@ -811,7 +820,7 @@ export class Terminal {
       }
       while (screen.length < rows) screen.push(new Line(cols));
     }
-    while (this.scrollback.length > SCROLLBACK) { this.scrollback.shift(); this.dropped++; }
+    if (this.scrollback.length > SCROLLBACK) this.trim();
     this.rows = rows;
     this.top = 0;
     this.bottom = rows - 1;

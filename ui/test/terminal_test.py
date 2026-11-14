@@ -100,7 +100,8 @@ def main():
     c = linux.Container(terminal=True, home=True).start()
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch(channel="msedge", headless=True)
+            # JITLESS=1: the page without a JIT, as Hélix's WebKit runs it (V8's --jitless, not JSC's)
+            browser = p.chromium.launch(channel="msedge", headless=True, args=["--js-flags=--jitless"] if os.environ.get("JITLESS") else [])
             context = browser.new_context(viewport={"width": 1280, "height": 800})
             page = context.new_page()
             page.goto(c.url)
@@ -215,7 +216,7 @@ def main():
             s.page.keyboard.press("Enter")
             s.wait(lambda t: re.search(r"^20000$", t, re.M) is not None, 60, "seq")
             took = time.time() - t0
-            check("T1 a lot of output", True, f"seq 1 20000 drawn in {took:.1f} s (Edge with JIT, on this machine: not Hélix's WebKit without it)")
+            check("T1 a lot of output", True, f"seq 1 20000 drawn in {took:.1f} s ({'Edge without a JIT (V8 --jitless)' if os.environ.get('JITLESS') else 'Edge with its JIT'}, on this machine: not Hélix)")
             browser.close()
     finally:
         log = c.exec("cat", "/tmp/state/serve.log", check=False).stdout
