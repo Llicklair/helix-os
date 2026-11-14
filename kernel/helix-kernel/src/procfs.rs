@@ -108,7 +108,11 @@ pub fn open(p: &Task, path: &[u8], writes: bool) -> Option<Result<What, i64>> {
     }
     if CPUS.contains(&path) {
         let made = b"0\n".to_vec();
-        return Some(if writes { Err(-EACCES) } else { Ok(What::Made(core::cell::RefCell::new((made, 0)), path.to_vec())) });
+        return Some(if writes {
+            Err(-EACCES)
+        } else {
+            Ok(What::Made(core::cell::RefCell::new((made, 0)), path.to_vec()))
+        });
     }
     let made = match place(p, path)? {
         Place::Top => {

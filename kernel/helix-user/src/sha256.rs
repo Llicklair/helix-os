@@ -186,9 +186,7 @@ mod sha_ni {
         plain.compress_plain(&block);
         let mut fast = super::Sha256::new().state;
         unsafe { compress(&mut fast, &block) };
-        plain.state == fast
-            && fast[0] == 0xba7816bf
-            && fast[7] == 0xf20015ad
+        plain.state == fast && fast[0] == 0xba7816bf && fast[7] == 0xf20015ad
     }
 
     /// One group of four rounds: the message words in `$m` plus their constants at `$k` bytes
@@ -197,8 +195,12 @@ mod sha_ni {
     macro_rules! rounds {
         ($m:literal, $k:literal) => {
             concat!(
-                "movdqa xmm0, ", $m, "\n",
-                "paddd xmm0, [{k} + ", $k, "]\n",
+                "movdqa xmm0, ",
+                $m,
+                "\n",
+                "paddd xmm0, [{k} + ",
+                $k,
+                "]\n",
                 "sha256rnds2 xmm2, xmm1, xmm0\n",
                 "pshufd xmm0, xmm0, 0x0E\n",
                 "sha256rnds2 xmm1, xmm2, xmm0\n",
@@ -212,11 +214,25 @@ mod sha_ni {
     macro_rules! schedule {
         ($w:literal, $w1:literal, $w2:literal, $w3:literal) => {
             concat!(
-                "sha256msg1 ", $w, ", ", $w1, "\n",
-                "movdqa xmm10, ", $w3, "\n",
-                "palignr xmm10, ", $w2, ", 4\n",
-                "paddd ", $w, ", xmm10\n",
-                "sha256msg2 ", $w, ", ", $w3, "\n",
+                "sha256msg1 ",
+                $w,
+                ", ",
+                $w1,
+                "\n",
+                "movdqa xmm10, ",
+                $w3,
+                "\n",
+                "palignr xmm10, ",
+                $w2,
+                ", 4\n",
+                "paddd ",
+                $w,
+                ", xmm10\n",
+                "sha256msg2 ",
+                $w,
+                ", ",
+                $w3,
+                "\n",
             )
         };
     }

@@ -102,12 +102,36 @@ impl Placement {
         }
         let (x, y, w, h) = self.rect;
         let (left, right, top, bottom) = sides(self.anchor);
-        let ax = if left { x } else if right { x + w } else { x + w / 2 };
-        let ay = if top { y } else if bottom { y + h } else { y + h / 2 };
+        let ax = if left {
+            x
+        } else if right {
+            x + w
+        } else {
+            x + w / 2
+        };
+        let ay = if top {
+            y
+        } else if bottom {
+            y + h
+        } else {
+            y + h / 2
+        };
         let (gl, gr, gt, gb) = sides(self.gravity);
         let (pw, ph) = self.size;
-        let px = if gl { ax - pw } else if gr { ax } else { ax - pw / 2 };
-        let py = if gt { ay - ph } else if gb { ay } else { ay - ph / 2 };
+        let px = if gl {
+            ax - pw
+        } else if gr {
+            ax
+        } else {
+            ax - pw / 2
+        };
+        let py = if gt {
+            ay - ph
+        } else if gb {
+            ay
+        } else {
+            ay - ph / 2
+        };
         (px + self.offset.0, py + self.offset.1)
     }
 }
@@ -715,7 +739,8 @@ impl Server {
     fn map(&mut self, c: usize, id: u32) {
         // Hito N13: a popup goes over its parent, where it was placed from the parent's window
         // geometry and less its own (a shadow GTK draws around it), and does not take the keyboard.
-        let popup = self.client(c).surfaces.get(&id).filter(|s| s.popup.is_some()).map(|s| (s.parent, s.placed_at, s.geometry));
+        let popup =
+            self.client(c).surfaces.get(&id).filter(|s| s.popup.is_some()).map(|s| (s.parent, s.placed_at, s.geometry));
         if let Some((parent, (px, py), (gx, gy))) = popup {
             let (pat, pgeo) = self.client(c).surfaces.get(&parent).map_or(((0, 0), (0, 0)), |p| (p.at, p.geometry));
             let at = (pat.0 + pgeo.0 + px - gx, pat.1 + pgeo.1 + py - gy);
