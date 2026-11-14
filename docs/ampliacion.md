@@ -1587,6 +1587,214 @@ Linux, y las fotos tienen que ser iguales):
 | I1.2 | **Instala.** Aprobado, el disco tiene su GPT y sus tres particiones, y la del sistema es la imagen sellada, byte a byte |
 | I1.3 | **Arranca de él.** Sin el medio, el disco instalado arranca, el sello vale, y la pantalla de entrada enseña a la primera persona |
 
+**Diseño detallado** (2026-11-14, antes de construirlo):
+
+*Lo que ya hay.* El cargador (`helix-boot`) lleva dentro el núcleo, y lee `\HELIX\PROGRAMS` de la
+partición de la que arrancó. En un disco instalado, el firmware arranca `\EFI\BOOT\BOOTX64.EFI` de
+su ESP (el camino de los medios extraíbles, el que usa con un disco sin entradas de arranque
+propias), y el cargador lee sus ficheros de esa misma partición. **El cargador no cambia.** El
+núcleo que lleva es el del medio, con el sello del disco sellado: por eso la partición del sistema
+tiene que ser la imagen sellada, byte a byte.
+
+*Los tipos de partición.* Los de Hélix son GUID aleatorios, hechos una vez el 2026-11-14 y fijos
+desde hoy:
+
+| Partición | Tipo GPT |
+|---|---|
+| Arranque (ESP, FAT32) | `C12A7328-F81F-11D2-BA4B-00A0C93EC93B`, el de la especificación de UEFI |
+| Sistema de Hélix (sellado) | `F87C865D-E8D9-42E5-9ECA-8CD40ED4F002` |
+| Datos de Hélix | `03DFA575-B7A5-4FE3-9F04-D7D19E241960` |
+
+*El disco instalado* (sectores de 512 bytes, un disco de N sectores; UEFI 2.10, capítulo 5):
+- el sector 0, el MBR protector: una sola entrada, de tipo `0xEE`, del sector 1 al final (2³²−1
+  como mucho);
+- el sector 1, la cabecera GPT, y del 2 al 33, sus 128 entradas de 128 bytes. La copia de las
+  entradas va en los 32 sectores de antes del último, y la de la cabecera en el último;
+- la ESP, desde el sector 2048 (1 MiB), de 100 MiB;
+- el sistema, justo detrás (sector 206 848), del tamaño exacto de la imagen sellada: así su
+  SHA-256 es el de `disk.img`;
+- los datos, desde el MiB siguiente hasta el último sector que se puede usar;
+- los GUID del disco y de cada partición, aleatorios (versión 4). El CRC32 es el de IEEE 802.3
+  (polinomio `0x04C11DB7`, reflejado), escrito aquí desde su definición. Se prueba con el valor
+  de comprobación de `123456789`, `0xCBF43926`.
+
+*La GPT se lee en el anillo 3, no en el núcleo.* Un formato de disco no entra en el anillo 0
+(`nucleo.md`, «Qué entra en el anillo 0»), y la GPT lo es. La lee el driver:
+- `kernel/gpt.rs` es código propio, sin nada de fuera ni memoria dinámica, compartido como
+  `block-protocol.rs`: lo incluyen `virtio-blk`, `helix-install` y sus pruebas en el anfitrión. Lee
+  y escribe el MBR protector, las cabeceras y las entradas, con sus CRC32.
+- Con un bit nuevo al arrancar (`start::PROBE`), `virtio-blk` lee antes de nada los 34 primeros
+  sectores, y le dice al núcleo lo que hay en un mensaje nuevo, `PROBED`, por su canal de informes:
+  - el tamaño y el número de serie del dispositivo (`VIRTIO_BLK_T_GET_ID`);
+  - si los 34 sectores son todo ceros (vacío), si hay una GPT buena (la primaria: firma, tamaño y
+    sus dos CRC32), y si está la marca de helixfs en el bloque 0 o en el 1;
+  - dónde empieza y cuántos sectores tiene la primera partición de sistema de Hélix, y la primera
+    de datos.
+- El núcleo decide con eso, sin leer el disco: solo compara los números que le da el driver.
+
+*Un disco, dos volúmenes: un driver con dos clientes.* El sistema y los datos están en el mismo
+disco, y un dispositivo solo tiene un driver. `virtio-blk` aprende a servir a dos:
+- El núcleo le manda un `LAYOUT`, que solo acepta del núcleo. Dice, de cada cliente, qué tarea es
+  (el remitente que el núcleo pone en cada mensaje, que nadie falsifica), su primer sector, cuántos
+  tiene y si es de solo lectura. El canal de respuestas del segundo llega concedido en el mismo
+  mensaje.
+- Cada cliente tiene su ventana (32 páginas de DMA más) y su `READY`, con el tamaño de su
+  partición. Cada petición se cuenta desde su primer sector, y una que se sale de ella da
+  `BAD_REQUEST`. Una escritura del cliente de solo lectura (el sistema) da `READ_ONLY`. Nadie más
+  recibe respuesta.
+- El driver espera el `LAYOUT` solo si encontró una partición de sistema de Hélix, o si lo arranca
+  el guardián con otro bit, `start::LAYOUT`. Si no, sigue como hoy: un cliente, el disco entero, y
+  quien le pida.
+- Su prueba propia (`SELF_TEST`, N5.1 y N5.6) lee entera la partición del primer cliente, el
+  sistema, como hace `xhci` con el pendrive en la mejora 14.
+
+*Cómo arranca el disco* (`storage.rs`; lo nuevo, en `partitions.rs`, un módulo suyo):
+- El disco del sistema es el de hoy (`find_device`). Si es un `virtio-blk`, su driver arranca con
+  `PROBE`, y el núcleo espera su `PROBED`, 10 s como mucho (si no llega, sigue como hoy).
+  - **Con una partición de sistema de Hélix**: el volumen del sistema es esa partición, y el de
+    datos, la partición de datos del mismo disco, si la hay. Un driver, dos `fs` y un `LAYOUT`. El
+    guardián del sistema, al volver a arrancar el driver, le manda el mismo `LAYOUT`. El volumen de
+    datos no tiene guardián propio: su driver es el del sistema.
+  - **Sin ella**, como hoy. El segundo `virtio-blk` arranca también con `PROBE`, y es el volumen de
+    datos si tiene la marca de helixfs y no tiene GPT. Si no (vacío, con GPT o con otra cosa), no se
+    monta: queda, con su driver, para `/dev/helix/disks`. Hasta hoy se tomaba sin mirar; ahora un
+    disco vacío, o uno ya instalado, puesto de segundo, no acaba de `/home` por error.
+- NVMe y AHCI, como hoy, sin particiones.
+
+*`/dev/helix/disks`* (un módulo nuevo del núcleo, `disks.rs`):
+- Leerlo da una línea por disco: su número, si es del sistema que corre (`system` o `data`) o está
+  libre (`free`), su tamaño en bytes, lo que tiene (`empty`, `helix`, `gpt`, `helixfs` u `other`) y
+  su modelo (de un virtio, «virtio-blk» y su número de serie).
+- La primera vez que se abre, el núcleo arranca un driver con `PROBE` en cada `virtio-blk` libre, y
+  el proceso espera a que digan lo que tienen (10 s como mucho). El cliente de esos drivers es el
+  propio núcleo: saca su `READY` y su ventana del canal con `ipc::pop`, como saca hoy el informe de
+  la prueba propia, sin tocar el camino de los mensajes.
+- **`/dev/helix/disk/N`**: el disco N entero, para leer y escribir con `pread` y `pwrite` (múltiplos
+  de 512 bytes, 128 KiB por llamada como mucho), y `fsync`, que manda `FLUSH`. Solo lo abre el
+  proceso cuya propuesta `install N` aprobó la persona, mientras vive; cualquier otro recibe
+  `EACCES`, también sus hijos si lo abren ellos (un descriptor heredado vale, como en Linux). Un
+  disco del sistema que corre no se abre nunca.
+- **`/dev/helix/system`**: la imagen del sistema sellado que corre, de solo lectura, para el mismo
+  proceso. La lee `fs` de su propio volumen con una petición nueva, `RAW` (solo del núcleo, sin
+  pasar por su caché), en páginas que le presta el núcleo, como `READ_INTO`.
+- **`/dev/helix/loader`**: el cargador que arrancó el medio, para el mismo proceso. Es un fichero de
+  arranque más, `\HELIX\PROGRAMS\BOOTX64.EFI`, copia de `\EFI\BOOT\BOOTX64.EFI`: `run.sh` lo pone
+  ahí.
+- Lo hace un hilo del núcleo (`disks`): el proceso espera sin ocupar el procesador, como con
+  `/dev/helix/login`.
+
+*La propuesta `install N`*, un tipo nuevo de `person.rs`:
+- Al proponerla, el núcleo pone en su texto lo que sabe del disco: el modelo, el tamaño y lo que
+  tiene. Si el disco no existe, o es del sistema que corre, `EINVAL`.
+- La consola de la persona enseña el modelo, el tamaño y si está vacío. Si no lo está, A no basta:
+  avisa de que se borrará todo y pide **A otra vez**. R, N o Esc lo dejan sin aprobar. La consola
+  sigue en inglés, como la de P1: su letra solo tiene ASCII.
+- Aprobada, el núcleo apunta que ese proceso (por su pid, que no se repite) puede abrir ese disco,
+  y nada más.
+
+*`helix-install`* (`kernel/helix-install`, Rust para la personalidad Linux, solo la biblioteca
+estándar, en el disco sellado como `/usr/bin/helix-install`):
+- `helix-install --list`, y `helix-install N --user NOMBRE [--full-name TEXTO] --password-stdin`.
+- Antes de proponer mira que el disco esté libre y quepa todo (1 MiB, 100 MiB, la imagen y al menos
+  64 MiB de datos), que el nombre valga (`[a-z_][a-z0-9_-]*`, 32 letras como mucho) y no esté en
+  `/etc/passwd`, y calcula la entrada de la contraseña. Luego propone, y lee `/dev/helix/proposals`
+  hasta que la persona decide.
+- Aprobada, escribe por este orden:
+  1. la ESP, en FAT32 (abajo), con el cargador en `\EFI\BOOT\BOOTX64.EFI` y
+     `\HELIX\PROGRAMS\system.boot`, el fichero de arranque con el que el núcleo arranca el sistema
+     (es de B1: si B1 lo llama de otra forma, cambia una constante);
+  2. la imagen sellada, de `/dev/helix/system`, hasta el final del helixfs (los bloques que dice su
+     superbloque), con su SHA-256;
+  3. el volumen de datos (abajo);
+  4. `FLUSH`, y lee otra vez la partición del sistema: su SHA-256 tiene que ser el de la imagen;
+  5. la tabla de particiones, al final: primero la copia del final del disco, luego el MBR
+     protector, la cabecera primaria y sus entradas, y otro `FLUSH`. Hasta ahí el disco no tiene
+     tabla de Hélix: una instalación cortada no deja un disco que parezca instalado.
+- Dice por dónde va con una línea por paso: `I1 disk N <bytes> <lo que tiene> <modelo>`,
+  `I1 proposal <id> pending`, `I1 approved` o `I1 rejected`, `I1 esp <bytes>`,
+  `I1 system <hechos> <total>` (cada 16 MiB), `I1 data <bytes>`, `I1 verify <hechos> <total>`,
+  `I1 table`, `I1 done`, y `I1 error <por qué>`.
+- `helix-install --image FICHERO --size BYTES --system-image IMAGEN --loader EFI ...` hace lo mismo
+  en un fichero, sin propuesta: para las pruebas en el anfitrión, o para hacer un disco instalado
+  sin arrancar. `helix-install --check FICHERO` lee un disco instalado con su propio código y dice
+  lo que tiene.
+- `helix-install --serve` es el servicio bajo demanda `instalar` (`tcp:127.0.0.1:7072`): una
+  petición por conexión, para la app.
+
+*La ESP, en FAT32*, de la especificación de Microsoft (*FAT: General Overview of On-Disk Format*,
+1.03), con código propio:
+- 100 MiB, sectores de 512 bytes y un sector por cluster: unos 203 000 clusters, FAT32 (pide
+  65 525 o más). 32 sectores reservados, dos FAT con el tamaño que da la cuenta de la
+  especificación, la raíz en el cluster 2, FSInfo en el sector 1 y las copias del sector de arranque
+  y de FSInfo en el 6 y el 7.
+- Cada fichero y cada carpeta en clusters seguidos. Los nombres, 8.3 en mayúsculas. Un nombre que no
+  cabe así (`system.boot`) lleva además su nombre largo (entradas VFAT de 13 caracteres UTF-16, con
+  la suma de comprobación del corto), y el corto es `SYSTEM~1.BOO`.
+- Las fechas, fijas, las de helixfs (2026-11-02). Sin etiqueta («NO NAME»), con un número de serie
+  aleatorio.
+
+*El volumen de datos* es el que hace hoy `helixfs.py --empty --version 3`, byte a byte, con:
+- la raíz (`/home`) del usuario 0 y 0755: nadie que no sea el núcleo hace ni quita nada en ella;
+- `/.helix` (0:0, 0755), con `passwd` y `group` (0:0, 0644) y `shadow` (0:0, 0600): donde U2 pone
+  las cuentas que no son del disco sellado, y donde A1 guarda los programas aprobados;
+- la casa de la primera persona, `/NOMBRE`, vacía, suya y 0700. Su número es el primero libre desde
+  1000 en el `/etc/passwd` del sistema sellado (hoy, 1002: 1000 y 1001 son `helix` y `ana`), su
+  grupo tiene el mismo, y su intérprete es `/bin/sh`;
+- del disco solo se escriben los dos superbloques (el segundo, a ceros), la tabla y los contenidos.
+  Lo libre no se toca: helixfs no lo guarda.
+- U2 no ha fijado más formato que esos tres ficheros: se usan los de U1 (`kernel/accounts.py`). Si
+  U2 cambia algo, cambia `helix-install`.
+
+*La contraseña* pasa por `helix-install` y no se guarda en ningún sitio. La lee de su entrada (o de
+la conexión de la app), calcula PBKDF2 con HMAC-SHA256 (RFC 8018 y RFC 2104, código propio, con el
+SHA-256 de `helix-user`), 100 000 vueltas y 16 bytes de sal de `/dev/urandom`, como `accounts.py`, y
+escribe solo `$helix-pbkdf2-sha256$100000$<sal>$<clave>` en `shadow`. La app la manda a `serve.py`,
+y este al servicio, siempre por 127.0.0.1; ninguno la escribe en un registro.
+
+*En el escritorio*, la app «Instalar Hélix» (`ui/install.js` y `ui/serve_install.py`; en `apps.js`
+y `serve.py`, solo su registro):
+- `GET /install/disks` lee `/dev/helix/disks`; `POST /install` abre la conexión con el servicio y le
+  pasa la petición; `GET /install/progress` da las líneas que van llegando. `serve.py` no ejecuta
+  nada: habla con el servicio por un socket. Donde no hay `/dev/helix/disks` (el prototipo en
+  Windows, Hélix Live), dice que ahí no se puede instalar.
+- La app enseña los discos (los del sistema, sin poder elegirlos), pide el nombre, el nombre de
+  usuario y la contraseña dos veces, avisa si el disco no está vacío, y luego el progreso. Mientras
+  espera: «Pulsa Ctrl+Alt+H para aprobarlo». Al acabar: «Apaga, quita el medio y arranca desde el
+  disco».
+
+*Lo que no cambia*: el sello (N11) vale igual en el disco instalado, porque la partición del sistema
+es la imagen y el núcleo es el mismo; y sin GPT todo arranca como hoy.
+
+*Fuera de I1*, y se dice:
+- instalar en NVMe y AHCI: sus drivers no sirven particiones (y en el PC de Marcos la mejora 14 no
+  deja escribir en sus discos);
+- discos de sectores de 4096 bytes, y GPT con más de 128 entradas (el driver las da por `gpt`, no de
+  Hélix);
+- arreglar una GPT primaria rota con su copia: el driver no lee la copia;
+- las cuentas de prueba del disco sellado (`helix` y `ana`, con las contraseñas de `accounts.py`)
+  siguen en el sistema instalado. Un sistema para alguien de verdad tendrá que hacerse sin ellas;
+- elegir el tamaño de las particiones, y dejar otro sistema al lado.
+
+*La prueba* (`kernel/i1.sh`, `i1.py` y `tests_i1.rs`, `ONLY=I1`), escrita ahora y corrida al final:
+- **Arranque 1, el medio**: la ESP (con `i1.boot` = 1), `disk.img` sellado, `home.img` y un tercer
+  `virtio-blk` vacío de 2 GiB (`serial=helix-destino`); el teclado virtio y QMP, como la persona.
+  - Antes de nada, `dd` de BusyBox no puede abrir `/dev/helix/disk/2`: `Permission denied`.
+  - `helix-install 2 ...` propone; `i1.py` mira el SHA-256 del disco (el de 2 GiB de ceros), y la
+    persona rechaza (Ctrl+Alt+H, R, Esc). `helix-install` acaba con `I1 rejected`, y el disco sigue
+    igual (I1.1).
+  - Otra vez, y la persona aprueba (Ctrl+Alt+H, A, Esc). Mientras instala, `dd` sigue sin poder
+    abrirlo. `helix-install` acaba con `I1 done`.
+  - Fuera, `i1.py` lee el disco con su propio código (la GPT con sus CRC32, las tres particiones
+    con sus tipos), y como vara de medir, `sgdisk --verify`, `fsck.fat -n` y `mdir`. La partición del
+    sistema tiene que ser `disk.img` byte a byte, y la de datos, buena para `helixfs.py --check`,
+    con `/.helix/passwd` y la casa de la persona, suya y 0700 (I1.2).
+- **Arranque 2**: solo el disco instalado, sin el medio ni `home.img`. Para que el núcleo haga su
+  parte, `i1.sh` añade a su ESP, con `mcopy`, el fichero de arranque `i1.boot` (= 2): es lo único
+  que cambia del disco instalado. El núcleo encuentra el sistema y los datos por su tipo, el sello
+  vale (`fs` sellado sobre la partición, y `VERIFY`), la casa de la persona es suya y 0700, y la
+  persona entra con su contraseña (`/dev/helix/login`, que necesita U2). La pantalla de entrada con
+  la persona (I1.3) se juzga como la juzgue L1, cuando esté.
+
 ## H1 · Sonido en un PC: Intel HD Audio
 
 D4 suena por `virtio-snd`, que solo existe en máquinas virtuales. Los PC tienen Intel HD Audio.
