@@ -138,7 +138,9 @@ def watch(qmp, serial, folder, seconds):
         if not seen or seen[-1] != k:
             seen.append(k)
             print(f"[b1] the screen: {k}", flush=True)
-        time.sleep(2)
+        # The boot screen lasts from the kernel's start to helix-display's: look often until it
+        # is seen (the second chain of boots missed it at one picture every 2 s).
+        time.sleep(0.5 if "boot" not in seen else 2)
     # One more, now that the greeter is said to be there: WebKit paints it a moment after the
     # kiosk says it loaded, so for a minute at most, until it is there.
     for _ in range(30):

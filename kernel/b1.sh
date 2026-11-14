@@ -30,7 +30,10 @@ for mode in watch no-desktop; do
   echo system > "$ESP/HELIX/PROGRAMS/system.boot"
   echo "$mode" > "$ESP/HELIX/PROGRAMS/b1.boot"
   cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/vars-b1.fd
-  rm -f /tmp/qmp-b1.sock "$OUT/b1-serial-$mode.log" "$OUT"/b1/*.ppm
+  # Each boot's own pictures go; the other's stay, to be looked at after.
+  if [ "$mode" = watch ]; then pictures="$OUT/b1/b1-[0-9]*.ppm"; else pictures="$OUT/b1/b1-fallback-*.ppm"; fi
+  # shellcheck disable=SC2086
+  rm -f /tmp/qmp-b1.sock "$OUT/b1-serial-$mode.log" $pictures
   timeout "$LIMIT" qemu-system-x86_64 -machine q35 -cpu max -m 2048 -no-reboot \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=/tmp/vars-b1.fd \
     -drive format=raw,file=fat:rw:$ESP \
