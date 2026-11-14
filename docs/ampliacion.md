@@ -469,9 +469,15 @@ interrupciones, hasta que la mejora 13 llegue a `main`.
 | Pieza | Qué es | Estado |
 |---|---|---|
 | A1 | Programas instalados: corre lo que la persona aprueba, sin romper el sello | por construir |
+| R1 | La red como servicio: el cable, encenderla, y que los programas la vean | por construir (diseño fijado) |
+| R2 | El escritorio con la red: su indicador y su panel | por construir |
+| L1 | Entrar desde el escritorio: la pantalla de entrada, con los perfiles de U1 | por construir |
 | U2 | Cambiar la contraseña, y cuentas nuevas con la aprobación de la persona | por construir |
 | I1 | Un instalador: el sistema sellado y el volumen de datos, a un disco vacío | por construir |
 | W1 | El sonido de los programas de Windows (Wine, por el servidor de D4) | por construir |
+
+El 2026-11-14 Marcos miró Hélix en la vista previa (`ONLY=PREVIEW`): la red no se ve y el cable
+no se detecta, y queda mucho por hacer en servicios. R1, R2 y L1 van antes que U2, I1 y W1.
 
 Las piezas que se comparan con Linux usan un arranque común, `kernel/both.sh PIEZA ORDEN`: Hélix
 corre la orden en un arranque con el fichero `both.boot`, y Linux (el 6.8 de Ubuntu, con un init
@@ -1194,3 +1200,56 @@ arranques con el disco sellado y un volumen de datos; QMP hace de persona, como 
 - **Arranque 2**: la copia de `ana` corre sin aprobarla otra vez, porque la lista se guardó. Lo
   que nadie aprobó sigue sin correr.
 - Durante los dos, el sello cuadra, y el disco sellado no cambia.
+
+## R1 · La red como servicio: el cable, encenderla, y que los programas la vean
+
+N15 hizo la red: el driver, la pila propia, DHCP, TCP, UDP e ICMP. Pero solo la enciende un
+fichero de arranque de prueba, el cable no se ve, y ningún programa puede saber qué red hay: no
+hay `/sys/class/net`, ni los `ioctl` de las interfaces, ni netlink. `ip addr`, `ifconfig` y el
+escritorio no ven nada.
+
+**Diseño** (fijado el 2026-11-14, antes de construirlo):
+- **El cable.**
+  - Cada driver mira en cada vuelta si la tarjeta tiene enlace, y lo pone en su página de
+    control: `virtio-net`, por `VIRTIO_NET_F_STATUS` y el estado de su configuración;
+    `e1000`, por el bit LU de su registro STATUS.
+  - La pila lo ve cambiar. Sin cable, la interfaz está caída y no sale nada; la dirección se
+    queda, como en Linux. Al volver el cable, con la red encendida, la pila comprueba su
+    concesión de DHCP otra vez (RFC 2131, 3.7: INIT-REBOOT), o empieza de nuevo.
+  - El puerto serie dice cada cambio.
+- **Encenderla.**
+  - El sistema arranca el driver y la pila en todo arranque con tarjeta. Nada sale hasta que
+    está encendida (R9).
+  - La enciende la persona: una propuesta `network on` (o `network off` para apagarla), que
+    cualquier programa puede hacer y que se aprueba en su consola (P1). `helix-launchctl network
+    on` la hace.
+  - Se recuerda en el volumen de datos (V1), en `/home/.helix/network`, del usuario 0 y 0600.
+    Sin volumen de datos, se pregunta en cada arranque.
+- **Que los programas la vean**, como en Linux:
+  - las interfaces son `lo` (índice 1) y `eth0` (índice 2);
+  - `/sys/class/net/<interfaz>/`: `address`, `carrier`, `operstate`, `mtu`, `ifindex`, `type`
+    y `flags`;
+  - `/proc/net/dev` y `/proc/net/route`;
+  - `/etc/resolv.conf`, con el DNS que dio DHCP, por encima del del disco sellado si lo hay;
+  - los `ioctl` de `ifconfig`: `SIOCGIFCONF`, `SIOCGIFFLAGS`, `SIOCGIFADDR`, `SIOCGIFNETMASK`,
+    `SIOCGIFBRDADDR`, `SIOCGIFHWADDR`, `SIOCGIFMTU`, `SIOCGIFINDEX` y `SIOCGIFNAME`;
+  - netlink (`AF_NETLINK`, `NETLINK_ROUTE`): las listas `RTM_GETLINK`, `RTM_GETADDR` y
+    `RTM_GETROUTE`, las que piden el `ip` de BusyBox y el `getifaddrs` de glibc;
+  - cambiar direcciones o rutas desde un programa da `EPERM`, como en Linux sin
+    `CAP_NET_ADMIN`: nadie es root.
+- Fuera de R1: wifi, IPv6, más de una tarjeta, direcciones fijas, los avisos de netlink
+  (`RTMGRP_*`) y el escritorio (R2).
+
+**Cómo se probará** (`kernel/r1.sh`, `ONLY=R1`):
+- La red de QEMU (la de usuario: DHCP da 10.0.2.15, el router es 10.0.2.2 y el DNS 10.0.2.3),
+  con `virtio-net`. El cable se quita y se pone por QMP (`set_link`).
+- `linux-check red`, en Hélix y en Linux: las mismas líneas. Linux, el de las demás piezas, con su
+  `virtio_net` y el `udhcpc` de BusyBox. Lo que dicen:
+  - `/sys/class/net/eth0` y lo que da netlink (las tres listas): con cable, sin él y con él otra
+    vez;
+  - las mismas tres cosas por los `ioctl`, la ruta por defecto y el `nameserver`.
+- En Hélix, dos arranques con un volumen de datos y la persona por QMP, como en P1:
+  - antes de encenderla, el driver no ha mandado ni una trama;
+  - la persona aprueba `network on`, y DHCP da la dirección;
+  - en el segundo arranque, la red se enciende sola, porque se recordó, y da la misma
+    dirección.
