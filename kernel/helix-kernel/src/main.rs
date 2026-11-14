@@ -94,6 +94,10 @@ mod approvals;
 #[path = "../../helix-user/src/sha256.rs"]
 mod sha256;
 
+// I1: the disks, and one of them whole for the installer the person approved; and its boot test.
+mod disks;
+mod tests_i1;
+
 use helix_bootinfo::{BootInfo, MAGIC};
 
 /// Where helix-boot jumps, with interrupts off, on the loader's page tables and stack.

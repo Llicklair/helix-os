@@ -52,6 +52,8 @@ pub enum Kind {
     Program,
     /// ampliacion.md, R1: the network on (target 1) or off (0).
     Network,
+    /// ampliacion.md, I1: Hélix installed on disk `target` (disks.rs), by the process proposing.
+    Install,
 }
 
 impl Kind {
@@ -64,13 +66,23 @@ impl Kind {
             Kind::Other => "other",
             Kind::Program => "program",
             Kind::Network => "network",
+            Kind::Install => "install",
         }
     }
 
     fn parse(word: &str) -> Option<Kind> {
-        [Kind::Law, Kind::Isolate, Kind::Release, Kind::Profile, Kind::Other, Kind::Program, Kind::Network]
-            .into_iter()
-            .find(|k| k.name() == word)
+        [
+            Kind::Law,
+            Kind::Isolate,
+            Kind::Release,
+            Kind::Profile,
+            Kind::Other,
+            Kind::Program,
+            Kind::Network,
+            Kind::Install,
+        ]
+        .into_iter()
+        .find(|k| k.name() == word)
     }
 
     /// Whether it names a task.
@@ -78,6 +90,10 @@ impl Kind {
         matches!(self, Kind::Isolate | Kind::Release)
     }
 }
+
+/// I1: the proposal to install on a disk that is not empty that the console asked to approve
+/// again (its id; 0 for none): one A is not enough to erase a disk.
+static AGAIN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum State {
@@ -138,12 +154,23 @@ pub fn propose(bytes: &[u8], pid: u64, by: &str) -> Result<Vec<u8>, i64> {
         // R1: `network on` or `network off`.
         (false, Some("on")) if kind == Kind::Network => 1,
         (false, Some("off")) if kind == Kind::Network => 0,
-        (false, None) if kind != Kind::Network => 0,
+        // I1: `install N`.
+        (false, Some(n)) if kind == Kind::Install => n.parse::<u64>().map_err(|_| -EINVAL)?,
+        (false, None) if kind != Kind::Network && kind != Kind::Install => 0,
         _ => return Err(-EINVAL),
     };
     if words.next().is_some() || why.is_empty() || why.len() > WHY_MOST || text.len() > TEXT_MOST {
         return Err(-EINVAL);
     }
+    // I1: what the kernel knows of the disk, not what the writer says: a free one, or nothing.
+    let disk_text;
+    let text = if kind == Kind::Install {
+        let Some((model, bytes, found, true)) = crate::disks::describe(target as usize) else { return Err(-EINVAL) };
+        disk_text = format!("disk {target}\nmodel {model}\nsize {bytes} bytes\nhas {found}");
+        disk_text.as_str()
+    } else {
+        text
+    };
     match kind {
         Kind::Law if Policy::parse(text, "/").is_err() => return Err(-EINVAL),
         Kind::Isolate | Kind::Release if !sched::running(target) => return Err(-ESRCH),
@@ -232,7 +259,7 @@ pub fn propose_program(
 }
 
 fn title(p: &Proposal) -> String {
-    if p.kind.on_task() {
+    if p.kind.on_task() || p.kind == Kind::Install {
         format!("{} {}", p.kind.name(), p.target)
     } else if p.kind == Kind::Network {
         format!("network {}", if p.target == 1 { "on" } else { "off" })
@@ -301,6 +328,10 @@ pub fn open() {
 /// A key pressed while the console is open: A approves what it shows, R rejects it, N shows the
 /// next, Esc closes. True if it closed.
 pub fn key(code: u16) -> bool {
+    // I1: only an A right after the warning approves erasing a disk that is not empty.
+    if code != KEY_A {
+        AGAIN.store(0, Ordering::Relaxed);
+    }
     match code {
         KEY_A => decide(true),
         KEY_R => decide(false),
@@ -334,6 +365,14 @@ fn decide(approve: bool) {
     without_interrupts(|| {
         let at = unsafe { *SHOWING.get() };
         let Some(p) = proposals().get_mut(at).filter(|p| p.state == State::Pending) else { return };
+        // I1: a disk that is not empty is erased only with A twice: the first shows the warning.
+        if approve && p.kind == Kind::Install && !p.text.ends_with("has empty") && AGAIN.load(Ordering::Relaxed) != p.id
+        {
+            AGAIN.store(p.id, Ordering::Relaxed);
+            kprintln!("HELIX-PERSON: proposal {} ({}): the disk is not empty; A again to erase it", p.id, title(p));
+            return;
+        }
+        AGAIN.store(0, Ordering::Relaxed);
         p.state = if approve { carry_out(p) } else { State::Rejected };
         p.decided_ms = now_ms();
         kprintln!("HELIX-PERSON: proposal {} ({}) {} by {WHO}", p.id, title(p), state_word(&p.state));
@@ -377,6 +416,9 @@ fn carry_out(p: &Proposal) -> State {
             }
             None => State::Failed("no SHA-256".to_string()),
         },
+        // I1: that process, and no other, may write that disk whole.
+        Kind::Install if crate::disks::allow(p.target as usize, p.pid) => State::Approved,
+        Kind::Install => State::Failed("the disk is not there, or the system uses it".to_string()),
     }
 }
 
@@ -424,7 +466,39 @@ fn change(p: &Proposal) -> Vec<String> {
             out.extend(p.text.lines().map(|l| format!("  {l}")));
             out
         }
+        Kind::Install => install_change(p),
     }
+}
+
+/// I1: what installing on the disk would do: which disk (its model and size, as the kernel knows
+/// them), that everything on it goes, and, if it is not empty, the warning and A again.
+fn install_change(p: &Proposal) -> Vec<String> {
+    let field = |name: &str| {
+        p.text.lines().find_map(|l| l.strip_prefix(name).map(|v| v.trim().to_string())).unwrap_or_default()
+    };
+    let bytes: u64 = field("size ").trim_end_matches(" bytes").parse().unwrap_or(0);
+    let size = if bytes >= 1 << 30 {
+        format!("{}.{} GiB", bytes >> 30, (bytes % (1 << 30)) * 10 >> 30)
+    } else {
+        format!("{} MiB", bytes >> 20)
+    };
+    let found = field("has ");
+    let mut out = alloc::vec![
+        format!("Helix would be installed on disk {}: {}, {size} ({bytes} bytes).", p.target, field("model ")),
+        "Its partition table, the boot partition, the sealed system and an empty data volume".to_string(),
+        "are written over the whole disk: nothing that is on it now stays.".to_string(),
+    ];
+    if found == "empty" {
+        out.push("The disk is empty: it has no partition table.".to_string());
+    } else {
+        out.push(format!("!! THE DISK IS NOT EMPTY (it has: {found}). EVERYTHING ON IT WOULD BE ERASED. !!"));
+        if AGAIN.load(Ordering::Relaxed) == p.id {
+            out.push("Press A AGAIN to erase it and install. R rejects, Esc leaves.".to_string());
+        } else {
+            out.push("A asks you once more before erasing it.".to_string());
+        }
+    }
+    out
 }
 
 /// `line`, cut into pieces of `columns` letters.
