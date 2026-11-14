@@ -745,6 +745,32 @@ impl Server {
         Ok(done as usize)
     }
 
+    /// ampliacion.md, I1: the volume's own blocks from `position` (a multiple of BLOCK), as many
+    /// as `out` holds and the volume has, read from the disk itself (not through the cache, which
+    /// they would only push out): what the installer copies, byte for byte.
+    fn read_volume(&mut self, position: u64, out: &mut [u8]) -> Result<usize, i64> {
+        if position % BLOCK != 0 {
+            return Err(error::INVALID);
+        }
+        let first = position / BLOCK;
+        let blocks = (out.len() as u64 / BLOCK).min(self.device_blocks.saturating_sub(first));
+        let cold = core::mem::replace(&mut self.cold, true);
+        let mut done = 0;
+        let mut result = Ok(());
+        while done < blocks {
+            let n = (blocks - done).min(WINDOW_PAGES);
+            result = self.read_blocks(first + done, n);
+            if result.is_err() {
+                break;
+            }
+            let at = (done * BLOCK) as usize;
+            out[at..at + (n * BLOCK) as usize].copy_from_slice(&self.window()[..(n * BLOCK) as usize]);
+            done += n;
+        }
+        self.cold = cold;
+        result.map(|_| (blocks * BLOCK) as usize)
+    }
+
     /// The whole content of a disk inode.
     fn read_all(&mut self, inode: &Inode) -> Result<Vec<u8>, i64> {
         let mut out = vec![0u8; inode.size as usize];
@@ -1703,6 +1729,7 @@ impl Server {
             | op::STATS
             | op::DISK
             | op::CACHE
+            | op::RAW
             | op::CLOSE_ALL => true,
             op::CLOSE => matches!(self.handle(r.handle).map(|h| h.node), Ok(Node::Lower(_))),
             _ => false,
@@ -1768,6 +1795,13 @@ impl Server {
             if first.is_empty() || second.is_empty() { Err(error::NOT_FOUND) } else { Ok((first, second)) }
         };
         let result = match r.op {
+            // ampliacion.md, I1: the volume's own blocks, for the kernel alone.
+            op::RAW if r.cred != 0 => Err(error::ACCESS),
+            op::RAW => {
+                let length = (r.length.min(LOAN_SIZE) / BLOCK * BLOCK) as usize;
+                let out = unsafe { core::slice::from_raw_parts_mut(loan_at(r.slot as usize) as *mut u8, length) };
+                self.read_volume(r.position, out).map(|n| n as i64)
+            }
             op::OPEN => self.open(&path, r.length != 0, page),
             op::LOOK_UP => self.resolve(&path, r.position & NO_FOLLOW == 0).and_then(|found| {
                 if r.position & TO_CONNECT != 0 {

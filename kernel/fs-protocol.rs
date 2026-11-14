@@ -180,6 +180,11 @@ pub mod op {
     /// U1: the owner becomes `position` and the group `length` (u32::MAX for either: as it is),
     /// of the path in the slot or, with no path, of the handle's.
     pub const CHOWN: u8 = 42;
+    /// ampliacion.md, I1: the volume itself, byte for byte: its blocks from `position` (a
+    /// multiple of 4096), `length` bytes at most, into the pages lent with it, as READ_INTO's,
+    /// read from the disk and not from the cache. The bytes read (0 past the end). Only the
+    /// kernel's own (its credentials 0): what the installer copies.
+    pub const RAW: u8 = 43;
 }
 
 /// One snapshot in SNAPSHOTS's answer (and in the disk's list, docs/helixfs.md).
