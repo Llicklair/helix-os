@@ -578,7 +578,10 @@ pub fn bdl(pages: &[u64], bytes: u32) -> Option<Vec<(u64, u32)>> {
 /// The bytes the stream's DMA went through between two looks at its position in a cyclic buffer
 /// of `cbl` bytes: from `last` to `now` (SDnLPIB), with as many whole turns as the clock says if
 /// the looks were so far apart that it could have turned: `elapsed` ticks, at `rate` bytes a
-/// second and `ticks` ticks a second. Only when the clock says more than half the buffer.
+/// second and `ticks` ticks a second. Only when the clock says a whole buffer or more: in less,
+/// the DMA cannot have turned unseen, and under emulation (QEMU's audio runs on its own timer)
+/// the clock and the DMA can be half a buffer apart, which counted a turn that was not there in
+/// the first boot of ONLY=H1 (2048 frames of the file lost).
 pub fn advanced(last: u32, now: u32, cbl: u32, elapsed: u64, rate: u64, ticks: u64) -> u64 {
     if cbl == 0 {
         return 0;
@@ -587,7 +590,7 @@ pub fn advanced(last: u32, now: u32, cbl: u32, elapsed: u64, rate: u64, ticks: u
     let (last, now) = (last as u64 % cbl, now as u64 % cbl);
     let seen = (now + cbl - last) % cbl;
     let expected = elapsed.saturating_mul(rate) / ticks.max(1);
-    if expected <= cbl / 2 {
+    if expected < cbl {
         return seen;
     }
     let turns = (expected.saturating_sub(seen) + cbl / 2) / cbl;

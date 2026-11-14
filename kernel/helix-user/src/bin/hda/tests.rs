@@ -569,6 +569,9 @@ fn what_the_dma_went_through() {
     assert_eq!(advanced(0, (true_bytes % cbl as u64) as u32, cbl, elapsed * 9 / 10, rate, ticks), true_bytes);
     // Under half the buffer by the clock: what LPIB says, whatever it is.
     assert_eq!(advanced(0, 9000, cbl, 40 * ticks / 1000, rate, ticks), 9000);
+    // Under a whole buffer by the clock (70 ms, 13 440 bytes), even with the DMA half a buffer
+    // behind it (LPIB moved 4000): no turn is counted, as in the first boot of ONLY=H1.
+    assert_eq!(advanced(0, 4000, cbl, 70 * ticks / 1000, rate, ticks), 4000);
     // A position past the buffer (it should not be) counts as within it; no buffer, nothing.
     assert_eq!(advanced(0, cbl + 10, cbl, 1, rate, ticks), 10);
     assert_eq!(advanced(0, 10, 0, 1, rate, ticks), 0);
