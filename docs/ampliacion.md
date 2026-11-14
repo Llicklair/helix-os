@@ -1468,6 +1468,73 @@ la contraseña y hacer cuentas nuevas.
 | R2.2 | **Lo mismo que `ip`.** En Hélix, con el cable y sin él, `GET /network` dice lo mismo que `linux-check red` |
 | R2.3 | **El botón.** Hace la propuesta; aprobada en la consola de la persona, el indicador pasa a «conectada» |
 
+**Diseño detallado** (2026-11-14, antes de construirlo):
+- **Dónde va.** Lo de la red va en un fichero nuevo, `ui/serve_network.py`, de la biblioteca estándar
+  de Python, como `serve.py`, que lo importa y le pasa sus rutas. Así `serve.py` cambia poco y las
+  otras piezas que lo tocan a la vez (L1, F1, T1) no chocan. Como `serve.py`, no ejecuta ningún
+  programa: lee ficheros, hace dos `ioctl` y escribe una propuesta.
+- **Lo que lee**, de lo que dio R1, como cualquier programa:
+  - la tarjeta: la primera interfaz de `/sys/class/net` que no es la de bucle (su `type` no es 772).
+    Si no hay ninguna, el estado es «sin tarjeta»;
+  - de ella, su nombre y su MAC (`address`), si está encendida (el bit `IFF_UP`, 0x1, de `flags`) y
+    el cable (`carrier`: 1 con cable y 0 sin él). De una interfaz apagada Linux da `EINVAL` al leer
+    `carrier`, y entonces el cable no se sabe;
+  - la dirección y la máscara, con `SIOCGIFADDR` (0x8915) y `SIOCGIFNETMASK` (0x891b) por
+    `fcntl.ioctl` sobre un socket `AF_INET` de datagramas. `EADDRNOTAVAIL` es «sin dirección». El
+    prefijo es la cuenta de unos de la máscara;
+  - el router: la línea de `/proc/net/route` de esa interfaz con destino `00000000`. Su `Gateway`
+    está en hexadecimal, con los bytes al revés (los del núcleo, en x86);
+  - el DNS: las líneas `nameserver` de `/etc/resolv.conf`;
+  - si hay una propuesta `network on` u `off` pendiente, leyendo `/dev/helix/proposals`.
+- **Los cinco estados**, en este orden: `none` (sin tarjeta), `off` (apagada), `unplugged` (encendida
+  y sin cable), `waiting` (con cable y sin dirección) y `connected` (con dirección). Apagada gana a
+  «sin cable», porque apagada no se sabe el cable.
+- **`GET /network`** da `state`, `name`, `mac`, `on`, `cable` (verdadero, falso o nulo si no se
+  sabe), `address`, `prefix`, `router`, `dns` (una lista), `pending` (`on`, `off` o nulo) y
+  `can_propose` (si hay `/dev/helix/proposals`).
+- **`POST /network {"on": true}`** (o `false`) escribe, de una vez, `network on\nfrom the desktop\n`
+  (u `off`) en `/dev/helix/proposals`, y lee del mismo descriptor lo que el núcleo guardó (P1), para
+  decir su número. Si ya hay una pendiente igual, no hace otra y dice cuál. Sin el fichero, 501. Pasa
+  por `locked_out`, como todo lo demás.
+- **Para probarlo en el anfitrión**, `serve.py --net-root DIR`: lee `DIR/sys/class/net`,
+  `DIR/proc/net/route`, `DIR/etc/resolv.conf` y `DIR/dev/helix/proposals`, que ahí es un fichero
+  normal donde `POST` añade la propuesta como la contaría el núcleo. Un árbol de prueba no contesta
+  `ioctl`: lo que darían va en `DIR/ioctl/<interfaz>`, una línea `addr 10.0.2.15` y otra
+  `mask 255.255.255.0`. Sin `--net-root`, la raíz de verdad y los `ioctl` de verdad.
+- **La bandeja** (`ui/network.js`, nuevo): pide `/network` cada 5 s, y en el acto tras el botón. El
+  icono de `tray-net` cambia con el estado: cinco iconos nuevos en `ui/icons.js`, del mismo trazo
+  (`lanNone`, `lanOff`, `lanUnplugged`, `lanWait` y `lan`), con su texto en `title` y `aria-label`:
+  «Red: sin tarjeta», «Red apagada», «Red: sin cable», «Red: esperando dirección» y «Red: conectada
+  (10.0.2.15)». Sin servidor (el prototipo en un navegador), el de apagada. Pulsarlo abre *Ajustes ›
+  Red*.
+- **El panel «Red»**, una página nueva de *Ajustes*:
+  - el estado en una frase, y una lista: la tarjeta y su MAC, la dirección con su prefijo, el router
+    y el DNS (lo que no hay, «—»);
+  - el botón «Encender la red» o «Apagar la red», que hace la propuesta, y la nota: «Lo apruebas tú
+    en la consola de la persona: pulsa Ctrl+Alt+H y luego A. Ningún programa puede aprobarlo por
+    ti.»;
+  - con una propuesta pendiente, el botón espera y lo dice. Donde no se puede proponer (sin
+    `/dev/helix/proposals`), lo dice.
+- Fuera de R2: wifi, elegir entre varias tarjetas, direcciones fijas y los avisos de netlink (se
+  pregunta cada 5 s).
+
+**Cómo se prueba, en detalle**:
+- R2.1, en el anfitrión: `ui/test/settings_test.py` (Playwright con Edge sin pantalla, como
+  `desktop_test.py`) arranca `serve.py` con `--net-root` sobre un árbol que cambia entre los cinco
+  estados. En cada uno mira el icono (su `aria-label` y qué dibujo es) y el panel (sus filas y su
+  botón). Y el botón: añade la propuesta al `proposals` de prueba, y el panel pasa a «esperando tu
+  aprobación».
+- R2.2 y R2.3, en Hélix: `kernel/r2.sh`, como `r1.sh` (la red de usuario de QEMU, `virtio-net`, el
+  teclado virtio y QMP), con el fichero de arranque `settings.boot` (`r2`) y `tests_settings.rs`. El
+  núcleo arranca el sistema y `serve.py` como un programa más, sin quiosco, y
+  `kernel/settings-check.py` (Python, en Hélix) hace las peticiones:
+  - R2.2: con la red encendida, con el cable y sin él (QMP `set_link`), `GET /network` y
+    `linux-check red` en la misma máquina: la MAC, encendida, el cable, la dirección y su prefijo,
+    el router y el DNS, iguales;
+  - R2.3: antes, la red apagada (`off`); `POST /network {"on": true}` hace la propuesta; la persona
+    la aprueba por QMP (Ctrl+Alt+H, A y Esc), y `GET /network` llega a `connected` en 60 s. Que el
+    icono siga a `GET /network` es lo de R2.1.
+
 ## S2 · Los ajustes del sistema, de verdad
 
 **Diseño** (fijado el 2026-11-14, antes de construirlo):
@@ -1490,6 +1557,160 @@ la contraseña y hacer cuentas nuevas.
 | S2.2 | **La hora.** El reloj de la barra dice lo mismo que `date` con la zona de la persona |
 | S2.3 | **Apagar y reiniciar**, desde el escritorio: QEMU acaba por ACPI, o vuelve a arrancar |
 | S2.4 | **«Acerca de»** dice la misma CPU, memoria y discos que `/proc` |
+
+**Diseño detallado** (2026-11-14, antes de construirlo):
+
+*Dónde va.* Lo nuevo de `serve.py` va en `ui/serve_system.py` (sonido, hora, energía, «Acerca de» y
+procesos), y lo de la página en ficheros nuevos de `ui/` (`sound.js`, `datetime.js`, `power.js`,
+`system.js`). `serve.py`, `shell.js`, `apps.js` e `index.html` solo cambian para engancharlos. Nada
+de eso ejecuta programas: habla por sockets y lee ficheros.
+
+**Sonido.**
+- **El control, en el servidor de D4.** El mismo socket, `/tmp/helix/sound.sock`. Un cliente que
+  empieza con `HVOL` en vez de `HSND` no toca: pregunta o cambia el volumen, y el servidor contesta y
+  lo despide.
+
+  ```text
+  cliente → servidor  "HVOL", orden (u32: 0 preguntar, 1 cambiar), volumen (u16, 0 a 100),
+                      silencio (u16, 0 o 1), 0 (u32): 16 bytes
+  servidor → cliente  0 o -EINVAL (i32), volumen (u16), silencio (u16): 8 bytes
+  ```
+- **La cuenta.** El volumen es lineal, en amplitud: a 50, la mitad. Al mezclar cada periodo, cada
+  muestra de la suma es `trunc(suma × volumen / 100)`, en enteros de 64 bits, y luego se satura a 16
+  bits como ya hacía D4; en silencio, 0. El redondeo es hacia cero, el de la división entera: a 50,
+  una muestra par sale exactamente a la mitad, y una impar, a la mitad sin decimales (7 → 3, −7 →
+  −3). Un cambio se oye en el periodo siguiente que se mezcla, detrás de lo que ya está en el búfer
+  (cuatro periodos, unos 85 ms).
+- **Dónde se recuerda.** El servidor empieza a 100 y sin silencio: así D4 y H1, que comparan las
+  muestras una a una, no cambian. Como termina tras 30 s sin clientes y vuelve a arrancar bajo
+  demanda, guarda lo que tiene en `/tmp/helix/sound.state` y lo lee al arrancar. Los servicios son
+  del usuario `helix` y no pueden escribir en `/home/.helix`, así que entre arranques el volumen es de
+  la persona, como en GNOME: `serve.py` lo guarda en su carpeta de estado (`sound.local.json`, en su
+  casa con L1) y se lo pone al servidor cuando arranca la sesión.
+- **`helix-volume`**, un programa nuevo de `helix-sound`: `helix-volume` dice `volume 50 muted no`;
+  `helix-volume 50` lo cambia; `helix-volume mute` y `unmute`.
+- **`/sound` en `serve.py`**: `GET` da `available`, `volume` y `muted`; `POST {volume, muted}` los
+  cambia; `POST /sound/test` toca un sonido de prueba que hace el propio `serve.py` (0,4 s a 440 Hz y
+  0,4 s a 660 Hz, a 48000 Hz y 16 bits, con 10 ms de subida y de bajada), como un cliente más, en un
+  hilo. Sin servidor de sonido, `available` es falso y el `POST`, 503.
+- **La bandeja**: el icono de `tray-vol` sigue al volumen (`volume`, `volumeLow`, `volumeMute`). Al
+  pulsarlo, un panel con la barra del volumen (0 a 100), el botón de silencio y «Probar sonido». Sin
+  sonido, el panel lo dice y la barra no se mueve.
+
+**Fecha y hora.**
+- **La hora de la máquina** es `CLOCK_REALTIME`, la del firmware que dio N13, que se toma como UTC
+  (como hace Linux, y como da el reloj de QEMU). Un PC con el reloj en hora local se verá con la
+  diferencia, y se dice.
+- **La zona de la persona**: un nombre de zona (`Europe/Madrid`) de la lista del asistente
+  (`ui/setup-lists.json`), guardado en su casa, en `~/.config/helix/timezone`, una línea. Es lo que
+  lee la sesión: L1 pone `TZ` con ese nombre a los programas de la sesión (la terminal, el quiosco),
+  y sin el fichero, UTC. `serve.py` también la pone en su propio `TZ`.
+- **Los ficheros de zonas** son los de `tzdata` de Ubuntu, que ya van en el disco sellado con el árbol
+  de N13 (`kernel/n13-debs.txt`). `kernel/s2-debs.txt` lo dice con su SHA-256, por si un disco
+  se hace sin ese árbol.
+- **`GET /time`** da la zona, su nombre en español, el desfase de ahora en segundos y su abreviatura
+  (`CET`), cuándo cambia el desfase la próxima vez (el horario de verano), y el estado de la puesta
+  en hora. El desfase lo calcula `zoneinfo` de Python con los ficheros de `/usr/share/zoneinfo`, los
+  mismos que lee `date`. `POST /time {"zone"}` la cambia (solo de la lista, y si su fichero está).
+- **El reloj de la barra**, el del escritorio y el panel enseñan `Date.now()` más ese desfase, en UTC
+  (`timeZone: "UTC"`): lo mismo que `date`, sin depender de la zona del quiosco ni de las tablas de
+  ICU. Vuelve a pedir `/time` cada minuto y justo después de cada cambio de desfase. Donde Python no
+  tiene los ficheros de zonas (el prototipo en Windows), el desfase va nulo y la página usa la zona
+  con `Intl`.
+- **El panel «Fecha y hora»**, una página nueva de *Ajustes*: la hora y la fecha, la zona (para
+  elegirla), de dónde sale la hora, y la puesta en hora por la red.
+- **La puesta en hora por la red (SNTP, RFC 4330)**:
+  - `helix-time` (`kernel/helix-time`, nuevo; Rust con la biblioteca estándar, para la personalidad
+    Linux y en el disco sellado) es el cliente: un paquete de 48 bytes por UDP al puerto 123
+    (versión 4, modo 3), con su hora de salida como «transmit». Acepta la respuesta solo si viene del
+    servidor al que preguntó, en modo 4, con estrato de 1 a 15, sin aviso de no sincronizado (LI
+    distinto de 3), con su «originate» igual a lo que mandó y su «transmit» distinto de cero. El
+    desfase es ((T2 − T1) + (T3 − T4)) / 2 y el retardo (T4 − T1) − (T3 − T2), y las horas de NTP de
+    después de 2036 se leen con su era (RFC 4330, sección 3). Entonces llama a `clock_settime`;
+  - el servidor es el de `/etc/helix/time` (una línea `server NOMBRE`) o `pool.ntp.org`;
+  - solo pregunta si la persona lo aprobó (`/proc/helix/system` dice `clock_sync on`) y la red está
+    encendida y con dirección (`/proc/helix/net`). Si no, no manda nada;
+  - es un servicio de `helix-launch` bajo demanda, en `/tmp/helix/time.sock`
+    (`/etc/helix/services.d/hora`). `serve.py` se conecta al arrancar la sesión, al aprobarse y cada
+    hora, solo si está aprobado; `helix-time` se pone en hora, contesta una línea y sigue, en hora
+    cada hora mientras pueda; si deja de estar aprobado, termina. A mano: `helix-time once
+    [SERVIDOR]` y `helix-time status`.
+- **En el núcleo** (`helix-kernel/src/clock.rs`, nuevo):
+  - `clock_settime(CLOCK_REALTIME)` y `settimeofday` solo los acepta del programa
+    `/usr/bin/helix-time` del disco sellado (la ruta del programa del proceso, con el sello), y solo
+    con la puesta en hora aprobada. A cualquier otro, `EPERM`, como Linux sin `CAP_SYS_TIME`; otros
+    relojes, `EINVAL`;
+  - mover la hora es mover la base de `CLOCK_REALTIME` (la de N13): `CLOCK_MONOTONIC` no cambia. El
+    puerto serie lo dice: `HELIX-CLOCK: set by helix-time (process N): moved +X ms`;
+  - la propuesta `clock sync on` (o `off`) es un tipo nuevo de P1, `clock`, en `person.rs` con lo
+    mínimo; lo demás, en `clock.rs`. Aprobada, se recuerda en el volumen de datos, en
+    `/home/.helix/clock`, del usuario 0 y 0600, como la red de R1, y un hilo del núcleo lo lee al
+    arrancar el sistema;
+  - `/proc/helix/system` dice `clock_sync on|off` y, tras un cambio, `clock_set` con cuándo (ms desde
+    el arranque) y cuánto se movió. Ningún fichero nuevo en `/proc/helix` (SYS.5 cuenta 8);
+  - lo que espera a una hora de `CLOCK_REALTIME` ya calculada (un `timerfd` absoluto, un `futex`) no
+    se recalcula al moverla, como sí hace Linux. Queda dicho.
+- `POST /time {"sync": true}` (o `false`) escribe la propuesta. El panel explica que se aprueba con
+  Ctrl+Alt+H, y que solo pregunta a ese servidor de fuera con la red encendida.
+
+**Energía.**
+- `POST /power {"action": "poweroff"}` (o `reboot`) va por E1: `serve.py` se conecta al socket de
+  `helix-launch`, `/tmp/helix/launch.sock`, escribe `poweroff` o `reboot` como `helix-launchctl`, y
+  lee su línea `ok:`. `helix-launch` para los servicios y apaga o reinicia. En Hélix Live sigue
+  `--power-dir`, y en un navegador sin ninguno de los dos, 501.
+- El menú de Inicio (`ui/power.js`) tiene Reiniciar y Apagar, cada uno con su diálogo de
+  confirmación. Sus entradas están en una lista (`powerItems`) a la que L1 añade «Cerrar sesión» y
+  «Bloquear».
+
+**«Acerca de» y el Monitor.**
+- En el núcleo propio (si hay `/proc/helix/system`), `/system` dice:
+  - el sistema, «Hélix», y la versión: el commit del que se hizo el disco, de `/etc/helix/version`
+    (una línea que escribe `kernel/run.sh`; si no está, «sin versión»), y el núcleo, de
+    `/proc/helix/system`;
+  - la CPU, de `/proc/cpuinfo`: el núcleo no lo tenía, y ahora lo da (`procfs.rs` llama a un
+    `cpuinfo.rs` nuevo): `processor`, `vendor_id`, `cpu family`, `model`, `model name` (la marca de
+    CPUID, hojas 0x80000002 a 0x80000004), `stepping` y `flags` (de las hojas 1 y 7), como proc(5);
+  - la memoria (`MemTotal` y `MemAvailable` de `/proc/meminfo`) y el tiempo encendido
+    (`/proc/uptime`);
+  - los volúmenes: el sistema (`/`) y, si hay volumen de datos, `/home`, con `os.statvfs`. Hoy
+    `statfs` contesta lo mismo de todo (1 GiB, la mitad libre, N13). Ahora contesta lo de verdad del
+    volumen de la ruta: los bloques y los libres que da `fs` (su `DISK`, bloques de 4 KiB). Un hilo
+    del núcleo (`space.rs`, nuevo, arrancado con el sistema) se lo pregunta a cada volumen cada 2 s.
+    Hasta la primera respuesta, y en los arranques de prueba, como antes. `/proc/helix/disk` dice lo
+    mismo, con líneas `volume system blocks N free M` (y `data`).
+- El Monitor, de `/proc/<pid>`: el nombre (`comm`), el usuario (el `Uid` de `status`, por
+  `/etc/passwd`), el estado y la memoria (`rss` de `stat`), con una columna nueva, «Estado». La CPU de
+  cada proceso sale a 0 % en el núcleo propio, que aún no cuenta su tiempo; se dice.
+- Para el anfitrión, `serve.py --proc-root DIR` lee un `/proc` (y `/etc/helix/version`) de prueba.
+
+**Cómo se prueba, en detalle**:
+- En el anfitrión:
+  - S2.1: pruebas de Rust de la cuenta del volumen (`helix-sound`, `volume.rs`): a 50, cada valor
+    de −32768 a 32767 sale `trunc(s/2)`; a 100, igual; a 0 y en silencio, 0; y la saturación con dos
+    clientes. Y la del cliente SNTP (`helix-time`): un paquete y su respuesta, la era, y lo que se
+    rechaza. Se compilan para musl y corren en un contenedor de Ubuntu;
+  - pruebas de Python (`ui/test/serve_system_test.py`) de lo que leen `serve_network.py` y
+    `serve_system.py` con árboles de prueba, y del protocolo `HVOL` contra un servidor de prueba (en
+    el contenedor: Windows no tiene `AF_UNIX` en Python);
+  - Playwright (`ui/test/settings_test.py`): la barra de volumen y el silencio con un `/sound` de
+    prueba; el reloj de la barra con una zona de prueba (un TZif escrito por la prueba, `--zoneinfo`)
+    igual a UTC más su desfase; el diálogo de apagar; «Acerca de» y el Monitor con un `/proc` de
+    prueba.
+- En Hélix, `kernel/s2.sh` (con `s2.py`, `tests_settings.rs` y `settings-check.py`):
+  - S2.1: como `d4.sh`, `virtio-sound` a un WAV: `helix-volume 50`, `helix-play` de la señal de D4,
+    `helix-volume mute` y otra vez: en el WAV, la señal con cada muestra a `trunc(s/2)`, y luego
+    ceros;
+  - S2.2: con la zona de la persona en `Europe/Madrid`, `GET /time` (de lo que se pinta el reloj
+    de la barra) y `TZ=Europe/Madrid date +%H:%M` dicen la misma hora. Que la barra pinte
+    exactamente lo de `GET /time` es lo de Playwright;
+  - S2.3: dos arranques, como `e1.sh`: `POST /power` con `poweroff`, y QEMU acaba con
+    `guest-shutdown`; con `reboot`, con `guest-reset`;
+  - S2.4: `GET /system` y `/proc/cpuinfo`, `/proc/meminfo` y `/proc/helix/disk`: el mismo nombre
+    de CPU, la misma memoria total y los mismos bloques de cada volumen.
+
+*Fuera de S2*: el brillo de la pantalla, dormir, el volumen de cada programa por separado, grabar,
+otros servidores de hora a la vez (NTP completo, con su disciplina del reloj), y mover el reloj del
+firmware (RTC).
 
 ## F1 · Archivos y Notas sobre los ficheros de verdad
 
