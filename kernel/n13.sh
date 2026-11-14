@@ -63,6 +63,10 @@ if [ -z "$KERNEL" ] || [ -z "$MODULE" ]; then
 else
   cp "$MODULE" /tmp/virtio_input.ko.zst
   python3 /k/n13.py cpio "$OUT/n13-root" /k/n13-init.sh /tmp/virtio_input.ko.zst /tmp/n13.cpio || exit 1
+  # Compressed (2026-11-14): with the 480 MiB archive as it is, Linux said "Initramfs unpacking
+  # failed: write error", most likely the archive and its files unpacked beside it not fitting in
+  # its 2 GiB. The files are the same.
+  gzip -1 -f /tmp/n13.cpio && mv /tmp/n13.cpio.gz /tmp/n13.cpio
   rm -f /tmp/qmp-n13l.sock /tmp/n13-linux-*.ppm "$OUT/n13-linux.log"
   # As kernel/n12.sh boots it: without SMAP, the framebuffer console not deferred and no cursor.
   # shellcheck disable=SC2046
