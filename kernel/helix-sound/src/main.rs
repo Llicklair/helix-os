@@ -5,6 +5,10 @@
 //! first client comes and lets go, after a drain, when none is left. A client that falls behind
 //! misses what it did not send in time, which plays as silence; the others go on. It ends after
 //! IDLE_MS with no client.
+//!
+//! S2: the volume (helix_sound::volume), applied here to every sample of the mix. A client that
+//! starts with "HVOL" asks for it or changes it, and goes. It starts at 100 and not silenced, or as
+//! /tmp/helix/sound.state says, where every change is kept while the machine is on.
 
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
@@ -13,6 +17,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::time::{Duration, Instant};
 
 use helix_sound::alsa::{self, Params, Pcm};
+use helix_sound::volume::{self, VOLUME_MAGIC, Volume};
 use helix_sound::{BITS, CHANNELS, HEADER, RATE, SOCKET, read_header};
 
 const DEVICE: &str = "/dev/snd/pcmC0D0p";
@@ -34,12 +39,14 @@ struct Client {
     frames: VecDeque<[i16; 2]>,
     ended: bool,
     taken: u32,
+    /// S2: it asked for the volume or changed it, was answered, and goes.
+    control: bool,
 }
 
 impl Client {
     /// Reads what it sent: its header first, then its samples. False if it went wrong (the
     /// client goes).
-    fn read(&mut self) -> bool {
+    fn read(&mut self, level: &mut Volume) -> bool {
         let mut buf = [0u8; 16 << 10];
         while !self.ended && self.frames.len() < KEEP {
             match self.stream.read(&mut buf) {
@@ -50,6 +57,10 @@ impl Client {
                         let k = (HEADER - self.header.len()).min(data.len());
                         self.header.extend_from_slice(&data[..k]);
                         data = &data[k..];
+                        if self.header.len() == HEADER && self.header[..4] == VOLUME_MAGIC[..] {
+                            self.volume(level);
+                            return true;
+                        }
                         if self.header.len() == HEADER && !self.accept() {
                             return false;
                         }
@@ -84,6 +95,25 @@ impl Client {
             self.channels = read_header(&self.header).map_or(2, |h| h.1 as usize);
         }
         fits && sent
+    }
+
+    /// S2: a request for the volume: answered (and the volume changed, if it asked and may be), and
+    /// the client goes.
+    fn volume(&mut self, level: &mut Volume) {
+        let status = match volume::read_request(&self.header) {
+            Some((volume::SET, v)) => {
+                *level = v;
+                let _ = std::fs::write(volume::STATE, v.to_text());
+                eprintln!("helix-sound: volume {} {}", v.level, if v.muted { "muted" } else { "not muted" });
+                0
+            }
+            Some(_) => 0,
+            None => -EINVAL,
+        };
+        let _ = self.stream.set_nonblocking(false);
+        let _ = self.stream.write_all(&volume::answer(status, *level));
+        self.control = true;
+        self.ended = true;
     }
 
     /// Whether it has a period to mix, or will never have more.
@@ -132,17 +162,18 @@ fn open() -> Result<(Pcm, Params), String> {
     }
 }
 
-/// A period mixed: each client's next frames added, saturating; what one lacks is silence.
-fn mix(clients: &mut [Client]) -> Vec<i16> {
-    let mut sum = vec![0i32; PERIOD * 2];
+/// A period mixed: each client's next frames added, at the volume (S2), saturating; what one lacks
+/// is silence.
+fn mix(clients: &mut [Client], level: Volume) -> Vec<i16> {
+    let mut sum = vec![0i64; PERIOD * 2];
     for c in clients.iter_mut() {
         for f in 0..PERIOD {
             let Some([l, r]) = c.frames.pop_front() else { break };
-            sum[2 * f] += l as i32;
-            sum[2 * f + 1] += r as i32;
+            sum[2 * f] += l as i64;
+            sum[2 * f + 1] += r as i64;
         }
     }
-    sum.iter().map(|&s| s.clamp(i16::MIN as i32, i16::MAX as i32) as i16).collect()
+    sum.iter().map(|&s| level.apply(s)).collect()
 }
 
 fn main() {
@@ -157,6 +188,7 @@ fn main() {
     eprintln!("helix-sound: listening at {SOCKET}");
     let mut clients: Vec<Client> = Vec::new();
     let mut device: Option<(Pcm, Params)> = None;
+    let mut level = std::fs::read_to_string(volume::STATE).ok().and_then(|t| Volume::from_text(&t)).unwrap_or_default();
     let mut idle = Instant::now();
     let mut underruns = 0u64;
     loop {
@@ -170,11 +202,12 @@ fn main() {
                 frames: VecDeque::new(),
                 ended: false,
                 taken: 0,
+                control: false,
             });
         }
         let mut kept = Vec::new();
         for mut c in clients.drain(..) {
-            if !c.read() {
+            if !c.read(&mut level) || c.control {
                 continue;
             }
             if c.ended && c.frames.is_empty() {
@@ -200,7 +233,10 @@ fn main() {
         idle = Instant::now();
         let ready = clients.iter().all(Client::ready);
         let queued = device.as_ref().map_or(0, |(pcm, _)| pcm.delay().unwrap_or(0));
-        if !ready && (device.is_none() || queued > 2 * PERIOD as i64) {
+        // S2: nobody has said yet that it plays (a volume request may be on its way): the device is
+        // not opened for it.
+        let players = clients.iter().any(|c| c.header.len() == HEADER);
+        if (!ready || !players) && (device.is_none() || queued > 2 * PERIOD as i64) {
             let mut fds: Vec<i32> = clients.iter().map(|c| c.stream.as_raw_fd()).collect();
             fds.push(listener.as_raw_fd());
             wait(&fds, 2);
@@ -217,7 +253,7 @@ fn main() {
                 }
             }
         }
-        let period = mix(&mut clients);
+        let period = mix(&mut clients, level);
         let (pcm, _) = device.as_ref().unwrap();
         loop {
             match pcm.write(&period, 2) {

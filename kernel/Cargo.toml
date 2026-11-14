@@ -2,7 +2,7 @@
 # the host. Build and boot it with kernel/run.sh.
 [workspace]
 resolver = "3"
-members = ["helix-bootinfo", "helix-boot", "helix-display", "helix-kernel", "helix-api", "helix-launch", "helix-net", "helix-sound", "helix-term", "helix-user", "linux-bench", "linux-check", "windows-check"]
+members = ["helix-bootinfo", "helix-boot", "helix-display", "helix-kernel", "helix-api", "helix-launch", "helix-net", "helix-sound", "helix-term", "helix-time", "helix-user", "linux-bench", "linux-check", "windows-check"]
 
 [workspace.package]
 version = "0.1.0"

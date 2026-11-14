@@ -1,0 +1,11 @@
+[package]
+name = "helix-time"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# docs/ampliacion.md, S2: the clock in time by the network, with SNTP (RFC 4330), only when the
+# person approved it (`clock sync on`) and the network is on. A program of the user space on the
+# Linux personality (x86_64-unknown-linux-musl, the standard library, nothing from outside), on
+# the sealed disk: the kernel takes a new time from it and from no other program.
+[dependencies]

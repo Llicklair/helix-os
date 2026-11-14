@@ -2,8 +2,12 @@
 // (its capabilities); `mount(body, sys, arg)` fills its window and may return an `update`
 // that the shell calls when the composition or the live state changes.
 import { addAlarm, addTimer, cancelTimer, clockData, onClockChange, removeAlarm, toggleAlarm } from "./clock.js";
+import { datetimePanel } from "./datetime.js";
 import { icon } from "./icons.js";
+import { networkPanel } from "./network.js";
 import { hasPassword, lockState, setPassword } from "./session.js";
+import { soundControls } from "./sound.js";
+import { aboutPage, bytes, stateWord } from "./system.js";
 import { chooseSetup, setupState } from "./setup.js";
 import { makeTerminal } from "./terminal.js";
 import { PLACES, vfs } from "./vfs.js";
@@ -29,12 +33,6 @@ export function makeApps(sys) {
   const { el } = sys;
   const btn = (text, onClick, cls = "btn") => el("button", { class: cls, type: "button", text, on: { click: onClick } });
   const n = (x) => x.toLocaleString("es-ES");
-  const bytes = (b) => b >= 1e9 ? `${(b / 1e9).toLocaleString("es-ES", { maximumFractionDigits: 1 })} GB`
-    : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : `${Math.round(b / 1e3)} kB`;
-  const duration = (s) => {
-    const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
-    return d ? `${d} d ${h} h` : h ? `${h} h ${String(m).padStart(2, "0")} min` : `${m} min`;
-  };
   /** JSON from the shell server, or null when it is not there (a browser off a Hélix machine). */
   const fetchJSON = async (url) => { try { const r = await fetch(url, { cache: "no-store" }); return r.ok ? r.json() : null; } catch { return null; } };
 
@@ -264,7 +262,9 @@ export function makeApps(sys) {
       responsible: "tú", caps: ["escribir: la composición del escritorio"],
       mount(body, _sys, arg) {
         let page = arg?.page || "look";
-        const pages = { look: "Personalización", time: "Teclado y hora", lock: "Bloqueo", privacy: "Privacidad y permisos", agent: "Agente", advanced: "Avanzado", about: "Acerca de" };
+        // ampliacion.md, R2 and S2: Red, Sonido and Fecha y hora (network.js, sound.js, datetime.js).
+        const pages = { look: "Personalización", network: "Red", sound: "Sonido", datetime: "Fecha y hora", time: "Teclado y hora",
+          lock: "Bloqueo", privacy: "Privacidad y permisos", agent: "Agente", advanced: "Avanzado", about: "Acerca de" };
         const set = (why, change) => { const c = structuredClone(sys.comp()); change(c); sys.applyDirect(c, why); };
         const draw = () => {
           const comp = sys.comp();
@@ -296,6 +296,13 @@ export function makeApps(sys) {
               choice("Barra de tareas", [["bottom", "Abajo"], ["top", "Arriba"]], comp.bar.position, (v) => set(`barra ${v === "top" ? "arriba" : "abajo"}`, (c) => { c.bar.position = v; })),
               choice("Efectos", [["light", "Ligeros (más fluido)"], ["full", "Completos (cristal y auroras en movimiento)"]], comp.theme.effects === "full" ? "full" : "light",
                 (v) => set(`efectos ${v === "full" ? "completos" : "ligeros"}`, (c) => { c.theme.effects = v; })));
+          } else if (page === "network") {
+            main.append(el("div", { class: "setting" }, el("h3", { text: "Red" }), networkPanel(el)));
+          } else if (page === "sound") {
+            main.append(el("div", { class: "setting" }, el("h3", { text: "Volumen" }), soundControls(el),
+              el("p", { class: "muted", text: "El volumen es el del servidor de sonido de este equipo: vale para todos los programas, y se guarda para ti." })));
+          } else if (page === "datetime") {
+            main.append(datetimePanel(el));
           } else if (page === "time") {
             // Hito I: the keyboard layout and the time zone, as the first boot's assistant asks
             // them; on a Hélix machine a root unit applies them and the desktop opens again.
@@ -360,28 +367,8 @@ export function makeApps(sys) {
               el("div", { class: "row" }, btn("Abrir Composición", () => sys.openApp("composition")),
                 btn("Restablecer el escritorio", async () => sys.proposeReplace("Restablecer el escritorio", "restablecer el escritorio", await sys.defaultComp())))));
           } else {
-            const machine = el("div", { class: "setting" }, el("h3", { text: "Este equipo" }), el("p", { class: "muted", text: "Leyendo el equipo…" }));
-            main.append(el("div", { class: "setting" }, el("div", { class: "about" }, icon("helix", 56),
-              el("div", {}, el("h2", { text: "Hélix" }),
-                el("p", { text: "El escritorio de Hélix. Por debajo, hoy: el sistema inmune de la fase 1 sobre el núcleo Linux, mientras el núcleo propio de Hélix crece aparte." }),
-                el("p", { class: "muted", text: "Libre, sin telemetría, y la IA asiste pero no gobierna." })))), machine);
-            fetchJSON("/system").then((s) => {
-              if (!s?.available) {
-                machine.replaceChildren(el("h3", { text: "Este equipo" }), el("p", { class: "muted", text: "Este escritorio corre en un navegador, fuera de un equipo Hélix: no hay equipo que describir." }));
-                return;
-              }
-              const row = (k, v) => [el("dt", { text: k }), el("dd", { text: v })];
-              // Hito J: the version, its slot and how the last update went (helix-update-report).
-              const h = s.helix;
-              const helix = h ? [row("Versión de Hélix", `${h.version} · ranura ${h.slot}`),
-                [el("dt", { text: "Actualizaciones" }), el("dd", { class: `update ${h.update?.state ?? ""}`, text: h.update?.text ?? "" })]] : [];
-              machine.replaceChildren(el("h3", { text: "Este equipo" }), el("dl", { class: "facts" },
-                row("Nombre", s.hostname), row("Sistema", s.system), ...helix, row("Núcleo", `${s.kernel} (${s.machine})`),
-                row("Procesador", `${s.cpu} · ${s.cpus} ${s.cpus === 1 ? "núcleo" : "núcleos"}`),
-                row("Memoria", `${bytes(s.memory_total)} · ${bytes(s.memory_available)} libres`),
-                row("Disco", `${bytes(s.disk_total)} · ${bytes(s.disk_free)} libres`),
-                row("Encendido desde hace", duration(s.uptime_s))));
-            });
+            // ampliacion.md, S2: on Hélix's own kernel too (system.js).
+            main.append(aboutPage(el));
           }
           body.replaceChildren(el("div", { class: "settings" }, nav, main));
         };
@@ -413,10 +400,13 @@ export function makeApps(sys) {
             machine.push(
               el("h3", { text: "En este equipo" }),
               el("p", { class: "muted", text: `${list.length} procesos · CPU ${cpu.toLocaleString("es-ES", { maximumFractionDigits: 1 })} % · memoria en uso ${bytes(memory)} de ${bytes(procs.memory_total)} · ${watched} bajo la vigilancia de Hélix` }),
+              // ampliacion.md, S2: the own kernel does not count each process's CPU time yet.
+              procs.own ? el("p", { class: "muted", text: "El núcleo de Hélix aún no cuenta el tiempo de CPU de cada proceso: sale a 0 %." }) : null,
               el("table", { class: "procs" },
-                el("thead", {}, el("tr", {}, ["Programa", "PID", "Usuario", "CPU", "Memoria", "Hélix"].map((h) => el("th", { text: h })))),
+                el("thead", {}, el("tr", {}, ["Programa", "PID", "Usuario", "Estado", "CPU", "Memoria", "Hélix"].map((h) => el("th", { text: h })))),
                 el("tbody", {}, list.slice(0, 60).map((p) => el("tr", {},
                   el("td", { text: p.name }), el("td", { class: "mono num", text: String(p.pid) }), el("td", { class: "muted", text: p.user }),
+                  el("td", { class: "muted", text: stateWord(p.state) }),
                   el("td", { class: "mono num", text: `${p.cpu.toLocaleString("es-ES", { maximumFractionDigits: 1 })} %` }),
                   el("td", { class: "mono num", text: bytes(p.memory) }),
                   el("td", {}, p.helix ? el("span", { class: "badge " + LEVEL[p.helix], text: WORD[p.helix] }) : null))))),

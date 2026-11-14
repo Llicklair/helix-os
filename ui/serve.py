@@ -41,6 +41,9 @@ import secrets
 import threading
 import time
 
+import serve_network  # ampliacion.md, R2: GET and POST /network
+import serve_system  # ampliacion.md, S2: /sound, /time, /power, /system and /processes
+
 HERE = os.path.dirname(os.path.realpath(__file__))
 DEFAULT = os.path.join(HERE, "composition.json")
 # Where the composition you changed and its history live (--state-dir; here by default).
@@ -63,7 +66,6 @@ ZONES = dict(LISTS["zones"])
 KEYBOARD_CONF = "/etc/helix/keyboard.conf"
 LOCALTIME = "/etc/localtime"
 SETUP_STEPS = ("keyboard", "zone", "you", "immune")
-POWER_ACTIONS = ("poweroff", "reboot")
 STATIC = {".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".json": "application/json",
           ".svg": "image/svg+xml"}
 MAX_BODY = 256 * 1024
@@ -142,81 +144,7 @@ def live_state(run, status_path, audit_path, learning_path=None, learned_path=No
             "learning": read_json(learning_path), "learned": learned_report(learned_path)}
 
 
-def meminfo():
-    out = {}
-    for line in read("/proc/meminfo").splitlines():
-        key, _, value = line.partition(":")
-        if value.strip().endswith("kB"):
-            out[key] = int(value.split()[0]) * 1024
-    return out
-
-
-def system_info():
-    """What this machine is, as Linux tells it (not available off a Linux machine)."""
-    if not os.path.exists("/proc/meminfo"):
-        return {"available": False}
-    release = dict(line.split("=", 1) for line in read("/etc/os-release").splitlines() if "=" in line)
-    uname = os.uname()
-    cpus = [line.split(":", 1)[1].strip() for line in read("/proc/cpuinfo").splitlines() if line.startswith("model name")]
-    mem = meminfo()
-    disk = os.statvfs("/")
-    return {
-        "available": True,
-        "system": release.get("PRETTY_NAME", "").strip('"'),
-        "hostname": uname.nodename,
-        "kernel": uname.release,
-        "machine": uname.machine,
-        "cpu": cpus[0] if cpus else uname.machine,
-        "cpus": len(cpus) or os.cpu_count(),
-        "memory_total": mem.get("MemTotal", 0),
-        "memory_available": mem.get("MemAvailable", 0),
-        "disk_total": disk.f_blocks * disk.f_frsize,
-        "disk_free": disk.f_bavail * disk.f_frsize,
-        "uptime_s": float(read("/proc/uptime").split()[0] or 0),
-        "helix": read_json(UPDATE_STATUS),
-    }
-
-
-SAMPLES = {}  # pid -> (CPU ticks, when): the CPU share is measured between two reads
-SAMPLES_LOCK = threading.Lock()
-
-
-def processes():
-    """Every process of the machine, from /proc: what it is, its CPU and memory, and
-    whether Hélix watches it (its cgroup is under helix.service: watched, limited or
-    quarantine)."""
-    global SAMPLES
-    if not os.path.isdir("/proc/self"):
-        return {"available": False}
-    hz, page, now = os.sysconf("SC_CLK_TCK"), os.sysconf("SC_PAGE_SIZE"), time.monotonic()
-    users, out, fresh = {}, [], {}
-    with SAMPLES_LOCK:
-        for name in os.listdir("/proc"):
-            if not name.isdigit():
-                continue
-            stat = read(f"/proc/{name}/stat")
-            if ")" not in stat:
-                continue  # it ended while being read
-            comm = stat[stat.index("(") + 1:stat.rindex(")")]
-            fields = stat[stat.rindex(")") + 2:].split()
-            ticks = int(fields[11]) + int(fields[12])
-            pid = int(name)
-            fresh[pid] = (ticks, now)
-            before = SAMPLES.get(pid)
-            cpu = (ticks - before[0]) / hz / (now - before[1]) * 100 if before and now > before[1] else 0.0
-            cgroup = read(f"/proc/{name}/cgroup").strip().rpartition("::")[2]
-            helix = next((p for p in ("watched", "limited", "quarantine") if f"/helix.service/{p}" in cgroup), None)
-            uid = next((line.split()[1] for line in read(f"/proc/{name}/status").splitlines() if line.startswith("Uid:")), "?")
-            if uid not in users:
-                try:
-                    import pwd
-                    users[uid] = pwd.getpwuid(int(uid)).pw_name
-                except (KeyError, ValueError, ImportError):
-                    users[uid] = uid  # a dynamic user, or no name for it
-            out.append({"pid": pid, "name": comm, "state": fields[0], "cpu": round(cpu, 1),
-                        "memory": int(fields[21]) * page, "user": users[uid], "helix": helix})
-        SAMPLES = fresh
-    return {"available": True, "processes": out, "memory_total": meminfo().get("MemTotal", 0)}
+# /system and /processes are serve_system.py's (ampliacion.md, S2).
 
 
 def write_atomically(path, text):
@@ -365,6 +293,10 @@ def change_name(name):
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
+ROUTES_GET = {"/network": serve_network.get, **serve_system.GET}
+ROUTES_POST = {"/network": serve_network.post, **serve_system.POST}
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     run = None
     status_path = None
@@ -396,8 +328,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/lock":
             # The lock screen says whose desktop it is (hito I4), as a lock screen does.
             return self.reply(200, json.dumps(dict(LOCK.state(), user=composition().get("user")), ensure_ascii=False))
-        api = path in ("/composition", "/history", "/state", "/system", "/processes", "/vfs", "/clock", "/notifications",
-                       "/setup")
+        # ampliacion.md, R2 and S2: the network, sound, time, power, the machine and its processes.
+        extra = ROUTES_GET.get(path)
+        if extra:
+            if self.locked_out("GET", path):
+                return None
+            code, body = extra(query)
+            return self.reply(code, json.dumps(body, ensure_ascii=False))
+        api = path in ("/composition", "/history", "/state", "/vfs", "/clock", "/notifications", "/setup")
         if api and self.locked_out("GET", path):
             return None
         if path == "/setup":
@@ -417,10 +355,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/state":
             return self.reply(200, json.dumps(live_state(self.run, self.status_path, self.audit_path,
                                                          self.learning_path, self.learned_path)))
-        if path == "/system":
-            return self.reply(200, json.dumps(system_info()))
-        if path == "/processes":
-            return self.reply(200, json.dumps(processes()))
         if path == "/vfs":
             text = read(VFS)
             return self.reply(200, text) if text else self.reply(404, json.dumps({"empty": True}))
@@ -467,15 +401,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(code, json.dumps({"result": result, "wait_s": round(wait, 1)}))
         if self.path == "/setup":
             return self.first_boot(data)
-        if self.path != "/power":
+        # ampliacion.md, R2 and S2 (power goes through E1 now: serve_system.power).
+        extra = ROUTES_POST.get(self.path)
+        if not extra:
             return self.reply(404, "not found\n", "text/plain")
-        action = data.get("action")
-        if action not in POWER_ACTIONS:
-            return self.reply(400, json.dumps({"error": "the shell can only ask to power off or restart"}))
-        if not POWER_DIR:
-            return self.reply(501, json.dumps({"error": "not a Hélix machine: nothing here can be powered off"}))
-        write_atomically(os.path.join(POWER_DIR, "power"), action + "\n")
-        return self.reply(200, json.dumps({"ok": True, "action": action}))
+        code, body = extra(data)
+        return self.reply(code, json.dumps(body, ensure_ascii=False))
 
     def first_boot(self, data):
         """Hito I: what the assistant chose: a keyboard layout and a time zone of the lists (for
@@ -497,6 +428,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if data.get("done") is True:
             state["done"] = True
         write_atomically(SETUP, json.dumps(state, ensure_ascii=False))
+        if zone is not None:
+            serve_system.save_zone(zone)  # S2: in the person's home, for the session's TZ
         if name is not None:
             change_name(name.strip())
         asked = keyboard is not None or zone is not None
@@ -570,6 +503,14 @@ def main():
     ap.add_argument("--update-status", help="what helix-update-report says of the version and the last update (hito J)")
     ap.add_argument("--port", type=int, default=8090)
     ap.add_argument("--idle-lock", type=int, default=IDLE_LOCK_S, help="seconds without use before it locks (for tests)")
+    # ampliacion.md, R2 and S2: trees of files standing for the machine's, for the host's tests.
+    ap.add_argument("--net-root", help="read /sys/class/net, /proc/net/route, resolv.conf and proposals under DIR")
+    ap.add_argument("--proc-root", help="read /proc, /etc/passwd and /etc/helix/version under DIR")
+    ap.add_argument("--zoneinfo", help="the zone files (TZif) to use instead of /usr/share/zoneinfo")
+    ap.add_argument("--home", help="the person's home, where the zone is kept (on Hélix: HOME)")
+    ap.add_argument("--sound-socket", help="helix-sound's socket (/tmp/helix/sound.sock)")
+    ap.add_argument("--launch-socket", help="helix-launch's control socket (/tmp/helix/launch.sock)")
+    ap.add_argument("--time-socket", help="helix-time's socket (/tmp/helix/time.sock)")
     args = ap.parse_args()
     IDLE_LOCK_S = args.idle_lock
     if args.state_dir:
@@ -584,6 +525,10 @@ def main():
     POWER_DIR = args.power_dir
     SETUP_DIR = args.setup_dir
     UPDATE_STATUS = args.update_status or UPDATE_STATUS
+    serve_network.configure(args.net_root)
+    serve_system.configure(proc_root=args.proc_root, update_status=UPDATE_STATUS, state_dir=os.path.dirname(SETUP),
+                           home=args.home, power_dir=POWER_DIR, zones=ZONES, zoneinfo_dir=args.zoneinfo,
+                           sound_socket=args.sound_socket, launch_socket=args.launch_socket, time_socket=args.time_socket)
     LOCK = Lock()
     if args.run:
         Handler.run = os.path.basename(os.path.normpath(args.run))
