@@ -1,0 +1,4 @@
+# docs/ampliacion.md, S2: the clock in time by the network (SNTP), at /etc/helix/services.d/hora. On
+# demand, at a path: the shell server asks it when the person approved it (clock sync on); it asks
+# nothing of anyone otherwise, and ends.
+hora     on-demand /tmp/helix/time.sock   /usr/bin/helix-time serve
