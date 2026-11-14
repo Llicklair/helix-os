@@ -53,6 +53,15 @@ TRACE=1 ONLY=N10 RUNS=1 bash kernel/run.sh      # lo mismo, y el núcleo escribe
 ONLY=N12 RUNS=0 bash kernel/run.sh              # solo el arranque de N12 (kernel/n12.sh): Hélix y luego Linux, con la misma entrada
 ONLY=N13 RUNS=0 N13_HELIX_ONLY=1 bash kernel/run.sh   # solo el arranque del escritorio (kernel/n13.sh), y sin el de Linux
 ONLY=N15 RUNS=0 bash kernel/run.sh              # solo el arranque de la red (kernel/n15.sh): Hélix y luego Linux, con la misma red y los mismos programas
+# la cuarta tanda (docs/ampliacion.md), cada pieza con su arranque: B1, L1, U2, R2, S2, C1, I1 y H1
+ONLY=B1 RUNS=0 bash kernel/run.sh               # el arranque del sistema: la pantalla de entrada, y la consola detrás (Ctrl+Alt+F2)
+ONLY=H1 RUNS=0 bash kernel/run.sh               # Intel HD Audio, en Hélix y en Linux (snd-hda-intel), y los WAV comparados
+python ui/test/greeter_test.py; python ui/test/settings_test.py; python ui/test/files_test.py   # la entrada, los ajustes y los ficheros, en Edge
+python ui/test/terminal_test.py; python ui/test/install_test.py --browser                       # la terminal (serve.py en un contenedor) y el instalador
+bash kernel/c1-host.sh                          # C1 en un contenedor: helix-display con wev, weston y una ventana de GTK 3
+rustc --edition 2024 --test kernel/helix-user/src/bin/hda/tests.rs --out-dir target/hda-tests && target/hda-tests/tests -q   # H1, lo que no toca hardware
+rustc --edition 2024 --test kernel/accounts-test.rs --out-dir target/accounts-tests && target/accounts-tests/accounts-test -q   # U2, mezclar las cuentas
+(cd kernel && cargo test -q -p helix-install)   # I1: GPT, CRC32, FAT32, el volumen de datos, PBKDF2
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" ubuntu:24.04 bash /src/kernel/n13-debs.sh > kernel/n13-debs.txt   # rehace la lista de paquetes de N13
 MSYS_NO_PATHCONV=1 python kernel/helixfs.py disk.img --tree out/   # la imagen helixfs (docs/helixfs.md) y su árbol; con --file DESTINO=ORIGEN, programas (N6)
 
@@ -492,6 +501,39 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     para saber si un fichero está en el disco sellado, `Attributes::on_system_disk`, no
     `writable`. Una ranura (`slot`) que da `storage` es la del sistema o, desde `SLOTS`, la del de
     datos: no la uses como índice de un solo volumen.
+  - La cuarta tanda (`docs/ampliacion.md`) se construyó en paralelo, con un agente por pieza, y se
+    junta en la rama `tanda4`, que no llega a `main` hasta que sus pruebas pasan.
+  - B1, el arranque del sistema: es el que lleva `\HELIX\PROGRAMS\system.boot` (`startup.rs`); sin
+    fichero de arranque sigue siendo el de N1 a N11. En él, los servicios son `helix-system`
+    (999, sin entrada posible) y solo esa cuenta abre `/dev/fb0` y `/dev/input`. Las consolas
+    (`consoles.rs`) son `ioctl` sobre `/dev/fb0`: `0x48c0` CLAIM, `0x48c1` STATE y `0x48c2` SHOW, y
+    `POLLPRI` cuando cambia quién está delante. Fuera de ese arranque, CLAIM no hace nada. Los
+    registros de `helix-launch` son 0600 allí: las pruebas los leen con `tests_b1::kernel_text`.
+  - L1, las sesiones: `helix-session` es el gestor (como 999), el hijo que entra por
+    `/dev/helix/login` y la sesión (como la persona). Los sockets del sistema (`launch.sock`,
+    `time.sock`, los de `helix-display`) son de 999: la sesión los pide al gestor, que mira qué
+    deja pasar (`serve_session.broker`, `wayland`, `ctl`).
+  - U2: las cuentas nuevas y las contraseñas cambiadas están en `/home/.helix/{passwd,group,shadow}`
+    (del usuario 0), y `accounts.rs` las mezcla con las del disco sellado: lo de los datos manda.
+  - I1: la GPT la lee el driver (`gpt.rs`, `PROBE`/`PROBED`), no el núcleo; con particiones de
+    Hélix, un driver sirve a dos `fs` (`LAYOUT`, `partitions.rs`). `/dev/helix/disk/N`,
+    `/dev/helix/system` y `/dev/helix/loader` solo los abre el proceso cuya propuesta `install N`
+    aprobó la persona (`disks.rs`). El segundo virtio-blk solo es `/home` si tiene helixfs y no GPT.
+  - C1: `helix-display` compone varias ventanas (`wm.rs` es lógica pura, con pruebas en el
+    anfitrión). El escritorio es la ventana de `app_id` `helix-desktop`. Su control,
+    `$XDG_RUNTIME_DIR/helix-display.ctl`, una orden por línea (`list`, `focus`, `minimize`,
+    `maximize`, `close`, `area`, `top`, `watch`). `HELIX_DISPLAY_INPUT` es una FIFO solo para pruebas.
+  - H1 y S2, el sonido: `sound.rs` elige la tarjeta (virtio-sound primero; si no, la primera PCI
+    de clase 04/03, con el driver `hda`), y `system::start` la arranca. El volumen lo aplica
+    `helix-sound` (`HVOL`). En QEMU, `hda-output` va con `mixer=off`, o las muestras no son
+    exactas; y el contador de respuestas de la RIRB de QEMU solo vuelve a empezar con RINTCTL
+    encendido.
+  - S2, la hora: el núcleo solo acepta `clock_settime` de `/usr/bin/helix-time`, del disco
+    sellado, y solo después de `clock sync on`. `/etc/helix/version` lleva el commit del que
+    `run.sh` hizo el disco.
+  - `helixfs.py`: `--folder` no hacía sus carpetas si había `--file` o `--text` (el nombre del
+    bucle tapaba el argumento), y el disco sellado no tenía `/home`. Arreglado en la cuarta tanda:
+    el sello de antes y el de después no son el mismo.
   - D6, AHCI: el driver de un disco SATA elige el puerto por lo que hay en el disco (el primero
     con la marca de helixfs en el bloque 0 o 1). En QEMU, la partición de arranque va siempre en
     el puerto 0 del AHCI de q35, y el disco de Hélix en el 2 (`DISK=ahci`). QEMU no deja un disco
@@ -505,8 +547,14 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).
 - El escritorio (`ui/`):
-  - El servidor de la shell (`ui/serve.py`) no ejecuta programas, y no debe poder hacerlo:
-    la prueba del hito H lo comprueba buscando en su código.
+  - El servidor de la shell (`ui/serve.py`) ejecuta programas en dos sitios, y en ninguno más:
+    el intérprete de la persona por un pseudoterminal (T1, `serve_pty.py`, solo con `--terminal`)
+    y los programas de Inicio (C1, `serve_windows.py`, `POST /launch`, sin shell). La prueba H2
+    del hito H mira las llamadas con `ast`; un módulo nuevo no ejecuta nada.
+  - Sus rutas viven en módulos (`serve_<área>.py`): `ROUTES_GET` y `ROUTES_POST` (R2, S2),
+    `extra()` (F1, T1), `serve_session.handle` (L1, U2) y `serve_windows` (C1). En una sesión
+    de Hélix, `serve_session.handle` va primero en cada `do_*`: sin la cookie del secreto de la
+    sesión (`HELIX_SESSION_TOKEN`), 403. Ese secreto es también la llave de `/files` y `/pty`.
   - Mientras el escritorio está bloqueado, el servidor responde 423 a todo salvo a
     `/lock` y `/unlock`. Un endpoint nuevo pasa por `locked_out` como los demás.
   - Lo que el escritorio guarda en la máquina vive en la carpeta de estado del servidor
