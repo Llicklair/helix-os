@@ -370,7 +370,10 @@ fn give_up_if_failing(services: &mut [Service]) -> bool {
     let fb = CString::new("/dev/fb0").unwrap();
     let fd = unsafe { syscall(OPEN, fb.as_ptr() as u64, 2, 0, 0) };
     let shown = if fd >= 0 { unsafe { syscall(IOCTL, fd as u64, 0x48c2, 2, 0) } } else { fd };
-    println!("helix-launch: the terminal to the front: {}", if shown == 0 { "done".into() } else { format!("error {}", -shown) });
+    println!(
+        "helix-launch: the terminal to the front: {}",
+        if shown == 0 { "done".into() } else { format!("error {}", -shown) }
+    );
     true
 }
 

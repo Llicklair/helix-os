@@ -39,7 +39,9 @@ pub fn merge_named(sealed: &[u8], data: &[u8]) -> Vec<u8> {
         for line in file.split(|&c| c == b'\n').filter(|l| !l.is_empty()) {
             let f: Vec<&[u8]> = line.split(|&c| c == b':').collect();
             let n = f.get(2).and_then(|n| number(n));
-            if from_data && (f.len() < 4 || n.is_none() || names.iter().any(|m| m == f[0]) || numbers.contains(&n.unwrap())) {
+            if from_data
+                && (f.len() < 4 || n.is_none() || names.iter().any(|m| m == f[0]) || numbers.contains(&n.unwrap()))
+            {
                 continue;
             }
             names.push(f[0].to_vec());
@@ -223,7 +225,8 @@ mod tests {
 
     const SEALED_PASSWD: &[u8] = b"helix-system:x:999:999:H\xc3\xa9lix (sistema):/:/bin/sh\nhelix:x:1000:1000:H\xc3\xa9lix:/wine:/bin/sh\nana:x:1001:1001:Ana:/home/ana:/bin/sh\n";
     const SEALED_GROUP: &[u8] = b"helix-system:x:999:\nhelix:x:1000:\nana:x:1001:\n";
-    const SEALED_SHADOW: &[u8] = b"helix-system:!:20400:0:99999:7:::\nhelix:$h$1:20400:0:99999:7:::\nana:$a$1:20400:0:99999:7:::\n";
+    const SEALED_SHADOW: &[u8] =
+        b"helix-system:!:20400:0:99999:7:::\nhelix:$h$1:20400:0:99999:7:::\nana:$a$1:20400:0:99999:7:::\n";
 
     #[test]
     fn data_accounts_come_after_and_never_cover_the_sealed_ones() {
@@ -262,7 +265,12 @@ mod tests {
         assert!(!valid_name(b"") && !valid_name(b"Luis") && !valid_name(b"2a") && !valid_name(b"a:b"));
         assert!(!valid_name(b"abcdefghijklmnopqrstuvwxyz012345"));
         assert!(valid_full_name("Luis García".as_bytes()));
-        assert!(!valid_full_name(b"a:b") && !valid_full_name(b"a,b") && !valid_full_name(b"  ") && !valid_full_name(b"a\nb"));
+        assert!(
+            !valid_full_name(b"a:b")
+                && !valid_full_name(b"a,b")
+                && !valid_full_name(b"  ")
+                && !valid_full_name(b"a\nb")
+        );
         assert!(valid_password(b"1234") && !valid_password(b"123") && !valid_password(b"12\n34"));
     }
 

@@ -73,9 +73,18 @@ impl Kind {
     }
 
     fn parse(word: &str) -> Option<Kind> {
-        [Kind::Law, Kind::Isolate, Kind::Release, Kind::Profile, Kind::Other, Kind::Program, Kind::Network, Kind::Account]
-            .into_iter()
-            .find(|k| k.name() == word)
+        [
+            Kind::Law,
+            Kind::Isolate,
+            Kind::Release,
+            Kind::Profile,
+            Kind::Other,
+            Kind::Program,
+            Kind::Network,
+            Kind::Account,
+        ]
+        .into_iter()
+        .find(|k| k.name() == word)
     }
 
     /// Whether it names a task.
@@ -377,7 +386,8 @@ fn decide(approve: bool) {
         let Some(p) = proposals().get_mut(at).filter(|p| p.state == State::Pending) else { return };
         // U2: an account is approved once its password is typed (accounts.rs settles it).
         if approve && p.kind == Kind::Account {
-            asks = Some((p.id, account_field(&p.text, "name ").to_string(), account_field(&p.text, "full ").to_string()));
+            asks =
+                Some((p.id, account_field(&p.text, "name ").to_string(), account_field(&p.text, "full ").to_string()));
             return;
         }
         p.state = if approve { carry_out(p) } else { State::Rejected };

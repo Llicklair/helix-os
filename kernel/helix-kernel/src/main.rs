@@ -90,6 +90,10 @@ mod users;
 mod login;
 // A1: the programs the person approved.
 mod approvals;
+#[allow(dead_code)]
+#[path = "../../helix-user/src/sha256.rs"]
+mod sha256;
+
 // ampliacion.md, the fourth batch: B1 (the system boot, its boot screen and the consoles) and U2
 // (passwords and new accounts), and their tests with L1's.
 mod accounts;
@@ -100,9 +104,6 @@ mod startup;
 mod tests_b1;
 mod tests_l1;
 mod tests_u2;
-#[allow(dead_code)]
-#[path = "../../helix-user/src/sha256.rs"]
-mod sha256;
 
 use helix_bootinfo::{BootInfo, MAGIC};
 

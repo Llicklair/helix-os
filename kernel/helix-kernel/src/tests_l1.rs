@@ -70,21 +70,32 @@ pub fn run(r: &mut Report) {
     let line = log.lines().find(|l| l.contains("login ana: wrong")).unwrap_or("");
     let ms: u64 = line.split(" in ").nth(1).and_then(|t| t.split(' ').next()?.parse().ok()).unwrap_or(0);
     let nothing = processes_of(ANA).is_empty() && !log.contains("session ana started");
-    r.check("L1", 2, "a wrong password", answered && ms >= 2000 && nothing, format_args!(
-        "{line:?}: wrong ({}), after {ms} ms ({}); no process of ana's, and no session ({})",
-        ok(answered), ok(ms >= 2000), ok(nothing)));
+    r.check(
+        "L1",
+        2,
+        "a wrong password",
+        answered && ms >= 2000 && nothing,
+        format_args!(
+            "{line:?}: wrong ({}), after {ms} ms ({}); no process of ana's, and no session ({})",
+            ok(answered),
+            ok(ms >= 2000),
+            ok(nothing)
+        ),
+    );
 
     // L1.3: ana enters.
     kprintln!("HELIX-L1: right");
     let started = sessions(&mut s, "session ana started", 1, 300);
     let loaded = started && until(LOADS, || seen(ANA_LOG, &mut a, "HELIX-L1: ana: ", "shell loaded", 1));
     let hers = runs(ANA, "python3.12") && runs(ANA, "helix-kiosk");
-    let none_else = !processes_of(HELIX).iter().any(|(_, exe)| exe.ends_with("helix-kiosk") || exe.ends_with("python3.12"));
+    let none_else =
+        !processes_of(HELIX).iter().any(|(_, exe)| exe.ends_with("helix-kiosk") || exe.ends_with("python3.12"));
     kprintln!("HELIX-L1: ana's processes: {}", programs(ANA));
     kprintln!("HELIX-L1: desktop");
     let settings = "/home/ana/.config/helix-desktop/setup.local.json";
     let kept = loaded && until(300, || !kernel_text(settings).is_empty());
-    let listing = out("/usr/bin/linux-check entra ana puerta-ana /usr/bin/busybox ls -ln /home/ana/.config/helix-desktop");
+    let listing =
+        out("/usr/bin/linux-check entra ana puerta-ana /usr/bin/busybox ls -ln /home/ana/.config/helix-desktop");
     for line in listing.lines() {
         kprintln!("HELIX-L1: {line}");
     }
@@ -99,9 +110,19 @@ pub fn run(r: &mut Report) {
     let refused = locked && until(300, || seen(ANA_LOG, &mut a, "HELIX-L1: ana: ", "session: unlock refused", 1));
     let unlocked = refused && until(300, || seen(ANA_LOG, &mut a, "HELIX-L1: ana: ", "session: unlocked", 1));
     let still_hers = runs(ANA, "python3.12") && !runs(HELIX, "python3.12");
-    r.check("L1", 4, "locking", locked && refused && unlocked && still_hers, format_args!(
-        "locked ({}); helix's password refused ({}); hers unlocked it ({}); serve.py still hers ({})",
-        ok(locked), ok(refused), ok(unlocked), ok(still_hers)));
+    r.check(
+        "L1",
+        4,
+        "locking",
+        locked && refused && unlocked && still_hers,
+        format_args!(
+            "locked ({}); helix's password refused ({}); hers unlocked it ({}); serve.py still hers ({})",
+            ok(locked),
+            ok(refused),
+            ok(unlocked),
+            ok(still_hers)
+        ),
+    );
 
     // L1.5: logging out, and helix after her.
     kprintln!("HELIX-L1: logout");
@@ -111,7 +132,8 @@ pub fn run(r: &mut Report) {
     let again = ended && sessions(&mut s, "greeter shown", 2, LOADS);
     kprintln!("HELIX-L1: helix");
     let entered = again && sessions(&mut s, "session helix started", 1, 300);
-    let his = entered && until(LOADS, || runs(HELIX, "python3.12") && seen(HELIX_LOG, &mut h, "HELIX-L1: helix: ", "Hélix shell", 1));
+    let his = entered
+        && until(LOADS, || runs(HELIX, "python3.12") && seen(HELIX_LOG, &mut h, "HELIX-L1: helix: ", "Hélix shell", 1));
     let tried = out("/usr/bin/linux-check entra helix puerta-helix /usr/bin/busybox ls /home/ana");
     for line in tried.lines() {
         kprintln!("HELIX-L1: {line}");

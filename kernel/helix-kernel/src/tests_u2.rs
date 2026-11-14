@@ -71,36 +71,64 @@ pub fn run(r: &mut Report, boot: u32) {
     kprintln!("HELIX-U2: the system up ({}), the greeter shown ({})", ok(up), ok(shown));
     if boot == 2 {
         let (new, old) = (enters("ana", "nueva-ana"), enters("ana", "puerta-ana"));
-        r.check("U2", 1, "the password, in the second boot", new && !old, format_args!(
-            "ana enters with the new one ({}) and not with the old one ({})", ok(new), ok(!old)));
+        r.check(
+            "U2",
+            1,
+            "the password, in the second boot",
+            new && !old,
+            format_args!("ana enters with the new one ({}) and not with the old one ({})", ok(new), ok(!old)),
+        );
         let luis = enters("luis", "puerta-luis");
         let home = enter("luis", "puerta-luis", "/usr/bin/busybox ls -ld /home/luis");
         let his = owned_0700(&home, "luis");
-        r.check("U2", 3, "the new account, in the second boot", luis && his, format_args!(
-            "luis enters ({}), and his home is his and 0700 ({})", ok(luis), ok(his)));
+        r.check(
+            "U2",
+            3,
+            "the new account, in the second boot",
+            luis && his,
+            format_args!("luis enters ({}), and his home is his and 0700 ({})", ok(luis), ok(his)),
+        );
         return;
     }
 
     // U2.2: the current one wrong: EACCES after 2 s, and the old one still enters.
     let wrong = enter("ana", "puerta-ana", "/usr/bin/linux-check clave mal nueva-ana");
-    let ms: u64 = wrong
-        .split("U2 clave: errno 13 in ")
-        .nth(1)
-        .and_then(|t| t.split(' ').next()?.parse().ok())
-        .unwrap_or(0);
+    let ms: u64 =
+        wrong.split("U2 clave: errno 13 in ").nth(1).and_then(|t| t.split(' ').next()?.parse().ok()).unwrap_or(0);
     let still = enters("ana", "puerta-ana");
-    r.check("U2", 2, "wrong, nothing", ms >= 2000 && still, format_args!(
-        "the current one wrong: EACCES after {ms} ms ({}); the old one still enters ({})", ok(ms >= 2000), ok(still)));
+    r.check(
+        "U2",
+        2,
+        "wrong, nothing",
+        ms >= 2000 && still,
+        format_args!(
+            "the current one wrong: EACCES after {ms} ms ({}); the old one still enters ({})",
+            ok(ms >= 2000),
+            ok(still)
+        ),
+    );
 
     // U2.1: ana changes hers.
-    let changed = enter("ana", "puerta-ana", "/usr/bin/linux-check clave puerta-ana nueva-ana").contains("U2 clave: done");
+    let changed =
+        enter("ana", "puerta-ana", "/usr/bin/linux-check clave puerta-ana nueva-ana").contains("U2 clave: done");
     let (new, old) = (enters("ana", "nueva-ana"), enters("ana", "puerta-ana"));
-    r.check("U2", 1, "the password", changed && new && !old, format_args!(
-        "ana changed hers ({}); the new one enters ({}), the old one not ({})", ok(changed), ok(new), ok(!old)));
+    r.check(
+        "U2",
+        1,
+        "the password",
+        changed && new && !old,
+        format_args!(
+            "ana changed hers ({}); the new one enters ({}), the old one not ({})",
+            ok(changed),
+            ok(new),
+            ok(!old)
+        ),
+    );
 
     // U2.4: a proposal the person rejects changes nothing.
     let before = helix_files();
-    let proposed = out("printf 'account eva Eva\\nU2.4: the person says no\\n' > /dev/helix/proposals && echo proposed");
+    let proposed =
+        out("printf 'account eva Eva\\nU2.4: the person says no\\n' > /dev/helix/proposals && echo proposed");
     kprintln!("HELIX-U2: reject");
     let rejected = proposed.contains("proposed") && until(300, || matches!(last_state(), Some((_, State::Rejected))));
     let after = helix_files();
@@ -109,12 +137,22 @@ pub fn run(r: &mut Report, boot: u32) {
     for (f, sha) in &after {
         kprintln!("HELIX-U2: /home/.helix/{f}: {sha}");
     }
-    r.check("U2", 4, "without the person, nothing", rejected && same && no_eva, format_args!(
-        "`account eva` proposed and rejected ({}); every file of /home/.helix the same ({}); no eva ({})",
-        ok(rejected), ok(same), ok(no_eva)));
+    r.check(
+        "U2",
+        4,
+        "without the person, nothing",
+        rejected && same && no_eva,
+        format_args!(
+            "`account eva` proposed and rejected ({}); every file of /home/.helix the same ({}); no eva ({})",
+            ok(rejected),
+            ok(same),
+            ok(no_eva)
+        ),
+    );
 
     // U2.3: a new account, approved with its password typed at the person's console.
-    let proposed = out("printf 'account luis Luis García\\nU2.3: a new person\\n' > /dev/helix/proposals && echo proposed");
+    let proposed =
+        out("printf 'account luis Luis García\\nU2.3: a new person\\n' > /dev/helix/proposals && echo proposed");
     kprintln!("HELIX-U2: approve luis");
     let approved = proposed.contains("proposed") && until(600, || matches!(last_state(), Some((_, State::Approved))));
     let made = approved && until(120, || out("cat /etc/passwd").contains("luis:x:"));
@@ -123,9 +161,11 @@ pub fn run(r: &mut Report, boot: u32) {
         kprintln!("HELIX-U2: {line}");
     }
     let his = owned_0700(&passwd, "luis");
-    let greeter = made && until(120, || relay(SESSIONS_LOG, &mut s, "HELIX-U2: sesiones: ").contains("luis (Luis García)"));
+    let greeter =
+        made && until(120, || relay(SESSIONS_LOG, &mut s, "HELIX-U2: sesiones: ").contains("luis (Luis García)"));
     kprintln!("HELIX-U2: luis enters");
-    let entered = greeter && until(600, || relay(SESSIONS_LOG, &mut s, "HELIX-U2: sesiones: ").contains("session luis started"));
+    let entered =
+        greeter && until(600, || relay(SESSIONS_LOG, &mut s, "HELIX-U2: sesiones: ").contains("session luis started"));
     let uid = passwd.lines().find(|l| l.starts_with("luis:")).and_then(|l| l.split(':').nth(2)?.parse::<u32>().ok());
     let session = entered && uid.is_some_and(|u| until(60, || !processes_of(u).is_empty()));
     r.check("U2", 3, "a new account", made && his && greeter && entered && session, format_args!(

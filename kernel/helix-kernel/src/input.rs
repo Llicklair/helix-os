@@ -291,7 +291,8 @@ pub fn deliver(channel: u16, m: &Message) {
                         && held(ALT)
                         && crate::consoles::enabled()
                     {
-                        console = Some(if code == KEY_F1 { crate::consoles::DESKTOP } else { crate::consoles::TERMINAL });
+                        console =
+                            Some(if code == KEY_F1 { crate::consoles::DESKTOP } else { crate::consoles::TERMINAL });
                         continue;
                     }
                     if kind == EV_KEY && (code as usize) < KEY_BITS * 8 {

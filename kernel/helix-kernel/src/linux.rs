@@ -1881,7 +1881,9 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
             }
             return pipe.borrow_mut().read(id, buffers, open.nonblocking.get());
         }
-        What::Event(n) => return read_events(id, *n, buffers, open.nonblocking.get(), crate::consoles::may_read(p.pid)),
+        What::Event(n) => {
+            return read_events(id, *n, buffers, open.nonblocking.get(), crate::consoles::may_read(p.pid));
+        }
         // ampliacion.md, Y1: a pseudo-terminal.
         What::PtyMaster(t) | What::PtySlave(t) => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {

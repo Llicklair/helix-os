@@ -13,9 +13,9 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::arch::{Global, without_interrupts};
+use crate::sched;
 use crate::sha256::Sha256;
 use crate::users::{Credentials, MAX_GROUPS};
-use crate::sched;
 
 const EACCES: i64 = 13;
 const EAGAIN: i64 = 11;
