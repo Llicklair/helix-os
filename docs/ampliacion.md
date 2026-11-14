@@ -1535,6 +1535,28 @@ la contraseña y hacer cuentas nuevas.
     la aprueba por QMP (Ctrl+Alt+H, A y Esc), y `GET /network` llega a `connected` en 60 s. Que el
     icono siga a `GET /network` es lo de R2.1.
 
+**Construida en su rama, sin probar todavía en QEMU** (2026-11-14):
+- Lo que hay:
+  - `ui/serve_network.py`, con `GET` y `POST /network` enganchados en `serve.py` (una tabla de
+    rutas, `ROUTES_GET` y `ROUTES_POST`, que pasan por `locked_out` como todo);
+  - `ui/network.js`, la bandeja y el panel *Ajustes › Red*, y los cinco iconos en `ui/icons.js`;
+  - las pruebas del anfitrión: `ui/test/settings_test.py` (Playwright) y
+    `ui/test/serve_system_test.py` (las de Python, con árboles de prueba en `ui/test/fixtures.py`);
+  - la prueba de Hélix, escrita para el final y sin correr: `kernel/r2.sh`, `kernel/r2.py`,
+    `tests_settings.rs` (`settings.boot` con `r2`) y `kernel/settings-check.py`.
+- En el anfitrión pasó R2.1: en Edge sin pantalla, los cinco estados, cada uno con su texto y su
+  icono en la bandeja, y su frase y sus filas en el panel; y el botón, que dejó en el
+  `proposals` de prueba `proposal 1 network on pending` y puso el panel a «Esperando tu
+  aprobación». Las pruebas de Python de `serve_network.py` (los estados, la ruta, el prefijo y las
+  propuestas) pasaron en Windows y en un contenedor de Ubuntu. `r2.py compare` se probó con un
+  registro hecho a mano, igual y distinto.
+- Cambiado al construirla: R2.3 espera `connected` hasta 90 s, no 60, como espera R1 a DHCP.
+- Falta: R2.2 y R2.3 en Hélix, al juntar las ramas. Necesitan en el disco `settings-check.py` en
+  `/usr/share/helix`, y los ficheros nuevos de `ui/` en el árbol de N13 (`n13-tree.sh` copia una
+  lista fija). Y, con L1, que `serve.py` corra como la persona: entonces depende de que su proceso
+  pueda abrir `/dev/helix/proposals` (es 0666) y de lo que dé `SIOCGIFADDR` a un usuario que no es
+  0, que R1 probó solo como `helix`.
+
 ## S2 · Los ajustes del sistema, de verdad
 
 **Diseño** (fijado el 2026-11-14, antes de construirlo):
@@ -1711,6 +1733,57 @@ de eso ejecuta programas: habla por sockets y lee ficheros.
 *Fuera de S2*: el brillo de la pantalla, dormir, el volumen de cada programa por separado, grabar,
 otros servidores de hora a la vez (NTP completo, con su disciplina del reloj), y mover el reloj del
 firmware (RTC).
+
+**Construida en su rama, sin probar todavía en QEMU** (2026-11-14):
+- Lo que hay:
+  - `ui/serve_system.py` (`/sound`, `/sound/test`, `/time`, `/power`, `/system` y `/processes`;
+    `serve.py` ya no tiene `system_info` ni `processes`), y en la página `sound.js`, `datetime.js`,
+    `power.js`, `system.js` y `system.css`, enganchados en `shell.js`, `apps.js` e `index.html`.
+    *Ajustes* tiene tres páginas nuevas: «Red», «Sonido» y «Fecha y hora»;
+  - `helix-sound`: `volume.rs` (la cuenta, el control `HVOL` y lo que guarda), el servidor que lo
+    aplica, y `helix-volume`;
+  - `kernel/helix-time`, un paquete nuevo del espacio de trabajo, y su servicio,
+    `kernel/services.d/hora`;
+  - en el núcleo: `clock.rs`, `cpuinfo.rs` y `space.rs`, nuevos; y en lo compartido, poco:
+    `person.rs` (el tipo `clock`), `linux.rs` (`clock_settime`, `settimeofday`, `statfs` y la base
+    de `CLOCK_REALTIME`), `procfs.rs` (`/proc/cpuinfo` y las líneas de `/proc/helix`), `system.rs`
+    (arranca lo nuevo), `main.rs` y `tests.rs`;
+  - la prueba de Hélix, escrita para el final y sin correr: `kernel/s2.sh`, `kernel/s2.py`,
+    `tests_settings.rs` (`s2`, `s2-poweroff` y `s2-reboot`) y `kernel/settings-check.py`; y
+    `kernel/s2-debs.txt`.
+- Compila: el núcleo (sin avisos), `helix-user`, el cargador, y los programas de musl, con
+  `helix-time`.
+- En el anfitrión pasó:
+  - las pruebas de Rust, compiladas para musl y corridas en un contenedor de Ubuntu: 6 de
+    `helix-sound` (a 50, cada una de las 65536 muestras sale `trunc(s/2)`; a 100, igual; a 0 y en
+    silencio, 0; la suma de dos que pasa de 16 bits; el control y lo que se guarda) y 6 de
+    `helix-time` (las marcas de tiempo y la era de 2036, lo que se rechaza de una respuesta, las
+    fórmulas, y un intercambio por UDP con un servidor hecho en la prueba);
+  - las de Python, en el mismo contenedor: lo que lee `serve_system.py` de un `/proc` de prueba, el
+    desfase y el próximo cambio de una zona de prueba, el desfase de cuatro zonas de `tzdata`
+    igual al de `date`, `/power` y `/time` contra sockets de prueba, y el `helix-sound` y el
+    `helix-volume` de verdad, sin tarjeta: preguntar, cambiar, silenciar, rechazar un 150, y
+    recordarlo al volver a arrancar;
+  - Playwright: la barra del volumen y el silencio (con `/sound` contestado por la prueba), y sin
+    sonido; el reloj de la barra con una zona de prueba de +05:30, igual a UTC más el desfase; el
+    diálogo de apagar, que con «Cancelar» no pide nada y al confirmar pide `poweroff`; «Acerca de» y
+    el Monitor con un `/proc` de prueba;
+  - y `s2.py` con WAV hechos a mano: bien, con una muestra cambiada y con ruido en el silencio.
+- Cambiado al construirla:
+  - el sistema arranca también el driver de la tarjeta de sonido (`sound::start`, en
+    `system::start`, junto a la red): hasta ahora solo lo arrancaba la prueba de D4, y en un
+    arranque normal `helix-sound` no tenía nada debajo. Lo vio la línea de H1;
+  - `space.rs` pregunta el volumen del sistema una vez (sellado, su disco no cambia) y el de datos
+    cada 10 s, no cada 2: `DISK` recorre todos los inodos, y en la máquina emulada no es gratis;
+  - el próximo cambio de desfase se busca semana a semana, no día a día, por lo mismo.
+- Falta, todo en Hélix, al juntar las ramas: S2.1 a S2.4. Necesitan en el disco `helix-time`,
+  `helix-volume` y `settings-check.py`, `/etc/helix/version` y los ficheros nuevos de `ui/` en el
+  árbol de N13. Lo que no se ha visto nunca correr: `clock_settime` de verdad, el arranque bajo
+  demanda de `helix-sound` (D4 lo arrancaba a mano), y `serve.py` como la persona (L1): entonces
+  tiene que poder conectarse a los sockets de `/tmp/helix`, que hace `helix-launch` como `helix`.
+- Se queda dicho: los relojes que ya esperan una hora de `CLOCK_REALTIME` no se recalculan al
+  moverla; la CPU de cada proceso sale a 0 % en el Monitor; el reloj de la pantalla de bloqueo
+  (`session.js`, de L1) sigue con la zona del quiosco.
 
 ## F1 · Archivos y Notas sobre los ficheros de verdad
 

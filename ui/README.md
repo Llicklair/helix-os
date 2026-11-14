@@ -56,3 +56,7 @@ De otros sistemas toma:
   versiona.
 - `index.html`, `shell.css`, `shell.js` (la shell), `apps.js` (las apps), `icons.js` (los
   iconos, dibujados aquí) y `vfs.js` (el sistema de ficheros de prueba). Sin dependencias.
+- R2 y S2 (`docs/ampliacion.md`): `serve_network.py` (`/network`) y `serve_system.py` (`/sound`,
+  `/time`, `/power`, `/system` y `/processes`), que importa `serve.py`; y en la página
+  `network.js`, `sound.js`, `datetime.js`, `power.js`, `system.js` y `system.css`. Se prueban con
+  `python ui/test/settings_test.py` (Playwright) y `python ui/test/serve_system_test.py`.

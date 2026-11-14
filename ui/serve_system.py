@@ -441,10 +441,11 @@ def offset_of(zone, now_s):
 
 
 def next_change(zone, now_s, offset):
-    """When the offset of `zone` next changes, to the second, within a year and a half: a day at a
-    time, then halving. None if it does not."""
-    step, t = 86400, now_s
-    for _ in range(550):
+    """When the offset of `zone` next changes, to the second, within a year and a half: a week at a
+    time (no zone changes twice in a week), then halving: few looks at the zone files, which matters
+    on an emulated machine. None if it does not."""
+    step, t = 7 * 86400, now_s
+    for _ in range(80):
         nxt = t + step
         o = offset_of(zone, nxt)
         if o and o[0] != offset:
