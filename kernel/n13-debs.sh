@@ -30,6 +30,11 @@ echo python3.12-minimal >> /tmp/owners
 # icons of its window's title bar so (helix-display has no server-side decorations); under cage
 # in the probe, it never loaded an image.
 echo shared-mime-info >> /tmp/owners
+# GSettings' schemas: the session opens only the compiled file, which n13-build.sh makes from the
+# schemas of the packages on the disk. glib-networking's GNOME proxy resolver asks for
+# org.gnome.system.proxy, and without its schema GLib stops the network process (g_error, an
+# int3): the first thing that stopped WebKit on Hélix (2026-11-14). The probe had the package.
+echo gsettings-desktop-schemas >> /tmp/owners
 echo "# Hito N13: the packages of Ubuntu 24.04 whose files the desktop's session opens, as"
 echo "# kernel/n13-debs.sh found them ($(date -u +%F)): SHA-256 and where each is in the archive."
 sort -u /tmp/owners | while read -r name; do
