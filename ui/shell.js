@@ -18,6 +18,7 @@ import { lockedByServer, lockNow, startLocked, watchUse } from "./session.js";
 import { startSetup } from "./setup.js";
 import { flush, initVfs, vfs } from "./vfs.js";
 import { findSoon, initFiles, openPath, realFiles } from "./files.js";
+import { initTerminal } from "./terminal.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -732,6 +733,7 @@ async function main() {
   if (await startLocked()) return;
   await initVfs(); // the desktop's files, from this machine's disk
   await initFiles(); // F1: or the person's own, when the server has them
+  await initTerminal(); // T1: and the person's shell
   await loadNotifications();
   comp = await getJSON("/composition");
   render();

@@ -6,7 +6,7 @@ import { addAlarm, addTimer, cancelTimer, clockData, onClockChange, removeAlarm,
 import { icon } from "./icons.js";
 import { hasPassword, lockState, setPassword } from "./session.js";
 import { chooseSetup, setupState } from "./setup.js";
-import { makeTerminal } from "./terminal.js";
+import { makeTerminal, mountTerminal, realTerminal } from "./terminal.js";
 import { PLACES, vfs } from "./vfs.js";
 import { viewerApp } from "./viewer.js";
 
@@ -593,9 +593,15 @@ export function makeApps(sys) {
 
     terminal: {
       name: "Terminal", icon: "terminal", aliases: ["terminal", "consola", "shell"],
-      purpose: "Órdenes de texto sobre tus archivos y el equipo, con capacidades explícitas: no ejecuta programas.",
-      responsible: "tú", caps: ["leer y escribir tus documentos", "leer el estado del equipo"],
+      // T1: with the server's --terminal, the person's own shell (terminal.js); without it, H2's.
+      get purpose() {
+        return realTerminal() ? "Tu intérprete de órdenes, en tu carpeta personal: lo que corre ahí lo hace como tú."
+          : "Órdenes de texto sobre tus archivos y el equipo, con capacidades explícitas: no ejecuta programas.";
+      },
+      responsible: "tú",
+      get caps() { return realTerminal() ? ["ejecutar programas como tú"] : ["leer y escribir tus documentos", "leer el estado del equipo"]; },
       mount(body) {
+        if (realTerminal()) return mountTerminal(body, sys);
         const term = makeTerminal();
         const out = el("div", { class: "term", role: "log", "aria-live": "polite", text: "Escribe help para ver las órdenes.\n" + term.prompt() });
         const input = el("input", { class: "term-input", "aria-label": "Orden", placeholder: "escribe una orden y pulsa Intro", autocomplete: "off", spellcheck: "false" });

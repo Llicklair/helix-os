@@ -1,9 +1,13 @@
-// The Terminal (hito H2): commands of its own, over the desktop's files (the same ones
-// Archivos shows) and over what the shell server says about the machine (/system,
-// /processes, as Acerca de and Monitor). It runs no program of the machine: the server has
-// no way to run one, and does not get one. Its output is text, never HTML.
+// The Terminal. With the shell server's --terminal (T1, docs/ampliacion.md), the person's own
+// shell, at the end of this file. Without it (the prototype, Hélix Live), as in hito H2: commands
+// of its own, over the desktop's files (the same ones Archivos shows) and over what the shell
+// server says about the machine (/system, /processes, as Acerca de and Monitor); then it runs no
+// program of the machine. Its output is text, never HTML.
 
+import { icon } from "./icons.js";
 import { PLACES, vfs } from "./vfs.js";
+import { Terminal } from "./vt.js";
+import { View } from "./vtview.js";
 
 const HOME = ["Documentos"];
 
@@ -143,4 +147,250 @@ export function makeTerminal() {
       return command[1](args);
     },
   };
+}
+
+// --- T1 (docs/ampliacion.md): the real Terminal --------------------------------------------------
+// When the shell server runs with --terminal, the Terminal is the person's own shell on a
+// pseudoterminal (ui/serve_pty.py), drawn by Hélix's own emulator (ui/vt.js, ui/vtview.js), with
+// tabs. One long poll for all the tabs of this page; each tab asks from the byte it got to, so a
+// page loaded again finds the sessions still there and what they kept.
+
+let ptyState = "test";   // "real", "denied" (a terminal, but not for this page: no key) or "test"
+let ptyInfo = null;
+
+/** Asks the server whether it has a terminal (the desktop calls it as it starts). */
+export async function initTerminal() {
+  try {
+    const r = await fetch("/pty", { cache: "no-store" });
+    if (r.ok) {
+      ptyInfo = await r.json();
+      ptyState = "real";
+    } else if (r.status === 403) ptyState = "denied";
+  } catch { /* no server: the commands of its own */ }
+}
+
+/** Whether the Terminal runs the person's shell (or would, with the session's key). */
+export const realTerminal = () => ptyState !== "test";
+
+async function call(method, url, body, signal) {
+  try {
+    const r = await fetch(url, method === "GET" ? { cache: "no-store", signal }
+      : { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body), signal });
+    return { ok: r.ok, status: r.status, data: await r.json().catch(() => ({})) };
+  } catch (e) {
+    return { ok: false, status: 0, aborted: e?.name === "AbortError", data: {} };
+  }
+}
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+function bytesOf(b64) {
+  const s = atob(b64);
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+export function mountTerminal(body, sys) {
+  const { el } = sys;
+  if (ptyState === "denied") {
+    body.replaceChildren(el("div", { class: "empty-state" }, icon("lock", 48), el("h2", { text: "Sin la llave de la sesión" }),
+      el("p", { text: "Este escritorio no se abrió con la llave de tu sesión, así que el equipo no le abre una terminal. Vuelve a entrar en tu sesión." })));
+    return null;
+  }
+  const shellName = (ptyInfo?.shell || "sh").split("/").pop();
+  const bar = el("div", { class: "vt-tabs", role: "tablist", "aria-label": "Pestañas" });
+  const stage = el("div", { class: "vt-stage" });
+  body.classList.add("vt-body");
+  body.replaceChildren(el("div", { class: "vt-app" }, bar, stage));
+  const tabs = [];
+  let active = null;
+  let closed = false;
+  let polling = null;      // the poll in flight, to call it off when the tabs change
+  let wakeUp = null;
+
+  const wake = () => { polling?.abort(); wakeUp?.(); };
+  const say = (text) => sys.notify({ title: "Terminal", text, quiet: true });
+
+  function makeTab() {
+    const tab = { id: null, offset: 0, decoder: new TextDecoder("utf-8"), title: shellName, ended: false, pending: "", sending: false, timer: null };
+    tab.term = new Terminal(80, 24, {
+      reply: (s) => input(tab, s),
+      title: (s) => { tab.title = s || shellName; drawTabs(); },
+      bell: () => { tab.view.root.classList.add("bell"); setTimeout(() => tab.view.root.classList.remove("bell"), 150); },
+    });
+    tab.view = new View(tab.term, { el, send: (s) => input(tab, s), resized: (c, r) => resize(tab, c, r), keys: appKey });
+    tab.view.root.hidden = true;
+    stage.append(tab.view.root);
+    tabs.push(tab);
+    return tab;
+  }
+
+  async function start(tab) {
+    tab.ended = false;
+    tab.offset = 0;
+    tab.decoder = new TextDecoder("utf-8");
+    const res = await call("POST", "/pty", { cols: tab.term.cols, rows: tab.term.rows });
+    if (!res.ok) {
+      tab.ended = true;
+      tab.term.write(`\r\n\x1b[31m${res.status === 429 ? "Hay demasiadas terminales abiertas (8 como mucho)." : `No se ha podido abrir el intérprete (${res.data.error || res.status}).`}\x1b[0m\r\n`);
+      tab.view.schedule();
+      return;
+    }
+    tab.id = res.data.id;
+    wake();
+  }
+
+  async function newTab() {
+    const tab = makeTab();
+    show(tab);
+    await new Promise((done) => requestAnimationFrame(done));
+    tab.view.fit();
+    await start(tab);
+  }
+
+  function show(tab) {
+    active = tab;
+    for (const t of tabs) t.view.root.hidden = t !== tab;
+    tab.unseen = false;
+    drawTabs();
+    requestAnimationFrame(() => { tab.view.fit(); tab.view.focus(); });
+  }
+
+  function closeTab(tab) {
+    if (tab.id && !tab.ended) call("DELETE", `/pty/${tab.id}`);
+    tab.view.root.remove();
+    tabs.splice(tabs.indexOf(tab), 1);
+    if (!tabs.length) {
+      body.closest("section.window")?.querySelector(".ctl.close")?.click(); // the last one closes the window
+      return;
+    }
+    if (active === tab) show(tabs[Math.max(0, tabs.length - 1)]);
+    else drawTabs();
+    wake();
+  }
+
+  function drawTabs() {
+    bar.replaceChildren(...tabs.map((t, i) => el("div", { class: "vt-tab" + (t === active ? " on" : "") + (t.ended ? " ended" : "") + (t.unseen ? " unseen" : ""), role: "tab",
+      "aria-selected": String(t === active), title: t.title },
+    el("button", { class: "vt-tab-name", type: "button", text: `${i + 1} · ${t.title}${t.ended ? " (terminado)" : ""}`, on: { click: () => show(t) } }),
+    el("button", { class: "vt-tab-close", type: "button", "aria-label": "Cerrar la pestaña", text: "×", on: { click: () => closeTab(t) } }))),
+    el("button", { class: "vt-tab-new", type: "button", "aria-label": "Pestaña nueva", title: "Pestaña nueva (Ctrl+Mayús+T)", text: "+", on: { click: () => newTab() } }));
+  }
+
+  /** The app's own keys, before the shell's. */
+  function appKey(e) {
+    const k = e.key.toLowerCase();
+    if (e.ctrlKey && e.shiftKey && k === "t") { newTab(); return true; }
+    if (e.ctrlKey && e.shiftKey && k === "w") { if (active) closeTab(active); return true; }
+    if (e.ctrlKey && !e.shiftKey && (e.key === "PageUp" || e.key === "PageDown") && tabs.length > 1) {
+      const i = tabs.indexOf(active);
+      show(tabs[(i + (e.key === "PageUp" ? -1 : 1) + tabs.length) % tabs.length]);
+      return true;
+    }
+    return false;
+  }
+
+  /** What the person types (and what the terminal answers), to the shell in order, in batches. */
+  function input(tab, text) {
+    if (tab.ended) {
+      if (text.includes("\r") && tab.id !== "starting") { tab.id = "starting"; start(tab); } // another shell in this tab
+      return;
+    }
+    tab.pending += text;
+    flush(tab);
+  }
+
+  async function flush(tab) {
+    if (tab.sending || !tab.id) return;
+    tab.sending = true;
+    while (tab.pending && tab.id && !tab.ended) {
+      const data = tab.pending;
+      tab.pending = "";
+      const res = await call("POST", `/pty/${tab.id}/input`, { data });
+      if (!res.ok && res.status === 423) { tab.pending = data + tab.pending; await sleep(2000); }
+    }
+    tab.sending = false;
+  }
+
+  function resize(tab, cols, rows) {
+    clearTimeout(tab.timer);
+    tab.timer = setTimeout(() => { if (tab.id && !tab.ended) call("POST", `/pty/${tab.id}/resize`, { cols, rows }); }, 120);
+  }
+
+  function receive(tab, got) {
+    if (got.gone) return ended(tab, null);
+    if (got.lost) tab.decoder = new TextDecoder("utf-8");
+    if (got.data) {
+      tab.term.write(tab.decoder.decode(bytesOf(got.data), { stream: true }));
+      if (tab === active) tab.view.schedule();
+      else if (!tab.unseen) { tab.unseen = true; drawTabs(); }
+    }
+    if (typeof got.next === "number") tab.offset = got.next;
+    if (got.ended) ended(tab, got.exit);
+    return null;
+  }
+
+  function ended(tab, exit) {
+    if (tab.ended) return;
+    tab.ended = true;
+    const how = exit?.signal ? ` por la señal ${exit.signal}` : exit && exit.code ? ` con el código ${exit.code}` : "";
+    tab.term.write(`\r\n\x1b[2m[El intérprete terminó${how}. Pulsa Intro para abrir otro.]\x1b[0m\r\n`);
+    tab.view.schedule();
+    drawTabs();
+  }
+
+  async function loop() {
+    while (!closed) {
+      const live = tabs.filter((t) => t.id && t.id !== "starting" && !t.ended);
+      if (!live.length) {
+        await new Promise((done) => { wakeUp = done; });
+        wakeUp = null;
+        continue;
+      }
+      polling = new AbortController();
+      const res = await call("POST", "/pty/poll", { sessions: Object.fromEntries(live.map((t) => [t.id, t.offset])) }, polling.signal);
+      polling = null;
+      if (closed) return;
+      if (!res.ok) {
+        if (!res.aborted) await sleep(res.status === 423 ? 3000 : 1000);
+        continue;
+      }
+      for (const [id, got] of Object.entries(res.data.sessions || {})) {
+        const tab = live.find((t) => t.id === id);
+        if (tab) receive(tab, got);
+      }
+    }
+  }
+
+  // The window closed: its shells too (a page that is only loaded again keeps them).
+  const win = body.closest("section.window");
+  if (win?.parentElement) {
+    const watch = new MutationObserver(() => {
+      if (win.isConnected) return;
+      watch.disconnect();
+      closed = true;
+      polling?.abort();
+      wakeUp?.();
+      for (const t of tabs) if (t.id && !t.ended) call("DELETE", `/pty/${t.id}`);
+    });
+    watch.observe(win.parentElement, { childList: true });
+  }
+  new ResizeObserver(() => { if (active) requestAnimationFrame(() => active.view.fit()); }).observe(stage);
+
+  (async () => {
+    drawTabs();
+    const res = await call("GET", "/pty");
+    const there = res.ok ? res.data.sessions.filter((s) => !s.ended) : [];
+    if (!there.length) return newTab();
+    for (const s of there) {
+      const tab = makeTab();
+      tab.id = s.id; // from its first byte that serve.py kept
+    }
+    show(tabs[tabs.length - 1]);
+    wake();
+    return null;
+  })();
+  loop();
+  return null;
 }

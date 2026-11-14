@@ -61,14 +61,17 @@ def send(h, code, body, kind="application/json; charset=utf-8", headers=()):
     if isinstance(body, (dict, list)):
         body = json.dumps(body)
     data = body if isinstance(body, bytes) else body.encode("utf-8")
-    h.send_response(code)
-    h.send_header("Content-Type", kind)
-    h.send_header("Content-Length", str(len(data)))
-    h.send_header("Cache-Control", "no-store")
-    for name, value in headers:
-        h.send_header(name, value)
-    h.end_headers()
-    h.wfile.write(data)
+    try:
+        h.send_response(code)
+        h.send_header("Content-Type", kind)
+        h.send_header("Content-Length", str(len(data)))
+        h.send_header("Cache-Control", "no-store")
+        for name, value in headers:
+            h.send_header(name, value)
+        h.end_headers()
+        h.wfile.write(data)
+    except (BrokenPipeError, ConnectionResetError):
+        pass  # the page called it off (a long poll, when its tabs change)
 
 
 def cookie(h):
