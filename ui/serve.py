@@ -41,6 +41,8 @@ import secrets
 import threading
 import time
 
+import serve_install  # docs/ampliacion.md, I1: the installer's app (ui/serve_install.py)
+
 HERE = os.path.dirname(os.path.realpath(__file__))
 DEFAULT = os.path.join(HERE, "composition.json")
 # Where the composition you changed and its history live (--state-dir; here by default).
@@ -424,6 +426,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/vfs":
             text = read(VFS)
             return self.reply(200, text) if text else self.reply(404, json.dumps({"empty": True}))
+        # I1: the installer's app.
+        if path.startswith("/install/"):
+            return None if self.locked_out("GET", path) else serve_install.get(self, path)
         name = "index.html" if path == "/" else path.lstrip("/")
         full = os.path.realpath(os.path.join(HERE, name))
         ext = os.path.splitext(full)[1]
@@ -448,6 +453,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             data = {}
         if not isinstance(data, dict):
             data = {}
+        # I1: the installer's app.
+        if self.path == "/install":
+            return serve_install.post(self, data)
         if self.path == "/unlock":
             right, wait = LOCK.unlock(data.get("password"))
             if right:

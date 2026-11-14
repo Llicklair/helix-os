@@ -3,6 +3,7 @@
 // that the shell calls when the composition or the live state changes.
 import { addAlarm, addTimer, cancelTimer, clockData, onClockChange, removeAlarm, toggleAlarm } from "./clock.js";
 import { icon } from "./icons.js";
+import { installApp } from "./install.js";
 import { hasPassword, lockState, setPassword } from "./session.js";
 import { chooseSetup, setupState } from "./setup.js";
 import { makeTerminal } from "./terminal.js";
@@ -675,5 +676,8 @@ export function makeApps(sys) {
         return refresh;
       },
     },
+
+    // docs/ampliacion.md, I1: «Instalar Hélix» (ui/install.js).
+    install: installApp(sys),
   };
 }
