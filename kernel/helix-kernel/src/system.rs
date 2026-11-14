@@ -44,6 +44,9 @@ pub fn start() -> Result<u64, &'static str> {
     KEEPER.store(keeper, Ordering::SeqCst);
     // ampliacion.md, R1: the network, as a service of the system (off until the person says).
     crate::net::service();
+    // ampliacion.md, S2: whether the network may put the clock in time, and the volumes' space.
+    crate::clock::service();
+    crate::space::start();
     spawn()
 }
 

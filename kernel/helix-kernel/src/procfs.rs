@@ -8,7 +8,7 @@
 //!   find where the first thread's stack is (pthread_getattr_np), and JavaScriptCore asks it;
 //!   WebKit reads statm for its memory; BusyBox's ps and pidof, and the shell server's list of
 //!   processes, the rest;
-//! - /proc/meminfo and /proc/uptime;
+//! - /proc/meminfo and /proc/uptime, and (ampliacion.md, S2) /proc/cpuinfo (cpuinfo.rs);
 //! - and of /sys, the CPUs there are (/sys/devices/system/cpu/online and possible: one, the
 //!   first), which glibc, GLib and WebKit read to know how many threads to start.
 //!
@@ -46,7 +46,7 @@ enum Place<'a> {
 }
 
 const PROCESS_FILES: [&[u8]; 6] = [b"cmdline", b"comm", b"maps", b"stat", b"statm", b"status"];
-const TOP_FILES: [&[u8]; 2] = [b"meminfo", b"uptime"];
+const TOP_FILES: [&[u8]; 3] = [b"meminfo", b"uptime", b"cpuinfo"];
 const HELIX_FILES: [&[u8]; 8] = [b"tasks", b"law", b"immune", b"profiles", b"seal", b"disk", b"net", b"system"];
 const CPUS: [&[u8]; 2] = [b"/sys/devices/system/cpu/online", b"/sys/devices/system/cpu/possible"];
 
@@ -138,6 +138,7 @@ pub fn open(p: &Task, path: &[u8], writes: bool) -> Option<Result<What, i64>> {
         }
         Place::Helix(file) => helix_file(file),
         Place::File(b"meminfo") => meminfo(),
+        Place::File(b"cpuinfo") => crate::cpuinfo::text(),
         Place::File(_) => uptime(),
     };
     Some(if writes { Err(-EACCES) } else { Ok(What::Made(core::cell::RefCell::new((made, 0)))) })
@@ -278,6 +279,8 @@ fn helix_file(file: &[u8]) -> Vec<u8> {
             out += &format!("driver {}\n", crate::storage::driver_name().unwrap_or("-"));
             out += &format!("bytes {}\n", crate::storage::disk_bytes());
             out += &format!("restarts {restarts}\n");
+            // ampliacion.md, S2: each volume's blocks and free ones, as statfs says them.
+            out += &crate::space::lines();
         }
         b"net" => {
             out += &format!("started {}\n", yes(crate::net::started()));
@@ -309,6 +312,8 @@ fn helix_file(file: &[u8]) -> Vec<u8> {
             out += &format!("memory_kib {} {}\n", free as u64 * 4, total as u64 * 4);
             out += &format!("tasks {}\n", sched::tasks().len());
             out += &format!("manager {manager}\nmanager_starts {starts}\n");
+            // ampliacion.md, S2: whether the network may put the clock in time, and when it did.
+            out += &crate::clock::lines();
         }
     }
     out.into_bytes()

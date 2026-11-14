@@ -52,6 +52,9 @@ pub enum Kind {
     Program,
     /// ampliacion.md, R1: the network on (target 1) or off (0).
     Network,
+    /// ampliacion.md, S2: `clock sync on` (target 1) or `off` (0), the network may put the clock in
+    /// time (clock.rs).
+    Clock,
 }
 
 impl Kind {
@@ -64,11 +67,12 @@ impl Kind {
             Kind::Other => "other",
             Kind::Program => "program",
             Kind::Network => "network",
+            Kind::Clock => "clock",
         }
     }
 
     fn parse(word: &str) -> Option<Kind> {
-        [Kind::Law, Kind::Isolate, Kind::Release, Kind::Profile, Kind::Other, Kind::Program, Kind::Network]
+        [Kind::Law, Kind::Isolate, Kind::Release, Kind::Profile, Kind::Other, Kind::Program, Kind::Network, Kind::Clock]
             .into_iter()
             .find(|k| k.name() == word)
     }
@@ -138,7 +142,13 @@ pub fn propose(bytes: &[u8], pid: u64, by: &str) -> Result<Vec<u8>, i64> {
         // R1: `network on` or `network off`.
         (false, Some("on")) if kind == Kind::Network => 1,
         (false, Some("off")) if kind == Kind::Network => 0,
-        (false, None) if kind != Kind::Network => 0,
+        // S2: `clock sync on` or `clock sync off`.
+        (false, Some("sync")) if kind == Kind::Clock => match words.next() {
+            Some("on") => 1,
+            Some("off") => 0,
+            _ => return Err(-EINVAL),
+        },
+        (false, None) if kind != Kind::Network && kind != Kind::Clock => 0,
         _ => return Err(-EINVAL),
     };
     if words.next().is_some() || why.is_empty() || why.len() > WHY_MOST || text.len() > TEXT_MOST {
@@ -236,6 +246,8 @@ fn title(p: &Proposal) -> String {
         format!("{} {}", p.kind.name(), p.target)
     } else if p.kind == Kind::Network {
         format!("network {}", if p.target == 1 { "on" } else { "off" })
+    } else if p.kind == Kind::Clock {
+        format!("clock sync {}", if p.target == 1 { "on" } else { "off" })
     } else {
         p.kind.name().to_string()
     }
@@ -369,6 +381,11 @@ fn carry_out(p: &Proposal) -> State {
             crate::net::want(p.target == 1);
             State::Approved
         }
+        // S2: from now on (clock.rs), and remembered.
+        Kind::Clock => {
+            crate::clock::want(p.target == 1);
+            State::Approved
+        }
         // A1: its SHA-256, in the list of what may run.
         Kind::Program => match p.program {
             Some(sha) => {
@@ -418,6 +435,13 @@ fn change(p: &Proposal) -> Vec<String> {
         ],
         Kind::Network => {
             alloc::vec!["The network would be off: nothing more is sent, and the address goes.".to_string()]
+        }
+        Kind::Clock if p.target == 1 => alloc::vec![
+            "The clock would be put in time by the network: helix-time asks a time server outside (SNTP),".to_string(),
+            "every hour, and only while the network is on. It stays so in the next boots.".to_string(),
+        ],
+        Kind::Clock => {
+            alloc::vec!["The clock would no longer be put in time by the network: nothing more is asked.".to_string()]
         }
         Kind::Program => {
             let mut out = alloc::vec!["This program could run, with the seal: this content, and no other.".to_string()];

@@ -1223,6 +1223,9 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         RT_SIGRETURN => return signals::sigreturn(frame),
         KILL => return signals::kill(frame, id, a, b),
         REBOOT => reboot(p, a, b, c),
+        // ampliacion.md, S2: only helix-time, once the person allowed it (clock.rs).
+        crate::clock::CLOCK_SETTIME => crate::clock::settime(p, a, b),
+        crate::clock::SETTIMEOFDAY => crate::clock::settimeofday(p, a, b),
         SETPGID => processes::setpgid(p, a, b),
         GETPGRP => p.pgid as i64,
         SETSID => processes::setsid(p),
@@ -1294,7 +1297,13 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         TIMERFD_GETTIME => crate::timers::timerfd_gettime(p, a, b),
         SYSINFO => sysinfo(a),
         PRCTL => prctl(p, id, a, b),
-        FSTATFS if p.open(a) => statfs(b),
+        FSTATFS if p.open(a) => statfs(
+            b,
+            p.file(a).and_then(|o| match &o.what {
+                What::Disk { path, .. } => Some((path.clone(), false)),
+                _ => None,
+            }),
+        ),
         FSTATFS => -EBADF,
         CLOSE_RANGE => close_range(p, a, b, c),
         GETRESUID | GETRESGID => {
@@ -1502,7 +1511,8 @@ fn files(p: &mut Task, id: u64, name: &'static str, nr: u64, f: &TrapFrame) -> S
         STATX => statx(p, id, a, b, c, f.r8),
         // Hito N13: statfs of a path that is there (the file server says so).
         STATFS => match look_up(p, id, AT_FDCWD as u64, a, true) {
-            Ok(_) => Step::Done(statfs(b)),
+            // ampliacion.md, S2: what the path's volume has (space.rs).
+            Ok(_) => Step::Done(statfs(b, path(a).ok().and_then(|n| absolute(p, AT_FDCWD as u64, &n).ok()))),
             Err(step) => step,
         },
         ACCESS => access(p, id, AT_FDCWD as u64, a, b),
@@ -4002,6 +4012,11 @@ pub(crate) fn realtime_base_ns() -> u64 {
     REALTIME_BASE.load(Ordering::Relaxed)
 }
 
+/// ampliacion.md, S2: the clock put in time (clock.rs), a new base in nanoseconds since 1970.
+pub(crate) fn set_realtime_base_ns(ns: u64) {
+    REALTIME_BASE.store(ns, Ordering::Relaxed);
+}
+
 /// CLOCK_REALTIME and the clocks that are it (_COARSE, _ALARM, and TAI, with no leap seconds).
 fn realtime(clock: u64) -> bool {
     matches!(clock, 0 | 5 | 8 | 11)
@@ -4125,16 +4140,18 @@ fn statx(p: &mut Task, id: u64, dirfd: u64, at: u64, flags: u64, out: u64) -> St
     Step::Done(if copy_to_user(out, &x) { 0 } else { -EFAULT })
 }
 
-/// statfs and fstatfs (hito N13): one file system for every path, 1 GiB of 4 KiB blocks, half of
-/// them free, and Hélix's own type ("HELX").
-fn statfs(out: u64) -> i64 {
+/// statfs and fstatfs (hito N13): Hélix's own type ("HELX"), and 1 GiB of 4 KiB blocks, half of
+/// them free; or (ampliacion.md, S2) the blocks and the free ones of the volume `on` is on, once
+/// its server has said (space.rs).
+fn statfs(out: u64, on: Option<(Vec<u8>, bool)>) -> i64 {
+    let (blocks, free) = on.and_then(|(path, _)| crate::space::of_path(&path)).unwrap_or((1 << 18, 1 << 17));
     let mut f = [0u8; 120];
     let put = |f: &mut [u8; 120], i: usize, v: u64| f[i..i + 8].copy_from_slice(&v.to_le_bytes());
     put(&mut f, 0, 0x4845_4c58); // f_type
     put(&mut f, 8, PAGE); // f_bsize
-    put(&mut f, 16, 1 << 18); // f_blocks: 1 GiB
-    put(&mut f, 24, 1 << 17); // f_bfree
-    put(&mut f, 32, 1 << 17); // f_bavail
+    put(&mut f, 16, blocks); // f_blocks
+    put(&mut f, 24, free); // f_bfree
+    put(&mut f, 32, free); // f_bavail
     put(&mut f, 40, 1 << 16); // f_files
     put(&mut f, 48, 1 << 15); // f_ffree
     put(&mut f, 64, 255); // f_namelen
