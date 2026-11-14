@@ -12,12 +12,23 @@
 //! Mejora 7: it writes (VIRTIO_BLK_T_OUT) and flushes (VIRTIO_BLK_T_FLUSH, with
 //! VIRTIO_BLK_F_FLUSH), and its READY says whether the device can be written at all
 //! (VIRTIO_BLK_F_RO).
+//!
+//! ampliacion.md, I1: started with PROBE, it first reads the disk's first 34 sectors and the
+//! device's serial number, and tells the kernel what is there (PROBED: empty, a GPT, helixfs, and
+//! where Hélix's system and data partitions are; the GPT is read with gpt.rs, here in ring 3, as
+//! the kernel reads no disk format). With a partition of Hélix's system, it waits for the kernel's
+//! LAYOUT, and serves one or two clients, each its own part of the disk with a window of its own:
+//! the system's file server and the data volume's, on one disk. A request is told apart by its
+//! sender, which the kernel sets and nobody can forge; each is counted from its client's first
+//! sector, and may not leave its part. Without such a partition it serves as before: one client,
+//! the whole disk, whoever asks.
 #![no_std]
 #![no_main]
 
 use core::sync::atomic::{Ordering, fence};
 
-use helix_user::block::{self, SECTOR, WINDOW_PAGES, WINDOW_SECTORS, start};
+use helix_user::block::{self, Client, SECTOR, WINDOW_PAGES, WINDOW_SECTORS, start};
+use helix_user::gpt;
 use helix_user::sha256::Sha256;
 use helix_user::{cycles, device_config, dma, exit, map_device, receive, send, share, write, yield_now};
 
@@ -34,7 +45,11 @@ const QUEUE_PAGE: usize = 0;
 const REQUEST_PAGE: usize = 1;
 const WINDOW: usize = 2;
 const DMA_PAGES: usize = WINDOW + WINDOW_PAGES as usize;
+/// I1: the second client's window, after the first's DMA pages.
+const SECOND_AT: u64 = DMA_AT + DMA_PAGES as u64 * 4096;
 const QUEUE_SIZE: u16 = 64;
+/// I1: a client that is whoever asks (one client, as before).
+const ANYONE: u64 = u64::MAX;
 
 // The common configuration (virtio 1.0, 4.1.4.3).
 const DEVICE_FEATURE_SELECT: u64 = 0x00;
@@ -65,6 +80,8 @@ const F_FLUSH: u32 = 1 << 9;
 const T_IN: u32 = 0;
 const T_OUT: u32 = 1;
 const T_FLUSH: u32 = 4;
+/// I1: the device's serial number, 20 bytes (virtio 1.0, 5.2.6).
+const T_GET_ID: u32 = 8;
 /// What the driver answers for a request it does not send to the device.
 const BAD_REQUEST: u8 = 0xfe;
 const READ_ONLY: u8 = 0xfd;
@@ -163,6 +180,9 @@ struct Driver {
     layout: Layout,
     virt: [u64; DMA_PAGES],
     phys: [u64; DMA_PAGES],
+    /// I1: the second client's window, once a LAYOUT has two: its pages, here and for the device.
+    second_virt: [u64; WINDOW_PAGES as usize],
+    second_phys: [u64; WINDOW_PAGES as usize],
     notify_at: u64,
     next_avail: u16,
     last_used: u16,
@@ -172,9 +192,26 @@ struct Driver {
     flush: bool,
 }
 
+/// I1: one the driver serves: the task it is (ANYONE: whoever asks), its part of the disk, whether
+/// it may only read, where it is answered and which window is its own (0 or 1).
+#[derive(Clone, Copy)]
+struct Served {
+    task: u64,
+    first: u64,
+    sectors: u64,
+    read_only: bool,
+    answers: u64,
+    window: usize,
+}
+
 impl Driver {
     fn page(&self, n: usize) -> u64 {
         self.virt[n]
+    }
+
+    /// Page `p` of window `w`: (here, for the device).
+    fn window_page(&self, w: usize, p: usize) -> (u64, u64) {
+        if w == 0 { (self.virt[WINDOW + p], self.phys[WINDOW + p]) } else { (self.second_virt[p], self.second_phys[p]) }
     }
 
     /// Resets the device, says what it is, takes nothing but virtio 1.0, sets up queue 0 on
@@ -234,6 +271,8 @@ impl Driver {
             layout,
             virt,
             phys,
+            second_virt: [0; WINDOW_PAGES as usize],
+            second_phys: [0; WINDOW_PAGES as usize],
             notify_at,
             next_avail: 0,
             last_used: 0,
@@ -243,15 +282,16 @@ impl Driver {
         }
     }
 
-    /// Tells the device to read `sectors` sectors from `sector` into the window, to write
+    /// Tells the device to read `sectors` sectors from `sector` into window `w`, to write
     /// them from it, or to flush (one descriptor for the request, one per page, one for the
-    /// status).
-    fn submit(&mut self, kind: u8, sector: u64, sectors: u64) {
+    /// status); or (I1) to give its serial number, 20 bytes into the window's first page.
+    fn submit(&mut self, kind: u8, sector: u64, sectors: u64, w: usize) {
         let queue = self.page(QUEUE_PAGE);
         let request = self.page(REQUEST_PAGE);
         let (t, data_flags) = match kind {
             block::kind::WRITE => (T_OUT, 0), // the device reads the window
             block::kind::FLUSH => (T_FLUSH, 0),
+            GET_ID => (T_GET_ID, DEVICE_WRITES),
             _ => (T_IN, DEVICE_WRITES),
         };
         let sectors = if kind == block::kind::FLUSH { 0 } else { sectors };
@@ -269,11 +309,11 @@ impl Driver {
             d += 1;
         };
         put(self.phys[REQUEST_PAGE], 16, NEXT);
-        let bytes = sectors * SECTOR;
+        let bytes = if kind == GET_ID { 20 } else { sectors * SECTOR };
         let mut done = 0;
         while done < bytes {
             let n = (bytes - done).min(4096);
-            put(self.phys[WINDOW + (done / 4096) as usize], n as u32, NEXT | data_flags);
+            put(self.window_page(w, (done / 4096) as usize).1, n as u32, NEXT | data_flags);
             done += n;
         }
         put(self.phys[REQUEST_PAGE] + 16, 1, DEVICE_WRITES);
@@ -299,11 +339,11 @@ impl Driver {
     }
 
     fn read(&mut self, sector: u64, sectors: u64) -> u8 {
-        self.request(block::kind::READ, sector, sectors)
+        self.request(block::kind::READ, sector, sectors, 0)
     }
 
-    /// A read, a write or a flush, done: its status (0 is done well).
-    fn request(&mut self, kind: u8, sector: u64, sectors: u64) -> u8 {
+    /// A read, a write or a flush, done, through window `w`: its status (0 is done well).
+    fn request(&mut self, kind: u8, sector: u64, sectors: u64, w: usize) -> u8 {
         if kind == block::kind::FLUSH {
             if !self.flush {
                 return 0; // no cache to empty: every write is on the disk when it is done
@@ -317,8 +357,22 @@ impl Driver {
         if kind == block::kind::WRITE && self.read_only {
             return READ_ONLY;
         }
-        self.submit(kind, sector, sectors);
+        self.submit(kind, sector, sectors, w);
         self.finish()
+    }
+
+    /// I1: a request of client `c`, in its part of the disk: counted from its first sector,
+    /// never past its last; a write of one that may only read, refused.
+    fn serve(&mut self, c: &Served, kind: u8, sector: u64, sectors: u64) -> u8 {
+        if kind != block::kind::FLUSH
+            && (sectors == 0 || sectors > WINDOW_SECTORS || sector.checked_add(sectors).is_none_or(|e| e > c.sectors))
+        {
+            return BAD_REQUEST;
+        }
+        if kind == block::kind::WRITE && c.read_only {
+            return READ_ONLY;
+        }
+        self.request(kind, c.first + sector, sectors, c.window)
     }
 
     /// The window's first `bytes` bytes.
@@ -329,15 +383,16 @@ impl Driver {
         })
     }
 
-    /// The self-test: the whole disk read and hashed, and the first 8 MiB read alone, each
-    /// in reads as large as the window. Only the reads are timed.
-    fn self_test(&mut self) -> block::Report {
+    /// The self-test: the `count` sectors from `first` (the whole disk, or I1, the system's
+    /// partition) read and hashed, and their first 8 MiB read alone, each in reads as large as
+    /// the window. Only the reads are timed.
+    fn self_test(&mut self, first: u64, count: u64) -> block::Report {
         let mut sha = Sha256::new();
         let (mut sector, mut spent) = (0, 0);
-        while sector < self.sectors {
-            let n = (self.sectors - sector).min(WINDOW_SECTORS);
+        while sector < count {
+            let n = (count - sector).min(WINDOW_SECTORS);
             let t0 = cycles();
-            if self.read(sector, n) != 0 {
+            if self.read(first + sector, n) != 0 {
                 fail("virtio-blk: a read failed in the self-test");
             }
             spent += cycles() - t0;
@@ -349,12 +404,99 @@ impl Driver {
         let eight = (8 << 20) / SECTOR;
         let t0 = cycles();
         let mut at = 0;
-        while at < eight.min(self.sectors) {
-            self.read(at, WINDOW_SECTORS.min(eight - at));
+        while at < eight.min(count) {
+            self.read(first + at, WINDOW_SECTORS.min(eight - at).min(count - at));
             at += WINDOW_SECTORS;
         }
         let cycles_8mib = cycles() - t0;
-        block::Report { sha256: sha.finish(), bytes: self.sectors * SECTOR, cycles: spent, cycles_8mib }
+        block::Report { sha256: sha.finish(), bytes: count * SECTOR, cycles: spent, cycles_8mib }
+    }
+
+    /// I1: what is at the start of the disk, and the device's serial number (zeros if it gives
+    /// none), for the kernel.
+    fn probe(&mut self) -> block::Probed {
+        let mut serial = [0u8; 20];
+        self.submit(GET_ID, 0, 0, 0);
+        if self.finish() == 0 {
+            serial.copy_from_slice(unsafe { core::slice::from_raw_parts(self.virt[WINDOW] as *const u8, 20) });
+        }
+        let n = gpt::PROBE_SECTORS.min(self.sectors);
+        if n == 0 || self.read(0, n) != 0 {
+            fail("virtio-blk: the disk's first sectors could not be read");
+        }
+        // The window's pages are one after another here (DMA_AT), so its start reads as one.
+        let first = unsafe { core::slice::from_raw_parts(self.virt[WINDOW] as *const u8, (n * SECTOR) as usize) };
+        let f = gpt::probe(first, self.sectors);
+        let flag = |on: bool, bit: u8| if on { bit } else { 0 };
+        block::Probed {
+            found: flag(f.empty, block::found::EMPTY)
+                | flag(f.gpt, block::found::GPT)
+                | flag(f.helixfs, block::found::HELIXFS)
+                | flag(self.read_only, block::found::READ_ONLY),
+            serial,
+            sectors: self.sectors,
+            system: f.system.unwrap_or((0, 0)),
+            data: f.data.unwrap_or((0, 0)),
+        }
+    }
+
+    /// I1: the second client's window, fresh pages for the device's DMA.
+    fn second_window(&mut self) {
+        if self.second_virt[0] != 0 {
+            return;
+        }
+        if dma(DEVICE, SECOND_AT, &mut self.second_phys) != WINDOW_PAGES as i64 {
+            fail("virtio-blk: no pages for a second window");
+        }
+        for (i, v) in self.second_virt.iter_mut().enumerate() {
+            *v = SECOND_AT + i as u64 * 4096;
+        }
+    }
+}
+
+/// I1: a request for the device's serial number (not one of block-protocol.rs's).
+const GET_ID: u8 = 0xf0;
+
+/// I1: the kernel's LAYOUT, once it comes: whom to serve. What came before it was for a driver
+/// that ended (each asks again when it sees this one's READY); a FAIL_AFTER is kept.
+fn wait_for_layout(driver: &mut Driver, fail_after: &mut Option<u64>) -> ([Served; 2], usize) {
+    let mut message = [0u8; 64];
+    loop {
+        let got = receive(REQUESTS, &mut message);
+        if got.len < 0 {
+            exit(2);
+        }
+        if got.from != 0 {
+            continue; // only the kernel says whom to serve
+        }
+        let m = &message[..got.len as usize];
+        if let Some(count) = block::read_fail_after(m) {
+            *fail_after = (count > 0).then_some(count);
+            continue;
+        }
+        let Some((clients, n)) = block::read_layout(m) else { continue };
+        let fits = |c: &Client| c.sectors > 0 && c.first.checked_add(c.sectors).is_some_and(|e| e <= driver.sectors);
+        if !clients[..n].iter().all(fits) {
+            fail("virtio-blk: a LAYOUT past the disk's end");
+        }
+        let mut served = [Served { task: 0, first: 0, sectors: 0, read_only: true, answers: ANSWERS, window: 0 }; 2];
+        for (i, c) in clients[..n].iter().enumerate() {
+            served[i] = Served {
+                task: c.task,
+                first: c.first,
+                sectors: c.sectors,
+                read_only: c.read_only,
+                answers: ANSWERS,
+                window: i,
+            };
+        }
+        if n == 2 {
+            // The second client's answers go on the capability that came with the LAYOUT.
+            let Some(slot) = got.cap else { fail("virtio-blk: a LAYOUT of two without the second's channel") };
+            served[1].answers = slot;
+            driver.second_window();
+        }
+        return (served, n);
     }
 }
 
@@ -367,19 +509,36 @@ pub extern "C" fn _start(arg: u64) -> ! {
         exit(byte as u64);
     }
     let mut driver = Driver::start(layout);
+    let mut fail_after: Option<u64> = None;
+    // As before: one client, the whole disk, whoever asks.
+    let whole =
+        Served { task: ANYONE, first: 0, sectors: driver.sectors, read_only: false, answers: ANSWERS, window: 0 };
+    let (mut served, mut count) = ([whole; 2], 1);
+    // I1: what is on the disk, first; with Hélix's system on it, whom to serve comes from the kernel.
+    let mut wait = arg & start::LAYOUT != 0;
+    if arg & start::PROBE != 0 {
+        let probed = driver.probe();
+        send(REPORTS, &block::probed(&probed));
+        wait |= probed.system.1 != 0;
+    }
+    if wait {
+        (served, count) = wait_for_layout(&mut driver, &mut fail_after);
+    }
     if arg & start::SELF_TEST != 0 {
-        let report = driver.self_test();
+        let report = driver.self_test(served[0].first, served[0].sectors);
         send(REPORTS, &block::report(&report));
     }
     let number = arg & start::NUMBER;
-    let window = driver.virt[WINDOW];
-    let can =
-        if driver.read_only { block::ready::READ_ONLY } else { 0 } | if driver.flush { block::ready::FLUSH } else { 0 };
-    // The window to read and write: the one served puts there what is to be written.
-    if share(ANSWERS, &block::ready(driver.sectors, number, can), window, WINDOW_PAGES, true) != 0 {
-        fail("virtio-blk: cannot share its window");
+    // Each window to read and write: the one served puts there what is to be written.
+    for c in &served[..count] {
+        let only_reads = driver.read_only || c.read_only;
+        let can =
+            if only_reads { block::ready::READ_ONLY } else { 0 } | if driver.flush { block::ready::FLUSH } else { 0 };
+        let window = driver.window_page(c.window, 0).0;
+        if share(c.answers, &block::ready(c.sectors, number, can), window, WINDOW_PAGES, true) != 0 {
+            fail("virtio-blk: cannot share its window");
+        }
     }
-    let mut fail_after: Option<u64> = None;
     let mut message = [0u8; 64];
     loop {
         let got = receive(REQUESTS, &mut message);
@@ -392,18 +551,23 @@ pub extern "C" fn _start(arg: u64) -> ! {
             continue;
         }
         let Some((kind, tag, sector, sectors)) = block::read_io(m) else { continue };
+        // I1: whose request it is, by its sender; nobody else's is answered.
+        let Some(c) = served[..count].iter().copied().find(|c| c.task == ANYONE || c.task == got.from) else {
+            continue;
+        };
         if let Some(left) = fail_after.as_mut() {
             *left -= 1;
             if *left == 0 {
                 // Stopped in the middle of a request: the device has been told to do it.
-                if kind != block::kind::WRITE || !driver.read_only {
-                    driver.submit(kind, sector, sectors.min(WINDOW_SECTORS));
+                let inside = kind == block::kind::FLUSH || sector.checked_add(sectors).is_some_and(|e| e <= c.sectors);
+                if inside && (kind != block::kind::WRITE || !(driver.read_only || c.read_only)) {
+                    driver.submit(kind, c.first + sector, sectors.min(WINDOW_SECTORS), c.window);
                 }
                 let byte = unsafe { (driver.layout.beyond as *const u8).read_volatile() };
                 exit(byte as u64);
             }
         }
-        let status = driver.request(kind, sector, sectors);
-        send(ANSWERS, &block::done(tag, status));
+        let status = driver.serve(&c, kind, sector, sectors);
+        send(c.answers, &block::done(tag, status));
     }
 }

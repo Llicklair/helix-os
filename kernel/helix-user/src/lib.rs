@@ -19,6 +19,11 @@ pub mod block {
     include!("../../block-protocol.rs");
 }
 
+/// The GUID Partition Table, read when a disk driver probes its disk (ampliacion.md, I1).
+pub mod gpt {
+    include!("../../gpt.rs");
+}
+
 /// How the kernel and the file server talk (hito N5).
 pub mod files {
     include!("../../fs-protocol.rs");
