@@ -50,6 +50,8 @@ import serve_pty    # T1: /pty, the person's shell on a pseudoterminal
 # Hélix's own kernel (serve_session.py).
 import serve_session
 import serve_install  # docs/ampliacion.md, I1: the installer's app (ui/serve_install.py)
+# C1: the windows of programs and launching them (docs/ampliacion.md); here, only its routes.
+import serve_windows
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 DEFAULT = os.path.join(HERE, "composition.json")
@@ -350,6 +352,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/lock":
             # The lock screen says whose desktop it is (hito I4), as a lock screen does.
             return self.reply(200, json.dumps(dict(LOCK.state(), user=composition().get("user")), ensure_ascii=False))
+        if serve_windows.serves("GET", path):
+            return None if self.locked_out("GET", path) else self.reply(*serve_windows.get(path, query))
         # ampliacion.md, R2 and S2: the network, sound, time, power, the machine and its processes.
         extra = ROUTES_GET.get(path)
         if extra:
@@ -437,6 +441,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(code, json.dumps({"result": result, "wait_s": round(wait, 1)}))
         if self.path == "/setup":
             return self.first_boot(data)
+        if serve_windows.serves("POST", self.path):
+            return self.reply(*serve_windows.post(self.path, data))
         # ampliacion.md, R2 and S2 (power goes through E1 now: serve_system.power).
         extra = ROUTES_POST.get(self.path)
         if not extra:
@@ -551,8 +557,10 @@ def main():
     for part in (serve_files, serve_pty, serve_guard):
         part.add_arguments(ap)  # --home, --terminal, --key-file
     serve_session.add_args(ap)
+    serve_windows.add_arguments(ap)
     args = ap.parse_args()
     serve_session.configure(args)
+    serve_windows.configure(args)
     IDLE_LOCK_S = args.idle_lock
     if args.state_dir:
         os.makedirs(args.state_dir, exist_ok=True)
@@ -573,6 +581,8 @@ def main():
     LOCK = serve_session.make_lock(Lock) or Lock()
     if serve_session.SESSION_SOCKET is not None:
         serve_system.BROKER = serve_session.broker  # L1: the system's services, through the session
+        serve_windows.CTL_FD = serve_session.ctl_fd  # C1 in a session: helix-display's sockets
+        serve_windows.WAYLAND_FD = serve_session.wayland_fd
     # F1 and T1: the person's files and shell, only for the page that has the session's key.
     serve_files.configure(args.home)
     serve_pty.configure(args.terminal, args.home)

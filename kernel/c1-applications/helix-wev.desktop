@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Wayland events
+Name[es]=Eventos de Wayland
+Comment=Says every key and pointer event its window gets (wev, of Ubuntu)
+Comment[es]=Dice cada evento de teclado y de ratón que recibe su ventana (wev, de Ubuntu)
+Exec=wev
+StartupWMClass=wev
+Categories=Development;

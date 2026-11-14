@@ -23,6 +23,7 @@ import { startSetup } from "./setup.js";
 import { flush, initVfs, vfs } from "./vfs.js";
 import { findSoon, initFiles, openPath, realFiles } from "./files.js";
 import { initTerminal } from "./terminal.js";
+import { initWindows } from "./windows.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -841,6 +842,8 @@ async function main() {
     const [id, page] = item.split(":");
     if (APPS[id]) openApp(id, undefined, page ? { page } : undefined);
   }
+  // C1: the windows of programs (helix-display), in the taskbar and in Inicio.
+  initWindows({ el, icon, notify, closeStart });
   await poll();
   // Hito I: the first boot's assistant, over the desktop, until it is done.
   await startSetup({

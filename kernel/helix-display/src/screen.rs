@@ -1,39 +1,16 @@
-//! The screen: the framebuffer (/dev/fb0, as Linux gives it), a canvas the windows are put
-//! together on, and the cursor, drawn last. Everything is the same on every system, pixel for
-//! pixel: no clock and no text on it.
+//! The screen: the framebuffer (/dev/fb0, as Linux gives it), and a canvas the windows are put
+//! together on (paint.rs), copied to it a rectangle at a time. Everything is the same on every
+//! system, pixel for pixel: no clock on it.
 
 use std::fs::{File, OpenOptions};
 use std::os::fd::AsRawFd;
 
+use crate::deco::GROUND;
 use crate::sys::{self, Mapped};
+use crate::wm::Rect;
 
 const FBIOGET_VSCREENINFO: u64 = 0x4600;
 const FBIOGET_FSCREENINFO: u64 = 0x4602;
-/// Hélix's ground (kernel/helix-kernel/src/screen.rs).
-const GROUND: u32 = 0x0004_070c;
-
-/// The arrow: `#` its outline, `.` its inside, its point at the top left.
-const CURSOR: [&str; 19] = [
-    "#",
-    "##",
-    "#.#",
-    "#..#",
-    "#...#",
-    "#....#",
-    "#.....#",
-    "#......#",
-    "#.......#",
-    "#........#",
-    "#.....#####",
-    "#..#..#",
-    "#.# #..#",
-    "##  #..#",
-    "#    #..#",
-    "     #..#",
-    "      #..#",
-    "      #..#",
-    "       ##",
-];
 
 pub struct Screen {
     _file: File,
@@ -44,17 +21,7 @@ pub struct Screen {
     stride: usize,
     /// Red in the low byte (BGR): every pixel is turned round on its way out.
     swap: bool,
-    canvas: Vec<u32>,
-}
-
-/// A window to put on the screen: where, its size, and its pixels (XRGB8888, a line after the
-/// other).
-pub struct Window<'a> {
-    pub x: i32,
-    pub y: i32,
-    pub width: usize,
-    pub height: usize,
-    pub pixels: &'a [u32],
+    pub canvas: Vec<u32>,
 }
 
 fn u32_at(b: &[u8], at: usize) -> usize {
@@ -119,39 +86,17 @@ impl Screen {
         self._file.as_raw_fd()
     }
 
-    /// Puts the ground, `windows` from the bottom up and the cursor at `cursor` on the canvas.
-    pub fn compose(&mut self, windows: &[Window], cursor: (i32, i32)) {
-        self.canvas.fill(GROUND);
-        for w in windows {
-            let x0 = w.x.max(0) as usize;
-            let x1 = ((w.x + w.width as i32).max(0) as usize).min(self.width);
-            for row in 0..w.height {
-                let y = w.y + row as i32;
-                if y < 0 || y as usize >= self.height || x0 >= x1 {
-                    continue;
-                }
-                let from = row * w.width + (x0 as i32 - w.x) as usize;
-                let to = y as usize * self.width + x0;
-                self.canvas[to..to + (x1 - x0)].copy_from_slice(&w.pixels[from..from + (x1 - x0)]);
-            }
+    /// Copies rectangle `r` of the canvas (inside the screen) to the framebuffer.
+    pub fn show_rect(&mut self, r: Rect) {
+        let r = r.intersect(&Rect::new(0, 0, self.width as i32, self.height as i32));
+        if r.is_empty() {
+            return;
         }
-        for (dy, line) in CURSOR.iter().enumerate() {
-            for (dx, c) in line.bytes().enumerate() {
-                let (x, y) = (cursor.0 + dx as i32, cursor.1 + dy as i32);
-                if c == b' ' || x < 0 || y < 0 || x as usize >= self.width || y as usize >= self.height {
-                    continue;
-                }
-                self.canvas[y as usize * self.width + x as usize] = if c == b'#' { 0 } else { 0x00ff_ffff };
-            }
-        }
-    }
-
-    /// Copies the whole canvas to the framebuffer.
-    pub fn show(&mut self) {
-        for y in 0..self.height {
-            let line = &self.canvas[y * self.width..(y + 1) * self.width];
+        let (x0, w) = (r.x as usize, r.w as usize);
+        for y in r.y as usize..r.bottom() as usize {
+            let line = &self.canvas[y * self.width + x0..y * self.width + x0 + w];
             let to =
-                unsafe { std::slice::from_raw_parts_mut(self.fb.ptr.add(y * self.stride) as *mut u32, self.width) };
+                unsafe { std::slice::from_raw_parts_mut((self.fb.ptr.add(y * self.stride) as *mut u32).add(x0), w) };
             if self.swap {
                 for (d, &p) in to.iter_mut().zip(line) {
                     *d = (p & 0xff00) | (p >> 16 & 0xff) | (p & 0xff) << 16;

@@ -220,7 +220,7 @@ def session_request(what):
         try:
             SESSION_SOCKET.settimeout(15)
             SESSION_SOCKET.sendall(what.encode() + b"\n")
-            if what != "wayland":
+            if what not in ("wayland", "ctl"):
                 return "sent", None
             msg, fds, _, _ = socket.recv_fds(SESSION_SOCKET, 16, 1)
             return msg.decode(errors="replace").strip(), (fds[0] if fds else None)
@@ -232,6 +232,12 @@ def session_request(what):
 def wayland_fd():
     """C1's way to a display connection for a program of the session: a descriptor, or None."""
     return session_request("wayland")[1]
+
+
+def ctl_fd():
+    """C1's way to helix-display's control socket in a session (the taskbar's list of windows):
+    a connected descriptor, or None."""
+    return session_request("ctl")[1]
 
 
 def broker(service, line):

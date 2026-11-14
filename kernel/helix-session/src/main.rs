@@ -31,6 +31,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const DISPLAY: &str = "/tmp/helix/display/wayland-0";
+/// C1: helix-display's control socket, next to its display socket (the session asks `ctl`).
+const CTL: &str = "/tmp/helix/display/helix-display.ctl";
 const RUN: &str = "/tmp/helix/session";
 const GREETER_SOCKET: &str = "/tmp/helix/session/greeter.sock";
 const UI: &str = "/usr/share/helix/ui/serve.py";
@@ -106,7 +108,12 @@ fn stop(child: &mut Child) {
 
 /// A connection to helix-display, as a descriptor a program started now inherits.
 fn display() -> Result<(UnixStream, RawFd), String> {
-    let s = UnixStream::connect(DISPLAY).map_err(|e| format!("{DISPLAY}: {e}"))?;
+    connection(DISPLAY)
+}
+
+/// A connection to the socket at `path`, and a copy of its descriptor.
+fn connection(path: &str) -> Result<(UnixStream, RawFd), String> {
+    let s = UnixStream::connect(path).map_err(|e| format!("{path}: {e}"))?;
     let kept = sys::dup(s.as_raw_fd());
     Ok((s, kept))
 }
@@ -420,8 +427,8 @@ fn session(mut e: Entered) {
             return;
         }
         match line(&mut e.link, 500) {
-            Some(l) if l == "wayland" => {
-                let sent = match display() {
+            Some(l) if l == "wayland" || l == "ctl" => {
+                let sent = match connection(if l == "ctl" { CTL } else { DISPLAY }) {
                     Ok((way, kept)) => {
                         let n = sys::send_fd(e.link.as_raw_fd(), b"ok\n", way.as_raw_fd());
                         sys::close(kept);
@@ -510,7 +517,12 @@ fn log_out(children: &mut [&mut Option<Child>]) -> ! {
 
 /// A new display connection from the manager, as a descriptor a program started now inherits.
 fn more_display(link: &mut UnixStream) -> Option<RawFd> {
-    link.write_all(b"wayland\n").ok()?;
+    more(link, "wayland")
+}
+
+/// A new connection from the manager: `wayland` (the display) or `ctl` (C1: its control socket).
+fn more(link: &mut UnixStream, what: &str) -> Option<RawFd> {
+    link.write_all(format!("{what}\n").as_bytes()).ok()?;
     let mut buf = [0u8; 8];
     if sys::poll(&[(link.as_raw_fd(), sys::POLLIN)], 10_000)[0] == 0 {
         return None;
@@ -621,7 +633,7 @@ fn session_main(name: &str) -> ! {
                     let got = link.write_all(format!("{l}\n").as_bytes()).ok().and_then(|_| answered(&mut link));
                     answer(&mut theirs, &got.unwrap_or_else(|| b"error the session manager did not answer".to_vec()));
                 }
-                Some("wayland") => match more_display(&mut link) {
+                Some(what @ ("wayland" | "ctl")) => match more(&mut link, what) {
                     Some(fd) => {
                         sys::send_fd(theirs.as_raw_fd(), b"ok\n", fd);
                         sys::close(fd);
