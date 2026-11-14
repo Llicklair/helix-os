@@ -571,6 +571,8 @@ def main():
                            home=args.home, power_dir=POWER_DIR, zones=ZONES, zoneinfo_dir=args.zoneinfo,
                            sound_socket=args.sound_socket, launch_socket=args.launch_socket, time_socket=args.time_socket)
     LOCK = serve_session.make_lock(Lock) or Lock()
+    if serve_session.SESSION_SOCKET is not None:
+        serve_system.BROKER = serve_session.broker  # L1: the system's services, through the session
     # F1 and T1: the person's files and shell, only for the page that has the session's key.
     serve_files.configure(args.home)
     serve_pty.configure(args.terminal, args.home)

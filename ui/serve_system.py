@@ -37,6 +37,10 @@ SOUND_SOCKET = "/tmp/helix/sound.sock"
 LAUNCH_SOCKET = "/tmp/helix/launch.sock"
 TIME_SOCKET = "/tmp/helix/time.sock"
 POWER_ACTIONS = ("poweroff", "reboot")
+# L1 (docs/ampliacion.md, its note on the system's services): in a person's session the sockets of
+# helix-launch and helix-time are the system account's, and the session asks them through
+# helix-session (serve_session.broker), which checks what may go. serve.py sets it there.
+BROKER = None
 # The sound server's control (helix_sound::VOLUME_MAGIC) and what it plays.
 HVOL, HSND = b"HVOL", b"HSND"
 RATE = 48000
@@ -507,6 +511,10 @@ def ask_time(force=False):
     if not force and time.time() - LAST_SYNC["asked_s"] < SYNC_EVERY_S:
         return
     LAST_SYNC["asked_s"] = time.time()
+    if BROKER is not None:
+        line = (BROKER("time", "sync") or "error no answer through the session").strip()
+        LAST_SYNC["said"] = {"time_ms": int(time.time() * 1000), "line": line[:300]}
+        return
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(20)
@@ -576,6 +584,13 @@ def power(data):
         # Hélix Live: a root unit carries it out (helix-power.path, hito G).
         write_atomically(os.path.join(POWER_DIR, "power"), action + "\n")
         return 200, {"ok": True, "action": action}
+    if BROKER is not None:
+        # A person's session (L1): helix-session takes it to helix-launch, if it is the session
+        # in front.
+        answer = (BROKER("launch", action) or "error no answer through the session").strip()
+        if not answer.startswith("ok:"):
+            return 503, {"error": f"helix-launch said: {answer}"}
+        return 200, {"ok": True, "action": action, "said": answer}
     if hasattr(socket, "AF_UNIX") and os.path.exists(LAUNCH_SOCKET):
         # Hélix's own kernel (E1): helix-launch stops every service, then powers off or restarts.
         try:
