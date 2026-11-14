@@ -1,0 +1,4 @@
+# docs/ampliacion.md, I1: the installer, for the desktop's app (Instalar Helix), at
+# /etc/helix/services.d/instalar. On demand, at 127.0.0.1 only: one request a connection, and
+# nothing is written until the person approves it at their console (Ctrl+Alt+H).
+instalar  on-demand tcp:127.0.0.1:7072  /usr/bin/helix-install --serve

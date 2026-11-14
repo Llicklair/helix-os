@@ -39,6 +39,15 @@
 //! neither to the data volume (the sealed system has nothing to keep). The slots the kernel
 //! gives out are the system's, then the data volume's; the inodes of the data volume are
 //! marked with VOLUME_INODES, so that the kept pages of the two never mix.
+//!
+//! ampliacion.md, I1: a virtio-blk disk says first what is on it (its driver's PROBED), and a
+//! disk with Hélix's partitions has the system and the data volume on it, found by their types:
+//! one driver serving both file servers (partitions.rs).
+
+// I1: what a probe found, and the volumes of a disk with partitions.
+#[path = "partitions.rs"]
+mod partitions;
+pub use partitions::{Probe, parts, probes, take_spares};
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -309,6 +318,10 @@ pub fn start() -> Result<(), &'static str> {
         return Err("started already");
     }
     let device = find_device()?;
+    // I1: a virtio-blk disk says first what is on it.
+    if driver_program(device).0 == "virtio-blk" {
+        return partitions::start(device);
+    }
     start_volume(SYSTEM, device)?;
     // V1: a second virtio-blk is the data volume, /home.
     if let Some(data) = data_device(device) {
@@ -329,20 +342,27 @@ fn data_device(system: u16) -> Option<u16> {
 /// Starts volume `v` on `device`: its driver (the system's with its self-test), its file
 /// server (the system's with the seal) and its keeper.
 fn start_volume(v: usize, device: u16) -> Result<(), &'static str> {
-    let mut frames = [[0u64; SLOT_PAGES as usize]; SLOTS];
-    for slot in frames.iter_mut() {
-        for frame in slot.iter_mut() {
-            *frame = memory::alloc_frame().ok_or("out of memory")?;
-            unsafe { core::ptr::write_bytes(memory::virt(*frame), 0, PAGE as usize) };
-        }
-    }
-    let mut d = Disk {
+    let mut d = new_disk(device)?;
+    d.driver = spawn_driver(&d, if v == SYSTEM { block::start::SELF_TEST } else { 0 })?;
+    serve_volume(v, d, true)
+}
+
+/// A disk on `device`, its driver's channels made (I1: the driver starts before its file server,
+/// to say first what is on the disk), nothing started yet.
+fn new_disk(device: u16) -> Result<Disk, &'static str> {
+    new_disk_on(device, channel()?, channel()?, channel()?)
+}
+
+/// `new_disk`, with its driver's channels given (I1: the data volume of a disk with partitions
+/// shares the system's driver).
+fn new_disk_on(device: u16, to_driver: u16, from_driver: u16, reports: u16) -> Result<Disk, &'static str> {
+    Ok(Disk {
         device,
-        to_driver: channel()?,
-        from_driver: channel()?,
-        reports: channel()?,
-        to_fs: channel()?,
-        answers: channel()?,
+        to_driver,
+        from_driver,
+        reports,
+        to_fs: u16::MAX,
+        answers: u16::MAX,
         driver: 0,
         fs: 0,
         keeper: 0,
@@ -350,14 +370,28 @@ fn start_volume(v: usize, device: u16) -> Result<(), &'static str> {
         stopped: None,
         slots: [Slot::Free; SLOTS],
         ops: [0; SLOTS],
-        frames,
+        frames: [[0; SLOT_PAGES as usize]; SLOTS],
         loans: [const { Vec::new() }; SLOTS],
         fills: [None; SLOTS],
         disk_bytes: 0,
         next_tag: 1,
         told: Vec::new(),
-    };
-    d.driver = spawn_driver(&d, if v == SYSTEM { block::start::SELF_TEST } else { 0 })?;
+    })
+}
+
+/// Volume `v` on disk `d`, whose driver runs: its transfer slots, its file server (the system's
+/// with the seal), and its keeper if `keeper` (I1: the data volume of a disk with partitions has
+/// none of its own: its driver is the system's).
+fn serve_volume(v: usize, mut d: Disk, keeper: bool) -> Result<(), &'static str> {
+    for slot in d.frames.iter_mut() {
+        for frame in slot.iter_mut() {
+            *frame = memory::alloc_frame().ok_or("out of memory")?;
+            unsafe { core::ptr::write_bytes(memory::virt(*frame), 0, PAGE as usize) };
+        }
+    }
+    d.to_fs = channel()?;
+    d.answers = channel()?;
+    let device = d.device;
     if let Some(p) = pci::get(device).filter(|_| v == SYSTEM) {
         kprintln!("HELIX-KERNEL: disk: {} for {:04x}:{:04x}", driver_program(device).0, p.vendor, p.device);
     }
@@ -397,7 +431,10 @@ fn start_volume(v: usize, device: u16) -> Result<(), &'static str> {
     let driver = d.driver;
     LISTENING[v].store(d.answers, Ordering::Relaxed);
     without_interrupts(|| unsafe { (*DISKS.get())[v] = Some(d) });
-    let keeper = sched::spawn_kernel("disk keeper", keeper, v as u64, false).ok_or("no thread for the keeper")?;
+    if !keeper {
+        return Ok(());
+    }
+    let keeper = sched::spawn_kernel("disk keeper", self::keeper, v as u64, false).ok_or("no thread for the keeper")?;
     without_interrupts(|| volume(v).unwrap().keeper = keeper);
     sched::keep(driver, keeper);
     Ok(())
@@ -433,10 +470,12 @@ extern "sysv64" fn keeper(v: u64) -> ! {
                 d.restarts += 1;
                 d.restarts
             });
-            match spawn_driver(d, number) {
+            // I1: on a disk with partitions, it waits for whom to serve, and is told again.
+            match spawn_driver(d, number | partitions::restart_bits(v)) {
                 Ok(id) => {
                     without_interrupts(|| d.driver = id);
                     sched::keep(id, d.keeper);
+                    partitions::restarted(v, id);
                     let which = if v == DATA { " of the data volume" } else { "" };
                     kprintln!(
                         "HELIX-KERNEL: disk: the driver{which} ended ({ending:?}); started again (start {number})"
@@ -998,6 +1037,34 @@ pub fn verify() -> Result<(i64, Vec<u8>), &'static str> {
     }
     frames.into_iter().for_each(memory::let_go);
     Ok((result, lines))
+}
+
+/// I1: the system volume's own bytes from `position` (a multiple of 4096), into `frames` lent
+/// to its server as READ_INTO's are, from a kernel thread: how many it read (0 past the end), or
+/// the server's error. What the installer copies, byte for byte.
+pub fn read_system(position: u64, frames: &[u64]) -> Result<i64, &'static str> {
+    let me = sched::current_task().0;
+    let asked = request(op::RAW, 0, position, frames.len() as u64 * PAGE);
+    let slot = loop {
+        match send_to(SYSTEM, me, asked, None, frames, &[]) {
+            Ok(slot) => break slot,
+            Err(NotSent::Busy) => sched::sleep(1),
+            Err(NotSent::Down) => return Err("the file server is not running"),
+        }
+    };
+    let result = loop {
+        if let Some(result) = collect(slot) {
+            break result;
+        }
+        sched::sleep(1);
+    };
+    free(slot);
+    Ok(result)
+}
+
+/// I1: the device volume `v` is on, if it has started.
+pub fn volume_device(v: usize) -> Option<u16> {
+    volume(v).map(|d| d.device)
 }
 
 fn request(op: u8, handle: u64, position: u64, length: u64) -> Request {

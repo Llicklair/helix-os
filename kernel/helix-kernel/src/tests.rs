@@ -180,6 +180,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_a1::run(&mut r, boot);
         verdict(r)
     }
+    // ampliacion.md, I1: the boots of the installer (kernel/i1.sh).
+    if let Some(boot) = crate::tests_i1::boot() {
+        arch::enable_interrupts();
+        crate::tests_i1::run(&mut r, boot);
+        verdict(r)
+    }
     // ampliacion.md, U1: the boots of users and the login (kernel/u1.sh).
     if let Some(boot) = crate::tests_u1::boot() {
         arch::enable_interrupts();

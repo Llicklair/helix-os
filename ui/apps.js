@@ -5,6 +5,7 @@ import { mountFiles, mountNotes, mountTrash, realFiles } from "./files.js";
 import { addAlarm, addTimer, cancelTimer, clockData, onClockChange, removeAlarm, toggleAlarm } from "./clock.js";
 import { datetimePanel } from "./datetime.js";
 import { icon } from "./icons.js";
+import { installApp } from "./install.js";
 import { networkPanel } from "./network.js";
 import { mountPeople } from "./people.js";
 import { accountLock, hasPassword, lockState, setPassword } from "./session.js";
@@ -687,5 +688,8 @@ export function makeApps(sys) {
         return refresh;
       },
     },
+
+    // docs/ampliacion.md, I1: «Instalar Hélix» (ui/install.js).
+    install: installApp(sys),
   };
 }

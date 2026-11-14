@@ -1,0 +1,11 @@
+[package]
+name = "helix-install"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# docs/ampliacion.md, I1: Hélix's installer, a program of the user space on the Linux personality
+# (x86_64-unknown-linux-musl, the standard library, nothing from outside), on the sealed disk at
+# /usr/bin/helix-install. Its formats (GPT, FAT32, helixfs, PBKDF2) are in the library, which
+# also builds and is tested on the host.
+[dependencies]

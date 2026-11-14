@@ -146,6 +146,9 @@ pub(crate) enum What {
     MadeFolder(RefCell<(Vec<(Vec<u8>, u8)>, usize)>),
     /// Hito N15: an epoll instance (epoll_create), the fds it watches and with what.
     Epoll(RefCell<Epoll>),
+    /// ampliacion.md, I1: a disk whole, the system's image or the loader, for the installer the
+    /// person approved (disks.rs).
+    Raw(crate::disks::Raw),
 }
 
 /// Hito N15: what an epoll instance watches. Level-triggered: epoll_wait reports whatever is
@@ -1917,6 +1920,8 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
             return Step::Done(total);
         }
         What::Framebuffer => return Step::Done(-EINVAL),
+        // ampliacion.md, I1.
+        What::Raw(r) => return crate::disks::read(p, id, r, buffers, at),
         _ => return Step::Done(-EBADF),
     };
     let (bytes, read) = &mut *input.borrow_mut();
@@ -2044,6 +2049,8 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
         }
         What::Disk { access: 0, .. } => Step::Done(-EBADF), // opened only to read
         What::Disk { handle, .. } => write_disk(p, id, *handle, buffers, None),
+        // ampliacion.md, I1.
+        What::Raw(r) => crate::disks::write(p, id, r, buffers, None),
         // ampliacion.md, R1: requests to a netlink socket.
         What::Netlink(nl) => {
             let mut bytes = Vec::new();
@@ -2492,6 +2499,17 @@ fn open_path(p: &mut Task, id: u64, program: &'static str, full: Vec<u8>, folder
         open.nonblocking.set(flags & O_NONBLOCK != 0);
         p.put(fd, Fd { open, cloexec: flags & O_CLOEXEC != 0 });
         return Step::Done(fd as i64);
+    }
+    // ampliacion.md, I1: the disks, and one of them whole for the installer the person approved.
+    if crate::disks::ours(&full) {
+        let Some(fd) = p.free_fd(0) else { return Step::Done(-EMFILE) };
+        return match crate::disks::open(p, id, &full, flags) {
+            Ok(what) => {
+                p.put(fd, Fd { open: Open::new(what), cloexec: flags & O_CLOEXEC != 0 });
+                Step::Done(fd as i64)
+            }
+            Err(step) => step,
+        };
     }
     if let Some(what) = device(&full) {
         // ampliacion.md, B1: in the system boot, the screen and the input are the system's.
@@ -3117,6 +3135,14 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
                 write_disk(p, id, handle, &[(b, c)], Some(d))
             }
             Some(What::Disk { .. }) => Step::Done(-EISDIR),
+            // ampliacion.md, I1.
+            Some(What::Raw(_)) => match p.file(a) {
+                Some(open) => match &open.what {
+                    What::Raw(r) => crate::disks::write(p, id, r, &[(b, c)], Some(d)),
+                    _ => Step::Done(-EBADF),
+                },
+                None => Step::Done(-EBADF),
+            },
             Some(_) => Step::Done(-ESPIPE),
             None => Step::Done(-EBADF),
         },
@@ -3160,6 +3186,14 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
         // V1: with its handle, so that it goes to the file's volume.
         FSYNC | FDATASYNC | SYNCFS => match p.disk(a) {
             Some((handle, _)) => done(p, id, request(op::SYNC, handle, 0, 0), None),
+            // ampliacion.md, I1: a disk whole: its driver's FLUSH.
+            None if matches!(p.what(a), Some(What::Raw(_))) => match p.file(a) {
+                Some(open) => match &open.what {
+                    What::Raw(r) => crate::disks::flush(id, r),
+                    _ => Step::Done(-EBADF),
+                },
+                None => Step::Done(-EBADF),
+            },
             None => Step::Done(if p.open(a) { 0 } else { -EBADF }),
         },
         // sync(2) cannot fail: whatever the server says, 0.
@@ -3446,6 +3480,7 @@ fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
         Some(What::PtyMaster(t)) => crate::tty::poll(t, true, events),
         Some(What::PtySlave(t)) => crate::tty::poll(t, false, events),
         Some(What::Made(_) | What::MadeFolder(_) | What::Random | What::Proposals(_)) => events & 5,
+        Some(What::Raw(_)) => events & 5, // I1: as a file
         Some(What::Counter(c)) => c.borrow().events(events),
         Some(What::Timer(t)) => t.borrow_mut().events(events),
         Some(What::Event(n)) => {
@@ -3856,6 +3891,7 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
                 What::Netlink(_) => 2,
                 What::Event(_) | What::Timer(_) | What::Made(_) | What::MadeFolder(_) | What::Epoll(_) => 0,
                 What::Output(_) | What::Writes(_) => 1,
+                What::Raw(r) => 0o100000 | if r.writable { 2 } else { 0 }, // I1
             };
             mode | if open.nonblocking.get() { O_NONBLOCK as i64 } else { 0 }
         }

@@ -19,6 +19,13 @@ pub mod start {
     /// Touch the first byte after its device's registers, which is nobody's: it must be
     /// stopped there (N5.1).
     pub const ROGUE: u64 = 1 << 61;
+    /// ampliacion.md, I1: before anything else, read the disk's first sectors and say what is
+    /// there (PROBED, on the fourth capability); with a partition of Hélix's system on it, wait
+    /// for the kernel's LAYOUT before serving.
+    pub const PROBE: u64 = 1 << 59;
+    /// I1: wait for the kernel's LAYOUT before serving (a driver started again on a disk with
+    /// Hélix's partitions).
+    pub const LAYOUT: u64 = 1 << 58;
     pub const NUMBER: u64 = (1 << 32) - 1;
 }
 
@@ -41,6 +48,95 @@ pub mod kind {
     /// Served to driver (mejora 7): what was written is on the disk itself, not in a cache
     /// of the device's, once this is done.
     pub const FLUSH: u8 = 7;
+    /// Driver to the kernel (ampliacion.md, I1): what its probe found at the start of the disk.
+    pub const PROBED: u8 = 9;
+    /// The kernel to the driver (I1): whom it serves, each in its part of the disk.
+    pub const LAYOUT: u8 = 10;
+}
+
+/// What a PROBED says of the disk (its second byte).
+pub mod found {
+    /// Its first 34 sectors are all zeros.
+    pub const EMPTY: u8 = 1;
+    /// A good GPT (gpt.rs).
+    pub const GPT: u8 = 2;
+    /// helixfs's mark in block 0 or 1.
+    pub const HELIXFS: u8 = 4;
+    /// The device cannot be written.
+    pub const READ_ONLY: u8 = 8;
+}
+
+/// What a probe found (I1): what the disk has (`found`), the device's serial number as it says
+/// it (VIRTIO_BLK_T_GET_ID; zeros if none), its size in sectors, and the first partition of
+/// Hélix's system type and of its data type: (first sector, sectors), (0, 0) for none.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Probed {
+    pub found: u8,
+    pub serial: [u8; 20],
+    pub sectors: u64,
+    pub system: (u64, u64),
+    pub data: (u64, u64),
+}
+
+pub fn probed(p: &Probed) -> [u8; 64] {
+    let mut b = [0u8; 64];
+    b[0] = kind::PROBED;
+    b[1] = p.found;
+    b[2..22].copy_from_slice(&p.serial);
+    put(&mut b, 24, p.sectors);
+    put(&mut b, 32, p.system.0);
+    put(&mut b, 40, p.system.1);
+    put(&mut b, 48, p.data.0);
+    put(&mut b, 56, p.data.1);
+    b
+}
+
+pub fn read_probed(b: &[u8]) -> Option<Probed> {
+    (b.len() >= 64 && b[0] == kind::PROBED).then(|| Probed {
+        found: b[1],
+        serial: b[2..22].try_into().unwrap(),
+        sectors: word(b, 24),
+        system: (word(b, 32), word(b, 40)),
+        data: (word(b, 48), word(b, 56)),
+    })
+}
+
+/// One of the driver's clients in a LAYOUT (I1): the task it is (as the kernel sets every
+/// message's sender; 0 is the kernel itself), its part of the disk (first sector, sectors) and
+/// whether it may only read. The first answers on the driver's second capability; the second, on
+/// the capability granted with the LAYOUT.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Client {
+    pub task: u64,
+    pub first: u64,
+    pub sectors: u64,
+    pub read_only: bool,
+}
+
+/// A LAYOUT of one or two clients.
+pub fn layout(clients: &[Client]) -> [u8; 64] {
+    let mut b = [0u8; 64];
+    b[0] = kind::LAYOUT;
+    b[1] = clients.len().min(2) as u8;
+    for (i, c) in clients.iter().take(2).enumerate() {
+        b[2 + i] = c.read_only as u8;
+        put(&mut b, 8 + i * 24, c.task);
+        put(&mut b, 16 + i * 24, c.first);
+        put(&mut b, 24 + i * 24, c.sectors);
+    }
+    b
+}
+
+/// The clients of a LAYOUT, and how many.
+pub fn read_layout(b: &[u8]) -> Option<([Client; 2], usize)> {
+    if b.len() < 64 || b[0] != kind::LAYOUT || !(1..=2).contains(&b[1]) {
+        return None;
+    }
+    let mut clients = [Client::default(); 2];
+    for (i, c) in clients.iter_mut().enumerate().take(b[1] as usize) {
+        *c = Client { task: word(b, 8 + i * 24), first: word(b, 16 + i * 24), sectors: word(b, 24 + i * 24), read_only: b[2 + i] != 0 };
+    }
+    Some((clients, b[1] as usize))
 }
 
 /// What a READY says the disk can do (its second byte).
