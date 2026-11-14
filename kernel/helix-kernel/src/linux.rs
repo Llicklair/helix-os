@@ -2422,6 +2422,18 @@ fn open(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, flags
 
 /// Hito N12: /dev/fb0 and /dev/input/eventN, the personality's own, as /dev/null is; and hito
 /// N13's /dev/urandom and /dev/random.
+/// The mode stat gives Hélix's own files of /dev/helix: anyone's to read and write (the proposals),
+/// to write (asking to enter, changing one's password), or to read (I1's list of disks). The
+/// user 0's, which is nobody.
+fn helix_device_mode(path: &[u8]) -> Option<u32> {
+    match path {
+        b"/dev/helix/proposals" => Some(0o100666),
+        b"/dev/helix/login" | b"/dev/helix/passwd" => Some(0o100222),
+        b"/dev/helix/disks" => Some(0o100444),
+        _ => None,
+    }
+}
+
 fn device(path: &[u8]) -> Option<What> {
     // Hito N13: the random devices, as WebKit's random device and GLib read them.
     if path == b"/dev/urandom" || path == b"/dev/random" {
@@ -2927,6 +2939,19 @@ fn stat_path(p: &mut Task, id: u64, dirfd: u64, at: u64, out: u64, follow: bool)
         st[24..28].copy_from_slice(&0o020620u32.to_le_bytes()); // st_mode: crw--w----
         st[28..32].copy_from_slice(&p.creds.euid.to_le_bytes());
         st[40..48].copy_from_slice(&rdev.to_le_bytes()); // st_rdev
+        st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
+        return Step::Done(if copy_to_user(out, &st) { 0 } else { -EFAULT });
+    }
+    // Hélix's own files of /dev/helix (P1, U1, U2, I1), as their fstat says, so that a program
+    // that asks whether one is there before opening it (R2's serve.py, os.path.exists) finds it.
+    if let Ok(name) = path(at)
+        && let Ok((full, _)) = absolute(p, dirfd, &name)
+        && let Some(mode) = helix_device_mode(&full)
+    {
+        let mut st = [0u8; 144];
+        st[8..16].copy_from_slice(&(0xa000 + full.len() as u64).to_le_bytes()); // st_ino
+        st[16..24].copy_from_slice(&1u64.to_le_bytes()); // st_nlink
+        st[24..28].copy_from_slice(&mode.to_le_bytes()); // st_mode
         st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
         return Step::Done(if copy_to_user(out, &st) { 0 } else { -EFAULT });
     }
