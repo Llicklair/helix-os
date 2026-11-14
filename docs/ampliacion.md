@@ -470,10 +470,10 @@ interrupciones, hasta que la mejora 13 llegue a `main`.
 |---|---|---|
 | A1 | Programas instalados: corre lo que la persona aprueba, sin romper el sello | construida |
 | R1 | La red como servicio: el cable, encenderla, y que los programas la vean | construida |
-| R2 | El escritorio con la red: su indicador y su panel | por construir |
-| L1 | Entrar desde el escritorio: la pantalla de entrada, con los perfiles de U1 | por construir |
-| U2 | Cambiar la contraseña, y cuentas nuevas con la aprobación de la persona | por construir |
-| I1 | Un instalador: el sistema sellado y el volumen de datos, a un disco vacío | por construir |
+| R2 | El escritorio con la red: su indicador y su panel | pasa a la cuarta tanda |
+| L1 | Entrar desde el escritorio: la pantalla de entrada, con los perfiles de U1 | pasa a la cuarta tanda |
+| U2 | Cambiar la contraseña, y cuentas nuevas con la aprobación de la persona | pasa a la cuarta tanda |
+| I1 | Un instalador: el sistema sellado y el volumen de datos, a un disco vacío | pasa a la cuarta tanda |
 | W1 | El sonido de los programas de Windows (Wine, por el servidor de D4) | por construir |
 
 El 2026-11-14 Marcos miró Hélix en la vista previa (`ONLY=PREVIEW`): la red no se ve y el cable
@@ -483,6 +483,40 @@ Las piezas que se comparan con Linux usan un arranque común, `kernel/both.sh PI
 corre la orden en un arranque con el fichero `both.boot`, y Linux (el 6.8 de Ubuntu, con un init
 de BusyBox) la misma. Las líneas que empiezan por «PIEZA » tienen que ser las mismas en los dos
 (`ONLY=BOTH PIECE=G1 RUN="linux-check grupos" RUNS=0 bash kernel/run.sh`).
+
+## La cuarta tanda: que arranque como un sistema de verdad (desde el 2026-11-14)
+
+El 2026-11-14 Marcos vio que el núcleo propio solo enseña una consola, y lo dijo claro: «buscamos
+hacer un sistema operativo y tiene que cargar apropiadamente, no me vale que solo levante una
+consola». El escritorio sobre el núcleo propio (N13) sigue parado en el proceso de red de WebKit, y
+sin él nada de lo que va encima se ve. Pidió construirlo todo a la vez, con varios agentes en
+paralelo, y probarlo al final: arrancar y probar cada pieza por separado lleva demasiado tiempo.
+
+**Cómo se trabaja en esta tanda.** Cambia el procedimiento, no los criterios:
+- Cada pieza tiene aquí su diseño y su prueba, fijados antes de construirla, como siempre. El
+  diseño detallado lo escribe quien la construye, en su sección, en un commit anterior al código.
+- Se construyen a la vez, cada una en su copia (`git worktree`) y en su rama. Mientras tanto solo se
+  compila y se prueba lo que corre en el anfitrión: las pruebas de Rust, de Python y Playwright. El
+  único arranque en QEMU durante la construcción es el de N13, que hay que ver correr para
+  arreglarlo.
+- Al final las ramas se juntan en `main` y se corren todas las pruebas. Una pieza está construida
+  cuando su prueba pasa, y cumplida solo con su tanda.
+- Como en la tercera, se deja lo que llevan otras líneas: varias CPUs (mejora 13), el PC de Marcos
+  (mejora 14) y D3. R2, L1, U2 e I1 pasan de la tercera tanda a esta; W1 se queda en la tercera.
+
+| Pieza | Qué es | Estado |
+|---|---|---|
+| N13 | El escritorio carga sobre el núcleo propio (`docs/nucleo.md`, criterios E1 a E8, sin cambios) | en construcción |
+| B1 | Arrancar en el escritorio: el sistema arranca en la pantalla de entrada, y la consola queda detrás | por construir |
+| L1 | Entrar desde el escritorio: la pantalla de entrada con las personas de U1, y la sesión de cada una | por construir |
+| U2 | Cambiar la contraseña, y cuentas nuevas con la aprobación de la persona | por construir |
+| R2 | El escritorio con la red: su indicador y su panel | por construir |
+| S2 | Los ajustes del sistema, de verdad: sonido, fecha y hora, energía, «Acerca de» y el Monitor | por construir |
+| F1 | Archivos y Notas sobre los ficheros de verdad, los de la casa de cada persona | por construir |
+| T1 | Una terminal de verdad en el escritorio: el intérprete de la persona, por un pseudoterminal | por construir |
+| C1 | Ventanas de programas: `helix-display` compone varias, y el escritorio las ve | por construir |
+| I1 | Un instalador: el sistema sellado y el volumen de datos, a un disco vacío, y arrancar de él | por construir |
+| H1 | Sonido en un PC: Intel HD Audio, debajo del servidor de D4 | por construir |
 
 ## G1 · Grupos de procesos, sesiones, y parar y reanudar
 
@@ -1327,3 +1361,251 @@ Con eso, otra vez: `ONLY=N15`, sus 10 comprobaciones y 6 de 6 criterios del anfi
 sus 12; y `ONLY=R1` entero, con las 45 líneas iguales a Linux.
 
 No cuenta: falta su tanda.
+
+## B1 · Arrancar en el escritorio
+
+Hoy el sistema arranca `helix-launch`, y este `helix-term` con su login: una consola. Un sistema de
+verdad arranca en su pantalla gráfica, y la consola queda para cuando hace falta.
+
+**Diseño** (fijado el 2026-11-14, antes de construirlo):
+- **La pantalla de arranque.** Desde que el núcleo tiene la pantalla de UEFI hasta que la toma
+  `helix-display`, el núcleo pinta el nombre de Hélix y una barra que avanza con lo que arranca (el
+  disco, la entrada, el sistema, la pantalla). Sin texto de depuración, salvo si algo falla: entonces
+  dice qué.
+- **El orden.** `helix-launch` arranca, como servicios del sistema, `helix-display` y sobre él el
+  gestor de sesiones (`helix-session`, de L1), que enseña la pantalla de entrada.
+- **La consola, detrás.** `helix-term` sigue corriendo. Ctrl+Alt+F2 la trae y Ctrl+Alt+F1 vuelve al
+  escritorio, como los terminales virtuales de Linux. La pantalla y la entrada son de uno solo a la
+  vez: el núcleo se las da al que está delante, y el otro espera sin pintar.
+- **Si el escritorio cae.** Si `helix-display` o el gestor no arrancan, o mueren tres veces seguidas,
+  el sistema pasa a la consola y dice en ella por qué.
+- La consola de la persona (Ctrl+Alt+H) sigue por encima de todo.
+
+**Prueba** (`kernel/b1.sh`, QMP como la persona, sin fichero de prueba de arranque):
+
+| # | Criterio |
+|---|---|
+| B1.1 | **Arranca en la pantalla de entrada.** Las fotos de la pantalla enseñan primero la de arranque y después la de entrada, sin que nadie toque nada |
+| B1.2 | **La consola, detrás.** Ctrl+Alt+F2 trae `helix-term` con su «login:», y Ctrl+Alt+F1 devuelve la pantalla de entrada como estaba |
+| B1.3 | **Si el escritorio cae.** Con `helix-display` sin poder arrancar (un fichero de prueba lo impide), el sistema acaba en la consola, y la consola dice por qué |
+| B1.4 | **Lo demás, igual.** SYS, K1, U1 y P1 pasan |
+
+## L1 · Entrar desde el escritorio
+
+**Diseño** (fijado el 2026-11-14, antes de construirlo):
+- **`helix-session`**, el gestor de sesiones: un servicio del sistema. Enseña la pantalla de entrada
+  y arranca la sesión de quien entra.
+- **La pantalla de entrada** es parte de `ui/`, con el mismo aspecto que el escritorio: las personas
+  de `/etc/passwd` con número de 1000 en adelante, cada una con su nombre (el campo de nombre de
+  `/etc/passwd`) y su inicial en un círculo de color. Se elige una, se escribe la contraseña y se
+  entra.
+- **Entrar.** El gestor hace un proceso hijo, que escribe el nombre y la contraseña en
+  `/dev/helix/login` (U1). Si cuadra, el hijo ya es esa persona, y arranca su sesión: `serve.py` y
+  el quiosco, con su `HOME`, y con los ajustes del escritorio en su casa. Ningún proceso de la sesión
+  es de otra persona ni del gestor. Si no cuadra, «Contraseña incorrecta» a los 2 segundos.
+- **Bloquear** pide la contraseña de la cuenta, no una del escritorio: el proceso de la sesión la
+  comprueba en `/dev/helix/login` con su propio nombre, y nada cambia de dueño. La contraseña
+  propia del escritorio (`ui/session.js`, hito H1 de Hélix Live) desaparece en el núcleo propio.
+- **Cerrar sesión**, desde Inicio: termina todo lo de la sesión (su sesión de G1), y vuelve la
+  pantalla de entrada. Una persona a la vez: cambiar de persona es cerrar sesión.
+
+**Prueba** (`kernel/l1.sh`, QMP como la persona):
+
+| # | Criterio |
+|---|---|
+| L1.1 | **Las personas.** La pantalla de entrada enseña a `helix` y a `ana`, con su nombre |
+| L1.2 | **Contraseña mal.** Dice «Contraseña incorrecta» a los 2 s, y nada cambia |
+| L1.3 | **Entra ana.** Su escritorio; `serve.py` y el quiosco de su sesión son ella (`/proc/<pid>/status`: uid 1001), y sus ajustes se guardan en su casa |
+| L1.4 | **Bloquear.** Se bloquea y se desbloquea con la contraseña de su cuenta, y no con otra |
+| L1.5 | **Cerrar sesión.** No queda ningún proceso de ana, vuelve la pantalla de entrada, entra `helix`, y `helix` no puede leer la casa de ana (`EACCES`) |
+
+## U2 · Contraseñas y cuentas nuevas
+
+Las cuentas de U1 están en el disco sellado, que no se escribe. Un sistema de verdad deja cambiar
+la contraseña y hacer cuentas nuevas.
+
+**Diseño** (fijado el 2026-11-14, antes de construirlo):
+- **Lo que cambia, en el volumen de datos.** Las cuentas nuevas y las contraseñas cambiadas van a
+  `/home/.helix/passwd`, `group` y `shadow`, del usuario 0 y con permisos 0600 (`shadow`) o 0644. El
+  hilo de U1 lee las del disco sellado y luego estas: una contraseña de aquí manda sobre la del disco
+  sellado. Los números de las cuentas nuevas no repiten ninguno.
+- **Cambiar la propia contraseña**: escribiendo en `/dev/helix/passwd` la actual y la nueva. Si la
+  actual no cuadra, `EACCES` a los 2 s y nada cambia. Nadie cambia la de otra persona.
+- **Una cuenta nueva** es una propuesta, `account <nombre>`, con su nombre completo. Al aprobarla, la
+  persona escribe en su consola (Ctrl+Alt+H) la contraseña de la cuenta nueva: ningún programa la ve.
+  El núcleo hace la cuenta, su grupo y su casa (suya, 0700) en el volumen de datos.
+- **En el escritorio**: *Ajustes › Personas* cambia la contraseña y propone cuentas nuevas.
+- Fuera de U2: borrar cuentas y cambiar su nombre.
+
+**Prueba** (`kernel/u2.sh`, dos arranques, QMP como la persona):
+
+| # | Criterio |
+|---|---|
+| U2.1 | **La contraseña.** ana cambia la suya: la vieja ya no entra y la nueva sí, también en el segundo arranque |
+| U2.2 | **Mal, nada.** Con la actual mal, `EACCES`, y la de antes sigue valiendo |
+| U2.3 | **Una cuenta nueva.** `account luis`, aprobada con su contraseña escrita en la consola de la persona: luis aparece en la pantalla de entrada, entra, y su casa es suya y 0700 |
+| U2.4 | **Sin la persona, nada.** Una propuesta rechazada no hace ninguna cuenta, y ningún fichero de `/home/.helix` cambia |
+
+## R2 · El escritorio con la red
+
+**Diseño** (fijado el 2026-11-14, antes de construirlo):
+- **`serve.py`, `GET /network`**: si hay tarjeta, su nombre y su MAC, si hay cable, si está
+  encendida, la dirección con su prefijo, el router y el DNS. Lo lee como cualquier programa, de lo
+  que dio R1: `/sys/class/net`, los `ioctl` de las interfaces, `/proc/net/route` y
+  `/etc/resolv.conf`.
+- **`POST /network`** con `{on}` escribe la propuesta `network on` u `off` en
+  `/dev/helix/proposals`. Donde ese fichero no existe (el prototipo en Windows, Hélix Live), dice
+  que no se puede.
+- **El indicador de la bandeja** sigue el estado: sin tarjeta, sin cable, apagada, esperando
+  dirección y conectada. **El panel «Red»** lo enseña, con el botón para encenderla o apagarla, y
+  explica que la persona lo aprueba con Ctrl+Alt+H.
+
+**Prueba**:
+
+| # | Criterio |
+|---|---|
+| R2.1 | **Los cinco estados**, en Playwright contra `serve.py` con una raíz de red de prueba: el icono y el panel de cada uno |
+| R2.2 | **Lo mismo que `ip`.** En Hélix, con el cable y sin él, `GET /network` dice lo mismo que `linux-check red` |
+| R2.3 | **El botón.** Hace la propuesta; aprobada en la consola de la persona, el indicador pasa a «conectada» |
+
+## S2 · Los ajustes del sistema, de verdad
+
+**Diseño** (fijado el 2026-11-14, antes de construirlo):
+- **Sonido.** El volumen y el silencio del servidor de D4 (`helix-sound`), con su indicador en la
+  bandeja y un sonido de prueba. El volumen se aplica en el servidor, a las muestras.
+- **Fecha y hora.** El reloj de la barra sale de la hora de la máquina (la del firmware, N13) y de la
+  zona horaria de la persona, con los ficheros de zonas de Ubuntu (`tzdata`) en el disco sellado.
+  Ponerla en hora por la red (SNTP, RFC 4330) es opcional, y solo con la red encendida: la persona lo
+  aprueba una vez (propuesta `clock sync on`), y entonces el núcleo acepta la hora de ese programa
+  del disco sellado, y de ningún otro.
+- **Energía.** Apagar y reiniciar desde Inicio, por E1. Cerrar sesión y bloquear, por L1.
+- **«Acerca de» y el Monitor**, de verdad: la versión de Hélix (el commit del que se hizo), la CPU,
+  la memoria, los volúmenes con su espacio libre, el tiempo encendido, y los procesos de `/proc`.
+
+**Prueba**:
+
+| # | Criterio |
+|---|---|
+| S2.1 | **El volumen.** Un WAV por `helix-play` con el volumen a la mitad sale con cada muestra a la mitad; en silencio, a cero |
+| S2.2 | **La hora.** El reloj de la barra dice lo mismo que `date` con la zona de la persona |
+| S2.3 | **Apagar y reiniciar**, desde el escritorio: QEMU acaba por ACPI, o vuelve a arrancar |
+| S2.4 | **«Acerca de»** dice la misma CPU, memoria y discos que `/proc` |
+
+## F1 · Archivos y Notas sobre los ficheros de verdad
+
+Hoy *Archivos*, *Notas* y *Papelera* trabajan sobre un sistema de ficheros de prueba guardado en el
+navegador (`ui/vfs.js`).
+
+**Diseño** (fijado el 2026-11-14, antes de construirlo):
+- **`serve.py`, `/files`**: listar, leer, escribir (de una vez, sin dejar ficheros a medias), hacer
+  carpetas, renombrar, mover a la papelera y sacar de ella, sobre la casa de la persona de la
+  sesión. Las rutas son relativas a la casa: `..` y los enlaces que salen de ella se rechazan. Como
+  `serve.py` es la persona (L1), los permisos los pone el núcleo.
+- **La papelera**, la de freedesktop.org: `~/.local/share/Trash`, con sus ficheros `.trashinfo`.
+- **Las carpetas de siempre**: Escritorio, Documentos, Descargas, Imágenes, Música y Vídeos.
+- *Archivos*, *Notas* y *Papelera* usan `/files`. El sistema de prueba solo queda para el prototipo
+  servido sin Hélix. Abrir un fichero según su tipo: texto en *Notas*, imágenes en un visor nuevo, y
+  lo demás dice que no hay programa para él.
+
+**Prueba**:
+
+| # | Criterio |
+|---|---|
+| F1.1 | **En el anfitrión**, Playwright contra `serve.py` con una casa de prueba: hacer, renombrar, llevar a la papelera, sacar y editar una nota, y los ficheros del disco son los que dice la pantalla |
+| F1.2 | **En Hélix**, lo escrito en *Notas* lo lee `cat` en la terminal (T1), y sigue ahí en el arranque siguiente |
+| F1.3 | **Cada uno lo suyo.** Lo de fuera de la casa, rechazado por `serve.py`; y la casa de otra persona, por el núcleo (`EACCES`) |
+
+## T1 · Una terminal de verdad en el escritorio
+
+Hoy la *Terminal* del escritorio es un cascarón con órdenes propias: no corre ningún programa.
+
+**Diseño** (fijado el 2026-11-14, antes de construirlo):
+- **`serve.py`** abre un pseudoterminal (Y1) con el intérprete de la persona (`/etc/passwd`), en su
+  casa, y pasa los bytes en los dos sentidos por HTTP. El tamaño de la ventana llega con
+  `TIOCSWINSZ`.
+- **`ui/terminal.js`** es un emulador de terminal propio, con lo de xterm que usan BusyBox y
+  coreutils: mover el cursor, borrar, colores (16 y 256), la pantalla alternativa, la región de
+  desplazamiento y UTF-8. Copiar y pegar, y varias pestañas.
+
+**Prueba**:
+
+| # | Criterio |
+|---|---|
+| T1.1 | **Órdenes.** `ls --color`, `echo` y `printf` con colores: el texto y los colores de la pantalla son los esperados (`serve.py` en un contenedor de Linux, Playwright en el anfitrión) |
+| T1.2 | **Programas de pantalla completa.** `vi` de BusyBox abre, se escribe y guarda, y el fichero tiene lo escrito; `top` pinta y sale con `q` |
+| T1.3 | **En Hélix**, `id` en la terminal del escritorio dice la persona de la sesión |
+
+## C1 · Ventanas de programas
+
+Hoy `helix-display` da toda la pantalla a una sola ventana, la del escritorio. Un sistema de verdad
+enseña los programas en sus ventanas.
+
+**Diseño** (fijado el 2026-11-14, antes de construirlo):
+- **Varias ventanas.** El escritorio (el quiosco) queda debajo, a pantalla completa, y las demás
+  ventanas encima.
+- **El marco lo dibuja `helix-display`**: el título, cerrar, minimizar y maximizar. Ofrece la
+  decoración del servidor (`xdg-decoration` y la de KDE, que pide GTK 3) para que los programas no
+  dibujen la suya.
+- Mover arrastrando el título, cambiar el tamaño por los bordes, el foco con un clic, Alt+Tab, y
+  cerrar con `xdg_toplevel.close`.
+- **Una conexión de control** por la que `serve.py` lista las ventanas, y la barra de tareas las
+  enseña junto a las del escritorio: traerlas al frente y minimizarlas.
+- **Lanzar programas.** Los programas del disco con su fichero `.desktop` aparecen en Inicio. Los
+  lanza `serve.py`, como la persona, y los que no son del disco sellado pasan por A1.
+
+**Prueba** (`kernel/c1.sh`, como N12: el mismo `helix-display` y los mismos programas en Hélix y en
+Linux, y las fotos tienen que ser iguales):
+
+| # | Criterio |
+|---|---|
+| C1.1 | **Dos programas, dos ventanas**, con su marco, encima del escritorio |
+| C1.2 | **Mover, el foco y cerrar** con el ratón de QMP: las fotos, iguales en los dos |
+| C1.3 | **La barra de tareas** las lista (`serve.py`), en los dos |
+
+## I1 · Un instalador
+
+**Diseño** (fijado el 2026-11-14, antes de construirlo):
+- **`helix-install`** instala desde el sistema arrancado del medio a un disco vacío:
+  - una tabla GPT con tres particiones: la de arranque (FAT32, escrita por código propio), la del
+    sistema sellado y la de datos;
+  - la del sistema es la imagen sellada, byte a byte, así que el sello sigue valiendo;
+  - la de datos es un volumen de datos de V1, vacío, con la casa de la primera persona.
+- **Escribir un disco entero exige a la persona**: una propuesta `install <disco>`, que en su consola
+  enseña el modelo y el tamaño del disco. Solo discos vacíos (sin tabla de particiones), salvo que la
+  persona confirme borrarlo. Hasta que la apruebe, el núcleo no deja a nadie escribir en él, y
+  después solo a ese proceso.
+- **Particiones.** El núcleo encuentra el sistema y los datos por el tipo GPT de cada partición, con
+  tipos propios de Hélix, no por el orden de los discos.
+- **En el escritorio**, la app «Instalar Hélix»: el disco, el nombre y la contraseña de la primera
+  persona. También por la línea de órdenes.
+
+**Prueba** (`kernel/i1.sh`, QEMU con un segundo disco vacío):
+
+| # | Criterio |
+|---|---|
+| I1.1 | **Sin la persona, nada.** Sin aprobar, el disco vacío no cambia (su SHA-256) |
+| I1.2 | **Instala.** Aprobado, el disco tiene su GPT y sus tres particiones, y la del sistema es la imagen sellada, byte a byte |
+| I1.3 | **Arranca de él.** Sin el medio, el disco instalado arranca, el sello vale, y la pantalla de entrada enseña a la primera persona |
+
+## H1 · Sonido en un PC: Intel HD Audio
+
+D4 suena por `virtio-snd`, que solo existe en máquinas virtuales. Los PC tienen Intel HD Audio.
+
+**Diseño** (fijado el 2026-11-14, antes de construirlo):
+- **El driver `hda`**, en el anillo 3 como `virtio-snd`. Desde la especificación de Intel (High
+  Definition Audio 1.0a), con código propio:
+  - la controladora: CORB y RIRB, los descriptores de flujo y la lista de búferes;
+  - los códecs: recorre sus nodos y busca un camino de un convertidor a la salida de línea, al
+    altavoz o a los auriculares.
+- **Debajo del servidor de D4**, en el sitio de `virtio-snd`: el mismo `/dev/snd/pcmC0D0p` y las
+  mismas llamadas de ALSA.
+- **QEMU**: `intel-hda` con `hda-output`, y la salida a un WAV. El códec Realtek del PC de Marcos no
+  se prueba aquí, y se dice.
+
+**Prueba** (`kernel/h1.sh`):
+
+| # | Criterio |
+|---|---|
+| H1.1 | **Suena exacto.** Un WAV por `helix-play` en `intel-hda`: el WAV que graba QEMU tiene las mismas muestras |
+| H1.2 | **Como Linux.** El `snd-hda-intel` de Ubuntu, en la misma máquina, con `aplay`: la misma grabación |
+| H1.3 | **D4, igual.** D4 sigue pasando con `virtio-snd` |
