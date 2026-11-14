@@ -403,6 +403,11 @@ Lo que hay hoy, y le falta:
   que Archivos y leen `/system` y `/processes`, como Acerca de y Monitor. `serve.py` no
   tiene forma de ejecutar nada: la prueba busca `subprocess`, `os.system`, `exec` y
   similares, y no los encuentra.
+  - *Nota (2026-11-14)*: T1 (`docs/ampliacion.md`) lo cambia a propósito. Con `--terminal`,
+    `serve.py` ejecuta un programa, el intérprete de la persona, como ella (`ui/serve_pty.py`).
+    Sin `--terminal`, como aquí, sigue sin ejecutar nada. La prueba de H2 mira ahora eso: las
+    llamadas del código, leídas con `ast` (en `serve_pty.py`, solo `os.forkpty` y el `execve`
+    del intérprete), y que `POST /pty` dé 404.
 - **H3, los archivos** (`ui/vfs.js`). Renombrar, mover y copiar, sin pisar nunca lo que hay
   y sin meter una carpeta dentro de sí misma. La Papelera guarda de dónde vino cada cosa.
   Al restaurar, rehace las carpetas que falten y, si el nombre está ocupado, usa «nombre

@@ -1610,6 +1610,42 @@ navegador (`ui/vfs.js`).
   fuera (400 y 403 de `serve.py`) y, en la terminal, la casa de otra persona (`Permission denied`,
   del núcleo). Se escribe ahora y se corre al juntar las ramas, con la sesión de L1.
 
+**Construida en su rama, sin probar todavía en QEMU** (2026-11-14):
+- `ui/serve_files.py` (`/files`), `ui/serve_guard.py` (la llave de la sesión y las comprobaciones
+  de `Host`, `Origin` y `Content-Type`) y unas 30 líneas en `serve.py`: los argumentos y un
+  `extra()` que pasa `/?key=`, `/files` y `/pty` a sus módulos, detrás de `locked_out`.
+- En la página: `ui/files.js` (*Archivos*, *Notas* y *Papelera* sobre `/files`), `ui/viewer.js` (el
+  visor) y `ui/files.css`. En `apps.js`, `shell.js` e `index.html`, una línea por cosa: cada app
+  mira primero si hay ficheros de verdad, y el buscador de la barra también los busca.
+- Por el camino, al construir:
+  - en *Archivos*, elegir algo ya no vuelve a dibujar la vista, y los botones están siempre (los
+    que no valen, apagados). Si no, el segundo clic de un doble clic caía en otro sitio: los
+    botones nuevos empujaban la rejilla hacia abajo;
+  - «Restaurar» dice de dónde venía en la línea de abajo, no en el botón, por lo mismo;
+  - copiar acaba con un `sync`, para que en Hélix sea un solo *commit* y no uno por fichero;
+  - mover, renombrar, hacer carpetas y la papelera hacen `fsync` de sus carpetas: en Hélix,
+    cada uno es un *commit* del volumen de datos (V1), y así siguen ahí en el arranque siguiente.
+- Pruebas del anfitrión, todas pasadas:
+  - `ui/test/serve_files_test.py`: 26 de 26 en el Ubuntu 24.04 del contenedor, como `ana`; y en
+    Windows, 22 (las 4 de enlaces, permisos y modos de POSIX no se pueden allí);
+  - F1.1 (`ui/test/files_test.py`), 9 de 9 con `serve.py` en Windows y 9 de 9 con `serve.py` en
+    el contenedor, como `ana`: las carpetas de siempre y `user-dirs.dirs`, hacer, renombrar, la
+    papelera con su `.trashinfo`, sacar, editar (y preguntar si cambió en el disco), el visor,
+    «No hay ningún programa», la pantalla igual al disco, vaciar, y una página sin la llave;
+  - la parte de F1.3 que es de `serve.py`, en las dos: `../`, rutas absolutas y enlaces que salen,
+    400 y 403;
+  - el hito H (`ui/test/desktop_test.py`, sin `--home`), 8 de 8 con la ventana a 1600 px. A
+    1280 px se para en H4, también en `main` sin esta rama (07101b0): el aviso de la alarma tapa
+    el botón de cerrar del Reloj.
+- `ui/test/session_check.py` (F1.2 y F1.3 en Hélix) se probó en el contenedor, no en Hélix.
+- Falta:
+  - F1.2 y F1.3 en Hélix, con la sesión de L1 y dos arranques;
+  - que el disco de Hélix lleve los ficheros nuevos de `ui/`, y que L1 arranque `serve.py` con
+    `--home`, `--terminal` y `--key-file`, y el quiosco con la `url` de la llave.
+- Sin hacer: la nota rápida y el *Calendario* siguen en el sistema de prueba; una ruta con bytes
+  que no son UTF-8 se ve, pero no se abre por `GET` (el navegador no la sabe escribir en la
+  dirección); ni arrastrar, ni miniaturas.
+
 ## T1 · Una terminal de verdad en el escritorio
 
 Hoy la *Terminal* del escritorio es un cascarón con órdenes propias: no corre ningún programa.
@@ -1726,6 +1762,38 @@ Hoy la *Terminal* del escritorio es un cascarón con órdenes propias: no corre 
   las pestañas, copiar y pegar, y volver a las sesiones tras recargar.
 - T1.3 en Hélix: `ui/test/session_check.py` (el de F1) abre una sesión y comprueba que `id` dice la
   persona de la sesión.
+
+**Construida en su rama, sin probar todavía en QEMU** (2026-11-14):
+- `ui/serve_pty.py` (`/pty`), detrás de la llave de F1; `ui/vt.js` (el emulador, sin DOM),
+  `ui/vtview.js` (la vista y las teclas), `ui/vt.css`, y en `ui/terminal.js` la *Terminal* con
+  pestañas. Las órdenes propias de H2 siguen ahí, para cuando no hay `/pty`.
+- La comprobación de H2 en `ui/test/desktop_test.py` mira ahora lo que dice la nota de arriba,
+  leyendo las llamadas con `ast`; y `docs/sistema.md` lleva una nota en H2 que lo cuenta.
+- Por el camino, al construir:
+  - el historial se recorta de 256 en 256 líneas (guarda entre 5000 y 5256): quitar una a una,
+    con el historial lleno, movía las 5000 en cada línea nueva;
+  - la rejilla se mide en píxeles de la maqueta: mientras la ventana se abre está escalada, y
+    salían filas de menos;
+  - si el navegador corta una espera de `/pty/poll` (cambian las pestañas), `serve.py` ya no
+    escribe un error.
+- Pruebas del anfitrión, todas pasadas:
+  - `ui/test/vt_test.mjs` en Node: 25 de 25;
+  - `ui/test/terminal_test.py` (`serve.py` en el contenedor, como `ana`, con el `sh` de BusyBox;
+    Edge en el anfitrión): 6 de 6, con JIT y sin él (`JITLESS=1`, el `--jitless` de V8):
+    - T1.1: `ls --color` (la carpeta, azul brillante y en negrita; el programa, verde), `echo`,
+      y `printf` con 16, 256 y 24 bits, mirando la celda y el color con que se pinta; `stty
+      size` dice el tamaño de la rejilla, e `id`, `uid=1001(ana)`;
+    - T1.2: `busybox vi` en la pantalla alternativa, escribe dos líneas (una con ñ), `:wq`, y el
+      fichero del contenedor las tiene; `busybox top` pinta y sale con `q`;
+    - también dos pestañas, pegar (con 2004), copiar con doble clic y Ctrl+Mayús+C, volver a las
+      dos sesiones tras recargar la página, y que cerrar la ventana acaba sus intérpretes;
+  - el analizador, en Node sin JIT: unos 1,8 MB/s con `seq` y 3 MB/s con `ls --color`. En Hélix
+    no se ha medido: su WebKit sin JIT, en QEMU, irá bastante más lento.
+- `ui/test/session_check.py id` (T1.3) se probó en el contenedor, no en Hélix.
+- Falta: T1.3 en Hélix, con la sesión de L1. En Hélix, cada pestaña nueva copia la memoria de
+  `serve.py` (`fork` copia, no comparte); no se ha medido cuánto tarda.
+- Sin hacer: el ratón para los programas, recolocar las líneas al cambiar el ancho, y el teclado
+  numérico en modo de aplicación (se apunta, pero las teclas mandan lo mismo).
 
 ## C1 · Ventanas de programas
 
