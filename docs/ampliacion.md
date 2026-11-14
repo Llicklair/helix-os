@@ -1468,6 +1468,28 @@ verdad arranca en su pantalla gráfica, y la consola queda para cuando hace falt
     delante y `b1.py` lee en la foto la razón (`the desktop could not start`) y el «login:».
   - B1.4: los arranques de SYS, K1, U1 y P1, sin cambios.
 
+**Construida en su rama, sin probar todavía en QEMU** (2026-11-14):
+- En el núcleo: `startup.rs` (el arranque del sistema, con `system.boot`), `bootscreen.rs` (la
+  pantalla de arranque), `consoles.rs` (las consolas: quién tiene la pantalla y la entrada, la
+  página que nadie ve, los `ioctl` y `POLLPRI`), y lo poco que tocan en `linux.rs` (abrir `/dev/fb0`
+  y `/dev/input`, su `mmap`, `poll` y `read`), `input.rs` (Ctrl+Alt+F1 y F2), `screen.rs`,
+  `task.rs` (`spawn_from_disk_as`) y `system.rs` (`start_desktop`). La prueba, `tests_b1.rs`.
+- `helix-launch --desktop`, `kernel/desktop.d/escritorio`, el modo `desktop` y el entorno en las
+  líneas de servicio, y sus registros 0600 en ese arranque. `helix-display` y `helix-term` reclaman
+  su consola, dejan de pintar detrás y lo pintan todo al volver; `helix-display` ya no dice las
+  teclas en su registro si se lo piden (`HELIX_DISPLAY_KEYS=quiet`). `kernel/accounts.py` tiene
+  `helix-system`.
+- `kernel/b1.sh` y `b1.py`.
+- Compilan el núcleo, el cargador, `helix-launch`, `helix-display`, `helix-term` y `linux-check`, y
+  `cargo fmt --check` del espacio de trabajo pasa. Ninguna prueba de arranque se ha corrido: QEMU
+  es de N13 durante la tanda.
+- Lo que falta para correrla: que `run.sh` meta en el disco `/usr/bin/helix-session`,
+  `/etc/helix/desktop.d/*` y los ficheros nuevos de `ui/`, y un brazo `ONLY=B1`. Y que el escritorio
+  cargue en el núcleo propio (N13): sin eso, B1.1 no ve la pantalla de entrada.
+- Sin probar, y donde puede fallar: que WebKit acepte la conexión de `WAYLAND_SOCKET` (L1); el
+  cambio de páginas del `mmap` con más de una CPU (la mejora 13 tendría que avisar a las demás), y
+  que el aviso de `POLLPRI` llegue a tiempo.
+
 ## L1 · Entrar desde el escritorio
 
 **Diseño** (fijado el 2026-11-14, antes de construirlo):
@@ -1607,6 +1629,28 @@ verdad arranca en su pantalla gráfica, y la consola queda para cuando hace falt
     `helix`, sus procesos son 1000, y `linux-check entra helix ... ls /home/ana` da `Permission
     denied`.
 
+**Construida en su rama, sin probar todavía en QEMU** (2026-11-14):
+- `kernel/helix-session`: el gestor, el hijo que entra y la sesión, con la conexión de la pantalla
+  pasada por `WAYLAND_SOCKET` y `SCM_RIGHTS`, el secreto de cada servidor, el cierre de sesión con
+  `kill(-1, ...)`, la zona horaria de la persona y lo que la sesión pide a los servicios del sistema
+  (`ask`).
+- En `ui/`: `serve_session.py` (lo importa `serve.py`, con cuatro líneas en él), `greeter.html`,
+  `greeter.js` y `greeter.css`; en `session.js`, `sessionInfo()`, `logout()` y `accountLock()`; en
+  `shell.js`, «Cerrar sesión» y «Bloquear» en el menú de apagar (por `addPowerItem` de `power.js`
+  de S2 donde está) y «cerrar sesión» en la búsqueda de Inicio; *Ajustes › Bloqueo* y el
+  asistente del primer arranque, con la contraseña de la cuenta.
+- La prueba: `tests_l1.rs`, `kernel/l1.sh` y `l1.py`, sin correr. En el anfitrión,
+  `ui/test/greeter_test.py` (Playwright y Edge sin pantalla, contra `serve.py --greeter` y un
+  `helix-session` de mentira): 11 de 11, el secreto y su cookie, las personas con su nombre y su
+  inicial, el teclado, «Contraseña incorrecta» a los 2,0 s, la entrada, nada del escritorio, dos
+  fotos iguales y una persona nueva que aparece; y el bloqueo de la cuenta, que solo escribe el
+  nombre de la propia sesión. `ui/test/desktop_test.py`: H1 a H3, H5, H6, I7 y J5 pasan; H4 (el
+  aviso del temporizador «té», que espera 15 s) falló en dos ejecuciones y pasó en la tercera, y con
+  el `ui/` de `main` también falló una vez: no viene de estos cambios.
+- Sin probar: que GTK y WebKit tomen `WAYLAND_SOCKET` (con `GDK_BACKEND=wayland`); que el
+  `serve.py` de una persona arranque en el núcleo propio (lo de N13); y el reparto de `ask` con los
+  sockets de S2, cuyo formato (`HVOL`, `helix-time`) no he visto.
+
 ## U2 · Contraseñas y cuentas nuevas
 
 Las cuentas de U1 están en el disco sellado, que no se escribe. Un sistema de verdad deja cambiar
@@ -1700,6 +1744,20 @@ la contraseña y hacer cuentas nuevas.
     (`greeter: people ...`), `luis` entra por ella (QMP) y su sesión es suya; `ls -ld /home/luis`,
     `drwx------` de `luis` (U2.3);
   - arranque 2: `nueva-ana` entra y `puerta-ana` no (U2.1); `luis` sigue y entra.
+
+**Construida en su rama, sin probar todavía en QEMU** (2026-11-14):
+- En el núcleo: `accounts_text.rs` (juntar las cuentas, sin nada del núcleo), `accounts.rs` (su
+  hilo, `/dev/helix/passwd`, hacer la cuenta y la contraseña en la consola de la persona), y en
+  `login.rs` (entra con lo juntado), `person.rs` (el tipo `account`, `key_event`, `settle`),
+  `linux.rs` (`/dev/helix/passwd`) y `procfs.rs` (`/etc/passwd` y `/etc/group` juntados).
+  `linux-check clave`.
+- En `ui/`: `people.js` (*Ajustes › Personas*) y sus tres llamadas en `serve_session.py`.
+- La prueba: `tests_u2.rs`, `kernel/u2.sh` y `u2.py`, sin correr. En el anfitrión,
+  `kernel/accounts-test.rs` (`rustc --test`): 6 de 6, las cuentas de datos no tapan las selladas,
+  la contraseña de datos manda, los números no se repiten, los nombres, las líneas de `shadow` y
+  los formatos de U1.
+- Sin probar: todo lo del núcleo, también que el *commit* de `/home/.helix` vuelva en el segundo
+  arranque, y *Ajustes › Personas* en un navegador (solo compila y carga).
 
 ## R2 · El escritorio con la red
 
