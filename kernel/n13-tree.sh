@@ -33,8 +33,11 @@ rm -rf "$DEST/etc/init.d" "$DEST/etc/cron.daily" "$DEST/etc/logrotate.d" "$DEST/
 tar -xf "$OUT/n13/generated.tar" -C "$DEST"
 install -D -m 0755 "$OUT/n13/helix-kiosk" "$DEST/usr/bin/helix-kiosk"
 mkdir -p "$DEST/usr/share/helix/ui"
-for f in index.html shell.css shell.js apps.js clock.js icons.js session.js terminal.js vfs.js composition.json serve.py; do
-  cp "$OUT/n13/ui/$f" "$DEST/usr/share/helix/ui/$f"
+# Every file of the shell (its pages, styles, modules and their server, which imports the modules
+# of each area), but not the state a person keeps on the development machine (*.local.json).
+for f in "$OUT"/n13/ui/*.html "$OUT"/n13/ui/*.css "$OUT"/n13/ui/*.js "$OUT"/n13/ui/*.py "$OUT"/n13/ui/*.json; do
+  case "$f" in *.local.json) continue ;; esac
+  cp "$f" "$DEST/usr/share/helix/ui/"
 done
 install -D -m 0644 "$K/n13-steps.sh" "$DEST/usr/share/helix/n13-steps.sh"
 mkdir -p "$DEST/etc"
