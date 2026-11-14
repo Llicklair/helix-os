@@ -41,7 +41,7 @@ const ORIGIN: &str = "http://127.0.0.1:8090";
 const PORT: u16 = 8090;
 /// What Hélix's rules ask of WebKit (kernel/desktop.sh, hito N13): no JIT, Mesa's softpipe, Skia
 /// on the CPU, no DMA-BUF nor compositing, no GStreamer plugins.
-const KIOSK_ENV: [(&str, &str); 7] = [
+const KIOSK_ENV: [(&str, &str); 8] = [
     ("JSC_useJIT", "0"),
     ("GALLIUM_DRIVER", "softpipe"),
     ("DRAW_USE_LLVM", "0"),
@@ -49,6 +49,8 @@ const KIOSK_ENV: [(&str, &str); 7] = [
     ("WEBKIT_DISABLE_DMABUF_RENDERER", "1"),
     ("WEBKIT_DISABLE_COMPOSITING_MODE", "1"),
     ("GST_PLUGIN_SYSTEM_PATH_1_0", "/nonexistent"),
+    // GTK on Wayland with the connection it is given (WAYLAND_SOCKET), and no WAYLAND_DISPLAY.
+    ("GDK_BACKEND", "wayland"),
 ];
 /// How many times the session starts its server or its kiosk again before it ends itself.
 const RESTARTS: u32 = 3;
