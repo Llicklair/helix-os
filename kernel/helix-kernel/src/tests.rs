@@ -201,6 +201,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_d4::run(&mut r);
         verdict(r)
     }
+    // ampliacion.md, H1: the boot of sound on HD Audio (kernel/h1.sh).
+    if crate::tests_h1::boot() {
+        arch::enable_interrupts();
+        crate::tests_h1::run(&mut r);
+        verdict(r)
+    }
     // Mejora 11: the boot of a disk that can be written (kernel/m11.sh) tests only its C3.
     if crate::tests_m11::written_boot() {
         arch::enable_interrupts();
