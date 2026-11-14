@@ -139,11 +139,20 @@ def watch(qmp, serial, folder, seconds):
             seen.append(k)
             print(f"[b1] the screen: {k}", flush=True)
         time.sleep(2)
-    # One more, now that the greeter is said to be there.
-    k = kind(p.picture())
-    if seen[-1:] != [k]:
-        seen.append(k)
-    order = [s for s in seen if s != "ground"]
+    # One more, now that the greeter is said to be there: WebKit paints it a moment after the
+    # kiosk says it loaded, so for a minute at most, until it is there.
+    for _ in range(30):
+        k = kind(p.picture())
+        if seen[-1:] != [k]:
+            seen.append(k)
+            print(f"[b1] the screen: {k}", flush=True)
+        if k == "greeter":
+            break
+        time.sleep(2)
+    # What the firmware shows before the kernel is the firmware's, not Hélix's: from the boot
+    # screen on.
+    kernel = seen[seen.index("boot"):] if "boot" in seen else seen
+    order = [s for s in kernel if s != "ground"]
     p.check("B1.1 the boot screen first, then the greeter", order[:1] == ["boot"] and order[-1:] == ["greeter"] and "other" not in order,
             f"(the screens, in order: {seen})")
     time.sleep(5)

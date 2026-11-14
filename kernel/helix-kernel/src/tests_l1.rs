@@ -53,6 +53,8 @@ pub fn run(r: &mut Report) {
 
     // L1.1: the people.
     let shown = up && sessions(&mut s, "greeter shown", 1, LOADS);
+    // The greeter's page asks for the people once it is shown: their line comes a moment after.
+    until(60, || kernel_text(SESSIONS_LOG).contains("greeter: people"));
     let log = kernel_text(SESSIONS_LOG);
     let people = log.lines().rev().find(|l| l.contains("greeter: people")).unwrap_or("").to_string();
     let both = people.contains("helix (Hélix)") && people.contains("ana (Ana)") && !people.contains("helix-system");
