@@ -1,0 +1,23 @@
+/* ampliacion.md, R2 and S2: the network's panel, the volume, the date and the time. On top of
+   shell.css, with its tokens. */
+.net-panel .net-state { gap: 12px; margin-bottom: 10px; }
+.net-panel .net-state .net-say { font-size: 16px; }
+.net-panel .net-facts { margin: 6px 0 12px; }
+.net-panel .net-note { margin-top: 10px; }
+.net-panel .net-said { margin-top: 8px; }
+.net-panel .net-state[data-state="connected"] { color: var(--accent); }
+
+#sound-panel { width: min(320px, calc(100% - 24px)); }
+#sound-panel h3 { margin: 0 0 10px; }
+.sound-controls .volume-row { flex-wrap: nowrap; gap: 10px; margin-bottom: 10px; }
+.sound-controls .volume-bar { flex: 1; min-width: 120px; accent-color: var(--accent); }
+.sound-controls .volume-value { min-width: 3.5em; text-align: right; color: var(--muted); }
+.sound-controls .volume-mute[aria-pressed="true"] { color: var(--isolate); }
+.sound-controls input:disabled, .sound-controls button:disabled { opacity: .5; cursor: default; }
+
+.datetime-panel .datetime-now { font-size: 44px; font-weight: 300; letter-spacing: 1px; }
+.datetime-panel .datetime-day { color: var(--muted); margin-top: 2px; }
+.datetime-panel .datetime-offset { font-size: 13px; }
+.datetime-panel .datetime-sync p { margin: 6px 0; }
+.datetime-panel .datetime-said { margin-top: 8px; }
+#sound-panel { background: var(--window-solid); }

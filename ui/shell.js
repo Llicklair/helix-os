@@ -12,8 +12,12 @@
 // loads. The first time, the assistant of the first boot covers it (setup.js, hito I). Notifications are kept on the machine (/notifications), alarms and timers too
 // (clock.js), and everything can be done with the keyboard.
 import { initClock } from "./clock.js";
+import { initTime } from "./datetime.js";
 import { icon } from "./icons.js";
 import { makeApps, plain } from "./apps.js";
+import { initNetwork } from "./network.js";
+import { askPower, initPower } from "./power.js";
+import { initSound } from "./sound.js";
 import { lockedByServer, lockNow, startLocked, watchUse } from "./session.js";
 import { startSetup } from "./setup.js";
 import { flush, initVfs, vfs } from "./vfs.js";
@@ -422,10 +426,7 @@ function coreState() {
 }
 
 function renderWidgets() {
-  const now = new Date();
-  $("w-time").textContent = now.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
-  const date = now.toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long" });
-  $("w-date").textContent = date.charAt(0).toUpperCase() + date.slice(1);
+  // The clock and the date: datetime.js (ampliacion.md, S2).
   const state = coreState();
   for (const id of ["w-core-orb", "dock-core-orb"]) $(id).className = "core" + (id === "dock-core-orb" ? " small" : "") + (state === "calm" ? "" : " " + state);
   $("pulse").className = "pulse" + (state === "calm" || state === "watch" ? "" : " " + state);
@@ -501,9 +502,6 @@ function renderTray() {
   const count = notifications.filter((n) => !n.read).length;
   $("tray-bell-count").textContent = count ? String(Math.min(count, 99)) : "";
   $("tray-bell").setAttribute("aria-label", `Notificaciones: ${count} sin leer${dnd ? ", no molestar" : ""}`);
-  const now = new Date();
-  $("tray-time").textContent = now.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
-  $("tray-date").textContent = now.toLocaleDateString("es-ES", { day: "numeric", month: "short" });
   renderWidgets();
 }
 
@@ -694,35 +692,8 @@ function cycleWindows(back) {
 }
 
 // --- Start --------------------------------------------------------------------------------------------
-// --- Power: the shell can only ask; a root unit of the machine does it (helix-power.path) ---
+// --- Power: power.js (ampliacion.md, S2: through E1's helix-launch) -----------------------------
 const QUICK_NOTE = ["Documentos", "Nota rápida.txt"];
-
-function askPower(action) {
-  const word = action === "reboot" ? "Reiniciar" : "Apagar";
-  closeStart();
-  $("dialog").replaceChildren(el("div", { class: "dialog-box", role: "dialog", "aria-label": `${word} el equipo` },
-    el("h2", { text: `¿${word} el equipo?` }),
-    el("p", { text: "Lo que tengas abierto en el escritorio ya está guardado en el disco de este equipo." }),
-    el("div", { class: "row" },
-      el("button", { class: "btn", type: "button", text: "Cancelar", on: { click: () => { $("dialog").hidden = true; } } }),
-      el("button", { class: "btn primary", type: "button", text: word, on: { click: () => { $("dialog").hidden = true; power(action); } } }))));
-  $("dialog").hidden = false;
-}
-
-async function power(action) {
-  let r = null;
-  try {
-    r = await fetch("/power", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action }) });
-  } catch { /* no server */ }
-  if (!r?.ok) {
-    notify({ title: action === "reboot" ? "Reiniciar" : "Apagar",
-      text: r?.status === 501 ? "Este escritorio corre en un navegador, fuera de un equipo Hélix: aquí no hay nada que apagar." : "No he podido pedírselo al equipo." });
-    return;
-  }
-  $("lock-time").textContent = action === "reboot" ? "Reiniciando…" : "Apagando…";
-  $("lock-date").textContent = "Hasta ahora.";
-  $("lock").hidden = false;
-}
 
 async function main() {
   // Locked: the lock screen, and nothing else (the server would not give it anyway).
@@ -754,11 +725,11 @@ async function main() {
   const note = $("w-note");
   note.value = vfs.read(QUICK_NOTE) || "";
   note.addEventListener("input", () => vfs.write(QUICK_NOTE, note.value));
-  $("tray-net").append(icon("wifiOff", 18));
-  $("tray-vol").append(icon("volume", 18));
+  // ampliacion.md, R2 and S2: the network's and the volume's indicators.
+  initNetwork(() => { closeStart(); openApp("settings", undefined, { page: "network" }); });
+  initSound(el);
   $("tray-bell").prepend(icon("bell", 18));
   $("tray-shield").addEventListener("click", () => openApp("security"));
-  $("tray-net").addEventListener("click", () => notify({ title: "Red", text: "Hélix no se conecta a nada sin que se lo pidas. Ninguna app tiene permiso de red.", quiet: true }));
   $("tray-bell").addEventListener("click", () => { renderCenter(); $("center").hidden = !$("center").hidden; $("start").hidden = true; });
   $("center-clear").addEventListener("click", () => { notifications = []; saveNotifications(); renderCenter(); renderTray(); });
   $("center-read").addEventListener("click", () => { for (const n of notifications) n.read = true; saveNotifications(); renderCenter(); renderTray(); });
@@ -771,9 +742,7 @@ async function main() {
     const menu = $("power-menu");
     menu.hidden = !menu.hidden;
   });
-  $("power-menu").replaceChildren(
-    el("button", { class: "power-item", type: "button", on: { click: () => askPower("reboot") } }, icon("helix", 16), el("span", { text: "Reiniciar" })),
-    el("button", { class: "power-item", type: "button", on: { click: () => askPower("poweroff") } }, icon("power", 16), el("span", { text: "Apagar" })));
+  initPower({ el, notify, closeStart });
   $("start-input").addEventListener("input", (e) => filterStart(e.target.value));
   $("start-input").addEventListener("keydown", (e) => {
     if (e.key !== "Enter") return;
@@ -819,6 +788,7 @@ async function main() {
   setInterval(renderTray, 15000);
   watchUse(() => comp.user, flush);
   initClock((title, text) => notify({ title, text, alert: true }));
+  initTime();
   // For looking at the shell while working on it: ?open=files,settings opens those apps,
   // ?start opens the start menu.
   const params = new URLSearchParams(location.search);

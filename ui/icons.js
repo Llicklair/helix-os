@@ -14,6 +14,16 @@ const PATHS = {
   search: ["M11 4a7 7 0 1 0 0 14a7 7 0 1 0 0-14z", "M20 20l-4-4"],
   wifiOff: ["M3 3l18 18", "M8.5 16.5a5 5 0 0 1 7 0", "M5 13a10 10 0 0 1 5-2.7", "M14 10.3A10 10 0 0 1 19 13", "M12 20h.01"],
   volume: ["M4 10h4l5-4v12l-5-4H4z", "M16 9a4 4 0 0 1 0 6", "M18.5 6.5a8 8 0 0 1 0 11"],
+  // ampliacion.md, S2: the volume, low and silenced.
+  volumeLow: ["M4 10h4l5-4v12l-5-4H4z", "M16 9a4 4 0 0 1 0 6"],
+  volumeMute: ["M4 10h4l5-4v12l-5-4H4z", "M16 9.5l5 5", "M21 9.5l-5 5"],
+  // ampliacion.md, R2: the wired network: connected, waiting for an address, the cable out, off,
+  // and no card at all.
+  lan: ["M9.5 3h5v4h-5z", "M3 16h5v4H3z", "M16 16h5v4h-5z", "M12 7v5", "M5.5 16v-4h13v4"],
+  lanWait: ["M9.5 3h5v4h-5z", "M3 16h5v4H3z", "M16 16h5v4h-5z", "M12 9h.01", "M5.5 12h.01", "M12 12h.01", "M18.5 12h.01"],
+  lanUnplugged: ["M7 2v3", "M11 2v3", "M5 5h8v3.5a4 4 0 0 1-8 0z", "M9 12.5v2.5", "M14 17h7v4h-7z", "M16.5 19h.01", "M18.5 19h.01"],
+  lanOff: ["M9.5 3h5v4h-5z", "M3 16h5v4H3z", "M16 16h5v4h-5z", "M12 7v5", "M5.5 16v-4h13v4", "M3 3l18 18"],
+  lanNone: ["M3 6h18v10H3z", "M6 16v3", "M10 16v3", "M14 16v3", "M7 9.5h4v3H7z", "M3 3l18 18"],
   bell: ["M6 16V11a6 6 0 1 1 12 0v5l2 2H4z", "M10 20a2 2 0 0 0 4 0"],
   power: ["M12 3v8", "M6.5 6.5a8 8 0 1 0 11 0"],
   lock: ["M6 11h12v9H6z", "M8.5 11V8a3.5 3.5 0 0 1 7 0v3"],
