@@ -229,6 +229,42 @@ class Sockets(unittest.TestCase):
         self.assertEqual((got, serve_system.LAST_SYNC["said"]["line"]), ([b"sync\n"], "ok moved 12 ms, server 10.0.2.2, delay 3 ms"))
         srv.close()
 
+    @unittest.skipUnless(hasattr(socket, "send_fds"), "no SCM_RIGHTS here")
+    def test_the_sound_through_the_session(self):
+        """L1's note on the sound: in a person's session the connection to helix-sound comes from
+        the session (`sound` on its link, a descriptor back), not from the socket itself."""
+        import serve_session
+        path = os.path.join(self.dir, "sound.sock")
+        got = []
+        srv = self.serve_once(path, lambda d: struct.pack("<iHH", 0, 70, 0), got)
+        ours, theirs = socket.socketpair()
+        asked = []
+
+        def session():
+            # The session's side of the link: each `sound` gets a new connection to the server.
+            f = theirs.makefile("rb")
+            for line in f:
+                asked.append(line)
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+                    c.connect(path)
+                    socket.send_fds(theirs, [b"ok\n"], [c.fileno()])
+        threading.Thread(target=session, daemon=True).start()
+        serve_system.configure(sound_socket=path, state_dir=self.state)
+        before = (serve_session.SESSION_SOCKET, serve_system.SOUND_FD)
+        serve_session.SESSION_SOCKET, serve_system.SOUND_FD = ours, serve_session.sound_fd
+        try:
+            self.assertEqual(serve_system.sound_get(None), (200, {"available": True, "volume": 70, "muted": False}))
+            self.assertEqual(serve_system.sound_post({"muted": True})[0], 200)
+        finally:
+            serve_session.SESSION_SOCKET, serve_system.SOUND_FD = before
+        # Three connections (ask; then ask and set), each asked of the session.
+        self.assertEqual(asked, [b"sound\n"] * 3)
+        self.assertEqual([d[:4] for d in got], [b"HVOL"] * 3)
+        self.assertEqual(struct.unpack("<IHHI", got[2][4:16]), (1, 70, 1, 0))
+        srv.close()
+        ours.close()
+        theirs.close()
+
     @unittest.skipUnless(os.environ.get("HELIX_SOUND_BIN"), "HELIX_SOUND_BIN: a folder with helix-sound and helix-volume")
     def test_the_real_sound_server(self):
         """helix-sound itself, with no sound device: the volume is asked, changed, kept, and the

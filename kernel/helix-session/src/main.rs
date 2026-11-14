@@ -33,6 +33,8 @@ use std::time::{Duration, Instant};
 const DISPLAY: &str = "/tmp/helix/display/wayland-0";
 /// C1: helix-display's control socket, next to its display socket (the session asks `ctl`).
 const CTL: &str = "/tmp/helix/display/helix-display.ctl";
+/// helix-sound's socket (D4, S2): the system account's; a session gets a connection to it.
+const SOUND: &str = "/tmp/helix/sound.sock";
 const RUN: &str = "/tmp/helix/session";
 const GREETER_SOCKET: &str = "/tmp/helix/session/greeter.sock";
 const UI: &str = "/usr/share/helix/ui/serve.py";
@@ -358,15 +360,14 @@ fn greeter(listener: &UnixListener) -> Result<Entered, String> {
 
 /// What a session may ask of the system's services, whose sockets are the system's account's and
 /// no person's (L1's design, 2026-11-14): the socket, if this line may go there. Only powering
-/// off or rebooting of helix-launch (never stopping a service); helix-sound's volume (its HVOL
-/// lines) and helix-time's (S2's), one short line each.
+/// off or rebooting of helix-launch (never stopping a service), and helix-time's lines (S2's).
+/// The sound is not a line (HVOL is binary, HSND samples): it goes as a connection (`sound`).
 fn brokered(service: &str, line: &str) -> Option<&'static str> {
     if line.is_empty() || line.len() > 200 || line.contains(['\n', '\0']) {
         return None;
     }
     match service {
         "launch" if line == "poweroff" || line == "reboot" => Some("/tmp/helix/launch.sock"),
-        "sound" if line.starts_with("HVOL") => Some("/tmp/helix/sound.sock"),
         "time" => Some("/tmp/helix/time.sock"),
         _ => None,
     }
@@ -428,8 +429,13 @@ fn session(mut e: Entered) {
             return;
         }
         match line(&mut e.link, 500) {
-            Some(l) if l == "wayland" || l == "ctl" => {
-                let sent = match connection(if l == "ctl" { CTL } else { DISPLAY }) {
+            Some(l) if l == "wayland" || l == "ctl" || l == "sound" => {
+                let path = match l.as_str() {
+                    "ctl" => CTL,
+                    "sound" => SOUND,
+                    _ => DISPLAY,
+                };
+                let sent = match connection(path) {
                     Ok((way, kept)) => {
                         let n = sys::send_fd(e.link.as_raw_fd(), b"ok\n", way.as_raw_fd());
                         sys::close(kept);
@@ -521,7 +527,8 @@ fn more_display(link: &mut UnixStream) -> Option<RawFd> {
     more(link, "wayland")
 }
 
-/// A new connection from the manager: `wayland` (the display) or `ctl` (C1: its control socket).
+/// A new connection from the manager: `wayland` (the display), `ctl` (C1: its control socket) or
+/// `sound` (helix-sound's, one for each request).
 fn more(link: &mut UnixStream, what: &str) -> Option<RawFd> {
     link.write_all(format!("{what}\n").as_bytes()).ok()?;
     let mut buf = [0u8; 8];
@@ -634,7 +641,7 @@ fn session_main(name: &str) -> ! {
                     let got = link.write_all(format!("{l}\n").as_bytes()).ok().and_then(|_| answered(&mut link));
                     answer(&mut theirs, &got.unwrap_or_else(|| b"error the session manager did not answer".to_vec()));
                 }
-                Some(what @ ("wayland" | "ctl")) => match more(&mut link, what) {
+                Some(what @ ("wayland" | "ctl" | "sound")) => match more(&mut link, what) {
                     Some(fd) => {
                         sys::send_fd(theirs.as_raw_fd(), b"ok\n", fd);
                         sys::close(fd);

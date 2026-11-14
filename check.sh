@@ -30,13 +30,25 @@ step "the Hélix kernel, its UEFI loader and its test programs build, with no pa
     cargo build -q --release -p helix-user --target x86_64-unknown-none --target-dir target/user
   HELIX_USER_DIR="$(pwd -W 2> /dev/null || pwd)/target/user/x86_64-unknown-none/release" \
     cargo build -q --release -p helix-kernel --target x86_64-unknown-none
-  cargo build -q --release -p linux-bench -p linux-check -p helix-launch -p helix-api -p helix-sound -p helix-term --target x86_64-unknown-linux-musl
+  cargo build -q --release -p linux-bench -p linux-check -p helix-launch -p helix-api -p helix-display -p helix-sound -p helix-term -p helix-time -p helix-session -p helix-install --target x86_64-unknown-linux-musl
   HELIX_KERNEL_ELF="$(pwd -W 2> /dev/null || pwd)/target/x86_64-unknown-none/release/helix-kernel" \
     cargo build -q --release -p helix-boot --target x86_64-unknown-uefi
   # Hito N15: the network stack's own tests, on the host (two stacks on a cable in memory).
   cargo test -q -p helix-net 2>&1 | grep -E '^test result|FAILED|panicked' | grep -v ' 0 passed' | sed 's/^/  /'
   cargo test -q -p helix-net > /dev/null 2>&1
+  # The fourth batch (docs/ampliacion.md): I1's installer (GPT, CRC32, FAT32, the data volume,
+  # PBKDF2), on the host.
+  cargo test -q -p helix-install 2>&1 | grep -E '^test result|FAILED|panicked' | grep -v ' 0 passed' | sed 's/^/  /'
+  cargo test -q -p helix-install > /dev/null 2>&1
 )
+# H1's codec logic and U2's merge of the accounts, which touch no hardware: plain rustc tests.
+mkdir -p target/hda-tests target/accounts-tests
+rustc --edition 2024 --test kernel/helix-user/src/bin/hda/tests.rs --out-dir target/hda-tests
+target/hda-tests/tests -q 2>&1 | grep -E '^test result|FAILED|panicked' | sed 's/^/  /'
+rustc --edition 2024 --test kernel/accounts-test.rs --out-dir target/accounts-tests
+target/accounts-tests/accounts-test -q 2>&1 | grep -E '^test result|FAILED|panicked' | sed 's/^/  /'
+target/hda-tests/tests -q > /dev/null 2>&1
+target/accounts-tests/accounts-test -q > /dev/null 2>&1
 if grep -q '^source = ' kernel/Cargo.lock; then
   echo "  kernel/Cargo.lock has packages from outside the repository:"
   grep -B2 '^source = ' kernel/Cargo.lock | grep '^name' | sed 's/^/    /'

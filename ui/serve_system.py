@@ -41,6 +41,9 @@ POWER_ACTIONS = ("poweroff", "reboot")
 # helix-launch and helix-time are the system account's, and the session asks them through
 # helix-session (serve_session.broker), which checks what may go. serve.py sets it there.
 BROKER = None
+# And helix-sound's socket is too: there a connection to it comes from the session (a function
+# that gives a connected descriptor, or None). serve.py sets it there.
+SOUND_FD = None
 # The sound server's control (helix_sound::VOLUME_MAGIC) and what it plays.
 HVOL, HSND = b"HVOL", b"HSND"
 RATE = 48000
@@ -281,6 +284,26 @@ def sound_available_here():
     return hasattr(socket, "AF_UNIX") and os.path.exists(SOUND_SOCKET)
 
 
+def sound_connection(timeout):
+    """A connection to the sound server: from the session (SOUND_FD) in a person's session, or
+    the socket itself."""
+    if SOUND_FD is not None:
+        fd = SOUND_FD()
+        if fd is None:
+            raise OSError("the session gave no connection to the sound server")
+        s = socket.socket(fileno=fd)
+    else:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            s.settimeout(timeout)
+            s.connect(SOUND_SOCKET)
+        except OSError:
+            s.close()
+            raise
+    s.settimeout(timeout)
+    return s
+
+
 def recv_exactly(s, n):
     data = b""
     while len(data) < n:
@@ -295,9 +318,7 @@ def volume_request(order, volume=0, muted=False):
     """HVOL to the sound server: order 0 asks, 1 sets. (volume, muted), or None without a server."""
     if not sound_available_here():
         return None
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-        s.settimeout(5)
-        s.connect(SOUND_SOCKET)
+    with sound_connection(5) as s:
         s.sendall(HVOL + struct.pack("<IHHI", order, volume, 1 if muted else 0, 0))
         status, got, mute = struct.unpack("<iHH", recv_exactly(s, 8))
     if status != 0:
@@ -369,9 +390,7 @@ def test_tone():
 def play(samples):
     """`samples` to the sound server, as helix-play does: its header, its answer, the samples, and
     the frames it took once they are written to the device."""
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-        s.settimeout(10)
-        s.connect(SOUND_SOCKET)
+    with sound_connection(10) as s:
         s.sendall(HSND + struct.pack("<IHHI", RATE, 2, 16, 0))
         if struct.unpack("<i", recv_exactly(s, 4))[0] != 0:
             return

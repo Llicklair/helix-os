@@ -220,7 +220,7 @@ def session_request(what):
         try:
             SESSION_SOCKET.settimeout(15)
             SESSION_SOCKET.sendall(what.encode() + b"\n")
-            if what not in ("wayland", "ctl"):
+            if what not in ("wayland", "ctl", "sound"):
                 return "sent", None
             msg, fds, _, _ = socket.recv_fds(SESSION_SOCKET, 16, 1)
             return msg.decode(errors="replace").strip(), (fds[0] if fds else None)
@@ -238,6 +238,12 @@ def ctl_fd():
     """C1's way to helix-display's control socket in a session (the taskbar's list of windows):
     a connected descriptor, or None."""
     return session_request("ctl")[1]
+
+
+def sound_fd():
+    """A new connection to helix-sound in a session (L1's note on the sound): a connected
+    descriptor, or None. One for each request: the server answers or plays, and closes it."""
+    return session_request("sound")[1]
 
 
 def broker(service, line):

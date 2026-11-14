@@ -616,6 +616,7 @@ def main():
     if serve_session.SESSION_SOCKET is not None:
         serve_system.BROKER = serve_session.broker  # L1: the system's services, through the session
         serve_windows.CTL_FD = serve_session.ctl_fd  # C1 in a session: helix-display's sockets
+        serve_system.SOUND_FD = serve_session.sound_fd  # and helix-sound's (L1's note on the sound)
         serve_windows.WAYLAND_FD = serve_session.wayland_fd
     # F1 and T1: the person's files and shell, only for the page that has the session's key.
     serve_files.configure(args.home)

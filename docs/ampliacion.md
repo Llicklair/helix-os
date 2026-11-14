@@ -1622,6 +1622,15 @@ verdad arranca en su pantalla gráfica, y la consola queda para cuando hace falt
   de `sound`, las líneas `HVOL` del volumen; de `time`, una línea corta. En `serve_session.py`,
   `broker(servicio, línea)`. La zona horaria de la persona (`~/.config/helix/timezone`, de S2) va en
   `TZ` a todo lo de su sesión, y el reloj de la pantalla de bloqueo la usa.
+- **Nota** (2026-11-14, al juntar las piezas y antes de probarlo en QEMU): el sonido no cabe en
+  `ask`. `HVOL` es binario (16 bytes, no una línea) y `HSND` manda muestras, no una línea corta.
+  Así que el sonido va como la pantalla: `serve.py` pide `sound` por su enlace, la sesión se lo pide
+  al gestor, y el gestor, como cuenta del sistema, abre una conexión nueva a
+  `/tmp/helix/sound.sock` y se la pasa (`SCM_RIGHTS`), como hace con `wayland` y `ctl`. Una conexión
+  para cada petición: `helix-sound` contesta un `HVOL` o toca un `HSND` y la cierra. Solo la pide la
+  sesión que hay, la de la pantalla. `serve_system.py` la usa si la tiene (`SOUND_FD`), y si no,
+  abre el socket como antes (fuera de una sesión). La línea `sound` de `ask` deja de hacer falta y
+  se quita.
 - **La prueba** (`kernel/l1.sh`, `l1.py`, `tests_l1.rs`): el arranque del sistema de B1 con un
   volumen de datos (`/home/ana`), y `l1.boot`. QMP hace de persona con el teclado (y Super, Intro,
   las flechas). El núcleo de prueba lee los registros (`sesiones.log`, los de `serve.py`) y
