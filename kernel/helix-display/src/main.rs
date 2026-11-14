@@ -959,7 +959,7 @@ fn main() {
         }
     };
     // B1: console 1 of the kernel's (HELIX_CONSOLE_CLAIM); on Linux, ENOTTY, and nothing changes.
-    let claimed = sys::ioctl(screen.fd(), CONSOLE_CLAIM, 1 as *mut u8);
+    let claimed = sys::ioctl(screen.fd(), CONSOLE_CLAIM, std::ptr::without_provenance_mut(1));
     if claimed == -1 || claimed == -13 {
         println!("helix-display: the kernel did not give it the screen (error {})", -claimed);
         std::process::exit(1);

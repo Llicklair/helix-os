@@ -47,6 +47,10 @@ name = "helix-policy"
 version = "0.1.0"
 
 [[package]]
+name = "helix-session"
+version = "0.1.0"
+
+[[package]]
 name = "helix-sound"
 version = "0.1.0"
 
