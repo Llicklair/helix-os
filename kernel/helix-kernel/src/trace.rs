@@ -10,6 +10,7 @@ fn traced(name: &str) -> bool {
     // Hito N15: the network's programs too (BusyBox's applets and Python).
     name.starts_with("wine")
         || name == "helix-kiosk"
+        || name == "helix-display"
         || name.starts_with("WebKit")
         || name == "busybox"
         || name.starts_with("python3")

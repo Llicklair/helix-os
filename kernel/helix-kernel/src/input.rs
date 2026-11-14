@@ -281,6 +281,11 @@ pub fn deliver(channel: u16, m: &Message) {
                     } else if kind == EV_ABS && code < 64 {
                         d.abs[code as usize] = value;
                     }
+                    // The trace (TRACE=1): when a key or a button reaches the kernel.
+                    #[cfg(feature = "trace")]
+                    if kind == EV_KEY {
+                        kprintln!("T input {number} key {code} {value} @{}ms", ticks * NS_PER_TICK / 1_000_000);
+                    }
                     let mut record = [0u8; EVENT];
                     record[0..8].copy_from_slice(&sec.to_le_bytes());
                     record[8..16].copy_from_slice(&usec.to_le_bytes());
