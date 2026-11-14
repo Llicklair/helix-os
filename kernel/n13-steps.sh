@@ -79,6 +79,15 @@ case "$1" in
     # The first boot's assistant (hito I, ui/setup.js) came after E2's input was fixed: it covers
     # the desktop until it is done, and the input is for the desktop. Done here, on both systems.
     echo '{"done": true}' > /tmp/ui/setup.local.json
+    # And Archivos asks the person for leave to read and write the documents the first time it
+    # opens (ui/shell.js, askGrant): E2's double click is for its window, so the leave is given
+    # here, in the composition the shell server starts from, on both systems. The words are
+    # Archivos' caps in ui/apps.js, which granted() compares.
+    python3.12 -c 'import json, sys
+c = json.load(open(sys.argv[1], encoding="utf-8"))
+c["grants"] = {"files": ["leer y escribir tus documentos"]}
+json.dump(c, open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False)' \
+      /usr/share/helix/ui/composition.json /tmp/ui/composition.local.json
     launch display "$DISPLAY_LOG" helix-display
     wait_for "$DISPLAY_LOG" "ready on" 1 600 || exit 1
     launch serve "$SERVE_LOG" python3.12 -u /usr/share/helix/ui/serve.py --state-dir /tmp/ui
