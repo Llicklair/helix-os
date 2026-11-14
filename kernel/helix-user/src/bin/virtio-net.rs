@@ -75,6 +75,12 @@ const FEATURES_OK: u8 = 8;
 /// The one network feature taken (virtio 1.0, 5.1.3): the device's MAC address is in its
 /// configuration. No checksum offload, no GSO, no mergeable buffers, no control queue.
 const F_MAC: u32 = 1 << 5;
+/// ampliacion.md, R1: the device says whether it has a link (its configuration's `status`,
+/// VIRTIO_NET_S_LINK_UP), if it offers this; if not, it always has one.
+const F_STATUS: u32 = 1 << 16;
+const S_LINK_UP: u16 = 1;
+/// Timer ticks between looks at the link (about 50 ms).
+const LINK_EVERY: u64 = 100;
 
 // Descriptor flags (virtio 1.0, 2.4.5), and the rings' flags (2.4.6, 2.4.8).
 const DEVICE_WRITES: u16 = 2;
@@ -308,6 +314,12 @@ struct Driver {
     /// Frames handed to the device to send, and after how many to stop (0 is never).
     handed: u64,
     fail_after: u64,
+    /// R1: the bytes of the frames received and handed to send; the device's configuration,
+    /// where its `status` is, if it gives one (F_STATUS).
+    rx_bytes: u64,
+    tx_bytes: u64,
+    device: u64,
+    status: bool,
 }
 
 impl Driver {
@@ -333,11 +345,13 @@ impl Driver {
             fail("virtio-net: the device does not offer virtio 1.0");
         }
         write32(common + DEVICE_FEATURE_SELECT, 0);
-        if read32(common + DEVICE_FEATURE) & F_MAC == 0 {
+        let offered = read32(common + DEVICE_FEATURE);
+        if offered & F_MAC == 0 {
             fail("virtio-net: the device gives no MAC address");
         }
+        let status = offered & F_STATUS != 0;
         write32(common + DRIVER_FEATURE_SELECT, 0);
-        write32(common + DRIVER_FEATURE, F_MAC);
+        write32(common + DRIVER_FEATURE, F_MAC | if status { F_STATUS } else { 0 });
         write32(common + DRIVER_FEATURE_SELECT, 1);
         write32(common + DRIVER_FEATURE, 1); // VIRTIO_F_VERSION_1
         write8(common + DEVICE_STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OK);
@@ -373,6 +387,10 @@ impl Driver {
             dropped: 0,
             handed: 0,
             fail_after,
+            rx_bytes: 0,
+            tx_bytes: 0,
+            device: layout.device,
+            status,
         };
         for buffer in 0..RX_BUFFERS {
             driver.give_rx(buffer);
@@ -404,6 +422,7 @@ impl Driver {
             work = true;
             self.rx_device &= !(1 << buffer);
             self.received += 1;
+            self.rx_bytes += (len as u64).saturating_sub(HEADER as u64);
             let whole = (HEADER as u32..=BUFFER as u32).contains(&len);
             if !whole || !net::RX_READY.push(base, buffer << 16 | (len - HEADER as u32)) {
                 self.dropped += 1;
@@ -436,6 +455,7 @@ impl Driver {
             self.tx_device |= 1 << buffer;
             self.tx.add(buffer, self.bus(at), (HEADER + length) as u32, 0);
             self.handed += 1;
+            self.tx_bytes += length as u64;
             if self.handed == self.fail_after {
                 // Stopped in the middle of traffic: the device has been told to send it.
                 self.tx.publish();
@@ -462,6 +482,15 @@ impl Driver {
         for (i, v) in [self.received, self.sent, self.dropped].into_iter().enumerate() {
             unsafe { ((at + i as u64 * 8) as *mut u64).write_volatile(v) };
         }
+        for (place, v) in [(control::RX_BYTES, self.rx_bytes), (control::TX_BYTES, self.tx_bytes)] {
+            unsafe { ((self.shared + place as u64) as *mut u64).write_volatile(v) };
+        }
+    }
+
+    /// R1: whether the device has a link now, on the control page.
+    fn link(&self) {
+        let up = !self.status || unsafe { ((self.device + 6) as *const u16).read_volatile() } & S_LINK_UP != 0;
+        write32(self.shared + control::LINK as u64, up as u32);
     }
 }
 
@@ -506,6 +535,8 @@ pub extern "C" fn _start(arg: u64) -> ! {
     }
     // The fourth counter, restarts seen: the keeper counts this driver's starts.
     unsafe { ((shared + control::COUNTERS as u64 + 24) as *mut u64).write_volatile(number as u64) };
+    // R1: the link, on the control page before `net` sees it.
+    driver.link();
     for buffer in 0..TX_BUFFERS {
         net::TX_FREE.push(shared as usize, buffer);
     }
@@ -517,8 +548,14 @@ pub extern "C" fn _start(arg: u64) -> ! {
         }
     }
     say_ready(&mac, number);
+    driver.link();
+    let mut look = time() + LINK_EVERY;
     let mut message = [0u8; 64];
     loop {
+        if time() >= look {
+            driver.link();
+            look = time() + LINK_EVERY;
+        }
         // The kernel's FAIL_AFTER (R1): counted from the frames handed so far.
         let got = try_receive(CONTROL, &mut message);
         if got.len >= 0

@@ -136,6 +136,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_d6::run(&mut r);
         verdict(r)
     }
+    // ampliacion.md, R1: the boots of the network as a service (kernel/r1.sh).
+    if let Some(boot) = crate::tests_r1::boot() {
+        arch::enable_interrupts();
+        crate::tests_r1::run(&mut r, boot);
+        verdict(r)
+    }
     // Not a test: the system, for a person to look at and use (kernel/preview.sh).
     if crate::preview::boot() {
         arch::enable_interrupts();

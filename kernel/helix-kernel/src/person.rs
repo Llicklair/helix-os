@@ -50,6 +50,8 @@ pub enum Kind {
     Other,
     /// A1: a file not on the sealed disk, to run: by its SHA-256.
     Program,
+    /// ampliacion.md, R1: the network on (target 1) or off (0).
+    Network,
 }
 
 impl Kind {
@@ -61,11 +63,12 @@ impl Kind {
             Kind::Profile => "profile",
             Kind::Other => "other",
             Kind::Program => "program",
+            Kind::Network => "network",
         }
     }
 
     fn parse(word: &str) -> Option<Kind> {
-        [Kind::Law, Kind::Isolate, Kind::Release, Kind::Profile, Kind::Other, Kind::Program]
+        [Kind::Law, Kind::Isolate, Kind::Release, Kind::Profile, Kind::Other, Kind::Program, Kind::Network]
             .into_iter()
             .find(|k| k.name() == word)
     }
@@ -132,7 +135,10 @@ pub fn propose(bytes: &[u8], pid: u64, by: &str) -> Result<Vec<u8>, i64> {
     let kind = words.next().and_then(Kind::parse).filter(|&k| k != Kind::Program).ok_or(-EINVAL)?;
     let target = match (kind.on_task(), words.next()) {
         (true, Some(n)) => n.parse::<u64>().map_err(|_| -EINVAL)?,
-        (false, None) => 0,
+        // R1: `network on` or `network off`.
+        (false, Some("on")) if kind == Kind::Network => 1,
+        (false, Some("off")) if kind == Kind::Network => 0,
+        (false, None) if kind != Kind::Network => 0,
         _ => return Err(-EINVAL),
     };
     if words.next().is_some() || why.is_empty() || why.len() > WHY_MOST || text.len() > TEXT_MOST {
@@ -226,7 +232,13 @@ pub fn propose_program(
 }
 
 fn title(p: &Proposal) -> String {
-    if p.kind.on_task() { format!("{} {}", p.kind.name(), p.target) } else { p.kind.name().to_string() }
+    if p.kind.on_task() {
+        format!("{} {}", p.kind.name(), p.target)
+    } else if p.kind == Kind::Network {
+        format!("network {}", if p.target == 1 { "on" } else { "off" })
+    } else {
+        p.kind.name().to_string()
+    }
 }
 
 fn state_word(s: &State) -> String {
@@ -352,6 +364,11 @@ fn carry_out(p: &Proposal) -> State {
         }
         // Noted: nothing in the kernel changes them yet.
         Kind::Profile | Kind::Other => State::Approved,
+        // R1: the network's thread does it, and remembers it.
+        Kind::Network => {
+            crate::net::want(p.target == 1);
+            State::Approved
+        }
         // A1: its SHA-256, in the list of what may run.
         Kind::Program => match p.program {
             Some(sha) => {
@@ -395,6 +412,13 @@ fn change(p: &Proposal) -> Vec<String> {
             )]
         }
         Kind::Profile | Kind::Other => p.text.lines().map(|l| format!("  {l}")).collect(),
+        Kind::Network if p.target == 1 => alloc::vec![
+            "The network would be on: DHCP asks for an address, and programs may reach the network.".to_string(),
+            "It stays on in the next boots, until it is turned off.".to_string(),
+        ],
+        Kind::Network => {
+            alloc::vec!["The network would be off: nothing more is sent, and the address goes.".to_string()]
+        }
         Kind::Program => {
             let mut out = alloc::vec!["This program could run, with the seal: this content, and no other.".to_string()];
             out.extend(p.text.lines().map(|l| format!("  {l}")));

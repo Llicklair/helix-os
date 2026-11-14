@@ -468,6 +468,10 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     cuya sesión tiene terminal de control (`tty::has_control`). Un servicio o un agente, no.
     `power.rs` lee de AML solo el paquete detrás de `_S5_`. Un arranque que apaga no llega a su
     veredicto: `kernel/e1.sh` mira la salida de QEMU y el evento `SHUTDOWN` de QMP.
+  - R1, la red como servicio: el sistema (`system::start`) arranca la red apagada, y solo la
+    enciende la persona (`network on`) o lo que recuerda `/home/.helix/network`. Lo que ven los
+    programas (`/sys/class/net`, `/proc/net`, `/etc/resolv.conf`, `SIOCGIF*` y netlink) sale de lo
+    último que dijo la pila (`net::state`, `netif.rs`), sin preguntarle: nada de eso espera.
   - A1, los programas aprobados: con sello, un fichero que no está en el disco sellado es
     código si la persona aprobó su SHA-256 (`approvals.rs`). La lista está en
     `/home/.helix/programs` del volumen de datos, del usuario 0. Una prueba que copia un programa

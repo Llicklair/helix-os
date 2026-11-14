@@ -24,6 +24,8 @@ mod ipc;
 mod linux;
 mod memory;
 mod net;
+// ampliacion.md, R1: the network as programs see it.
+mod netif;
 mod pci;
 mod person;
 mod pipes;
@@ -71,6 +73,7 @@ mod tests_n12;
 mod tests_n13;
 mod tests_n15;
 mod tests_p1;
+mod tests_r1;
 mod tests_sys;
 mod tests_u1;
 // A boot for a person to use, not a test (kernel/preview.sh).

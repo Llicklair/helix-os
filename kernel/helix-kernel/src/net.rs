@@ -19,6 +19,13 @@
 //! never start any of this; the N15 test boot does (tests_n15.rs). The driver is `virtio-net`,
 //! or `e1000` for a card of Intel's e1000 family (ampliacion.md, D2).
 //!
+//! ampliacion.md, R1: the network as a service. The system starts the driver and the stack in
+//! every boot with a card (`service`), and nothing goes out until it is on: the person turns it
+//! on or off (person.rs, a proposal `network on|off`), and that is remembered on the data volume,
+//! in /home/.helix/network. The stack tells the kernel, unasked, the cable, whether it is on, what
+//! DHCP gave and the counters (`state`), which /sys/class/net, /proc/net, /etc/resolv.conf, the
+//! interfaces' ioctls and netlink say to programs (netif.rs).
+//!
 //! Who the kernel sees: the slot table (Waiting/Answered/Abandoned) is storage.rs's, and so is
 //! how an answer wakes the one thread that waited for it. On top of it a readiness table keeps
 //! the last events bits of each handle, and every thread waiting on a handle, so an EVENT wakes
@@ -40,7 +47,7 @@ pub mod protocol {
     include!("../../net-protocol.rs");
 }
 
-use protocol::{Answer, Request, SLOT_BYTES, SLOT_PAGES, SLOTS, op};
+use protocol::{Answer, Request, SLOT_BYTES, SLOT_PAGES, SLOTS, State, op};
 
 /// QEMU's virtio-net, the modern (virtio 1.0) one.
 const VIRTIO_VENDOR: u16 = 0x1af4;
@@ -309,6 +316,123 @@ pub fn tasks() -> (u64, u64) {
     net().map_or((0, 0), |n| (n.driver, n.stack))
 }
 
+/// R1: the network's state, as the stack last said it; None before it has (or with no card).
+static STATE: Global<Option<State>> = Global::new(None);
+
+pub fn state() -> Option<State> {
+    without_interrupts(|| unsafe { *STATE.get() })
+}
+
+/// R1: what the person asked last (1 on, 2 off; 0 nothing new), for the network's thread.
+static WANTED: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+static SERVICE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+const REMEMBERED: &[u8] = b"/home/.helix/network";
+/// About a second, in timer ticks.
+const SECOND: u64 = 1_907;
+
+/// R1: whether the network is the system's service (`service`), not a test's own (hito N15's
+/// boot starts it itself, on a lab network whose /etc/resolv.conf its tree fixes).
+pub fn is_service() -> bool {
+    SERVICE.load(Ordering::Relaxed) != 0
+}
+
+/// R1: the system's network: the driver and the stack, if there is a card, and on if the person
+/// left it on (from the system's start: a kernel thread does it all).
+pub fn service() {
+    if SERVICE.load(Ordering::Relaxed) == 0
+        && let Some(t) = sched::spawn_kernel("network", service_thread, 0, false)
+    {
+        SERVICE.store(t, Ordering::Relaxed);
+    }
+}
+
+/// R1: the person approved turning the network on (or off): the network's thread does it, and
+/// remembers it.
+pub fn want(on: bool) {
+    WANTED.store(if on { 1 } else { 2 }, Ordering::SeqCst);
+    match SERVICE.load(Ordering::Relaxed) {
+        0 => service(),
+        t => sched::wake_thread(t),
+    }
+}
+
+/// Whether the person left the network on, as the data volume remembers.
+fn remembered() -> bool {
+    let Ok((frames, attributes, _)) = crate::storage::read_file(REMEMBERED) else { return false };
+    let on = attributes.size >= 2 && unsafe { core::slice::from_raw_parts(memory::virt(frames[0]), 2) } == b"on";
+    crate::storage::drop_file(frames);
+    on
+}
+
+/// Keeps `on` on the data volume, of user 0 and 0600, as approvals.rs keeps its list.
+fn remember(on: bool) {
+    use crate::storage::protocol::{Request as FsRequest, op as fs};
+    let call = |op: u8, handle: u64, position: u64, length: u64, path: Option<&[u8]>, data: &[u8]| {
+        let r = FsRequest { op, slot: 0, tag: 0, handle, position, length, path: 0, confined: 0, cred: 0 };
+        match crate::storage::call_with(r, path, data) {
+            Ok((n, slot)) => {
+                crate::storage::free(slot);
+                n
+            }
+            Err(_) => -5,
+        }
+    };
+    if !crate::storage::data_volume() {
+        return;
+    }
+    call(fs::MKDIR, 0, 0o700, 0, Some(b"/home/.helix"), &[]);
+    call(fs::CHOWN, 0, 0, 0, Some(b"/home/.helix"), &[]);
+    let text: &[u8] = if on { b"on\n" } else { b"off\n" };
+    let handle = call(fs::CREATE, 0, 0o600, 1 | 0o100 | 0o1000, Some(REMEMBERED), &[]);
+    if handle >= 0 {
+        call(fs::WRITE, handle as u64, 0, text.len() as u64, None, text);
+        call(fs::CLOSE, handle as u64, 0, 0, None, &[]);
+        call(fs::CHOWN, 0, 0, 0, Some(REMEMBERED), &[]);
+        call(fs::CHMOD, 0, 0o600, 0, Some(REMEMBERED), &[]);
+        call(fs::SYNC, 0, 0, 0, None, &[]);
+    }
+}
+
+extern "sysv64" fn service_thread(_: u64) -> ! {
+    if !started()
+        && let Err(why) = start()
+    {
+        kprintln!("HELIX-NET: the network did not start: {why}");
+    }
+    if started() && remembered() {
+        kprintln!("HELIX-NET: on, as the person left it");
+        let _ = up();
+    } else if started() {
+        kprintln!("HELIX-NET: off until the person turns it on (a proposal `network on`)");
+    }
+    loop {
+        match WANTED.swap(0, Ordering::SeqCst) {
+            1 => {
+                let r = up();
+                kprintln!("HELIX-NET: turned on by the person: {r:?}");
+                remember(true);
+            }
+            2 => {
+                let r = down();
+                kprintln!("HELIX-NET: turned off by the person: {r:?}");
+                remember(false);
+            }
+            _ => sched::nap(60 * SECOND, || WANTED.load(Ordering::SeqCst) != 0),
+        }
+    }
+}
+
+/// R1: turns the network off: nothing more is sent, and the address goes. From a kernel thread.
+pub fn down() -> Result<(), &'static str> {
+    let was = without_interrupts(|| net().map(|n| core::mem::replace(&mut n.up, false)));
+    if was != Some(true) {
+        return Ok(());
+    }
+    let (result, slot) = call(request(op::DOWN, 0, [0; 4], 0, 0))?;
+    free(slot);
+    if result < 0 { Err("the stack would not go down") } else { Ok(()) }
+}
+
 /// Turns the network on: DHCP starts (R5). Sent once; later calls do nothing. From a kernel
 /// thread: it waits for the answer.
 pub fn up() -> Result<(), &'static str> {
@@ -385,6 +509,18 @@ pub fn answer(m: &Message) {
 /// An EVENT message from the stack: the readiness table is updated, and every thread waiting on
 /// a handle whose readiness changed is woken (poll and epoll on a socket).
 pub fn event(m: &Message) {
+    // R1: the network's state, as the stack says it.
+    if let Some(state) = State::decode(&m.data[..m.len]) {
+        let before = without_interrupts(|| unsafe { (*STATE.get()).replace(state) });
+        if before.is_none_or(|b| b.link != state.link) {
+            kprintln!("HELIX-NET: the cable: {}", if state.link { "in" } else { "out" });
+        }
+        if before.is_none_or(|b| b.address != state.address) && state.address != [0; 4] {
+            let [a, b, c, d] = state.address;
+            kprintln!("HELIX-NET: the address: {a}.{b}.{c}.{d}");
+        }
+        return;
+    }
     let Some(n) = net() else { return };
     let mut pairs = [(0u32, 0u32); protocol::event_message::MOST];
     let Some(count) = protocol::read_event(&m.data[..m.len], &mut pairs) else { return };

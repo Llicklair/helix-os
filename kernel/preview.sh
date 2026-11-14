@@ -29,6 +29,7 @@ qemu-system-x86_64 -machine q35 -cpu max -m 2048 \
   -drive if=none,id=home,format=raw,file=$HOME_IMG \
   -device virtio-blk-pci,drive=home,disable-legacy=on \
   -device virtio-keyboard-pci,id=kbd0,disable-legacy=on -device virtio-tablet-pci,id=tab0,disable-legacy=on \
+  -netdev user,id=n0 -device virtio-net-pci,netdev=n0,id=net0,disable-legacy=on \
   -display none -vga std -serial file:$OUT/preview-serial.log -qmp unix:/tmp/qmp-preview.sock,server=on,wait=off &
 qemu=$!
 python3 /k/preview.py /tmp/qmp-preview.sock "$OUT/preview-serial.log" "${PREVIEW_PORT:-8080}" &

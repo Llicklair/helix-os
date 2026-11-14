@@ -102,6 +102,10 @@ pub fn comm_of(t: &Task) -> Vec<u8> {
 /// What `path` (absolute, made plain) is if it is the personality's: the file or folder, or an
 /// error; none if it is not (a link of N10, or nothing: the file server says so).
 pub fn open(p: &Task, path: &[u8], writes: bool) -> Option<Result<What, i64>> {
+    // ampliacion.md, R1: /sys/class/net, /proc/net and /etc/resolv.conf (netif.rs).
+    if let Some(made) = crate::netif::open(path, writes) {
+        return Some(made);
+    }
     if CPUS.contains(&path) {
         let made = b"0\n".to_vec();
         return Some(if writes { Err(-EACCES) } else { Ok(What::Made(core::cell::RefCell::new((made, 0)))) });
@@ -141,6 +145,9 @@ pub fn open(p: &Task, path: &[u8], writes: bool) -> Option<Result<What, i64>> {
 
 /// The mode stat says of `path`, if it is the personality's.
 pub fn mode(p: &Task, path: &[u8]) -> Option<u32> {
+    if let Some(mode) = crate::netif::mode(path) {
+        return Some(mode);
+    }
     if CPUS.contains(&path) {
         return Some(0o100444);
     }
@@ -275,6 +282,10 @@ fn helix_file(file: &[u8]) -> Vec<u8> {
         b"net" => {
             out += &format!("started {}\n", yes(crate::net::started()));
             out += &format!("driver {}\n", crate::net::driver_name().unwrap_or("-"));
+            // ampliacion.md, R1: whether it is on, and the cable, as the stack last said.
+            if let Some(s) = crate::net::state() {
+                out += &format!("on {}\ncable {}\n", yes(s.on), if s.link { "in" } else { "out" });
+            }
             if crate::net::started() {
                 out += &format!("restarts {}\n", crate::net::restarts().0);
             }

@@ -42,6 +42,8 @@ pub fn start() -> Result<u64, &'static str> {
     STOPPING.store(false, Ordering::SeqCst);
     let keeper = sched::spawn_kernel("system keeper", keeper, 0, false).ok_or("no thread for the keeper")?;
     KEEPER.store(keeper, Ordering::SeqCst);
+    // ampliacion.md, R1: the network, as a service of the system (off until the person says).
+    crate::net::service();
     spawn()
 }
 

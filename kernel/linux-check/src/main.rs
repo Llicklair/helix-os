@@ -55,6 +55,7 @@ mod n13;
 mod n8;
 mod n9;
 mod p1;
+mod r1;
 mod sys;
 mod u1;
 mod v1;
@@ -169,6 +170,7 @@ fn main() {
         Some("apaga") => e1::apaga(),
         Some("casa") => v1::casa(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(1)),
         Some("usuarios") => u1::usuarios(),
+        Some("red") => r1::red(args.get(2).map_or("now", |s| s)),
         Some("entra") => u1::entra(&args[2..]),
         Some("onda") => std::process::exit(d4::onda(args.get(2).map_or("", |s| s), args.get(3).map_or("", |s| s))),
         Some("now") => n13::now(),

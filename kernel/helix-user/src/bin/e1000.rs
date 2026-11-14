@@ -76,6 +76,8 @@ const CTRL_ILOS: u32 = 1 << 7;
 const CTRL_VME: u32 = 1 << 30;
 const CTRL_PHY_RST: u32 = 1 << 31;
 const STATUS_LU: u32 = 1 << 1;
+/// ampliacion.md, R1: timer ticks between looks at the link (about 50 ms).
+const LINK_EVERY: u64 = 100;
 const RAH_AV: u32 = 1 << 31;
 // Receive: on, broadcasts taken, 2048-byte buffers (BSIZE 00), the CRC stripped.
 const RCTL_EN: u32 = 1 << 1;
@@ -208,6 +210,9 @@ struct Driver {
     /// Frames handed to the card to send, and after how many to stop (0 is never).
     handed: u64,
     fail_after: u64,
+    /// R1: the bytes of the frames received and handed to send.
+    rx_bytes: u64,
+    tx_bytes: u64,
 }
 
 /// The MAC address: in the first receive address register, which the card loads from its
@@ -297,6 +302,8 @@ impl Driver {
             received: 0,
             sent: 0,
             dropped: 0,
+            rx_bytes: 0,
+            tx_bytes: 0,
             handed: 0,
             fail_after,
         };
@@ -352,6 +359,7 @@ impl Driver {
             }
             self.rx_device &= !(1 << buffer);
             self.received += 1;
+            self.rx_bytes += len as u64;
             let whole = status & EOP != 0 && errors == 0 && (14..=FRAME_MAX).contains(&len);
             if whole {
                 // Where `net` reads it: HEADER bytes in, as after virtio-net's header.
@@ -402,6 +410,7 @@ impl Driver {
             self.tx_device |= 1 << buffer;
             handed = true;
             self.handed += 1;
+            self.tx_bytes += length as u64;
             if self.handed == self.fail_after {
                 // Stopped in the middle of traffic: the card has been told to send it.
                 self.tx.publish();
@@ -442,10 +451,18 @@ impl Driver {
         for (i, v) in [self.received, self.sent, self.dropped].into_iter().enumerate() {
             unsafe { ((at + i as u64 * 8) as *mut u64).write_volatile(v) };
         }
+        for (place, v) in [(control::RX_BYTES, self.rx_bytes), (control::TX_BYTES, self.tx_bytes)] {
+            unsafe { ((self.shared + place as u64) as *mut u64).write_volatile(v) };
+        }
     }
 
     fn link_up(&self) -> bool {
         read32(self.registers + STATUS) & STATUS_LU != 0
+    }
+
+    /// R1: whether the card has a link now, on the control page.
+    fn link(&self) {
+        unsafe { ((self.shared + control::LINK as u64) as *mut u32).write_volatile(self.link_up() as u32) };
     }
 }
 
@@ -496,6 +513,8 @@ pub extern "C" fn _start(arg: u64) -> ! {
     }
     // The fourth counter, restarts seen: the keeper counts this driver's starts.
     unsafe { ((shared + control::COUNTERS as u64 + 24) as *mut u64).write_volatile(number as u64) };
+    // R1: the link, on the control page before `net` sees it.
+    driver.link();
     for buffer in 0..TX_BUFFERS {
         net::TX_FREE.push(shared as usize, buffer);
     }
@@ -507,8 +526,14 @@ pub extern "C" fn _start(arg: u64) -> ! {
         }
     }
     say_ready(&mac, driver.link_up(), number);
+    driver.link();
+    let mut look = time() + LINK_EVERY;
     let mut message = [0u8; 64];
     loop {
+        if time() >= look {
+            driver.link();
+            look = time() + LINK_EVERY;
+        }
         // The kernel's FAIL_AFTER (R1): counted from the frames handed so far.
         let got = try_receive(CONTROL, &mut message);
         if got.len >= 0

@@ -92,6 +92,20 @@ impl Dhcp {
         }
     }
 
+    /// ampliacion.md, R1: the network off: no more messages, no lease.
+    pub(crate) fn stop(&mut self) {
+        self.phase = Phase::Off;
+        self.next = None;
+        self.lease = None;
+    }
+
+    /// R1: the cable came back: from DISCOVER again (RFC 2131, 3.7, lets a client start over).
+    pub(crate) fn restart(&mut self, now: u64) {
+        if self.phase != Phase::Off {
+            self.select(now);
+        }
+    }
+
     fn select(&mut self, now: u64) {
         self.phase = Phase::Selecting;
         self.xid = self.rng.next() as u32;

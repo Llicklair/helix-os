@@ -476,6 +476,10 @@ pub fn socket(p: &mut Task, domain: u64, ty: u64, protocol: u64) -> i64 {
     if domain == AF_INET {
         return inet_socket(p, ty, protocol);
     }
+    // ampliacion.md, R1: netlink, NETLINK_ROUTE (netif.rs).
+    if domain == 16 {
+        return crate::netif::socket(p, ty, protocol);
+    }
     match kind_of(domain, ty, protocol) {
         Ok(kind) => {
             let socket = Socket::new(kind, p.pid);

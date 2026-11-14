@@ -117,7 +117,8 @@ fn a1(r: &mut Report) {
         ("profiles", profiles.contains("profile /usr/bin/caja")),
         ("law", law.starts_with("blocks ")),
         ("immune", immune.starts_with("linux off")),
-        ("net", net.starts_with("started no")),
+        // R1: the system starts the network with a card, off until the person turns it on.
+        ("net", net.starts_with("started no") || net.contains("\non no\n")),
     ];
     let fine = files == 8 && checks.iter().all(|c| c.1);
     let said: alloc::vec::Vec<String> = checks.iter().map(|(f, good)| alloc::format!("{f} {}", ok(*good))).collect();

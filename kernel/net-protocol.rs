@@ -53,6 +53,12 @@ pub mod control {
     /// received, frames sent, received frames dropped (no ring room), restarts seen.
     pub const MAC: usize = 0x800;
     pub const COUNTERS: usize = 0x808;
+    /// ampliacion.md, R1: bytes received and bytes handed to send (u64 each, the frames
+    /// without the virtio header), and whether the card has a link, a cable (u32: 1 or 0), as
+    /// the driver last looked.
+    pub const RX_BYTES: usize = 0x828;
+    pub const TX_BYTES: usize = 0x830;
+    pub const LINK: usize = 0x838;
 }
 
 /// One ring of the control page, at `base` (the control page's address in this task).
@@ -204,6 +210,75 @@ pub mod op {
     pub const NAMES: u8 = 16;
     /// What can be done with `handle` now: answer the `events` bits.
     pub const EVENTS: u8 = 17;
+    /// ampliacion.md, R1: the network off: nothing is sent from now on, and the address goes.
+    /// Answer 0.
+    pub const DOWN: u8 = 18;
+}
+
+/// ampliacion.md, R1: from `net` to the kernel, unasked, when it changes (and every few
+/// seconds, for the counters): the cable, whether the network is on, what DHCP gave, the MAC
+/// address and the driver's counters. The kernel keeps the last one, for /sys/class/net and the
+/// rest (linux.rs, procfs.rs).
+pub mod state_message {
+    pub const KIND: u8 = 0x41;
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    pub link: bool,
+    pub on: bool,
+    pub address: [u8; 4],
+    pub mask: [u8; 4],
+    pub gateway: [u8; 4],
+    pub dns: [u8; 4],
+    pub lease: u32,
+    pub mac: [u8; 6],
+    pub rx_frames: u64,
+    pub tx_frames: u64,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+}
+
+impl State {
+    pub fn encode(&self) -> [u8; 64] {
+        let mut m = [0u8; 64];
+        m[0] = state_message::KIND;
+        m[1] = self.link as u8;
+        m[2] = self.on as u8;
+        m[4..8].copy_from_slice(&self.address);
+        m[8..12].copy_from_slice(&self.mask);
+        m[12..16].copy_from_slice(&self.gateway);
+        m[16..20].copy_from_slice(&self.dns);
+        put32(&mut m, 20, self.lease);
+        m[24..30].copy_from_slice(&self.mac);
+        for (i, v) in [self.rx_frames, self.tx_frames, self.rx_bytes, self.tx_bytes].into_iter().enumerate() {
+            put64(&mut m, 32 + i * 8, v);
+        }
+        m
+    }
+
+    pub fn decode(m: &[u8]) -> Option<State> {
+        if m.len() < 64 || m[0] != state_message::KIND {
+            return None;
+        }
+        let four = |at: usize| [m[at], m[at + 1], m[at + 2], m[at + 3]];
+        let mut mac = [0u8; 6];
+        mac.copy_from_slice(&m[24..30]);
+        Some(State {
+            link: m[1] != 0,
+            on: m[2] != 0,
+            address: four(4),
+            mask: four(8),
+            gateway: four(12),
+            dns: four(16),
+            lease: word32(m, 20),
+            mac,
+            rx_frames: word64(m, 32),
+            tx_frames: word64(m, 40),
+            rx_bytes: word64(m, 48),
+            tx_bytes: word64(m, 56),
+        })
+    }
 }
 
 /// What a socket can do now, as bits.

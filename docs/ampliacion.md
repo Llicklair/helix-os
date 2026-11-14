@@ -469,7 +469,7 @@ interrupciones, hasta que la mejora 13 llegue a `main`.
 | Pieza | Qué es | Estado |
 |---|---|---|
 | A1 | Programas instalados: corre lo que la persona aprueba, sin romper el sello | construida |
-| R1 | La red como servicio: el cable, encenderla, y que los programas la vean | por construir (diseño fijado) |
+| R1 | La red como servicio: el cable, encenderla, y que los programas la vean | construida |
 | R2 | El escritorio con la red: su indicador y su panel | por construir |
 | L1 | Entrar desde el escritorio: la pantalla de entrada, con los perfiles de U1 | por construir |
 | U2 | Cambiar la contraseña, y cuentas nuevas con la aprobación de la persona | por construir |
@@ -1279,3 +1279,51 @@ escritorio no ven nada.
   - la persona aprueba `network on`, y DHCP da la dirección;
   - en el segundo arranque, la red se enciende sola, porque se recordó, y da la misma
     dirección.
+
+**Construida (2026-11-14)**:
+- Los drivers (`virtio-net.rs` y `e1000.rs`) ponen el enlace y los bytes en la página de control
+  (`control::LINK`, `RX_BYTES` y `TX_BYTES`). `virtio-net` toma `VIRTIO_NET_F_STATUS` si el
+  dispositivo lo ofrece.
+- La pila (`helix-net`, `set_carrier` y `down`; la tarea `net`) le cuenta al núcleo, sin que se lo
+  pida, su estado (`net-protocol.rs`, `State`) cuando cambia, y cada 2 s si cambian los
+  contadores. `op::DOWN` la apaga.
+- En el núcleo:
+  - `net.rs` guarda el estado. `service` arranca la red con el sistema y la enciende si el
+    volumen de datos lo recuerda; `want` la enciende o la apaga cuando la persona lo aprueba;
+  - `person.rs` tiene el tipo `network on|off`, y `helix-launchctl network on|off` lo propone;
+  - `netif.rs` hace los ficheros, los `ioctl` y netlink.
+- La prueba es `tests_r1.rs`, `kernel/r1.sh`, `r1.py`, `r1-init.sh` y `linux-check red`
+  (`ONLY=R1 RUNS=0 bash kernel/run.sh`).
+- La vista previa (`kernel/preview.sh`) lleva ahora una tarjeta en la red de usuario de QEMU.
+
+En la primera ejecución de desarrollo pasó todo:
+- R1.1: con la red apagada, el driver no mandó ni una trama;
+- R1.2: la persona la encendió, y DHCP dio 10.0.2.15, con el router 10.0.2.2 y el DNS 10.0.2.3;
+- R1.3: el cable salió y volvió a entrar, y el puerto serie lo dijo;
+- R1.4: en el segundo arranque se encendió sola, sin propuesta, con las mismas 15 líneas que el
+  primero;
+- las 45 líneas «R1 ...», las mismas que las de Linux, con su `virtio_net` y el `udhcpc` de
+  BusyBox: `/sys/class/net/eth0`, las tres listas de netlink, los `ioctl` y `resolv.conf`, con el
+  cable, sin él y con él otra vez.
+
+Como la red arranca ahora con el sistema, y los drivers y la pila cambiaron, se volvieron a pasar
+otras piezas:
+- `ONLY=E1`: apagar y reiniciar, bien. `ONLY=U1`: todo, las 40 líneas iguales a Linux y la pantalla;
+- `ONLY=N15` falló la primera vez: N15.1, R3, R5 y R8. La causa fue `/etc/resolv.conf`. El árbol
+  de N15, que está en el disco sellado, fija su propio DNS de laboratorio (10.0.2.2), y R1 lo tapaba
+  con el que da el DHCP de QEMU (10.0.2.3). Los nombres dejaron de resolverse, las descargas
+  fallaron, y R5 vio preguntas al DNS que no eran de los programas;
+- `ONLY=SYS` falló SYS.5: esperaba la red sin arrancar (`started no`), y ahora el sistema la
+  arranca, apagada.
+
+Cambiado después de esos arranques, antes de cerrar R1:
+- el `resolv.conf` de DHCP solo vale cuando la red es el servicio del sistema (`net::is_service`).
+  El arranque de N15 la arranca él mismo, y su disco dice cuál es su DNS. Es lo que dice el
+  diseño de R1 para el sistema; N15 sigue como lo fijó N15;
+- `/proc/helix/net` dice también si está encendida (`on`) y el cable (`cable`), y SYS.5 mira que
+  la red no esté encendida sin la persona.
+
+Con eso, otra vez: `ONLY=N15`, sus 10 comprobaciones y 6 de 6 criterios del anfitrión; `ONLY=SYS`,
+sus 12; y `ONLY=R1` entero, con las 45 líneas iguales a Linux.
+
+No cuenta: falta su tanda.

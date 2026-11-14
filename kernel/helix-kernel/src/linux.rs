@@ -126,6 +126,8 @@ pub(crate) enum What {
     Proposals(RefCell<(Vec<u8>, usize)>),
     /// U1: /dev/helix/login, where a process asks to become a user (login.rs).
     Login,
+    /// ampliacion.md, R1: a netlink socket of NETLINK_ROUTE (netif.rs).
+    Netlink(Rc<RefCell<crate::netif::Netlink>>),
     /// Y1: a pseudo-terminal's master (/dev/ptmx) and its slave (/dev/pts/N, /dev/tty; tty.rs).
     PtyMaster(Rc<RefCell<crate::tty::Pty>>),
     PtySlave(Rc<RefCell<crate::tty::Pty>>),
@@ -1080,6 +1082,10 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         }
         SOCKET => sockets::socket(p, a, b, c),
         SOCKETPAIR => sockets::socketpair(p, a, b, c, d),
+        BIND if matches!(p.what(a), Some(What::Netlink(_))) => match p.what(a) {
+            Some(What::Netlink(nl)) => crate::netif::bind(p, &nl.clone(), b, c),
+            _ => -EBADF,
+        },
         BIND => {
             let step = sockets::bind(p, id, a, b, c);
             return finish(p, frame, step);
@@ -1096,6 +1102,10 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
             let step = sockets::shutdown(p, id, a, b);
             return finish(p, frame, step);
         }
+        GETSOCKNAME if matches!(p.what(a), Some(What::Netlink(_))) => match p.what(a) {
+            Some(What::Netlink(nl)) => crate::netif::name(p, &nl.clone(), b, c),
+            _ => -EBADF,
+        },
         GETSOCKNAME => {
             let step = sockets::name(p, id, a, b, c, false);
             return finish(p, frame, step);
@@ -1104,6 +1114,8 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
             let step = sockets::name(p, id, a, b, c, true);
             return finish(p, frame, step);
         }
+        // R1: a netlink socket's options are taken, and change nothing.
+        SETSOCKOPT | GETSOCKOPT if matches!(p.what(a), Some(What::Netlink(_))) => 0,
         SETSOCKOPT => sockets::setsockopt(p, a, b, c),
         GETSOCKOPT => sockets::getsockopt(p, a, b, c, d, f.r8),
         ACCEPT | ACCEPT4 | SENDTO | RECVFROM | SENDMSG | RECVMSG => {
@@ -1140,6 +1152,10 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
                     fd.cloexec = b == 0x5451;
                 }
                 0
+            }
+            // ampliacion.md, R1: the interfaces' ioctls, on any socket.
+            (Some(open), _) if crate::netif::is_ifreq(b) && matches!(open.what, What::Socket(_) | What::Netlink(_)) => {
+                crate::netif::ioctl(b, c)
             }
             // Hito N12: what the framebuffer is (FBIOGET_VSCREENINFO, FBIOGET_FSCREENINFO).
             (Some(open), 0x4600 | 0x4602) if matches!(open.what, What::Framebuffer) => {
@@ -1515,6 +1531,11 @@ fn net(p: &mut Task, id: u64, nr: u64, f: &TrapFrame) -> Step {
         return sockets::accept(p, id, a, b, c, if nr == ACCEPT4 { d } else { 0 });
     }
     let Some(open) = p.file(a) else { return Step::Done(-EBADF) };
+    // ampliacion.md, R1: netlink.
+    if let What::Netlink(nl) = &open.what {
+        let (nl, nonblocking) = (nl.clone(), open.nonblocking.get());
+        return netlink_io(p, nr, f, &nl, nonblocking);
+    }
     let What::Socket(socket) = &open.what else { return Step::Done(-ENOTSOCK) };
     let socket = socket.clone();
     let nonblocking = open.nonblocking.get();
@@ -1708,7 +1729,69 @@ fn net_io(p: &mut Task, id: u64, nr: u64, f: &TrapFrame, socket: &Rc<RefCell<Soc
 }
 
 /// (address, length) pairs of an iovec array.
-fn iovecs(at: u64, count: u64) -> Result<Vec<(u64, u64)>, i64> {
+/// ampliacion.md, R1: sendto, sendmsg, recvfrom and recvmsg of a netlink socket (netif.rs).
+fn netlink_io(p: &mut Task, nr: u64, f: &TrapFrame, nl: &RefCell<crate::netif::Netlink>, nonblocking: bool) -> Step {
+    let (b, c, d) = (f.rsi, f.rdx, f.r10);
+    match nr {
+        SENDTO | SENDMSG => {
+            let buffers = if nr == SENDTO {
+                vec![(b, c)]
+            } else {
+                match sockets::header(b).and_then(|h| iovecs(h.iov, h.iov_len)) {
+                    Ok(v) => v,
+                    Err(e) => return Step::Done(e),
+                }
+            };
+            let mut bytes = Vec::new();
+            for (ptr, len) in buffers {
+                let mut part = vec![0u8; len.min(1 << 16) as usize];
+                if !copy_from_user(ptr, &mut part) {
+                    return Step::Done(-EFAULT);
+                }
+                bytes.extend(part);
+            }
+            Step::Done(crate::netif::request(nl, &bytes))
+        }
+        RECVFROM => {
+            let _ = p;
+            match crate::netif::receive(nl, &[(b, c)], d, nonblocking) {
+                Ok((whole, copied, _)) => {
+                    if f.r8 != 0 {
+                        copy_to_user(f.r8, &crate::netif::kernel_address());
+                        copy_to_user(f.r9, &12u32.to_le_bytes());
+                    }
+                    Step::Done(crate::netif::received(whole, copied, d))
+                }
+                Err(step) => step,
+            }
+        }
+        _ => {
+            // RECVMSG
+            let h = match sockets::header(b) {
+                Ok(h) => h,
+                Err(e) => return Step::Done(e),
+            };
+            let buffers = match iovecs(h.iov, h.iov_len) {
+                Ok(v) => v,
+                Err(e) => return Step::Done(e),
+            };
+            match crate::netif::receive(nl, &buffers, c, nonblocking) {
+                Ok((whole, copied, truncated)) => {
+                    if h.name != 0 {
+                        copy_to_user(h.name, &crate::netif::kernel_address());
+                        copy_to_user(b + 8, &12u32.to_le_bytes());
+                    }
+                    copy_to_user(b + 40, &0u64.to_le_bytes()); // msg_controllen
+                    copy_to_user(b + 48, &(if truncated { 0x20u32 } else { 0 }).to_le_bytes()); // MSG_TRUNC
+                    Step::Done(crate::netif::received(whole, copied, c))
+                }
+                Err(step) => step,
+            }
+        }
+    }
+}
+
+pub(crate) fn iovecs(at: u64, count: u64) -> Result<Vec<(u64, u64)>, i64> {
     if count > 1024 {
         return Err(-EINVAL);
     }
@@ -1751,6 +1834,13 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
             return crate::timers::read_timer(t, id, open.nonblocking.get(), ptr, len);
         }
         What::Made(made) | What::Proposals(made) => made,
+        // ampliacion.md, R1: the next answer of a netlink socket.
+        What::Netlink(nl) => {
+            return match crate::netif::receive(nl, buffers, 0, open.nonblocking.get()) {
+                Ok((_, copied, _)) => Step::Done(copied as i64),
+                Err(step) => step,
+            };
+        }
         What::Socket(socket) => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
                 return Step::Done(-EFAULT);
@@ -1935,6 +2025,18 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
         }
         What::Disk { access: 0, .. } => Step::Done(-EBADF), // opened only to read
         What::Disk { handle, .. } => write_disk(p, id, *handle, buffers, None),
+        // ampliacion.md, R1: requests to a netlink socket.
+        What::Netlink(nl) => {
+            let mut bytes = Vec::new();
+            for &(ptr, len) in buffers {
+                let mut part = vec![0u8; len.min(1 << 16) as usize];
+                if !copy_from_user(ptr, &mut part) {
+                    return Step::Done(-EFAULT);
+                }
+                bytes.extend(part);
+            }
+            Step::Done(crate::netif::request(nl, &bytes))
+        }
         What::Socket(socket) => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, false, |_, _, _| {})) {
                 return Step::Done(-EFAULT);
@@ -3265,12 +3367,13 @@ fn poll(p: &Task, at: u64, count: u64) -> i64 {
 fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
     match p.what(fd as u64) {
         _ if fd < 0 => 0,
-        None => 0x20,                          // POLLNVAL
-        Some(What::Input(_)) => events & 1,    // POLLIN: what is left, or its end, is always there
+        None => 0x20,                                                                         // POLLNVAL
+        Some(What::Input(_)) => events & 1, // POLLIN: what is left, or its end, is always there
         Some(What::Disk { .. }) => events & 5, // a file is always ready, as on Linux
-        Some(What::Output(_)) => events & 4,   // POLLOUT
-        Some(What::Null(_)) => events & 5,     // always ready, as on Linux
-        Some(What::Login) => events & 4,       // U1: written, never read
+        Some(What::Output(_)) => events & 4, // POLLOUT
+        Some(What::Null(_)) => events & 5,  // always ready, as on Linux
+        Some(What::Login) => events & 4,    // U1: written, never read
+        Some(What::Netlink(nl)) => (if nl.borrow().readable() { 1 } else { 0 } | 4) & events, // R1
         Some(What::Socket(socket)) => socket.borrow().events(events),
         // A pipe, as Linux says: POLLIN with bytes, POLLHUP with no writers; POLLOUT with
         // room, POLLERR with no readers.
@@ -3694,6 +3797,7 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
                     2 // O_RDWR
                 }
                 What::Login => 1, // O_WRONLY
+                What::Netlink(_) => 2,
                 What::Event(_) | What::Timer(_) | What::Made(_) | What::MadeFolder(_) | What::Epoll(_) => 0,
                 What::Output(_) | What::Writes(_) => 1,
             };

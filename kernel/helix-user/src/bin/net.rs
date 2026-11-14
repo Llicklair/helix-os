@@ -138,6 +138,11 @@ fn serve(stack: &mut Stack, held: &mut Held, r: &Request, now: u64) -> Answer {
             stack.up(now);
             Ok(0)
         }
+        // ampliacion.md, R1: the network off.
+        op::DOWN => {
+            stack.down();
+            Ok(0)
+        }
         op::CONFIG => match stack.config() {
             Some(c) => {
                 for (i, ip) in [c.address, c.netmask, c.gateway, c.dns].iter().enumerate() {
@@ -212,6 +217,33 @@ fn serve(stack: &mut Stack, held: &mut Held, r: &Request, now: u64) -> Answer {
 }
 
 /// The driver's READY in `m`, with its pages: the frames' place from now on.
+/// R1: what the kernel is told of the network (net-protocol.rs, `State`): the cable, whether it
+/// is on, what DHCP gave, the MAC address and the driver's counters.
+fn state_of(stack: &Stack, frames: &Frames, mac: [u8; 6]) -> proto::State {
+    let word = |at: usize| unsafe { ((frames.base + at) as *const u64).read_volatile() };
+    let c = stack.config();
+    proto::State {
+        link: stack.carrier(),
+        on: stack.is_up(),
+        address: c.map_or([0; 4], |c| c.address),
+        mask: c.map_or([0; 4], |c| c.netmask),
+        gateway: c.map_or([0; 4], |c| c.gateway),
+        dns: c.map_or([0; 4], |c| c.dns),
+        lease: c.map_or(0, |c| c.lease_secs),
+        mac,
+        rx_frames: word(control::COUNTERS),
+        tx_frames: word(control::COUNTERS + 8),
+        rx_bytes: word(control::RX_BYTES),
+        tx_bytes: word(control::TX_BYTES),
+    }
+}
+
+/// R1: the card's link, as its driver last wrote it on the control page.
+fn link_of(frames: &Frames) -> bool {
+    let word = unsafe { ((frames.base + control::LINK) as *const u32).read_volatile() };
+    word != 0
+}
+
 fn frames_from(got: &helix_user::Received, m: &[u8]) -> Option<(Frames, u32)> {
     let number = proto::read_ready(m)?;
     let (at, pages) = got.pages?;
@@ -237,9 +269,29 @@ pub extern "C" fn _start(seed: u64) -> ! {
     let mut pending: Option<Vec<u8>> = None;
     write("net: ready");
     let _ = number;
+    // R1: what the kernel was told last, and when.
+    let mut told: Option<proto::State> = None;
+    let mut told_at = 0u64;
     loop {
         let now = now_ms();
         let mut work = false;
+        // R1: the cable, as the driver sees it; and the kernel told of any change (of the
+        // counters, at most every 2 s).
+        let carrier = link_of(&frames);
+        if carrier != stack.carrier() {
+            stack.set_carrier(carrier, now);
+            write(if carrier { "net: the cable is in" } else { "net: the cable is out" });
+            work = true;
+        }
+        let state = state_of(&stack, &frames, mac);
+        let changed = told.is_none_or(|t| {
+            (t.link, t.on, t.address, t.mask, t.gateway, t.dns)
+                != (state.link, state.on, state.address, state.mask, state.gateway, state.dns)
+        });
+        if (changed || (told != Some(state) && now >= told_at + 2000)) && send(EVENTS, &state.encode()) == 0 {
+            told = Some(state);
+            told_at = now;
+        }
         // The driver started again: its new pages.
         let got = try_receive(DRIVER, &mut message);
         if got.len >= 0 {

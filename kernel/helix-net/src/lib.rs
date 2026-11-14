@@ -108,6 +108,8 @@ pub struct Stack {
     rng: Rng,
     secret: u64,
     up: bool,
+    /// ampliacion.md, R1: whether the card has a link (a cable), as its driver says.
+    carrier: bool,
     dhcp: Dhcp,
     sockets: BTreeMap<u32, Socket>,
     next_handle: u32,
@@ -129,6 +131,7 @@ impl Stack {
             rng,
             secret,
             up: false,
+            carrier: true,
             dhcp,
             sockets: BTreeMap::new(),
             next_handle: 1,
@@ -150,6 +153,31 @@ impl Stack {
         self.up
     }
 
+    /// R1: the network off: nothing more is sent or received, DHCP stops and the address goes.
+    pub fn down(&mut self) {
+        self.up = false;
+        self.dhcp.stop();
+        self.link.config = None;
+        self.link.out.clear();
+    }
+
+    /// R1: the card has a link, or not, as its driver last saw. Without one nothing goes out (it
+    /// waits), and the address stays, as on Linux. When it comes back with the network on, DHCP
+    /// asks again from the start, and the address stays until it answers.
+    pub fn set_carrier(&mut self, carrier: bool, now_ms: u64) {
+        if carrier == self.carrier {
+            return;
+        }
+        self.carrier = carrier;
+        if carrier && self.up {
+            self.dhcp.restart(now_ms);
+        }
+    }
+
+    pub fn carrier(&self) -> bool {
+        self.carrier
+    }
+
     /// None until DHCP has an ACK (and again if the lease is lost).
     pub fn config(&self) -> Option<Config> {
         self.link.config
@@ -157,7 +185,7 @@ impl Stack {
 
     /// One Ethernet II frame, without its FCS.
     pub fn receive(&mut self, frame: &[u8], now_ms: u64) {
-        if !self.up || frame.len() < ETH_HEADER {
+        if !self.up || !self.carrier || frame.len() < ETH_HEADER {
             return;
         }
         let dst = mac_at(frame, 0);
@@ -174,7 +202,7 @@ impl Stack {
 
     /// The next frame to send; call until `None`.
     pub fn poll(&mut self, now_ms: u64) -> Option<Vec<u8>> {
-        if !self.up {
+        if !self.up || !self.carrier {
             return None;
         }
         if self.link.out.is_empty() {
