@@ -34,11 +34,9 @@ function regions() {
   const area = [0, y0, W, Math.max(1, y1 - y0)];
   // Over everything: Inicio, a dialog, the lock and the first boot's assistant.
   if (["start", "dialog", "lock", "setup"].some(shown)) return { area, rects: [[0, 0, W, H]] };
-  const rects = [box($("hud"))];
-  // The taskbar, with room for the labels that show over (or under) its buttons.
-  const [x, y, w, h] = box($("taskbar"));
-  rects.push(top ? [x, y, w, h + 44] : [x, y - 44, w, h + 44]);
-  rects.push(box($("search")));
+  // The bars. (Not the labels over the taskbar's buttons: the page under them would cut a box out
+  // of a window that passes there.)
+  const rects = [box($("hud")), box($("taskbar")), box($("search"))];
   for (const id of ["search-panel", "center", "menu"]) if (shown(id)) rects.push(box($(id)));
   for (const t of $("toasts").children) rects.push(box(t));
   return { area, rects: rects.filter((r) => r[2] > 0 && r[3] > 0).slice(0, 16) };
@@ -46,11 +44,15 @@ function regions() {
 
 export function initWindows({ el, icon, notify, closeStart }) {
   let windows = [];
+  // The window of a program that had the keyboard last. A press on the taskbar gives the keyboard
+  // to this page before the click arrives: that window is still the one in front.
+  let front = null;
   let lastArea = "";
   let lastRects = "";
   let watching = false;
   const bar = el("div", { id: "task-native", style: "display:flex;gap:4px" });
   $("task-apps").after(bar);
+  const buttons = new Map(); // window id -> its button, kept while the window is there
 
   const glyph = (app, hasIcon, size) => hasIcon && app
     ? el("img", { src: `/apps/${encodeURIComponent(app)}/icon`, width: String(size), height: String(size), alt: "" })
@@ -60,28 +62,55 @@ export function initWindows({ el, icon, notify, closeStart }) {
     const r = await post(`/windows/${id}/${what}`);
     if (r && r.status === 404) notify({ title: "Ventanas", text: "Esa ventana ya no está.", quiet: true });
   };
+  const current = (id) => windows.find((w) => w.id === id);
+  const inFront = (w) => w && w.id === front && w.state !== "minimized";
 
+  function button(id) {
+    const b = el("button", { class: "task open", type: "button", "data-window": String(id), on: {
+      // Decided when the click comes, with the list as it is then.
+      click: () => act(id, inFront(current(id)) ? "minimize" : "focus"),
+      contextmenu: (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const w = current(id);
+        if (!w) return;
+        const menu = $("menu");
+        const item = (text, what) => el("button", { type: "button", text, on: { click: () => { menu.hidden = true; act(id, what); } } });
+        menu.replaceChildren(item("Traer al frente", "focus"), item("Minimizar", "minimize"),
+          item(w.state === "maximized" ? "Restaurar" : "Maximizar", "maximize"), item("Cerrar", "close"));
+        Object.assign(menu.style, { left: e.clientX + "px", top: Math.max(8, e.clientY - 180) + "px" });
+        menu.hidden = false;
+      },
+    } });
+    buttons.set(id, b);
+    return b;
+  }
+
+  // The buttons are kept and changed, not made again: a click that comes while the list changes
+  // still finds its button.
   function render() {
-    bar.replaceChildren(...windows.map((w) => {
+    const focused = windows.find((w) => w.focused);
+    if (focused) front = focused.id;
+    else if (!windows.some((w) => w.id === front && w.state !== "minimized")) front = null;
+    for (const [id, b] of buttons) {
+      if (!current(id)) {
+        b.remove();
+        buttons.delete(id);
+      }
+    }
+    windows.forEach((w, i) => {
+      const b = buttons.get(w.id) || button(w.id);
       const label = w.title || w.name || w.app_id || "Ventana";
-      const active = w.focused && w.state !== "minimized";
-      return el("button", {
-        class: "task open" + (active ? " active" : ""), type: "button", "data-label": label, "aria-label": label,
-        "data-window": String(w.id),
-        on: {
-          click: () => act(w.id, active ? "minimize" : "focus"),
-          contextmenu: (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            const menu = $("menu");
-            const item = (text, what) => el("button", { type: "button", text, on: { click: () => { menu.hidden = true; act(w.id, what); } } });
-            menu.replaceChildren(item("Traer al frente", "focus"), item("Minimizar", "minimize"),
-              item(w.state === "maximized" ? "Restaurar" : "Maximizar", "maximize"), item("Cerrar", "close"));
-            Object.assign(menu.style, { left: e.clientX + "px", top: Math.max(8, e.clientY - 180) + "px" });
-            menu.hidden = false;
-          },
-        } }, glyph(w.app, w.icon, 22));
-    }));
+      b.className = "task open" + (inFront(w) ? " active" : "");
+      b.setAttribute("data-label", label);
+      b.setAttribute("aria-label", label);
+      const look = `${w.app || ""}|${w.icon}`;
+      if (b.dataset.look !== look) {
+        b.dataset.look = look;
+        b.replaceChildren(glyph(w.app, w.icon, 22));
+      }
+      if (bar.children[i] !== b) bar.insertBefore(b, bar.children[i] || null);
+    });
   }
 
   // Where this page stays over the windows: told again whenever it changes.

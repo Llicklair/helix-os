@@ -55,7 +55,10 @@ static const char *SETTLE =
     "await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));\n"
     "document.documentElement.style.visibility = '';\n"
     "await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));\n"
-    "return [...document.querySelectorAll('section.window')].map((w) => w.getAttribute('aria-label')).join(', ');\n";
+    "const windows = [...document.querySelectorAll('section.window')].map((w) => w.getAttribute('aria-label')).join(', ');\n"
+    // C1: and the windows of programs the taskbar shows, if any (nothing more said if none).
+    "const native = [...document.querySelectorAll('#task-native .task')].map((b) => b.dataset.label);\n"
+    "return windows + (native.length ? '; taskbar: ' + native.join(', ') : '');\n";
 
 static const char *home;
 static gboolean probe_pending;
