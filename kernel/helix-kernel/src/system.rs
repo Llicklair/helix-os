@@ -44,6 +44,12 @@ pub fn start() -> Result<u64, &'static str> {
     KEEPER.store(keeper, Ordering::SeqCst);
     // ampliacion.md, R1: the network, as a service of the system (off until the person says).
     crate::net::service();
+    // ampliacion.md, S2: the sound card's driver, if there is a card, for helix-sound to play on
+    // (until now only D4's test boot started it).
+    match crate::sound::start() {
+        Ok(task) => kprintln!("HELIX-KERNEL: system: the sound card's driver started (task {task})"),
+        Err(why) => kprintln!("HELIX-KERNEL: system: no sound: {why}"),
+    }
     // ampliacion.md, S2: whether the network may put the clock in time, and the volumes' space.
     crate::clock::service();
     crate::space::start();
