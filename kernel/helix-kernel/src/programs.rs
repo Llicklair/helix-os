@@ -36,6 +36,8 @@ program!(VIRTIO_INPUT, "virtio-input");
 program!(XHCI, "xhci");
 // ampliacion.md, D4: the sound card's driver.
 program!(VIRTIO_SND, "virtio-snd");
+// ampliacion.md, H1: the driver of a PC's Intel HD Audio controller, under the same protocol.
+program!(HDA, "hda");
 // ampliacion.md, D7: the driver of the PC's PS/2 keyboard (the i8042 controller).
 program!(I8042, "i8042");
 program!(FS, "fs");
