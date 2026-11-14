@@ -106,6 +106,10 @@ pub fn open(p: &Task, path: &[u8], writes: bool) -> Option<Result<What, i64>> {
     if let Some(made) = crate::netif::open(path, writes) {
         return Some(made);
     }
+    // ampliacion.md, U2: /etc/passwd and /etc/group, with the data volume's accounts.
+    if let Some(made) = crate::accounts::open(path, writes) {
+        return Some(made);
+    }
     if CPUS.contains(&path) {
         let made = b"0\n".to_vec();
         return Some(if writes { Err(-EACCES) } else { Ok(What::Made(core::cell::RefCell::new((made, 0)))) });
@@ -146,6 +150,9 @@ pub fn open(p: &Task, path: &[u8], writes: bool) -> Option<Result<What, i64>> {
 /// The mode stat says of `path`, if it is the personality's.
 pub fn mode(p: &Task, path: &[u8]) -> Option<u32> {
     if let Some(mode) = crate::netif::mode(path) {
+        return Some(mode);
+    }
+    if let Some(mode) = crate::accounts::mode(path) {
         return Some(mode);
     }
     if CPUS.contains(&path) {

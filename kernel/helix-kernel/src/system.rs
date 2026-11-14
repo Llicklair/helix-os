@@ -21,9 +21,19 @@ static RUNNING: AtomicU64 = AtomicU64::new(0);
 static STARTS: AtomicU64 = AtomicU64::new(0);
 static STOPPING: AtomicBool = AtomicBool::new(false);
 static KEEPER: AtomicU64 = AtomicU64::new(0);
+/// ampliacion.md, B1: the system boot's manager, with the desktop (`--desktop`), and of the
+/// system's account (startup.rs).
+static DESKTOP: AtomicBool = AtomicBool::new(false);
 
 fn spawn() -> Result<u64, &'static str> {
-    let id = task::spawn_from_disk(MANAGER, &[b"helix-launch"], &[b"PATH=/bin:/usr/bin", b"HOME=/"], Vec::new())?;
+    const ENV: [&[u8]; 2] = [b"PATH=/bin:/usr/bin", b"HOME=/"];
+    let id = if DESKTOP.load(Ordering::SeqCst) {
+        let me = crate::startup::SYSTEM_ACCOUNT;
+        let creds = crate::users::Credentials::of(me, me, &[me]);
+        task::spawn_from_disk_as(MANAGER, &[b"helix-launch", b"--desktop"], &ENV, Vec::new(), &creds)?
+    } else {
+        task::spawn_from_disk(MANAGER, &[b"helix-launch"], &ENV, Vec::new())?
+    };
     RUNNING.store(id, Ordering::SeqCst);
     let n = STARTS.fetch_add(1, Ordering::SeqCst) + 1;
     kprintln!("HELIX-KERNEL: system: helix-launch started (process {id}, start {n})");
@@ -45,6 +55,13 @@ pub fn start() -> Result<u64, &'static str> {
     // ampliacion.md, R1: the network, as a service of the system (off until the person says).
     crate::net::service();
     spawn()
+}
+
+/// ampliacion.md, B1: `start`, for the system boot: the manager with its desktop, of the
+/// system's account.
+pub fn start_desktop() -> Result<u64, &'static str> {
+    DESKTOP.store(true, Ordering::SeqCst);
+    start()
 }
 
 /// The manager's process now (0: none), and how many times it has been started.

@@ -25,6 +25,7 @@ use crate::{immune, sched, screen, trap};
 const EINVAL: i64 = 22;
 const ESRCH: i64 = 3;
 const ENOSPC: i64 = 28;
+const EEXIST: i64 = 17;
 
 /// The most proposals kept, and the most a proposal's text and reason say.
 const MOST: usize = 256;
@@ -52,6 +53,9 @@ pub enum Kind {
     Program,
     /// ampliacion.md, R1: the network on (target 1) or off (0).
     Network,
+    /// ampliacion.md, U2: a new account (its name and full name in the text), whose password the
+    /// person types at this console when approving it (accounts.rs).
+    Account,
 }
 
 impl Kind {
@@ -64,11 +68,12 @@ impl Kind {
             Kind::Other => "other",
             Kind::Program => "program",
             Kind::Network => "network",
+            Kind::Account => "account",
         }
     }
 
     fn parse(word: &str) -> Option<Kind> {
-        [Kind::Law, Kind::Isolate, Kind::Release, Kind::Profile, Kind::Other, Kind::Program, Kind::Network]
+        [Kind::Law, Kind::Isolate, Kind::Release, Kind::Profile, Kind::Other, Kind::Program, Kind::Network, Kind::Account]
             .into_iter()
             .find(|k| k.name() == word)
     }
@@ -133,6 +138,9 @@ pub fn propose(bytes: &[u8], pid: u64, by: &str) -> Result<Vec<u8>, i64> {
     let text = parts.next().unwrap_or("").trim_end();
     let mut words = head.split_whitespace();
     let kind = words.next().and_then(Kind::parse).filter(|&k| k != Kind::Program).ok_or(-EINVAL)?;
+    // U2: `account NAME FULL NAME...`; what it is goes in the text, which it does not take.
+    let account = if kind == Kind::Account { Some(account_text(&mut words)?) } else { None };
+    let text = account.as_deref().unwrap_or(text);
     let target = match (kind.on_task(), words.next()) {
         (true, Some(n)) => n.parse::<u64>().map_err(|_| -EINVAL)?,
         // R1: `network on` or `network off`.
@@ -149,6 +157,9 @@ pub fn propose(bytes: &[u8], pid: u64, by: &str) -> Result<Vec<u8>, i64> {
         Kind::Isolate | Kind::Release if !sched::running(target) => return Err(-ESRCH),
         Kind::Profile | Kind::Other if text.is_empty() => return Err(-EINVAL),
         _ => {}
+    }
+    if kind == Kind::Account && crate::accounts::exists(account_field(text, "name ").as_bytes()) {
+        return Err(-EEXIST);
     }
     without_interrupts(|| {
         let list = proposals();
@@ -175,6 +186,22 @@ pub fn propose(bytes: &[u8], pid: u64, by: &str) -> Result<Vec<u8>, i64> {
         }
         Ok(said.into_bytes())
     })
+}
+
+/// U2: the rest of `account NAME FULL NAME...` (after its kind), checked: its text, `name NAME`
+/// and `full FULL NAME` on two lines; EINVAL if the name or the full name will not do.
+fn account_text<'a>(words: &mut impl Iterator<Item = &'a str>) -> Result<String, i64> {
+    let name = words.next().ok_or(-EINVAL)?;
+    let full = words.by_ref().collect::<Vec<_>>().join(" ");
+    if !crate::accounts_text::valid_name(name.as_bytes()) || !crate::accounts_text::valid_full_name(full.as_bytes()) {
+        return Err(-EINVAL);
+    }
+    Ok(format!("name {name}\nfull {full}"))
+}
+
+/// A field of an account proposal's text (`name ` or `full `).
+fn account_field<'a>(text: &'a str, field: &str) -> &'a str {
+    text.lines().find_map(|l| l.strip_prefix(field)).unwrap_or("")
 }
 
 /// The first line of what is written to /dev/helix/proposals, if it proposes a program (A1):
@@ -236,6 +263,8 @@ fn title(p: &Proposal) -> String {
         format!("{} {}", p.kind.name(), p.target)
     } else if p.kind == Kind::Network {
         format!("network {}", if p.target == 1 { "on" } else { "off" })
+    } else if p.kind == Kind::Account {
+        format!("account {}", account_field(&p.text, "name "))
     } else {
         p.kind.name().to_string()
     }
@@ -298,6 +327,17 @@ pub fn open() {
     draw();
 }
 
+/// Any key event while the console is open (`value` 1 pressed, 2 repeated, 0 let go): while it
+/// asks for a new account's password (U2), they all go there; otherwise `key` takes the presses.
+/// True if it closed.
+pub fn key_event(code: u16, value: i32) -> bool {
+    if crate::accounts::entering() {
+        crate::accounts::entry_key(code, value);
+        return false;
+    }
+    value == 1 && key(code)
+}
+
 /// A key pressed while the console is open: A approves what it shows, R rejects it, N shows the
 /// next, Esc closes. True if it closed.
 pub fn key(code: u16) -> bool {
@@ -331,14 +371,46 @@ fn first_pending(from: usize) -> Option<usize> {
 /// The person approves (or rejects) what the console shows: it is done, and the console goes on
 /// to the next one pending.
 fn decide(approve: bool) {
+    let mut asks = None;
     without_interrupts(|| {
         let at = unsafe { *SHOWING.get() };
         let Some(p) = proposals().get_mut(at).filter(|p| p.state == State::Pending) else { return };
+        // U2: an account is approved once its password is typed (accounts.rs settles it).
+        if approve && p.kind == Kind::Account {
+            asks = Some((p.id, account_field(&p.text, "name ").to_string(), account_field(&p.text, "full ").to_string()));
+            return;
+        }
         p.state = if approve { carry_out(p) } else { State::Rejected };
         p.decided_ms = now_ms();
         kprintln!("HELIX-PERSON: proposal {} ({}) {} by {WHO}", p.id, title(p), state_word(&p.state));
         unsafe { *SHOWING.get() = first_pending(at + 1).or_else(|| first_pending(0)).unwrap_or(at) };
-    })
+    });
+    if let Some((id, name, full)) = asks {
+        kprintln!("HELIX-PERSON: proposal {id} (account {name}): its password, at the console");
+        crate::accounts::begin_entry(id, name.as_bytes(), full.as_bytes());
+    }
+}
+
+/// U2: proposal `id` is now `state` (an account approved with its password, or one that could not
+/// be made); the console goes on to the next one pending.
+pub fn settle(id: u32, state: State) {
+    without_interrupts(|| {
+        let list = proposals();
+        let Some(at) = list.iter().position(|p| p.id == id) else { return };
+        let p = &mut list[at];
+        p.state = state;
+        p.decided_ms = now_ms();
+        kprintln!("HELIX-PERSON: proposal {} ({}) {} by {WHO}", p.id, title(p), state_word(&p.state));
+        unsafe { *SHOWING.get() = first_pending(at + 1).or_else(|| first_pending(0)).unwrap_or(at) };
+    });
+    redraw();
+}
+
+/// The console drawn again as it is, if it is open (U2: after asking for a password).
+pub fn redraw() {
+    if OPEN.load(Ordering::Relaxed) && !crate::accounts::entering() {
+        draw();
+    }
 }
 
 /// Does what an approved proposal says.
@@ -364,6 +436,8 @@ fn carry_out(p: &Proposal) -> State {
         }
         // Noted: nothing in the kernel changes them yet.
         Kind::Profile | Kind::Other => State::Approved,
+        // U2: only with its password (`decide` asks for it): never here.
+        Kind::Account => State::Failed("no password was typed".to_string()),
         // R1: the network's thread does it, and remembers it.
         Kind::Network => {
             crate::net::want(p.target == 1);
@@ -419,6 +493,15 @@ fn change(p: &Proposal) -> Vec<String> {
         Kind::Network => {
             alloc::vec!["The network would be off: nothing more is sent, and the address goes.".to_string()]
         }
+        Kind::Account => alloc::vec![
+            format!(
+                "A new account would be made: {} ({}), with its own group and its home /home/{}, theirs.",
+                account_field(&p.text, "name "),
+                account_field(&p.text, "full "),
+                account_field(&p.text, "name ")
+            ),
+            "If you approve it, you type its password here: no program sees it.".to_string(),
+        ],
         Kind::Program => {
             let mut out = alloc::vec!["This program could run, with the seal: this content, and no other.".to_string()];
             out.extend(p.text.lines().map(|l| format!("  {l}")));

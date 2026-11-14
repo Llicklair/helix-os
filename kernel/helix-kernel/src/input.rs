@@ -13,6 +13,10 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::arch::{Global, without_interrupts};
 use crate::ipc::{Cap, DEVICE, Message, SEND};
 use crate::person::{self, ALT, CTRL, KEY_H};
+
+/// ampliacion.md, B1: Linux's codes of F1 and F2.
+const KEY_F1: u16 = 59;
+const KEY_F2: u16 = 60;
 use crate::{ipc, pci, programs, sched, task, trap};
 
 // Both sides include the same file, each using its half.
@@ -242,6 +246,8 @@ pub fn deliver(channel: u16, m: &Message) {
     }
     let (what, number) = (m.data[1], m.data[2]);
     let mut closed = false;
+    // ampliacion.md, B1: Ctrl+Alt+F1 or F2, the console to bring to the front (once out of here).
+    let mut console = None;
     without_interrupts(|| {
         let found = devices().iter().position(|d| d.channel == channel && d.number == number);
         let d = match (found, what) {
@@ -265,7 +271,8 @@ pub fn deliver(channel: u16, m: &Message) {
                     // ampliacion.md, P1: the person's console has every key while it is open, and
                     // Ctrl+Alt+H opens it; no program sees any of them.
                     if person::is_open() {
-                        if kind == EV_KEY && value == 1 && person::key(code) {
+                        // U2: the console also takes the keys let go (Shift, for a password).
+                        if kind == EV_KEY && person::key_event(code, value) {
                             closed = true;
                         }
                         continue;
@@ -273,6 +280,18 @@ pub fn deliver(channel: u16, m: &Message) {
                     let held = |keys: [u16; 2]| keys.iter().any(|&k| d.down[k as usize / 8] & 1 << (k % 8) != 0);
                     if kind == EV_KEY && code == KEY_H && value == 1 && held(CTRL) && held(ALT) {
                         person::open();
+                        continue;
+                    }
+                    // ampliacion.md, B1: the consoles, as Linux's virtual terminals; no program
+                    // sees these keys.
+                    if kind == EV_KEY
+                        && (code == KEY_F1 || code == KEY_F2)
+                        && value != 0
+                        && held(CTRL)
+                        && held(ALT)
+                        && crate::consoles::enabled()
+                    {
+                        console = Some(if code == KEY_F1 { crate::consoles::DESKTOP } else { crate::consoles::TERMINAL });
                         continue;
                     }
                     if kind == EV_KEY && (code as usize) < KEY_BITS * 8 {
@@ -313,6 +332,19 @@ pub fn deliver(channel: u16, m: &Message) {
         }
         if closed {
             let_keys_go(sec, usec);
+        }
+    });
+    if let Some(n) = console {
+        crate::consoles::switch(n);
+    }
+}
+
+/// ampliacion.md, B1: the front console changed: what nobody read of any device was the other
+/// one's, and goes.
+pub fn drop_unread() {
+    without_interrupts(|| {
+        for d in devices().iter_mut() {
+            d.events.clear();
         }
     })
 }

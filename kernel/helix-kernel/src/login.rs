@@ -15,7 +15,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use crate::arch::{Global, without_interrupts};
 use crate::sha256::Sha256;
 use crate::users::{Credentials, MAX_GROUPS};
-use crate::{memory, sched, storage};
+use crate::sched;
 
 const EACCES: i64 = 13;
 const EAGAIN: i64 = 11;
@@ -92,18 +92,6 @@ extern "sysv64" fn worker(_: u64) -> ! {
     }
 }
 
-/// A whole small file of the sealed system, as the kernel reads it.
-fn read(path: &[u8]) -> Option<Vec<u8>> {
-    let (frames, attributes, _) = storage::read_file(path).ok()?;
-    let mut bytes = Vec::with_capacity(attributes.size as usize);
-    for (i, &frame) in frames.iter().enumerate() {
-        let n = (attributes.size as usize - i * 4096).min(4096);
-        bytes.extend_from_slice(unsafe { core::slice::from_raw_parts(memory::virt(frame), n) });
-    }
-    storage::drop_file(frames);
-    Some(bytes)
-}
-
 /// The fields of the line of `file` (passwd, group or shadow) whose first field is `name`.
 fn line_of<'a>(file: &'a [u8], name: &[u8]) -> Option<Vec<&'a [u8]>> {
     file.split(|&c| c == b'\n').map(|l| l.split(|&c| c == b':').collect::<Vec<_>>()).find(|f| f[0] == name)
@@ -119,10 +107,10 @@ fn unhex(text: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Whether `password` is `user`'s: their credentials, with their groups (their own, and those of
-/// /etc/group that list them), or EACCES. Without the accounts, EAGAIN.
-fn check(user: &[u8], password: &[u8]) -> Result<Credentials, i64> {
-    let (Some(passwd), Some(shadow), Some(group)) = (read(b"/etc/passwd"), read(b"/etc/shadow"), read(b"/etc/group"))
-    else {
+/// /etc/group that list them), or EACCES. Without the accounts, EAGAIN. U2: the accounts are the
+/// sealed system's joined with the data volume's (accounts.rs). From a kernel thread.
+pub(crate) fn check(user: &[u8], password: &[u8]) -> Result<Credentials, i64> {
+    let Some((passwd, shadow, group)) = crate::accounts::read_merged() else {
         return Err(-EAGAIN);
     };
     let account = line_of(&passwd, user).filter(|f| f.len() >= 7).ok_or(-EACCES)?;
@@ -153,7 +141,7 @@ fn check(user: &[u8], password: &[u8]) -> Result<Credentials, i64> {
 }
 
 /// PBKDF2 (RFC 8018, 5.2) with HMAC-SHA256 (RFC 2104): its first block, 32 bytes.
-fn pbkdf2(password: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
+pub(crate) fn pbkdf2(password: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
     let mut key = [0u8; 64];
     if password.len() > 64 {
         key[..32].copy_from_slice(&crate::sha256::hash(password));

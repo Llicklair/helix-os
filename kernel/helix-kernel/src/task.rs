@@ -482,8 +482,32 @@ pub fn spawn_from_disk_in(
     stdin: Vec<u8>,
 ) -> Result<u64, &'static str> {
     // A process the kernel starts is helix (U1).
-    let image = load_from_disk(path, argv, envp, None, &Default::default()).map_err(|(_, why)| why)?;
+    spawn_as(dir, path, argv, envp, stdin, &Default::default())
+}
+
+/// ampliacion.md, B1: the same, at /, as the user `creds` says: the system boot's manager, of
+/// the system's account.
+pub fn spawn_from_disk_as(
+    path: &[u8],
+    argv: &[&[u8]],
+    envp: &[&[u8]],
+    stdin: Vec<u8>,
+    creds: &crate::users::Credentials,
+) -> Result<u64, &'static str> {
+    spawn_as(b"/", path, argv, envp, stdin, creds)
+}
+
+fn spawn_as(
+    dir: &[u8],
+    path: &[u8],
+    argv: &[&[u8]],
+    envp: &[&[u8]],
+    stdin: Vec<u8>,
+    creds: &crate::users::Credentials,
+) -> Result<u64, &'static str> {
+    let image = load_from_disk(path, argv, envp, None, creds).map_err(|(_, why)| why)?;
     let mut task = Box::new(Task::new(stdin, image.end, image.stack_low, image.root));
+    task.creds = *creds;
     task.cwd = dir.to_vec();
     task.exe = image.exe.clone(); // /proc/self/exe (hito N9)
     task.cmdline = image.cmdline.clone(); // /proc/self/cmdline (hito N13)

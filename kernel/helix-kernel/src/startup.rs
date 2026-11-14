@@ -1,0 +1,75 @@
+//! B1 (docs/ampliacion.md): the system boot, the one a person uses. A boot with no boot file is
+//! still the boot test of N1 to N11 (kernel/run.sh); the system boot is the one whose boot
+//! partition has `\HELIX\PROGRAMS\system.boot`, the file an installed system carries (I1 writes
+//! it), not a test's. The kernel shows its boot screen (bootscreen.rs), starts the disk, the
+//! input and the accounts (U2), turns the consoles on (consoles.rs: the screen and the input are
+//! the system's account's), and starts the system: helix-launch with its desktop, as the system's
+//! account (`system::start_desktop`), which starts helix-display and helix-session (L1); and
+//! helix-term stays behind. Then it stays, for as long as the machine runs.
+
+use crate::sched::Personality;
+use crate::tests::wait_ticks;
+use crate::{accounts, bootscreen, consoles, files, immune, input, storage, system};
+
+/// `helix-system` (kernel/accounts.py): the system's own account, whose the services of the
+/// system boot are. Not a person, and nobody enters as it.
+pub const SYSTEM_ACCOUNT: u32 = 999;
+/// About a second, in timer ticks.
+const SECOND: u64 = 1_907;
+
+/// Whether this is the system boot.
+pub fn boot() -> bool {
+    files::get("system.boot").is_some()
+}
+
+/// What the system boot does (the same in the tests of B1, L1 and U2): false, and the boot
+/// screen saying why, if the kernel could not.
+pub fn bring_up() -> bool {
+    bootscreen::show();
+    // As in the system's other boots: the immune engines learned the boot tests' cases, not this.
+    immune::stop(Personality::Linux);
+    immune::stop(Personality::Helix);
+    if let Err(why) = storage::start() {
+        bootscreen::failed(&alloc::format!("The disk did not start: {why}"));
+        return false;
+    }
+    let mut ready = false;
+    for _ in 0..12_000 {
+        if storage::report().is_some() {
+            ready = true;
+            break;
+        }
+        wait_ticks(10);
+    }
+    if !ready {
+        bootscreen::failed("The disk did not answer");
+        return false;
+    }
+    let data = if storage::data_volume() { "with its data volume" } else { "with no data volume" };
+    bootscreen::step(1, &alloc::format!("the disk, {data}"));
+    let keyboards = input::start();
+    let mut waited = 0;
+    while !input::exists(0) && waited < 30 * SECOND {
+        wait_ticks(SECOND / 10);
+        waited += SECOND / 10;
+    }
+    bootscreen::step(2, &alloc::format!("the input, {keyboards:?}"));
+    accounts::start();
+    consoles::enable(SYSTEM_ACCOUNT);
+    match system::start_desktop() {
+        Ok(id) => bootscreen::step(3, &alloc::format!("the system, helix-launch is process {id}")),
+        Err(why) => {
+            bootscreen::failed(&alloc::format!("The system did not start: {why}"));
+            return false;
+        }
+    }
+    true
+}
+
+pub fn run() -> ! {
+    kprintln!("HELIX-KERNEL: the system boot (docs/ampliacion.md, B1)");
+    bring_up();
+    loop {
+        wait_ticks(60 * SECOND);
+    }
+}

@@ -101,6 +101,13 @@ fn bar(check: u32, color: u32) {
     fill(x, y, width, fb.height * 3 / 8 / CHECKS, color);
 }
 
+/// B1: a rectangle of one color (0x00RRGGBB), for the boot screen (bootscreen.rs).
+pub(crate) fn fill_rect(x: u32, y: u32, w: u32, h: u32, rgb: u32) {
+    if framebuffer().is_some() {
+        fill(x, y, w, h, rgb);
+    }
+}
+
 fn fill(x: u32, y: u32, w: u32, h: u32, rgb: u32) {
     let fb = unsafe { *FB.get() };
     // Format 1 is blue-green-red in memory: a little-endian 0x00RRGGBB. Format 0 swaps them.
@@ -127,7 +134,7 @@ const MOST_COLUMNS: u32 = 96;
 const TEXT: u32 = 0xe8eef7;
 const BOX: u32 = 0x0b1220;
 
-fn glyphs() -> &'static Vec<([u8; 7], u32)> {
+pub(crate) fn glyphs() -> &'static Vec<([u8; 7], u32)> {
     let g = unsafe { &mut *GLYPHS.get() };
     g.get_or_insert_with(|| {
         let mut out = alloc::vec![([0u8; 7], 0); 95];
