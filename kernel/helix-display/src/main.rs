@@ -79,7 +79,7 @@ enum Kind {
 
 /// Hito N13: what an xdg_positioner says, for a popup (GTK's tooltips and menus): its size, the
 /// rectangle of the parent it is anchored to, the anchor and gravity (xdg-shell's enums) and an
-/// offset. Constraints are not applied: the popup goes where it asks.
+/// offset; of its constraints, only sliding into the screen (the rest: where it asks).
 #[derive(Clone, Copy, Default)]
 struct Placement {
     size: (i32, i32),
@@ -87,6 +87,8 @@ struct Placement {
     anchor: u32,
     gravity: u32,
     offset: (i32, i32),
+    /// constraint_adjustment: slide_x (1) and slide_y (2) are applied, within the screen.
+    adjust: u32,
 }
 
 impl Placement {
@@ -150,6 +152,8 @@ struct Surface {
     parent: u32,
     placed_at: (i32, i32),
     size: (i32, i32),
+    /// Its positioner's slide_x (1) and slide_y (2).
+    slide: u32,
     /// Where its window geometry starts in it (xdg_surface.set_window_geometry): a popup is placed
     /// from there.
     geometry: (i32, i32),
@@ -477,8 +481,9 @@ impl Server {
                     2 => p.rect = (a.i()?, a.i()?, a.i()?, a.i()?),
                     3 => p.anchor = a.u()?,
                     4 => p.gravity = a.u()?,
+                    5 => p.adjust = a.u()?,
                     6 => p.offset = (a.i()?, a.i()?),
-                    _ => {} // constraint adjustment: not applied
+                    _ => {}
                 }
             }
             // Hito N13: get_popup (GTK's tooltips and menus): made, placed by its positioner from
@@ -495,6 +500,7 @@ impl Server {
                 surf.parent = parent_surface;
                 surf.placed_at = place.at();
                 surf.size = place.size;
+                surf.slide = place.adjust & 3;
             }
             (Kind::XdgSurface, 3) => {
                 let (x, y) = (a.i()?, a.i()?);
@@ -677,9 +683,21 @@ impl Server {
         let serial = self.next_serial();
         let cl = self.client(c);
         let Some(s) = cl.surfaces.get(&id) else { return };
-        // Hito N13: a popup, where its positioner put it and the size it asked for.
+        // Hito N13: a popup, where its positioner put it and the size it asked for; slid into
+        // the screen if it allows that (a tooltip near the screen's edge).
         if let (Some(p), Some(x)) = (s.popup, s.xdg) {
-            let ((px, py), (pw, ph)) = (s.placed_at, s.size);
+            let ((mut px, mut py), (pw, ph), slide, parent) = (s.placed_at, s.size, s.slide, s.parent);
+            let (pat, pgeo) = cl.surfaces.get(&parent).map_or(((0, 0), (0, 0)), |p| (p.at, p.geometry));
+            let (ox, oy) = (pat.0 + pgeo.0, pat.1 + pgeo.1);
+            if slide & 1 != 0 {
+                px = px.min(w - pw - ox).max(-ox);
+            }
+            if slide & 2 != 0 {
+                py = py.min(h - ph - oy).max(-oy);
+            }
+            if let Some(s) = cl.surfaces.get_mut(&id) {
+                s.placed_at = (px, py);
+            }
             cl.send(Ev::new(p, 0).i(px).i(py).i(pw).i(ph));
             cl.send(Ev::new(x, 0).u(serial));
             return;
