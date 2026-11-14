@@ -169,9 +169,9 @@ def tree(extra=(), links=(), texts=(), folders=(), empty=False):
     }
     entries = [(p, Program(d)) for p, d in extra] + [(p, Link(t)) for p, t in links] + [(p, bytes(d)) for p, d in texts]
     for path, content in entries:
-        *folders, name = [p for p in path.split("/") if p]
+        *parents, name = [p for p in path.split("/") if p]
         here = root
-        for folder in folders:
+        for folder in parents:
             here = here.setdefault(folder, {})
             assert isinstance(here, dict), f"{path}: a file is in the way"
         assert name not in here, f"{path}: twice"

@@ -164,6 +164,13 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_u2::run(&mut r, boot);
         verdict(r)
     }
+    // ampliacion.md, I1: the boots of the installer (kernel/i1.sh): before the system boot, because
+    // its second boot's ESP has system.boot too, as an installed system's does.
+    if let Some(boot) = crate::tests_i1::boot() {
+        arch::enable_interrupts();
+        crate::tests_i1::run(&mut r, boot);
+        verdict(r)
+    }
     // ampliacion.md, B1: the system boot (system.boot), the one a person uses: not a test.
     if crate::startup::boot() {
         arch::enable_interrupts();
@@ -178,12 +185,6 @@ pub fn run(info: &BootInfo) -> ! {
     if let Some(boot) = crate::tests_a1::boot() {
         arch::enable_interrupts();
         crate::tests_a1::run(&mut r, boot);
-        verdict(r)
-    }
-    // ampliacion.md, I1: the boots of the installer (kernel/i1.sh).
-    if let Some(boot) = crate::tests_i1::boot() {
-        arch::enable_interrupts();
-        crate::tests_i1::run(&mut r, boot);
         verdict(r)
     }
     // ampliacion.md, U1: the boots of users and the login (kernel/u1.sh).
