@@ -216,11 +216,12 @@ def read_master(s):
 def close(sid):
     s = session(sid)
     s.closing = True
-    for sig in (signal.SIGHUP, signal.SIGCONT):
-        try:
-            os.killpg(s.pid, sig)
-        except OSError:
-            pass
+    if s.exit is None:  # once reaped, its number may be another process's
+        for sig in (signal.SIGHUP, signal.SIGCONT):
+            try:
+                os.killpg(s.pid, sig)
+            except OSError:
+                pass
     with LOCK:
         SESSIONS.pop(sid, None)
         CHANGED.notify_all()
