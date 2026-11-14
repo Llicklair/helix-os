@@ -1015,8 +1015,14 @@ const EACCES: i64 = 13;
 /// attributes, and the path it is, its links followed (mejora 10). Give the frames back with
 /// `drop_file`.
 pub fn read_file(path: &[u8]) -> Result<(Vec<u64>, Attributes, Vec<u8>), FileError> {
+    read_file_as(path, 0)
+}
+
+/// `read_file`, opened with credentials `cred` (users.rs; A1: what a process may read, and no
+/// more); 0 is the kernel's own.
+pub fn read_file_as(path: &[u8], cred: u16) -> Result<(Vec<u64>, Attributes, Vec<u8>), FileError> {
     let down = |_| (EIO, "the file server is not running");
-    let (handle, slot) = call(request(op::OPEN, 0, 0, 0), Some(path)).map_err(down)?;
+    let (handle, slot) = call(Request { cred, ..request(op::OPEN, 0, 0, 0) }, Some(path)).map_err(down)?;
     let attributes = attributes(slot);
     let resolved = resolved_path(slot);
     free(slot);

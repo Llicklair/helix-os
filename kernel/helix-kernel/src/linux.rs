@@ -316,6 +316,9 @@ pub struct Task {
     pub futex: Option<crate::futex::Waiting>,
     /// Hito N13: the name prctl(PR_SET_NAME) gave the thread (/proc's comm).
     pub thread_name: Option<Vec<u8>>,
+    /// A1: the file (its inode) whose code the person approved, for the mmap this thread is
+    /// making now.
+    pub approved_map: Option<u64>,
 }
 
 impl Deref for Task {
@@ -412,6 +415,7 @@ impl Task {
             clear_tid: 0,
             futex: None,
             thread_name: None,
+            approved_map: None,
         }
     }
 
@@ -2016,6 +2020,28 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
                 at += len as usize;
             }
             let by = alloc::string::String::from_utf8_lossy(&crate::procfs::comm_of(p)).into_owned();
+            // A1: a program, read by the kernel's thread as this process may read it; it waits.
+            if let Some(path) = crate::person::program_path(&bytes) {
+                let path = path.to_vec();
+                match crate::approvals::answer(id, &path) {
+                    Some(Ok((sha, size))) => {
+                        return match crate::person::propose_program(&bytes, &path, sha, size, p.pid, &by) {
+                            Ok(kept) => {
+                                *made.borrow_mut() = (kept, 0);
+                                Step::Done(total as i64)
+                            }
+                            Err(e) => Step::Done(e),
+                        };
+                    }
+                    Some(Err(e)) => return Step::Done(e),
+                    None if crate::approvals::waiting(id) => return Step::Block,
+                    None if path.first() != Some(&b'/') => return Step::Done(-EINVAL),
+                    None => {
+                        let cred = crate::users::id_of(&p.creds);
+                        return if crate::approvals::ask(id, &path, cred) { Step::Block } else { Step::Done(-EAGAIN) };
+                    }
+                }
+            }
             match crate::person::propose(&bytes, p.pid, &by) {
                 Ok(kept) => {
                     *made.borrow_mut() = (kept, 0);
@@ -4454,6 +4480,25 @@ fn map_file(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, f
         Some(_) => return Step::Done(-ENODEV), // a folder, standard input, output and error, a pipe
         None => return Step::Done(-EBADF),
     };
+    // A1: code from a file not on the sealed disk, if the person approved its content: the
+    // kernel's thread reads it as this process may, and the call waits, before anything is placed.
+    if p.filling.is_none()
+        && inode >= LAYER_INODES
+        && seal::sealed()
+        && prot & PROT_EXEC != 0
+        && p.approved_map != Some(inode)
+    {
+        match crate::approvals::answer(id, &path) {
+            Some(Ok((sha, _))) if crate::approvals::approved_now(&sha) => p.approved_map = Some(inode),
+            Some(_) => {} // not approved: refused below
+            None if crate::approvals::waiting(id) => return Step::Block,
+            None => {
+                if crate::approvals::ask(id, &path, crate::users::id_of(&p.creds)) {
+                    return Step::Block;
+                }
+            }
+        }
+    }
     let fill = match p.filling {
         Some(fill) => fill,
         None => {
@@ -4477,8 +4522,9 @@ fn map_file(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, f
     };
     if inode >= LAYER_INODES {
         // Hito N11: with a seal, no code from a file that is not on the sealed disk: the
-        // writable layer's, or (V1) the data volume's.
-        if seal::sealed() && prot & PROT_EXEC != 0 {
+        // writable layer's, or (V1) the data volume's; unless the person approved it (A1).
+        if seal::sealed() && prot & PROT_EXEC != 0 && p.approved_map != Some(inode) {
+            p.approved_map = None;
             p.filling = None;
             seal::refused("code from", &path);
             return Step::Done(-EACCES);
@@ -4565,8 +4611,10 @@ fn map_kept(p: &mut Task, fill: Fill, prot: u64, inode: u64, first: u64, in_file
             return -ENOMEM;
         }
     }
-    // V1: a file of the data volume is not on the sealed disk either.
-    p.regions.push((fill.start, fill.start + fill.size, prot | if inode >= LAYER_INODES { FROM_LAYER } else { 0 }));
+    // V1: a file of the data volume is not on the sealed disk either; A1: unless approved.
+    let mark = if inode >= LAYER_INODES && p.approved_map != Some(inode) { FROM_LAYER } else { 0 };
+    p.approved_map = None;
+    p.regions.push((fill.start, fill.start + fill.size, prot | mark));
     fill.start as i64
 }
 
@@ -4642,7 +4690,9 @@ fn map_pages(p: &mut Task, fill: Fill, prot: u64, shared: bool, server: u64, pag
             return -ENOMEM;
         }
     }
-    p.regions.push((fill.start, fill.start + fill.size, prot | FROM_LAYER));
+    // A1: from a file the person approved, it may become code later (mprotect).
+    let mark = if p.approved_map.take().is_some() { 0 } else { FROM_LAYER };
+    p.regions.push((fill.start, fill.start + fill.size, prot | mark));
     fill.start as i64
 }
 

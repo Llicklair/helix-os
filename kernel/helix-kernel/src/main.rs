@@ -53,6 +53,7 @@ mod tests6;
 mod tests7;
 mod tests8;
 mod tests9;
+mod tests_a1;
 mod tests_both;
 mod tests_d4;
 mod tests_d5;
@@ -72,6 +73,8 @@ mod tests_n15;
 mod tests_p1;
 mod tests_sys;
 mod tests_u1;
+// A boot for a person to use, not a test (kernel/preview.sh).
+mod preview;
 mod tests_v1;
 mod timers;
 #[cfg(feature = "trace")]
@@ -82,6 +85,8 @@ mod users;
 // U1: entering as a user, and the SHA-256 it checks passwords with (helix-user's own, the same
 // file).
 mod login;
+// A1: the programs the person approved.
+mod approvals;
 #[allow(dead_code)]
 #[path = "../../helix-user/src/sha256.rs"]
 mod sha256;

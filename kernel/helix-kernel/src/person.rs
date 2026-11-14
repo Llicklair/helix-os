@@ -48,6 +48,8 @@ pub enum Kind {
     Release,
     Profile,
     Other,
+    /// A1: a file not on the sealed disk, to run: by its SHA-256.
+    Program,
 }
 
 impl Kind {
@@ -58,11 +60,14 @@ impl Kind {
             Kind::Release => "release",
             Kind::Profile => "profile",
             Kind::Other => "other",
+            Kind::Program => "program",
         }
     }
 
     fn parse(word: &str) -> Option<Kind> {
-        [Kind::Law, Kind::Isolate, Kind::Release, Kind::Profile, Kind::Other].into_iter().find(|k| k.name() == word)
+        [Kind::Law, Kind::Isolate, Kind::Release, Kind::Profile, Kind::Other, Kind::Program]
+            .into_iter()
+            .find(|k| k.name() == word)
     }
 
     /// Whether it names a task.
@@ -91,6 +96,8 @@ pub struct Proposal {
     pub pid: u64,
     pub state: State,
     pub decided_ms: u64,
+    /// A1: the program's SHA-256, as the kernel read it when it was proposed.
+    pub program: Option<[u8; 32]>,
 }
 
 static PROPOSALS: Global<Vec<Proposal>> = Global::new(Vec::new());
@@ -122,7 +129,7 @@ pub fn propose(bytes: &[u8], pid: u64, by: &str) -> Result<Vec<u8>, i64> {
     let why = parts.next().unwrap_or("").trim();
     let text = parts.next().unwrap_or("").trim_end();
     let mut words = head.split_whitespace();
-    let kind = words.next().and_then(Kind::parse).ok_or(-EINVAL)?;
+    let kind = words.next().and_then(Kind::parse).filter(|&k| k != Kind::Program).ok_or(-EINVAL)?;
     let target = match (kind.on_task(), words.next()) {
         (true, Some(n)) => n.parse::<u64>().map_err(|_| -EINVAL)?,
         (false, None) => 0,
@@ -152,6 +159,61 @@ pub fn propose(bytes: &[u8], pid: u64, by: &str) -> Result<Vec<u8>, i64> {
             pid,
             state: State::Pending,
             decided_ms: 0,
+            program: None,
+        };
+        kprintln!("HELIX-PERSON: proposal {} ({}) by {} (process {pid}), pending: {}", p.id, title(&p), by, p.why);
+        let said = block(&p);
+        list.push(p);
+        if OPEN.load(Ordering::Relaxed) {
+            draw();
+        }
+        Ok(said.into_bytes())
+    })
+}
+
+/// The first line of what is written to /dev/helix/proposals, if it proposes a program (A1):
+/// its path. linux.rs has the kernel read it first, and then calls `propose_program`.
+pub fn program_path(bytes: &[u8]) -> Option<&[u8]> {
+    let head = bytes.split(|&c| c == b'\n').next()?;
+    let mut words = head.split(|&c| c == b' ').filter(|w| !w.is_empty());
+    (words.next()? == b"program").then_some(())?;
+    let path = words.next()?;
+    words.next().is_none().then_some(path)
+}
+
+/// A1: a proposal to run the program at `path`, whose content the kernel read, as process `pid`
+/// (`by`) could: `size` bytes with SHA-256 `sha`. Why is the second line of `bytes`.
+pub fn propose_program(
+    bytes: &[u8],
+    path: &[u8],
+    sha: [u8; 32],
+    size: u64,
+    pid: u64,
+    by: &str,
+) -> Result<Vec<u8>, i64> {
+    let all = core::str::from_utf8(bytes).map_err(|_| -EINVAL)?;
+    let why = all.splitn(3, '\n').nth(1).unwrap_or("").trim();
+    if why.is_empty() || why.len() > WHY_MOST {
+        return Err(-EINVAL);
+    }
+    let hex: String = sha.iter().map(|b| format!("{b:02x}")).collect();
+    let text = format!("path {}\nsize {size}\nsha256 {hex}", String::from_utf8_lossy(path));
+    without_interrupts(|| {
+        let list = proposals();
+        if list.len() >= MOST {
+            return Err(-ENOSPC);
+        }
+        let p = Proposal {
+            id: list.len() as u32 + 1,
+            kind: Kind::Program,
+            target: 0,
+            why: why.to_string(),
+            text,
+            by: by.to_string(),
+            pid,
+            state: State::Pending,
+            decided_ms: 0,
+            program: Some(sha),
         };
         kprintln!("HELIX-PERSON: proposal {} ({}) by {} (process {pid}), pending: {}", p.id, title(&p), by, p.why);
         let said = block(&p);
@@ -290,6 +352,14 @@ fn carry_out(p: &Proposal) -> State {
         }
         // Noted: nothing in the kernel changes them yet.
         Kind::Profile | Kind::Other => State::Approved,
+        // A1: its SHA-256, in the list of what may run.
+        Kind::Program => match p.program {
+            Some(sha) => {
+                crate::approvals::approve(sha);
+                State::Approved
+            }
+            None => State::Failed("no SHA-256".to_string()),
+        },
     }
 }
 
@@ -325,6 +395,11 @@ fn change(p: &Proposal) -> Vec<String> {
             )]
         }
         Kind::Profile | Kind::Other => p.text.lines().map(|l| format!("  {l}")).collect(),
+        Kind::Program => {
+            let mut out = alloc::vec!["This program could run, with the seal: this content, and no other.".to_string()];
+            out.extend(p.text.lines().map(|l| format!("  {l}")));
+            out
+        }
     }
 }
 

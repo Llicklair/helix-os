@@ -136,6 +136,17 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_d6::run(&mut r);
         verdict(r)
     }
+    // Not a test: the system, for a person to look at and use (kernel/preview.sh).
+    if crate::preview::boot() {
+        arch::enable_interrupts();
+        crate::preview::run();
+    }
+    // ampliacion.md, A1: the boots of installed programs (kernel/a1.sh).
+    if let Some(boot) = crate::tests_a1::boot() {
+        arch::enable_interrupts();
+        crate::tests_a1::run(&mut r, boot);
+        verdict(r)
+    }
     // ampliacion.md, U1: the boots of users and the login (kernel/u1.sh).
     if let Some(boot) = crate::tests_u1::boot() {
         arch::enable_interrupts();

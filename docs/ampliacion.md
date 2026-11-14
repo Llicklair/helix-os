@@ -468,7 +468,7 @@ interrupciones, hasta que la mejora 13 llegue a `main`.
 
 | Pieza | Qué es | Estado |
 |---|---|---|
-| A1 | Programas instalados: corre lo que la persona aprueba, sin romper el sello | por construir |
+| A1 | Programas instalados: corre lo que la persona aprueba, sin romper el sello | construida |
 | R1 | La red como servicio: el cable, encenderla, y que los programas la vean | por construir (diseño fijado) |
 | R2 | El escritorio con la red: su indicador y su panel | por construir |
 | L1 | Entrar desde el escritorio: la pantalla de entrada, con los perfiles de U1 | por construir |
@@ -1200,6 +1200,32 @@ arranques con el disco sellado y un volumen de datos; QMP hace de persona, como 
 - **Arranque 2**: la copia de `ana` corre sin aprobarla otra vez, porque la lista se guardó. Lo
   que nadie aprobó sigue sin correr.
 - Durante los dos, el sello cuadra, y el disco sellado no cambia.
+
+**Construida (2026-11-14)**:
+- `helix-kernel/src/approvals.rs` tiene la lista y su hilo. Calcula el SHA-256 con las
+  credenciales de quien lo pide (`storage::read_file_as`), y guarda la lista en el volumen de
+  datos.
+- `person.rs` tiene el tipo `program` (`program_path`, `propose_program`), y al aprobarlo lo pone
+  en la lista.
+- `task.rs` (`approved`) deja correr un programa aprobado. `linux.rs` deja mapear con
+  `PROT_EXEC` un fichero aprobado, mientras el proceso espera al hilo (`Task::approved_map`), y lo
+  que se mapeó de él puede hacerse ejecutable.
+- La prueba es `tests_a1.rs`, `kernel/a1.sh` y `a1.py` (`ONLY=A1 RUNS=0 bash kernel/run.sh`).
+
+En la primera ejecución de desarrollo:
+- pasaron A1.1, A1.4 y A1.5. En el segundo arranque, la copia de `ana` corrió sin aprobarla otra
+  vez;
+- A1.2 y A1.3 fallaron por la prueba, no por Hélix. La biblioteca se copiaba de
+  `/usr/lib/x86_64-linux-gnu/`, y en el disco está en `/lib/x86_64-linux-gnu/`. Y se esperaba un
+  «Permission denied» que el `printf` de BusyBox no escribe cuando falla un `write`: Hélix sí
+  rechazó la propuesta (`exit 1`). Lo que se mira no cambió: la propuesta no está en la lista.
+
+En la segunda ejecución pasó todo: A1.1 a A1.5, y el disco sellado igual tras los dos arranques.
+
+Lo que se mapea es lo que hay en el fichero al mapearlo. Entre que el hilo lo lee y que se mapea,
+un fichero de la capa puede cambiar: eso no se mira todavía.
+
+No cuenta: falta su tanda.
 
 ## R1 · La red como servicio: el cable, encenderla, y que los programas la vean
 

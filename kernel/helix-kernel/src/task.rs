@@ -515,12 +515,18 @@ fn program_file(
             seal::broken(path);
         }
     })?;
-    if seal::sealed() && !attributes.on_system_disk() && !script_ok {
+    if seal::sealed() && !attributes.on_system_disk() && !script_ok && !approved(&frames, &attributes) {
         storage::drop_file(frames);
         seal::refused("the program", path);
         return Err((EACCES, "it is not on the sealed disk"));
     }
     Ok((frames, attributes, resolved))
+}
+
+/// A1: whether the person approved this content (its SHA-256), for a program not on the sealed
+/// disk.
+fn approved(frames: &[u64], attributes: &storage::protocol::Attributes) -> bool {
+    crate::approvals::approved(&crate::approvals::hash_frames(frames, attributes.size))
 }
 const E2BIG: i64 = 7;
 
@@ -610,8 +616,9 @@ fn load_locked(
         return load_elf(interp, frames, attributes.size, &args, envp, program_name(path), path)
             .map(|program| Program { runs: alloc::vec![resolved, interp_resolved], ..program });
     }
-    // Not a script: the program itself has to be on the sealed disk (hito N11).
-    if seal::sealed() && !attributes.on_system_disk() {
+    // Not a script: the program itself has to be on the sealed disk (hito N11), or approved by
+    // the person (A1).
+    if seal::sealed() && !attributes.on_system_disk() && !approved(&frames, &attributes) {
         storage::drop_file(frames);
         seal::refused("the program", path);
         return Err((EACCES, "it is not on the sealed disk"));
