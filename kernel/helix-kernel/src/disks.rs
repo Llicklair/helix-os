@@ -467,7 +467,11 @@ fn ask(id: u64, asked: Asked, writes: Option<&[(u64, u64)]>) -> Step {
             let frames = &mut *SYSTEM_FRAMES.get();
             while frames.len() < (MOST / 4096) as usize {
                 match memory::alloc_frame() {
-                    Some(f) => frames.push(f),
+                    // Zeroed: the file server sees these pages, and must not see what they held.
+                    Some(f) => {
+                        core::ptr::write_bytes(memory::virt(f), 0, 4096);
+                        frames.push(f);
+                    }
                     None => break,
                 }
             }
