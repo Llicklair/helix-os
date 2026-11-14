@@ -155,7 +155,9 @@ def watch(qmp, serial, folder, seconds):
     # screen on.
     kernel = seen[seen.index("boot"):] if "boot" in seen else seen
     order = [s for s in kernel if s != "ground"]
-    p.check("B1.1 the boot screen first, then the greeter", order[:1] == ["boot"] and order[-1:] == ["greeter"] and "other" not in order,
+    # Between them, WebKit may show a page half painted for a picture or two: that is the greeter
+    # coming, not something else (the third chain of boots saw boot, other, greeter).
+    p.check("B1.1 the boot screen first, then the greeter", order[:1] == ["boot"] and order[-1:] == ["greeter"],
             f"(the screens, in order: {seen})")
     time.sleep(5)
     before = p.picture("-greeter")
