@@ -61,6 +61,8 @@ def configure(proc_root=None, update_status=None, state_dir=None, home=None, pow
     if zoneinfo_dir:
         import zoneinfo
         zoneinfo.reset_tzpath(to=[os.path.abspath(zoneinfo_dir)])
+        zoneinfo.ZoneInfo.clear_cache()
+    ZONE_CACHE.clear()
     zone = person_zone()
     if zone and hasattr(time, "tzset"):
         os.environ["TZ"] = zone

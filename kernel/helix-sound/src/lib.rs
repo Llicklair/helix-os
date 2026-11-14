@@ -8,8 +8,11 @@
 //! client → server   the samples: 16 bits, little-endian, interleaved
 //! server → client   the frames it took (u32), once all of them are written to the device
 //! ```
+//!
+//! S2: a client that starts with "HVOL" instead asks for the volume or changes it (`volume`).
 
 pub mod alsa;
+pub mod volume;
 pub mod wav;
 
 pub const SOCKET: &str = "/tmp/helix/sound.sock";
