@@ -64,13 +64,21 @@ fn range(fd: RawFd, axis: u64) -> i32 {
     info[2] - info[1] + 1
 }
 
-/// Every device of /dev/input/event0 to event31 that opens, without blocking (O_NONBLOCK).
+/// Every device of /dev/input/event0 to event31 that opens, without blocking (O_NONBLOCK). And,
+/// to try the server where there are none (C1, in a container), the paths of
+/// HELIX_DISPLAY_INPUT, separated by «:»: FIFOs with the same events, opened to read and to
+/// write, so that they never hang up. Whoever starts the server sets it, not a program of the
+/// session.
 pub fn open() -> Vec<Device> {
     use std::os::unix::fs::OpenOptionsExt;
+    let extra = std::env::var("HELIX_DISPLAY_INPUT").unwrap_or_default();
     (0..32)
         .filter_map(|n| {
             std::fs::OpenOptions::new().read(true).custom_flags(0x800).open(format!("/dev/input/event{n}")).ok()
         })
+        .chain(extra.split(':').filter(|p| !p.is_empty()).filter_map(|p| {
+            std::fs::OpenOptions::new().read(true).write(true).custom_flags(0x800).open(p).ok()
+        }))
         .map(|file| {
             let fd = file.as_raw_fd();
             Device { abs_range: (range(fd, 0), range(fd, 1)), file }

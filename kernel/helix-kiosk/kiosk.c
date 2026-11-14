@@ -223,6 +223,9 @@ static void hold_still(WebKitWebView *view) {
 }
 
 int main(int argc, char **argv) {
+    // C1 (docs/ampliacion.md): GTK gives the program's name to the window as its app_id, and
+    // helix-display knows the desktop by it: at the bottom, over the whole screen, unframed.
+    g_set_prgname("helix-desktop");
     gtk_init(&argc, &argv);
     home = getenv("HELIX_SHELL");
     if (!home || !*home)

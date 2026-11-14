@@ -1,60 +1,74 @@
-//! helix-display (hito N12, docs/nucleo.md): Hélix's display server. It speaks Wayland, a public
-//! protocol, on $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY (/tmp and wayland-0 if they are not set), to
-//! the programs that draw in windows, and gives them:
+//! helix-display (hito N12, docs/nucleo.md; C1, docs/ampliacion.md): Hélix's display server. It
+//! speaks Wayland, a public protocol, on $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY (/tmp and wayland-0
+//! if they are not set), to the programs that draw in windows, and gives them:
 //!
-//! - wl_compositor 4, wl_shm 1 (XRGB8888 and ARGB8888, both taken as opaque) and xdg_wm_base 2;
-//! - wl_seat 6: a keyboard, with the XKB keymap «us» of keymap-us.xkb, and a pointer;
-//! - wl_output 3, and wl_data_device_manager 3, empty (no clipboard yet).
+//! - wl_compositor 4, wl_subcompositor 1, wl_shm 1 (XRGB8888 and ARGB8888) and xdg_wm_base 2,
+//!   with xdg_popup and xdg_positioner for menus;
+//! - wl_seat 6: a keyboard, with the XKB keymap «us» of keymap-us.xkb, and a pointer, whose
+//!   cursor a program may set;
+//! - wl_output 3, and wl_data_device_manager 3, empty (no clipboard yet);
+//! - zxdg_decoration_manager_v1 1 and org_kde_kwin_server_decoration_manager 1: the frame of a
+//!   window is helix-display's, unless the program says it draws its own.
 //!
-//! It puts every window on the screen (/dev/fb0) at a fixed place, one after the other (hito
-//! N13: or over the whole screen, if it asks to be fullscreen), gives the keyboard to the last one, and the pointer to the one under it, from the evdev devices
-//! (/dev/input/event*). It draws its own cursor. It runs on Linux as it is, which is what
-//! Hélix is compared with. What it does goes to its standard output, a line each.
+//! Its window manager (wm.rs) keeps the desktop (the window whose app_id is helix-desktop) at the
+//! bottom and over the whole screen, and the windows of programs over it, each with its frame
+//! (deco.rs): moved by their title, resized by their edges, focused with a click, Alt+Tab, and
+//! closed, maximized or minimized with their buttons. It paints only what changed, at most 60
+//! times a second (paint.rs), on the screen (/dev/fb0), from the evdev devices
+//! (/dev/input/event*, seat.rs). Whoever is the session lists and works the windows through
+//! $XDG_RUNTIME_DIR/helix-display.ctl (ctl.rs). It runs on Linux as it is, which is what Hélix
+//! is compared with. What it does goes to its standard output, a line each.
+//!
+//!   helix-display              the server
+//!   helix-display ctl ORDER... an order to the running server, and its answer
 
+mod ctl;
+mod deco;
 mod input;
+mod paint;
 mod screen;
+mod seat;
+mod surface;
 mod sys;
+mod wm;
 
 use std::collections::{HashMap, VecDeque};
-use std::io::Write as _;
+use std::io::{Read, Write as _};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::rc::Rc;
 
-use screen::{Screen, Window};
+use screen::Screen;
+use seat::Cursor;
+use surface::{Buffer, Deco, Popup, Role, Sub, Surface};
 use sys::Mapped;
+use wm::{Effect, Mode, Rect};
 
 const KEYMAP: &str = include_str!("../keymap-us.xkb");
 
 /// The globals, as (name, interface, version): a name is its place here, plus one.
-const GLOBALS: [(&str, u32); 6] = [
+const GLOBALS: [(&str, u32); 9] = [
     ("wl_compositor", 4),
     ("wl_shm", 1),
     ("wl_seat", 6),
     ("wl_data_device_manager", 3),
     ("wl_output", 3),
     ("xdg_wm_base", 2),
+    ("wl_subcompositor", 1),
+    ("zxdg_decoration_manager_v1", 1),
+    ("org_kde_kwin_server_decoration_manager", 1),
 ];
-
-/// Where the first window goes, and how far from the one before each next one is.
-const FIRST: (i32, i32) = (32, 32);
-const STEP: (i32, i32) = (48, 48);
-
-/// The XKB modifiers of keymap-us.xkb, by their bit.
-const SHIFT: u32 = 1;
-const LOCK: u32 = 2;
-const CONTROL: u32 = 4;
-const MOD1: u32 = 8;
-const MOD4: u32 = 64;
 
 const POLLIN: i16 = 1;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
     Display,
     Registry,
     Callback,
     Compositor,
+    Subcompositor,
+    Subsurface,
     Region,
     Surface,
     Shm,
@@ -72,48 +86,23 @@ enum Kind {
     Positioner,
     XdgSurface,
     Toplevel,
+    Popup,
+    DecoManager,
+    Decoration,
+    KdeManager,
+    KdeDecoration,
 }
 
 struct Object {
     kind: Kind,
     version: u32,
-    /// For an xdg_surface or an xdg_toplevel, its wl_surface.
+    /// For an xdg_surface, xdg_toplevel, xdg_popup, subsurface or decoration: its wl_surface.
     surface: u32,
 }
 
 struct Pool {
     fd: RawFd,
     memory: Rc<Mapped>,
-}
-
-struct Buffer {
-    memory: Rc<Mapped>,
-    offset: usize,
-    width: usize,
-    height: usize,
-    stride: usize,
-}
-
-#[derive(Default)]
-struct Surface {
-    /// What the next commit attaches: nothing said, no buffer, or this one.
-    attach: Option<Option<u32>>,
-    pending_frames: Vec<u32>,
-    frames: Vec<u32>,
-    /// Its pixels, copied from the buffer last committed: (width, height, pixels).
-    content: Option<(usize, usize, Vec<u32>)>,
-    toplevel: Option<u32>,
-    xdg: Option<u32>,
-    configure_sent: bool,
-    acked: bool,
-    /// Hito N13: it asked for the whole screen (xdg_toplevel.set_fullscreen).
-    fullscreen: bool,
-    mapped: bool,
-    at: (i32, i32),
-    app_id: String,
-    buffers_committed: u64,
-    first_us: u64,
-    last_us: u64,
 }
 
 struct Client {
@@ -126,6 +115,7 @@ struct Client {
     pools: HashMap<u32, Pool>,
     buffers: HashMap<u32, Buffer>,
     surfaces: HashMap<u32, Surface>,
+    positioners: HashMap<u32, wm::Positioner>,
     gone: bool,
 }
 
@@ -196,6 +186,9 @@ impl Args<'_> {
         self.at += len.div_ceil(4) * 4;
         Ok(String::from_utf8_lossy(&b[..len.saturating_sub(1)]).into_owned())
     }
+    fn rect(&mut self) -> Result<Rect, String> {
+        Ok(Rect::new(self.i()?, self.i()?, self.i()?, self.i()?))
+    }
 }
 
 impl Client {
@@ -228,6 +221,10 @@ impl Client {
         v
     }
 
+    fn surface(&mut self, id: u32) -> Result<&mut Surface, String> {
+        self.surfaces.get_mut(&id).ok_or_else(|| "a surface that is gone".to_string())
+    }
+
     fn flush(&mut self) {
         while !self.out.is_empty() {
             let fds: Vec<RawFd> = self.out_fds.drain(..).collect();
@@ -246,22 +243,45 @@ impl Client {
     }
 }
 
+/// A connection to the control socket.
+struct Control {
+    stream: UnixStream,
+    input: Vec<u8>,
+    out: Vec<u8>,
+    watching: bool,
+    gone: bool,
+}
+
 struct Server {
     screen: Screen,
+    font: deco::Font,
     clients: Vec<Option<Client>>,
-    /// The windows on the screen, from the bottom up: (client, wl_surface).
-    windows: Vec<(usize, u32)>,
-    placed: i32,
+    wm: wm::Wm,
+    /// The windows of the window manager: their client and wl_surface.
+    windows: HashMap<u32, (usize, u32)>,
+    /// The menus on the screen, from the bottom up.
+    popups: Vec<(usize, u32)>,
     keyboard: Option<(usize, u32)>,
     pointer_on: Option<(usize, u32)>,
+    /// The surface a held button went to: the pointer is its own until they are all up.
+    implicit: Option<(usize, u32)>,
+    buttons: u32,
+    /// The buttons held now are the window manager's, not a program's.
+    eaten: bool,
     pointer: (i32, i32),
+    cursor: Cursor,
     keymap: std::fs::File,
     keymap_size: u32,
     serial: u32,
     depressed: u32,
     locked: u32,
-    dirty: bool,
+    damage: paint::Damage,
+    last_paint: u64,
+    /// How long painting took: the whole screen, and a part of it.
     composed: Vec<u64>,
+    composed_part: Vec<u64>,
+    controls: Vec<Control>,
+    told: u64,
 }
 
 impl Server {
@@ -274,9 +294,56 @@ impl Server {
         self.clients[c].as_mut().expect("a client that is there")
     }
 
+    /// Does what the window manager says.
+    fn apply(&mut self, fx: Vec<Effect>) {
+        for e in fx {
+            match e {
+                Effect::Configure(id) => self.send_configure(id),
+                Effect::Close(id) => {
+                    if let Some(&(c, s)) = self.windows.get(&id)
+                        && let Some(t) = self.client(c).surfaces.get(&s).and_then(|x| x.toplevel)
+                    {
+                        println!("helix-display: wm: {id} asked to close");
+                        self.client(c).send(Ev::new(t, 1));
+                    }
+                }
+                Effect::Damage(r) => self.damage.add(r),
+                Effect::Focus(to) => {
+                    if let Some(id) = to {
+                        println!("helix-display: wm: {id} has the keyboard");
+                    }
+                    self.sync_keyboard();
+                }
+                Effect::Changed => {}
+            }
+        }
+    }
+
+    /// xdg_toplevel.configure and xdg_surface.configure, as the window manager says.
+    fn send_configure(&mut self, id: u32) {
+        let Some(&(c, s)) = self.windows.get(&id) else { return };
+        let ((w, h), states) = self.wm.configure_of(id);
+        let serial = self.next_serial();
+        let cl = self.client(c);
+        let Some(surf) = cl.surfaces.get_mut(&s) else { return };
+        let (Some(t), Some(x)) = (surf.toplevel, surf.xdg) else { return };
+        if !surf.configure_sent {
+            // The first configure goes with the first commit.
+            return;
+        }
+        surf.last_serial = serial;
+        let bytes: Vec<u8> = states.iter().flat_map(|v| v.to_le_bytes()).collect();
+        cl.send(Ev::new(t, 0).i(w).i(h).array(&bytes));
+        cl.send(Ev::new(x, 0).u(serial));
+        self.wm.sent(id);
+    }
+
     fn request(&mut self, c: usize, id: u32, opcode: u16, args: &[u8]) -> Result<(), String> {
         let kind = self.client(c).kind_of(id).ok_or(format!("a request to object {id}, which is not there"))?;
-        let version = self.client(c).objects[&id].version;
+        let (version, object_surface) = {
+            let o = &self.client(c).objects[&id];
+            (o.version, o.surface)
+        };
         let mut a = Args { bytes: args, at: 0 };
         match (kind, opcode) {
             (Kind::Display, 0) => {
@@ -300,7 +367,8 @@ impl Server {
                 let interface = a.s()?;
                 let v = a.u()?;
                 let new = a.u()?;
-                let &(global, most) = GLOBALS.get(name as usize - 1).ok_or(format!("no global {name}"))?;
+                let &(global, most) =
+                    GLOBALS.get((name as usize).wrapping_sub(1)).ok_or(format!("no global {name}"))?;
                 if global != interface || v == 0 || v > most {
                     return Err(format!("bind of {interface} {v} to global {name}, {global} {most}"));
                 }
@@ -316,24 +384,59 @@ impl Server {
             (Kind::Region, 0) => self.client(c).delete(id),
             (Kind::Region, _) => {}
             (Kind::Surface, 0) => {
-                self.unmap(c, id);
-                let cl = self.client(c);
-                cl.surfaces.remove(&id);
-                cl.delete(id);
+                self.forget_surface(c, id);
+                self.client(c).delete(id);
             }
             (Kind::Surface, 1) => {
                 let buffer = a.u()?;
-                let s = self.client(c).surfaces.get_mut(&id).ok_or("a surface that is gone")?;
-                s.attach = Some((buffer != 0).then_some(buffer));
+                self.client(c).surface(id)?.attach = Some((buffer != 0).then_some(buffer));
+            }
+            // damage (surface coordinates) and damage_buffer (the buffer's): the same, at scale 1.
+            (Kind::Surface, 2 | 9) => {
+                let r = a.rect()?;
+                let r = Rect::new(r.x.max(-(1 << 20)), r.y.max(-(1 << 20)), r.w.clamp(0, 1 << 20), r.h.clamp(0, 1 << 20));
+                self.client(c).surface(id)?.damage.push(r);
             }
             (Kind::Surface, 3) => {
                 let cb = a.u()?;
                 let cl = self.client(c);
                 cl.new_object(cb, Kind::Callback, 1, 0)?;
-                cl.surfaces.get_mut(&id).ok_or("a surface that is gone")?.pending_frames.push(cb);
+                cl.surface(id)?.pending_frames.push(cb);
             }
             (Kind::Surface, 6) => self.commit(c, id)?,
-            (Kind::Surface, _) => {} // damage, regions, transform, scale, offset: the whole of it is shown
+            (Kind::Surface, _) => {} // regions, transform, scale: the whole of it is shown, at scale 1
+            (Kind::Subcompositor, 0) => self.client(c).delete(id),
+            (Kind::Subcompositor, 1) => {
+                let (new, s, parent) = (a.u()?, a.u()?, a.u()?);
+                let cl = self.client(c);
+                if s == parent || !cl.surfaces.contains_key(&parent) || cl.surface(s)?.role != Role::None {
+                    return Err(format!("get_subsurface of {s} on {parent}: not a surface without a role"));
+                }
+                cl.new_object(new, Kind::Subsurface, version, s)?;
+                let surf = cl.surface(s)?;
+                surf.role = Role::Sub;
+                surf.sub = Some(Sub { parent, at: (0, 0), pending_at: None, sync: true, cached: None });
+                cl.surface(parent)?.above.push(s);
+            }
+            (Kind::Subsurface, 0) => {
+                self.unhook_sub(c, object_surface);
+                self.client(c).delete(id);
+            }
+            (Kind::Subsurface, 1) => {
+                let at = (a.i()?, a.i()?);
+                if let Some(sub) = self.client(c).surface(object_surface)?.sub.as_mut() {
+                    sub.pending_at = Some(at);
+                }
+            }
+            (Kind::Subsurface, 2 | 3) => {
+                let sibling = a.u()?;
+                self.restack_sub(c, object_surface, sibling, opcode == 2)?;
+            }
+            (Kind::Subsurface, 4 | 5) => {
+                if let Some(sub) = self.client(c).surface(object_surface)?.sub.as_mut() {
+                    sub.sync = opcode == 4;
+                }
+            }
             (Kind::Shm, 0) => {
                 let pool = a.u()?;
                 let fd = self.client(c).fds.pop_front().ok_or("create_pool without its descriptor")?;
@@ -357,7 +460,7 @@ impl Server {
                     ));
                 }
                 cl.new_object(b, Kind::Buffer, 1, 0)?;
-                cl.buffers.insert(b, Buffer { memory, offset, width, height, stride });
+                cl.buffers.insert(b, Buffer { memory, offset, width, height, stride, format });
             }
             (Kind::Pool, 1) => {
                 let cl = self.client(c);
@@ -409,13 +512,21 @@ impl Server {
             (Kind::Seat, _) | (Kind::Pointer, 1) | (Kind::Keyboard, 0) | (Kind::Touch, 0) | (Kind::Output, 0) => {
                 self.client(c).delete(id)
             }
-            (Kind::Pointer, 0) => {} // set_cursor: the server's own arrow is drawn
+            (Kind::Pointer, 0) => {
+                let (_serial, surface, hx, hy) = (a.u()?, a.u()?, a.i()?, a.i()?);
+                self.program_cursor(c, surface, (hx, hy));
+            }
             (Kind::DataManager, 0) => self.client(c).new_object(a.u()?, Kind::DataSource, version, 0)?,
             (Kind::DataManager, 1) => self.client(c).new_object(a.u()?, Kind::DataDevice, version, 0)?,
             (Kind::DataSource, 1) | (Kind::DataDevice, 2) => self.client(c).delete(id),
             (Kind::DataSource, _) | (Kind::DataDevice, _) => {}
             (Kind::WmBase, 0) => self.client(c).delete(id),
-            (Kind::WmBase, 1) => self.client(c).new_object(a.u()?, Kind::Positioner, version, 0)?,
+            (Kind::WmBase, 1) => {
+                let p = a.u()?;
+                let cl = self.client(c);
+                cl.new_object(p, Kind::Positioner, version, 0)?;
+                cl.positioners.insert(p, wm::Positioner::default());
+            }
             (Kind::WmBase, 2) => {
                 let (x, s) = (a.u()?, a.u()?);
                 let cl = self.client(c);
@@ -423,57 +534,142 @@ impl Server {
                     return Err(format!("get_xdg_surface of {s}, not a surface"));
                 }
                 cl.new_object(x, Kind::XdgSurface, version, s)?;
-                cl.surfaces.get_mut(&s).ok_or("a surface that is gone")?.xdg = Some(x);
+                cl.surface(s)?.xdg = Some(x);
             }
-            (Kind::WmBase, 3) | (Kind::Positioner, _) if opcode != 0 || kind == Kind::WmBase => {}
-            (Kind::Positioner, 0) => self.client(c).delete(id),
-            (Kind::XdgSurface, 0) | (Kind::Toplevel, 0) => {
-                let s = self.client(c).objects[&id].surface;
-                if kind == Kind::Toplevel {
-                    self.unmap(c, s);
-                    if let Some(surf) = self.client(c).surfaces.get_mut(&s) {
-                        surf.toplevel = None;
-                    }
+            (Kind::WmBase, _) => {} // pong
+            (Kind::Positioner, 0) => {
+                let cl = self.client(c);
+                cl.positioners.remove(&id);
+                cl.delete(id);
+            }
+            (Kind::Positioner, _) => {
+                let cl = self.client(c);
+                let p = cl.positioners.get_mut(&id).ok_or("a positioner that is gone")?;
+                match opcode {
+                    1 => p.size = (a.i()?.max(1), a.i()?.max(1)),
+                    2 => p.anchor_rect = a.rect()?,
+                    3 => p.anchor = a.u()?,
+                    4 => p.gravity = a.u()?,
+                    5 => p.adjust = a.u()?,
+                    6 => p.offset = (a.i()?, a.i()?),
+                    _ => {}
+                }
+            }
+            (Kind::XdgSurface, 0) => {
+                if let Some(surf) = self.client(c).surfaces.get_mut(&object_surface) {
+                    surf.xdg = None;
                 }
                 self.client(c).delete(id);
             }
             (Kind::XdgSurface, 1) => {
                 let t = a.u()?;
-                let s = self.client(c).objects[&id].surface;
+                let s = object_surface;
                 let cl = self.client(c);
+                if cl.surface(s)?.role != Role::None {
+                    return Err(format!("get_toplevel of surface {s}, which has a role"));
+                }
                 cl.new_object(t, Kind::Toplevel, version, s)?;
-                cl.surfaces.get_mut(&s).ok_or("a surface that is gone")?.toplevel = Some(t);
+                let win = self.wm.add();
+                let surf = self.client(c).surface(s)?;
+                surf.role = Role::Toplevel;
+                surf.toplevel = Some(t);
+                surf.win = Some(win);
+                let decorated = surf.deco != Deco::Client;
+                self.windows.insert(win, (c, s));
+                self.wm.set_decorated(win, decorated);
+            }
+            (Kind::XdgSurface, 2) => {
+                let (p, parent, positioner) = (a.u()?, a.u()?, a.u()?);
+                let s = object_surface;
+                let cl = self.client(c);
+                let parent_surface = cl.objects.get(&parent).filter(|o| o.kind == Kind::XdgSurface).map(|o| o.surface);
+                let pos = *cl.positioners.get(&positioner).ok_or("get_popup without a positioner")?;
+                if cl.surface(s)?.role != Role::None {
+                    return Err(format!("get_popup of surface {s}, which has a role"));
+                }
+                cl.new_object(p, Kind::Popup, version, s)?;
+                let surf = cl.surface(s)?;
+                surf.role = Role::Popup;
+                if let Some(ps) = parent_surface {
+                    surf.popup = Some(Popup { object: p, parent: ps, positioner: pos, rel: Rect::default(), grab: false });
+                } else {
+                    // Without a parent (layer-shell's way), it has nowhere to go: it is told it closed.
+                    cl.send(Ev::new(p, 1));
+                }
+            }
+            (Kind::XdgSurface, 3) => {
+                let g = a.rect()?;
+                self.client(c).surface(object_surface)?.pending_geometry = Some(g);
             }
             (Kind::XdgSurface, 4) => {
-                let s = self.client(c).objects[&id].surface;
-                if let Some(surf) = self.client(c).surfaces.get_mut(&s) {
-                    surf.acked = true;
+                let serial = a.u()?;
+                let mut answered = None;
+                if let Some(surf) = self.client(c).surfaces.get_mut(&object_surface) {
+                    surf.acked = serial;
+                    if serial == surf.last_serial && surf.answered != serial {
+                        surf.answered = serial;
+                        answered = surf.win;
+                    }
+                }
+                // It took the last configure: a resize may ask for the next size.
+                if let Some(win) = answered {
+                    let fx = self.wm.answered(win);
+                    self.apply(fx);
                 }
             }
             (Kind::XdgSurface, _) => {}
-            (Kind::Toplevel, 3) => {
-                let app = a.s()?;
-                let s = self.client(c).objects[&id].surface;
-                if let Some(surf) = self.client(c).surfaces.get_mut(&s) {
-                    surf.app_id = app;
+            (Kind::Toplevel, 0) => {
+                self.forget_toplevel(c, object_surface);
+                self.client(c).delete(id);
+            }
+            (Kind::Toplevel, _) => self.toplevel_request(c, object_surface, opcode, &mut a)?,
+            (Kind::Popup, 0) => {
+                self.unmap_popup(c, object_surface);
+                if let Some(surf) = self.client(c).surfaces.get_mut(&object_surface) {
+                    surf.popup = None;
+                }
+                self.client(c).delete(id);
+            }
+            (Kind::Popup, 1) => {
+                if let Some(p) = self.client(c).surface(object_surface)?.popup.as_mut() {
+                    p.grab = true;
+                }
+                self.sync_keyboard();
+            }
+            (Kind::Popup, _) => {}
+            (Kind::DecoManager, 0) => self.client(c).delete(id),
+            (Kind::DecoManager, 1) => {
+                let (d, t) = (a.u()?, a.u()?);
+                let cl = self.client(c);
+                let s = cl.objects.get(&t).filter(|o| o.kind == Kind::Toplevel).map(|o| o.surface).ok_or("a decoration of no toplevel")?;
+                cl.new_object(d, Kind::Decoration, version, s)?;
+                self.decorate(c, s, Deco::Server, Some(d));
+            }
+            (Kind::Decoration, 0) => self.client(c).delete(id),
+            (Kind::Decoration, 1 | 2) => {
+                // set_mode: 1 the program's own, 2 helix-display's; unset_mode: helix-display's.
+                let mode = if opcode == 1 { a.u()? } else { 2 };
+                self.decorate(c, object_surface, if mode == 1 { Deco::Client } else { Deco::Server }, Some(id));
+            }
+            (Kind::KdeManager, 0) => {
+                let (d, s) = (a.u()?, a.u()?);
+                let cl = self.client(c);
+                if !cl.surfaces.contains_key(&s) {
+                    return Err(format!("a KDE decoration of {s}, not a surface"));
+                }
+                cl.new_object(d, Kind::KdeDecoration, version, s)?;
+                cl.send(Ev::new(d, 0).u(2));
+                if cl.surface(s)?.deco == Deco::Unset {
+                    cl.surface(s)?.deco = Deco::Server;
                 }
             }
-            // Hito N13: set_fullscreen (11) and unset_fullscreen (12), configured again if the
-            // first configure went already.
-            (Kind::Toplevel, 11 | 12) => {
-                let s = self.client(c).objects[&id].surface;
-                let again = match self.client(c).surfaces.get_mut(&s) {
-                    Some(surf) => {
-                        surf.fullscreen = opcode == 11;
-                        surf.configure_sent
-                    }
-                    None => false,
-                };
-                if again {
-                    self.configure(c, s);
-                }
+            (Kind::KdeDecoration, 0) => self.client(c).delete(id),
+            (Kind::KdeDecoration, 1) => {
+                // None (0) and Client (1): no frame of helix-display's; Server (2): its frame.
+                let mode = a.u()?.min(2);
+                self.decorate(c, object_surface, if mode == 2 { Deco::Server } else { Deco::Client }, None);
+                self.client(c).send(Ev::new(id, 0).u(mode));
             }
-            (Kind::Toplevel, _) => {}
             (k, op) => {
                 return Err(format!("request {op} to a {}, not known", name_of(k)));
             }
@@ -481,11 +677,86 @@ impl Server {
         Ok(())
     }
 
+    /// The requests of an xdg_toplevel (but destroy).
+    fn toplevel_request(&mut self, c: usize, s: u32, opcode: u16, a: &mut Args) -> Result<(), String> {
+        let Some(win) = self.client(c).surface(s)?.win else { return Ok(()) };
+        let fx = match opcode {
+            1 => {
+                let parent = a.u()?;
+                let cl = self.client(c);
+                let p = cl
+                    .objects
+                    .get(&parent)
+                    .filter(|o| o.kind == Kind::Toplevel)
+                    .and_then(|o| cl.surfaces.get(&o.surface))
+                    .and_then(|x| x.win);
+                self.wm.set_parent(win, p);
+                Vec::new()
+            }
+            2 => {
+                let title = a.s()?;
+                self.wm.set_title(win, &title)
+            }
+            3 => {
+                let app = a.s()?;
+                self.client(c).surface(s)?.app_id = app.clone();
+                self.wm.set_app_id(win, &app)
+            }
+            5 => {
+                self.program_grab(c, win, None);
+                Vec::new()
+            }
+            6 => {
+                let (_seat, _serial, edges) = (a.u()?, a.u()?, a.u()?);
+                self.program_grab(c, win, Some(edges));
+                Vec::new()
+            }
+            7 | 8 => {
+                let size = (a.i()?, a.i()?);
+                if opcode == 7 {
+                    self.wm.set_limits(win, None, Some(size));
+                } else {
+                    self.wm.set_limits(win, Some(size), None);
+                }
+                Vec::new()
+            }
+            9 => self.wm.set_mode(win, Mode::Maximized),
+            10 => self.wm.set_mode(win, Mode::Normal),
+            // Hito N13: set_fullscreen and unset_fullscreen.
+            11 => self.wm.set_mode(win, Mode::Fullscreen),
+            12 => self.wm.set_mode(win, Mode::Normal),
+            13 => self.wm.minimize(win).unwrap_or_default(),
+            _ => Vec::new(), // show_window_menu
+        };
+        self.apply(fx);
+        Ok(())
+    }
+
+    /// The decoration a program chose for surface `s`; with xdg-decoration (`object`), it is
+    /// told back, and the window is configured again.
+    fn decorate(&mut self, c: usize, s: u32, deco: Deco, object: Option<u32>) {
+        let cl = self.client(c);
+        let Some(surf) = cl.surfaces.get_mut(&s) else { return };
+        surf.deco = deco;
+        let win = surf.win;
+        if let Some(d) = object {
+            cl.send(Ev::new(d, 0).u(if deco == Deco::Client { 1 } else { 2 }));
+        }
+        if let Some(w) = win {
+            let fx = self.wm.set_decorated(w, deco != Deco::Client);
+            self.apply(fx);
+            if object.is_some() {
+                self.send_configure(w);
+            }
+        }
+    }
+
     fn bind(&mut self, c: usize, global: &str, v: u32, new: u32) -> Result<(), String> {
         let (w, h) = (self.screen.width as i32, self.screen.height as i32);
         let cl = self.client(c);
         match global {
             "wl_compositor" => cl.new_object(new, Kind::Compositor, v, 0)?,
+            "wl_subcompositor" => cl.new_object(new, Kind::Subcompositor, v, 0)?,
             "wl_shm" => {
                 cl.new_object(new, Kind::Shm, v, 0)?;
                 cl.send(Ev::new(new, 0).u(0));
@@ -508,6 +779,12 @@ impl Server {
                     cl.send(Ev::new(new, 2));
                 }
             }
+            "zxdg_decoration_manager_v1" => cl.new_object(new, Kind::DecoManager, v, 0)?,
+            "org_kde_kwin_server_decoration_manager" => {
+                cl.new_object(new, Kind::KdeManager, v, 0)?;
+                // Server (2): helix-display draws the frames.
+                cl.send(Ev::new(new, 0).u(2));
+            }
             _ => cl.new_object(new, Kind::WmBase, v, 0)?,
         }
         Ok(())
@@ -515,319 +792,393 @@ impl Server {
 
     fn commit(&mut self, c: usize, id: u32) -> Result<(), String> {
         let cl = self.client(c);
-        let s = cl.surfaces.get_mut(&id).ok_or("a surface that is gone")?;
-        let frames = std::mem::take(&mut s.pending_frames);
-        s.frames.extend(frames);
-        let attach = s.attach.take();
-        let mut released = None;
+        let surf = cl.surface(id)?;
+        let frames = std::mem::take(&mut surf.pending_frames);
+        let attach = surf.attach.take();
+        let damage = std::mem::take(&mut surf.damage);
+        if let Some(g) = surf.pending_geometry.take() {
+            surf.geometry = Some(g);
+        }
+        // A synchronized subsurface: what it committed waits for its parent's commit.
+        if let Some(sub) = surf.sub.as_ref()
+            && sub.sync
+        {
+            let content = match attach {
+                Some(Some(b)) => {
+                    let buf = cl.buffers.get(&b).ok_or(format!("buffer {b}, which is not there"))?;
+                    let copy = surface::full_copy(buf);
+                    cl.send(Ev::new(b, 0));
+                    Some(Some(copy))
+                }
+                Some(None) => Some(None),
+                None => None,
+            };
+            let surf = cl.surface(id)?;
+            let sub = surf.sub.as_mut().unwrap();
+            let cached = sub.cached.get_or_insert_with(Default::default);
+            if content.is_some() {
+                cached.content = content;
+            }
+            cached.damage.extend(damage);
+            cached.frames.extend(frames);
+            return Ok(());
+        }
+        let surf = cl.surface(id)?;
+        surf.frames.extend(frames);
+        let mut changed = Vec::new();
+        let before = surf.size();
         match attach {
             Some(Some(b)) => {
                 let buf = cl.buffers.get(&b).ok_or(format!("buffer {b}, which is not there"))?;
-                let bytes = buf.memory.bytes();
-                let mut pixels = Vec::with_capacity(buf.width * buf.height);
-                for y in 0..buf.height {
-                    let line = &bytes[buf.offset + y * buf.stride..buf.offset + y * buf.stride + buf.width * 4];
-                    pixels.extend(line.chunks_exact(4).map(|p| u32::from_le_bytes([p[0], p[1], p[2], 0])));
-                }
-                let (w, h) = (buf.width, buf.height);
+                let mut content = cl.surfaces.get_mut(&id).unwrap().content.take();
+                changed = surface::update(&mut content, buf, &damage);
                 let s = cl.surfaces.get_mut(&id).unwrap();
-                s.content = Some((w, h, pixels));
+                s.content = content;
                 s.buffers_committed += 1;
                 let now = sys::now_us();
                 if s.first_us == 0 {
                     s.first_us = now;
                 }
                 s.last_us = now;
-                released = Some(b);
+                cl.send(Ev::new(b, 0));
             }
-            Some(None) => cl.surfaces.get_mut(&id).unwrap().content = None,
-            None => {}
+            Some(None) => {
+                surf.content = None;
+            }
+            None => {
+                if let Some(content) = surf.content.as_ref() {
+                    let all = Rect::new(0, 0, content.w as i32, content.h as i32);
+                    changed = damage.iter().map(|r| r.intersect(&all)).filter(|r| !r.is_empty()).collect();
+                }
+            }
         }
-        if let Some(b) = released {
-            cl.send(Ev::new(b, 0));
+        // Its subsurfaces' new places, and what they kept for this commit.
+        self.apply_children(c, id);
+        let after = self.client(c).surface(id)?.size();
+        if before != after {
+            changed = vec![Rect::new(0, 0, before.0.max(after.0), before.1.max(after.1))];
         }
-        let s = cl.surfaces.get_mut(&id).unwrap();
-        if s.toplevel.is_some() && s.xdg.is_some() && !s.configure_sent {
-            s.configure_sent = true;
-            self.configure(c, id);
-        }
-        let s = self.client(c).surfaces.get(&id).unwrap();
-        let (ready, has, mapped) = (s.acked && s.toplevel.is_some(), s.content.is_some(), s.mapped);
-        if ready && has && !mapped {
-            self.map(c, id);
-        } else if mapped && !has {
-            self.unmap(c, id);
-        }
-        self.dirty = true;
+        self.damage_surface(c, id, &changed);
+        self.roles_after_commit(c, id)?;
+        self.update_reach(c, id);
         Ok(())
     }
 
-    /// xdg_toplevel.configure and xdg_surface.configure: the size the client chooses (0, 0), or,
-    /// fullscreen, the screen's, with the states FULLSCREEN (2) and ACTIVATED (4).
-    fn configure(&mut self, c: usize, id: u32) {
-        let (w, h) = (self.screen.width as i32, self.screen.height as i32);
-        let serial = self.next_serial();
-        let cl = self.client(c);
-        let Some(s) = cl.surfaces.get(&id) else { return };
-        let (Some(t), Some(x), full) = (s.toplevel, s.xdg, s.fullscreen) else { return };
-        if full {
-            let states: Vec<u8> = [2u32, 4].iter().flat_map(|v| v.to_le_bytes()).collect();
-            cl.send(Ev::new(t, 0).i(w).i(h).array(&states));
-        } else {
-            cl.send(Ev::new(t, 0).i(0).i(0).array(&[]));
+    /// A parent's commit: its subsurfaces take their new places and what they kept.
+    fn apply_children(&mut self, c: usize, id: u32) {
+        let children: Vec<u32> = {
+            let cl = self.client(c);
+            let Some(s) = cl.surfaces.get(&id) else { return };
+            s.below.iter().chain(s.above.iter()).copied().collect()
+        };
+        for child in children {
+            let (moved, cached) = {
+                let cl = self.client(c);
+                let Some(sub) = cl.surfaces.get_mut(&child).and_then(|x| x.sub.as_mut()) else { continue };
+                let moved = sub.pending_at.take().filter(|&at| at != sub.at);
+                (moved, sub.cached.take())
+            };
+            if let Some(at) = moved {
+                let reach = self.client(c).surfaces.get(&child).map(|_| ()).is_some();
+                if reach {
+                    let size = {
+                        let cl = self.client(c);
+                        Server::reach(cl, child, 0)
+                    };
+                    self.damage_surface(c, child, &[size]);
+                    if let Some(sub) = self.client(c).surfaces.get_mut(&child).and_then(|x| x.sub.as_mut()) {
+                        sub.at = at;
+                    }
+                    self.damage_surface(c, child, &[size]);
+                }
+            }
+            if let Some(k) = cached {
+                let surf = self.client(c).surfaces.get_mut(&child).unwrap();
+                surf.frames.extend(k.frames);
+                let mut rects = k.damage;
+                if let Some(content) = k.content {
+                    let before = surf.size();
+                    surf.content = content;
+                    let after = surf.size();
+                    rects = vec![Rect::new(0, 0, before.0.max(after.0), before.1.max(after.1))];
+                    surf.buffers_committed += 1;
+                }
+                self.damage_surface(c, child, &rects);
+            }
+            self.apply_children(c, child);
         }
-        cl.send(Ev::new(x, 0).u(serial));
     }
 
-    fn map(&mut self, c: usize, id: u32) {
-        let full = self.client(c).surfaces.get(&id).is_some_and(|s| s.fullscreen);
-        let at = if full { (0, 0) } else { (FIRST.0 + STEP.0 * self.placed, FIRST.1 + STEP.1 * self.placed) };
-        if !full {
-            self.placed += 1;
+    /// What a commit means for a window or a menu: its first configure, mapping it, its new size.
+    fn roles_after_commit(&mut self, c: usize, id: u32) -> Result<(), String> {
+        let surf = self.client(c).surface(id)?;
+        match surf.role {
+            Role::Toplevel => {
+                let Some(win) = surf.win else { return Ok(()) };
+                if !surf.configure_sent {
+                    surf.configure_sent = true;
+                    self.send_configure(win);
+                    return Ok(());
+                }
+                let surf = self.client(c).surface(id)?;
+                let acked = surf.acked;
+                let has = surf.content.is_some();
+                let mapped = surf.mapped;
+                let g = surf.geometry();
+                if acked != 0 && has && !mapped {
+                    self.client(c).surface(id)?.mapped = true;
+                    let fx = self.wm.map(win, (g.w, g.h));
+                    let at = self.wm.get(win).map(|w| w.rect).unwrap_or_default();
+                    let app = self.client(c).surface(id)?.app_id.clone();
+                    println!("helix-display: window {app} at {},{}, {}x{}", at.x, at.y, at.w, at.h);
+                    self.apply(fx);
+                    self.update_pointer(None);
+                } else if mapped && !has {
+                    self.client(c).surface(id)?.mapped = false;
+                    self.dismiss_children_of(c, id);
+                    let fx = self.wm.unmap(win);
+                    self.apply(fx);
+                    self.update_pointer(None);
+                } else if mapped {
+                    let fx = self.wm.resized(win, (g.w, g.h));
+                    if !fx.is_empty() {
+                        self.apply(fx);
+                        self.update_pointer(None);
+                    }
+                }
+            }
+            Role::Popup => {
+                let Some(p) = surf.popup.as_ref() else { return Ok(()) };
+                let (object, parent, pos) = (p.object, p.parent, p.positioner);
+                if !surf.configure_sent {
+                    surf.configure_sent = true;
+                    let Some(xdg) = surf.xdg else { return Ok(()) };
+                    let origin = {
+                        let cl = self.clients[c].as_ref().unwrap();
+                        self.geometry_origin_in(cl, parent, 0)
+                    };
+                    let rel = wm::place_popup(&pos, origin.unwrap_or((0, 0)), self.wm.screen_rect());
+                    let serial = self.next_serial();
+                    let cl = self.client(c);
+                    if let Some(p) = cl.surface(id)?.popup.as_mut() {
+                        p.rel = rel;
+                    }
+                    cl.surface(id)?.last_serial = serial;
+                    cl.send(Ev::new(object, 0).i(rel.x).i(rel.y).i(rel.w).i(rel.h));
+                    cl.send(Ev::new(xdg, 0).u(serial));
+                    return Ok(());
+                }
+                let (acked, has, mapped) = (surf.acked, surf.content.is_some(), surf.mapped);
+                if acked != 0 && has && !mapped {
+                    let parent_shown = self.shown(c, {
+                        let cl = self.clients[c].as_ref().unwrap();
+                        Server::root_of(cl, parent)
+                    }) || self.client(c).surfaces.get(&parent).is_some_and(|x| x.mapped);
+                    if !parent_shown {
+                        // Its parent is not on the screen: it closes.
+                        self.client(c).send(Ev::new(object, 1));
+                        return Ok(());
+                    }
+                    self.client(c).surface(id)?.mapped = true;
+                    self.popups.push((c, id));
+                    let extent = self.popup_extent(c, id);
+                    self.damage.add(extent);
+                    println!("helix-display: wm: a menu at {},{}, {}x{}", extent.x, extent.y, extent.w, extent.h);
+                    self.update_pointer(None);
+                } else if mapped && !has {
+                    self.unmap_popup(c, id);
+                }
+            }
+            Role::Cursor => {
+                if matches!(self.cursor, Cursor::Surface { c: cc, s, .. } if cc == c && s == id) {
+                    let (cursor, at) = (self.cursor, self.pointer);
+                    self.cursor = Cursor::Hidden;
+                    self.set_cursor(cursor, at);
+                }
+            }
+            Role::Sub | Role::None => {}
         }
-        let s = self.client(c).surfaces.get_mut(&id).unwrap();
-        s.mapped = true;
-        s.at = at;
-        let (w, h) = s.content.as_ref().map(|c| (c.0, c.1)).unwrap_or((0, 0));
-        println!("helix-display: window {} at {},{}, {w}x{h}", s.app_id, at.0, at.1);
-        self.windows.push((c, id));
-        self.focus_keyboard(Some((c, id)));
+        Ok(())
+    }
+
+    /// Where a menu and its subsurfaces cover the screen.
+    fn popup_extent(&self, c: usize, s: u32) -> Rect {
+        let Some(cl) = self.clients.get(c).and_then(|x| x.as_ref()) else { return Rect::default() };
+        match Server::popup_origin(&self.wm, cl, s) {
+            Some(o) => Server::reach(cl, s, 0).moved(o.0, o.1),
+            None => Rect::default(),
+        }
+    }
+
+    /// A menu leaves the screen (and the menus that hang from it).
+    fn unmap_popup(&mut self, c: usize, s: u32) {
+        let Some(at) = self.popups.iter().position(|&p| p == (c, s)) else { return };
+        let extent = self.popup_extent(c, s);
+        self.damage.add(extent);
+        self.popups.remove(at);
+        if let Some(surf) = self.client(c).surfaces.get_mut(&s) {
+            surf.mapped = false;
+        }
+        self.dismiss_children_of(c, s);
+        if self.pointer_on.is_some_and(|p| p.0 == c) || self.implicit.is_some_and(|p| p.0 == c) {
+            self.update_pointer(None);
+        }
+        self.sync_keyboard();
+    }
+
+    /// The menus whose parent is `s` close (popup_done).
+    fn dismiss_children_of(&mut self, c: usize, s: u32) {
+        let children: Vec<u32> = self
+            .popups
+            .iter()
+            .filter(|p| p.0 == c)
+            .filter(|p| self.clients[c].as_ref().and_then(|cl| cl.surfaces.get(&p.1)?.popup.as_ref()).is_some_and(|x| x.parent == s))
+            .map(|p| p.1)
+            .collect();
+        for child in children {
+            let obj = self.client(c).surfaces.get(&child).and_then(|x| x.popup.as_ref()).map(|p| p.object);
+            self.unmap_popup(c, child);
+            if let Some(o) = obj {
+                self.client(c).send(Ev::new(o, 1));
+            }
+        }
+    }
+
+    /// The window of surface `s` goes (its xdg_toplevel was destroyed, or its surface).
+    fn forget_toplevel(&mut self, c: usize, s: u32) {
+        let Some(win) = self.client(c).surfaces.get(&s).and_then(|x| x.win) else { return };
+        self.dismiss_children_of(c, s);
+        if let Some(surf) = self.client(c).surfaces.get_mut(&s) {
+            surf.win = None;
+            surf.toplevel = None;
+            surf.mapped = false;
+            surf.configure_sent = false;
+            surf.role = Role::None;
+        }
+        let fx = self.wm.remove(win);
+        self.windows.remove(&win);
+        self.apply(fx);
         self.update_pointer(None);
     }
 
-    fn unmap(&mut self, c: usize, id: u32) {
-        let Some(at) = self.windows.iter().position(|&w| w == (c, id)) else { return };
-        self.windows.remove(at);
-        if let Some(s) = self.clients[c].as_mut().and_then(|cl| cl.surfaces.get_mut(&id)) {
-            s.mapped = false;
+    /// A subsurface leaves its parent.
+    fn unhook_sub(&mut self, c: usize, s: u32) {
+        let reach = {
+            let cl = self.client(c);
+            Server::reach(cl, s, 0)
+        };
+        self.damage_surface(c, s, &[reach]);
+        let cl = self.client(c);
+        let Some(parent) = cl.surfaces.get_mut(&s).and_then(|x| x.sub.take()).map(|sub| sub.parent) else { return };
+        if let Some(surf) = cl.surfaces.get_mut(&s) {
+            surf.role = Role::None;
         }
-        if self.keyboard == Some((c, id)) {
-            self.keyboard = None;
-            self.focus_keyboard(self.windows.last().copied());
+        if let Some(p) = cl.surfaces.get_mut(&parent) {
+            p.below.retain(|&x| x != s);
+            p.above.retain(|&x| x != s);
         }
-        if self.pointer_on == Some((c, id)) {
+        self.update_reach(c, parent);
+    }
+
+    /// wl_subsurface.place_above and place_below: next to a sibling, or to its parent.
+    fn restack_sub(&mut self, c: usize, s: u32, sibling: u32, above: bool) -> Result<(), String> {
+        let cl = self.client(c);
+        let parent = cl.surface(s)?.sub.as_ref().map(|x| x.parent).ok_or("not a subsurface")?;
+        let p = cl.surface(parent)?;
+        p.below.retain(|&x| x != s);
+        p.above.retain(|&x| x != s);
+        if sibling == parent {
+            if above { p.above.insert(0, s) } else { p.below.push(s) }
+        } else if let Some(i) = p.above.iter().position(|&x| x == sibling) {
+            p.above.insert(if above { i + 1 } else { i }, s);
+        } else if let Some(i) = p.below.iter().position(|&x| x == sibling) {
+            p.below.insert(if above { i + 1 } else { i }, s);
+        } else {
+            p.above.push(s);
+        }
+        let reach = Server::reach(self.client(c), parent, 0);
+        self.damage_surface(c, parent, &[reach]);
+        Ok(())
+    }
+
+    /// A wl_surface goes: whatever it was, it is no longer.
+    fn forget_surface(&mut self, c: usize, s: u32) {
+        let role = self.client(c).surfaces.get(&s).map(|x| x.role);
+        match role {
+            Some(Role::Toplevel) => self.forget_toplevel(c, s),
+            Some(Role::Popup) => self.unmap_popup(c, s),
+            Some(Role::Sub) => self.unhook_sub(c, s),
+            _ => {}
+        }
+        // Its own subsurfaces lose their parent.
+        let children: Vec<u32> = self
+            .client(c)
+            .surfaces
+            .get(&s)
+            .map(|x| x.below.iter().chain(x.above.iter()).copied().collect())
+            .unwrap_or_default();
+        for child in children {
+            if let Some(sub) = self.client(c).surfaces.get_mut(&child).and_then(|x| x.sub.as_mut()) {
+                sub.parent = 0;
+            }
+        }
+        if matches!(self.cursor, Cursor::Surface { c: cc, s: ss, .. } if cc == c && ss == s) {
+            self.set_cursor(Cursor::Shape(deco::Shape::Arrow), self.pointer);
+        }
+        if self.pointer_on == Some((c, s)) {
             self.pointer_on = None;
         }
-        self.update_pointer(None);
-        self.dirty = true;
-    }
-
-    fn focus_keyboard(&mut self, to: Option<(usize, u32)>) {
-        if self.keyboard == to {
-            return;
+        if self.implicit == Some((c, s)) {
+            self.implicit = None;
         }
-        if let Some((c, s)) = self.keyboard
-            && let Some(cl) = self.clients[c].as_mut()
-        {
-            self.serial += 1;
-            let serial = self.serial;
-            for (k, _) in cl.all(Kind::Keyboard) {
-                cl.send(Ev::new(k, 2).u(serial).u(s));
-            }
+        self.client(c).surfaces.remove(&s);
+        if self.keyboard == Some((c, s)) {
+            self.keyboard = None;
+            self.sync_keyboard();
         }
-        self.keyboard = to;
-        if let Some((c, s)) = to {
-            self.serial += 1;
-            let (serial, mods) = (self.serial, (self.depressed, self.locked));
-            let cl = self.client(c);
-            for (k, _) in cl.all(Kind::Keyboard) {
-                cl.send(Ev::new(k, 1).u(serial).u(s).array(&[]));
-                cl.send(Ev::new(k, 4).u(serial).u(mods.0).u(0).u(mods.1).u(0));
-            }
-        }
-    }
-
-    /// The window under the pointer, from the top down, and where in it.
-    fn under(&self) -> Option<((usize, u32), (i32, i32))> {
-        for &(c, id) in self.windows.iter().rev() {
-            let s = self.clients[c].as_ref()?.surfaces.get(&id)?;
-            let (w, h) = s.content.as_ref().map(|c| (c.0 as i32, c.1 as i32))?;
-            let (x, y) = (self.pointer.0 - s.at.0, self.pointer.1 - s.at.1);
-            if (0..w).contains(&x) && (0..h).contains(&y) {
-                return Some(((c, id), (x, y)));
-            }
-        }
-        None
-    }
-
-    /// Tells the pointer's window it left or came, and where it is (`time`: it moved).
-    fn update_pointer(&mut self, time: Option<u32>) {
-        let now = self.under();
-        let target = now.map(|n| n.0);
-        if target != self.pointer_on {
-            if let Some((c, s)) = self.pointer_on
-                && let Some(cl) = self.clients[c].as_mut()
-            {
-                self.serial += 1;
-                let serial = self.serial;
-                for (p, v) in cl.all(Kind::Pointer) {
-                    cl.send(Ev::new(p, 1).u(serial).u(s));
-                    if v >= 5 {
-                        cl.send(Ev::new(p, 5));
-                    }
-                }
-            }
-            self.pointer_on = target;
-            if let Some(((c, s), (x, y))) = now {
-                self.serial += 1;
-                let serial = self.serial;
-                let cl = self.client(c);
-                for (p, v) in cl.all(Kind::Pointer) {
-                    cl.send(Ev::new(p, 0).u(serial).u(s).fixed(x).fixed(y));
-                    if v >= 5 {
-                        cl.send(Ev::new(p, 5));
-                    }
-                }
-            }
-        } else if let (Some(t), Some(((c, _), (x, y)))) = (time, now) {
-            let cl = self.client(c);
-            for (p, v) in cl.all(Kind::Pointer) {
-                cl.send(Ev::new(p, 2).u(t).fixed(x).fixed(y));
-                if v >= 5 {
-                    cl.send(Ev::new(p, 5));
-                }
-            }
-        }
-    }
-
-    fn key(&mut self, code: u16, pressed: bool) {
-        println!("helix-display: key {code} {}", if pressed { "down" } else { "up" });
-        let time = sys::now_ms();
-        let bit = match code {
-            42 | 54 => SHIFT,
-            29 | 97 => CONTROL,
-            56 | 100 => MOD1,
-            125 | 126 => MOD4,
-            _ => 0,
-        };
-        if let Some((c, _)) = self.keyboard {
-            self.serial += 1;
-            let serial = self.serial;
-            let cl = self.client(c);
-            for (k, _) in cl.all(Kind::Keyboard) {
-                cl.send(Ev::new(k, 3).u(serial).u(time).u(code as u32).u(pressed as u32));
-            }
-        }
-        let before = (self.depressed, self.locked);
-        if bit != 0 {
-            if pressed { self.depressed |= bit } else { self.depressed &= !bit }
-        }
-        if code == 58 && pressed {
-            self.locked ^= LOCK;
-        }
-        if (self.depressed, self.locked) != before
-            && let Some((c, _)) = self.keyboard
-        {
-            self.serial += 1;
-            let (serial, mods) = (self.serial, (self.depressed, self.locked));
-            let cl = self.client(c);
-            for (k, _) in cl.all(Kind::Keyboard) {
-                cl.send(Ev::new(k, 4).u(serial).u(mods.0).u(0).u(mods.1).u(0));
-            }
-        }
-    }
-
-    fn button(&mut self, code: u16, pressed: bool) {
-        println!("helix-display: button {code} {}", if pressed { "down" } else { "up" });
-        let time = sys::now_ms();
-        if let Some((c, s)) = self.pointer_on {
-            self.serial += 1;
-            let serial = self.serial;
-            let cl = self.client(c);
-            for (p, v) in cl.all(Kind::Pointer) {
-                cl.send(Ev::new(p, 3).u(serial).u(time).u(code as u32).u(pressed as u32));
-                if v >= 5 {
-                    cl.send(Ev::new(p, 5));
-                }
-            }
-            if pressed {
-                self.focus_keyboard(Some((c, s)));
-            }
-        }
-    }
-
-    fn input(&mut self, device: &input::Device, pending: &mut (Option<i32>, Option<i32>, i32, i32)) {
-        for e in device.events() {
-            match (e.kind, e.code) {
-                (input::EV_KEY, code) if code < input::BUTTONS => {
-                    if e.value != 2 {
-                        self.key(code, e.value == 1);
-                    }
-                }
-                (input::EV_KEY, code) => self.button(code, e.value == 1),
-                (input::EV_ABS, input::ABS_X) => pending.0 = Some(e.value),
-                (input::EV_ABS, input::ABS_Y) => pending.1 = Some(e.value),
-                (input::EV_REL, input::REL_X) => pending.2 += e.value,
-                (input::EV_REL, input::REL_Y) => pending.3 += e.value,
-                (input::EV_SYN, input::SYN_REPORT) => {
-                    let (w, h) = (self.screen.width as i64, self.screen.height as i64);
-                    let mut p = self.pointer;
-                    if let Some(x) = pending.0 {
-                        p.0 = (x as i64 * w / device.abs_range.0 as i64) as i32;
-                    }
-                    if let Some(y) = pending.1 {
-                        p.1 = (y as i64 * h / device.abs_range.1 as i64) as i32;
-                    }
-                    p.0 = (p.0 + pending.2).clamp(0, w as i32 - 1);
-                    p.1 = (p.1 + pending.3).clamp(0, h as i32 - 1);
-                    *pending = (None, None, 0, 0);
-                    if p != self.pointer {
-                        println!("helix-display: pointer at {},{}", p.0, p.1);
-                        self.pointer = p;
-                        self.update_pointer(Some(sys::now_ms()));
-                        self.dirty = true;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn compose(&mut self) {
-        let t0 = sys::now_us();
-        let mut windows = Vec::new();
-        for &(c, id) in &self.windows {
-            let Some(s) = self.clients[c].as_ref().and_then(|cl| cl.surfaces.get(&id)) else { continue };
-            if let Some((w, h, pixels)) = &s.content {
-                windows.push(Window { x: s.at.0, y: s.at.1, width: *w, height: *h, pixels });
-            }
-        }
-        let cursor = self.pointer;
-        self.screen.compose(&windows, cursor);
-        self.screen.show();
-        self.composed.push(sys::now_us() - t0);
-        let time = sys::now_ms();
-        for cl in self.clients.iter_mut().flatten() {
-            let mut done = Vec::new();
-            for s in cl.surfaces.values_mut() {
-                done.append(&mut s.frames);
-            }
-            done.sort_unstable();
-            for cb in done {
-                cl.send(Ev::new(cb, 0).u(time));
-                cl.delete(cb);
-            }
-        }
-        self.dirty = false;
     }
 
     /// A client that went: its windows go too, and what it did is said.
     fn drop_client(&mut self, c: usize, why: &str) {
-        let ids: Vec<u32> = self.windows.iter().filter(|w| w.0 == c).map(|w| w.1).collect();
-        for id in ids {
-            self.unmap(c, id);
+        let wins: Vec<u32> = self.windows.iter().filter(|(_, w)| w.0 == c).map(|(&id, _)| id).collect();
+        let popups: Vec<u32> = self.popups.iter().filter(|p| p.0 == c).map(|p| p.1).collect();
+        for s in popups {
+            self.unmap_popup(c, s);
+        }
+        for id in wins {
+            let fx = self.wm.remove(id);
+            self.windows.remove(&id);
+            self.apply(fx);
+        }
+        if matches!(self.cursor, Cursor::Surface { c: cc, .. } if cc == c) {
+            self.set_cursor(Cursor::Shape(deco::Shape::Arrow), self.pointer);
+        }
+        if self.pointer_on.is_some_and(|p| p.0 == c) {
+            self.pointer_on = None;
+        }
+        if self.implicit.is_some_and(|p| p.0 == c) {
+            self.implicit = None;
+        }
+        if self.keyboard.is_some_and(|k| k.0 == c) {
+            self.keyboard = None;
         }
         let cl = self.clients[c].take().expect("a client that is there");
-        let mut composed = self.composed.clone();
-        composed.sort_unstable();
-        let median = composed.get(composed.len() / 2).copied().unwrap_or(0);
-        for s in cl.surfaces.values().filter(|s| s.buffers_committed > 0) {
+        self.sync_keyboard();
+        self.update_pointer(None);
+        let median = |v: &Vec<u64>| {
+            let mut v = v.clone();
+            v.sort_unstable();
+            v.get(v.len() / 2).copied().unwrap_or(0)
+        };
+        let (whole, part) = (median(&self.composed), median(&self.composed_part));
+        for s in cl.surfaces.values().filter(|s| s.buffers_committed > 0 && s.role == Role::Toplevel) {
             println!(
-                "helix-display: client {c} ({why}): {}: {} frames in {} ms; the whole screen composed and shown in {median} us (median of {})",
+                "helix-display: client {c} ({why}): {}: {} frames in {} ms; the whole screen composed and shown in {whole} us (median of {}); a part of it in {part} us (median of {})",
                 s.app_id,
                 s.buffers_committed,
                 (s.last_us - s.first_us) / 1000,
-                composed.len()
+                self.composed.len(),
+                self.composed_part.len()
             );
         }
         for p in cl.pools.values() {
@@ -836,10 +1187,9 @@ impl Server {
         for fd in cl.fds {
             sys::close(fd);
         }
-        self.dirty = true;
     }
 
-    /// Serves what client `c` sent: false if it is to go.
+    /// Serves what client `c` sent: an error if it is to go.
     fn serve(&mut self, c: usize) -> Result<(), String> {
         let cl = self.client(c);
         let fd = cl.stream.as_raw_fd();
@@ -868,6 +1218,76 @@ impl Server {
             self.request(c, id, opcode, &message[8..])?;
         }
     }
+
+    /// An order of the control connection, and its answer.
+    fn order(&mut self, line: &str, watching: &mut bool) -> String {
+        let order = match ctl::parse(line) {
+            Ok(o) => o,
+            Err(e) => return format!("error {e}\n"),
+        };
+        let result: Result<Vec<Effect>, &str> = match order {
+            ctl::Order::List => {
+                let mut out: String = self.wm.list().iter().map(ctl::window_line).collect();
+                out.push_str(&format!("end {}\n", self.wm.version));
+                return out;
+            }
+            ctl::Order::Watch => {
+                *watching = true;
+                Ok(Vec::new())
+            }
+            ctl::Order::Focus(id) if self.wm.listed(id) => Ok(self.wm.activate(id)),
+            ctl::Order::Minimize(id) if self.wm.listed(id) => self.wm.minimize(id),
+            ctl::Order::Maximize(id) if self.wm.listed(id) => self.wm.toggle_maximize(id),
+            ctl::Order::Close(id) if self.wm.listed(id) => Ok(vec![Effect::Close(id)]),
+            ctl::Order::Focus(_) | ctl::Order::Minimize(_) | ctl::Order::Maximize(_) | ctl::Order::Close(_) => {
+                Err("no such window")
+            }
+            ctl::Order::Area(r) => Ok(self.wm.set_area(r)),
+            ctl::Order::Top(rects) => Ok(self.wm.set_top(rects)),
+        };
+        match result {
+            Ok(fx) => {
+                self.apply(fx);
+                self.update_pointer(None);
+                "ok\n".into()
+            }
+            Err(e) => format!("error {e}\n"),
+        }
+    }
+
+    /// Reads and answers what control connection `k` sent.
+    fn control(&mut self, k: usize) {
+        let mut buf = [0u8; 4096];
+        let n = match self.controls[k].stream.read(&mut buf) {
+            Ok(0) => {
+                self.controls[k].gone = true;
+                return;
+            }
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::Interrupted => return,
+            Err(_) => {
+                self.controls[k].gone = true;
+                return;
+            }
+        };
+        self.controls[k].input.extend_from_slice(&buf[..n]);
+        loop {
+            let Some(end) = self.controls[k].input.iter().position(|&b| b == b'\n') else {
+                if self.controls[k].input.len() > ctl::MAX_LINE {
+                    self.controls[k].out.extend_from_slice(b"error a line too long\n");
+                    self.controls[k].gone = true;
+                }
+                return;
+            };
+            let line: Vec<u8> = self.controls[k].input.drain(..=end).collect();
+            let text = String::from_utf8_lossy(&line[..line.len() - 1]).into_owned();
+            let mut watching = self.controls[k].watching;
+            let answer = self.order(&text, &mut watching);
+            let conn = &mut self.controls[k];
+            conn.watching = watching;
+            conn.out.extend_from_slice(answer.as_bytes());
+        }
+    }
 }
 
 fn name_of(k: Kind) -> &'static str {
@@ -876,6 +1296,8 @@ fn name_of(k: Kind) -> &'static str {
         Kind::Registry => "wl_registry",
         Kind::Callback => "wl_callback",
         Kind::Compositor => "wl_compositor",
+        Kind::Subcompositor => "wl_subcompositor",
+        Kind::Subsurface => "wl_subsurface",
         Kind::Region => "wl_region",
         Kind::Surface => "wl_surface",
         Kind::Shm => "wl_shm",
@@ -893,6 +1315,11 @@ fn name_of(k: Kind) -> &'static str {
         Kind::Positioner => "xdg_positioner",
         Kind::XdgSurface => "xdg_surface",
         Kind::Toplevel => "xdg_toplevel",
+        Kind::Popup => "xdg_popup",
+        Kind::DecoManager => "zxdg_decoration_manager_v1",
+        Kind::Decoration => "zxdg_toplevel_decoration_v1",
+        Kind::KdeManager => "org_kde_kwin_server_decoration_manager",
+        Kind::KdeDecoration => "org_kde_kwin_server_decoration",
     }
 }
 
@@ -910,7 +1337,26 @@ fn quiet_console() {
     }
 }
 
+/// A listening socket at `path`, made anew, without blocking.
+fn listen(path: &str) -> UnixListener {
+    let _ = std::fs::remove_file(path);
+    match UnixListener::bind(path) {
+        Ok(l) => {
+            l.set_nonblocking(true).expect("a listening socket");
+            l
+        }
+        Err(e) => {
+            println!("helix-display: {path}: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn main() {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    if words.first().is_some_and(|w| w == "ctl") {
+        std::process::exit(ctl::client(&words[1..]));
+    }
     let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
     let name = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());
     let path = format!("{dir}/{name}");
@@ -921,38 +1367,48 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let _ = std::fs::remove_file(&path);
-    let listener = match UnixListener::bind(&path) {
-        Ok(l) => l,
-        Err(e) => {
-            println!("helix-display: {path}: {e}");
-            std::process::exit(1);
-        }
-    };
-    listener.set_nonblocking(true).expect("a listening socket");
+    let listener = listen(&path);
+    // C1: the control connection, for whoever is the session.
+    let ctl_path = format!("{dir}/helix-display.ctl");
+    let ctl_listener = listen(&ctl_path);
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&ctl_path, std::fs::Permissions::from_mode(0o600));
+    }
     sys::on_sigterm();
     let mut keymap = sys::anonymous_file("helix-keymap", &dir).expect("a file for the keymap");
     keymap.write_all(KEYMAP.as_bytes()).and_then(|_| keymap.write_all(&[0])).expect("the keymap written");
     quiet_console();
     let devices = input::open();
+    let (width, height) = (screen.width as i32, screen.height as i32);
     let mut server = Server {
         screen,
+        font: deco::Font::load(),
         clients: Vec::new(),
-        windows: Vec::new(),
-        placed: 0,
+        wm: wm::Wm::new(width, height),
+        windows: HashMap::new(),
+        popups: Vec::new(),
         keyboard: None,
         pointer_on: None,
-        pointer: (0, 0),
+        implicit: None,
+        buttons: 0,
+        eaten: false,
+        pointer: (width / 2, height / 2),
+        cursor: Cursor::Shape(deco::Shape::Arrow),
         keymap,
         keymap_size: KEYMAP.len() as u32 + 1,
         serial: 0,
         depressed: 0,
         locked: 0,
-        dirty: true,
+        damage: paint::Damage::default(),
+        last_paint: 0,
         composed: Vec::new(),
+        composed_part: Vec::new(),
+        controls: Vec::new(),
+        told: 0,
     };
-    server.pointer = (server.screen.width as i32 / 2, server.screen.height as i32 / 2);
-    server.compose();
+    server.damage.add(server.wm.screen_rect());
+    server.paint();
     println!(
         "helix-display: ready on {path}, the screen {}x{}, {} input device(s)",
         server.screen.width,
@@ -984,13 +1440,23 @@ fn main() {
             }
             println!("helix-display: ended");
             let _ = std::io::stdout().flush();
+            let _ = std::fs::remove_file(&ctl_path);
             std::process::exit(0);
         }
-        let mut fds: Vec<(RawFd, i16)> = vec![(listener.as_raw_fd(), POLLIN)];
+        let mut fds: Vec<(RawFd, i16)> = vec![(listener.as_raw_fd(), POLLIN), (ctl_listener.as_raw_fd(), POLLIN)];
         fds.extend(devices.iter().map(|d| (d.fd(), POLLIN)));
         let live: Vec<usize> = (0..server.clients.len()).filter(|&c| server.clients[c].is_some()).collect();
         fds.extend(live.iter().map(|&c| (server.clients[c].as_ref().unwrap().stream.as_raw_fd(), POLLIN)));
-        let got = sys::poll(&fds, if ending.is_some() { 100 } else { -1 });
+        fds.extend(server.controls.iter().map(|k| (k.stream.as_raw_fd(), POLLIN)));
+        // Something to paint: not before 1/60 s after the last time; nothing: no limit.
+        let timeout = if server.wants_paint() {
+            let since = sys::now_us().saturating_sub(server.last_paint);
+            (paint::FRAME_US.saturating_sub(since)).div_ceil(1000) as i32
+        } else {
+            -1
+        };
+        let timeout = if ending.is_some() { timeout.clamp(0, 100) } else { timeout };
+        let got = sys::poll(&fds, timeout);
         if got[0] != 0 {
             while let Ok((stream, _)) = listener.accept() {
                 let _ = stream.set_nonblocking(true);
@@ -1004,24 +1470,72 @@ fn main() {
                     pools: HashMap::new(),
                     buffers: HashMap::new(),
                     surfaces: HashMap::new(),
+                    positioners: HashMap::new(),
                     gone: false,
                 }));
             }
         }
-        for (i, d) in devices.iter().enumerate() {
-            if got[1 + i] != 0 {
-                server.input(d, &mut pending[i]);
+        if got[1] != 0 {
+            while let Ok((stream, _)) = ctl_listener.accept() {
+                if server.controls.len() >= ctl::MAX_CONNECTIONS {
+                    continue;
+                }
+                let _ = stream.set_nonblocking(true);
+                server.controls.push(Control { stream, input: Vec::new(), out: Vec::new(), watching: false, gone: false });
             }
         }
+        for (i, d) in devices.iter().enumerate() {
+            if got[2 + i] != 0 {
+                for e in d.events() {
+                    match (e.kind, e.code) {
+                        (input::EV_KEY, code) if code < input::BUTTONS => {
+                            if e.value != 2 {
+                                server.key(code, e.value == 1);
+                            }
+                        }
+                        (input::EV_KEY, code) => server.button(code, e.value == 1),
+                        (input::EV_ABS, input::ABS_X) => pending[i].0 = Some(e.value),
+                        (input::EV_ABS, input::ABS_Y) => pending[i].1 = Some(e.value),
+                        (input::EV_REL, input::REL_X) => pending[i].2 += e.value,
+                        (input::EV_REL, input::REL_Y) => pending[i].3 += e.value,
+                        (input::EV_SYN, input::SYN_REPORT) => {
+                            let (w, h) = (server.screen.width as i64, server.screen.height as i64);
+                            let mut p = server.pointer;
+                            if let Some(x) = pending[i].0 {
+                                p.0 = (x as i64 * w / d.abs_range.0 as i64) as i32;
+                            }
+                            if let Some(y) = pending[i].1 {
+                                p.1 = (y as i64 * h / d.abs_range.1 as i64) as i32;
+                            }
+                            p.0 = (p.0 + pending[i].2).clamp(0, w as i32 - 1);
+                            p.1 = (p.1 + pending[i].3).clamp(0, h as i32 - 1);
+                            pending[i] = (None, None, 0, 0);
+                            if p != server.pointer {
+                                server.moved(p);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let base = 2 + devices.len();
         for (j, &c) in live.iter().enumerate() {
-            if got[1 + devices.len() + j] != 0
+            if got[base + j] != 0
+                && server.clients[c].is_some()
                 && let Err(why) = server.serve(c)
             {
                 server.drop_client(c, &why);
             }
         }
-        if server.dirty {
-            server.compose();
+        let base = base + live.len();
+        for k in 0..server.controls.len() {
+            if got.get(base + k).is_some_and(|&g| g != 0) {
+                server.control(k);
+            }
+        }
+        if server.wants_paint() && sys::now_us().saturating_sub(server.last_paint) >= paint::FRAME_US {
+            server.paint();
         }
         for c in 0..server.clients.len() {
             if let Some(cl) = server.clients[c].as_mut() {
@@ -1031,6 +1545,34 @@ fn main() {
                 }
             }
         }
+        // Those who watch hear that the list changed.
+        if server.wm.version != server.told {
+            server.told = server.wm.version;
+            let line = format!("changed {}\n", server.told);
+            for k in server.controls.iter_mut().filter(|k| k.watching) {
+                k.out.extend_from_slice(line.as_bytes());
+            }
+        }
+        for k in &mut server.controls {
+            while !k.out.is_empty() {
+                match k.stream.write(&k.out) {
+                    Ok(n) if n > 0 => {
+                        k.out.drain(..n);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        if k.out.len() > 1 << 20 {
+                            k.gone = true;
+                        }
+                        break;
+                    }
+                    _ => {
+                        k.gone = true;
+                        break;
+                    }
+                }
+            }
+        }
+        server.controls.retain(|k| !k.gone);
         let _ = std::io::stdout().flush();
     }
 }
