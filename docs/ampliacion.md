@@ -1786,6 +1786,71 @@ pantalla y otras escalas, `xdg-activation`, `layer-shell`, colocar en mosaico o 
 animaciones y sombras, y no pintar lo que está tapado. El escritorio queda siempre debajo: una
 ventana de la página no puede subir por encima de una de un programa.
 
+**Construida en su rama, sin probar todavía en QEMU** (2026-11-14):
+- **`helix-display`**: `wm.rs` (el gestor de ventanas, sin llamadas al sistema), `deco.rs` (el
+  marco, la letra y los cursores), `paint.rs` (el daño, los 60 por segundo y los `frame`
+  callbacks), `surface.rs` (las superficies, las subsuperficies y lo que copia cada `commit`),
+  `seat.rs` (el ratón, el teclado y el cursor) y `ctl.rs` (la conexión de control y
+  `helix-display ctl`). `main.rs` queda con el protocolo y el bucle; `screen.rs` ya no compone,
+  solo copia rectángulos al framebuffer; `input.rs` lee además `HELIX_DISPLAY_INPUT`.
+- **`helix-kiosk`** se llama `helix-desktop` (`g_set_prgname`). Y al asentarse dice, si las hay, las
+  ventanas de programas de la barra de tareas («; taskbar: ...»); sin ninguna, lo mismo que antes, así
+  que las líneas de N13 no cambian.
+- **La página**: `ui/serve_windows.py` y `ui/windows.js`; en `serve.py`, el `import`, tres
+  líneas de rutas y dos de opciones (`--apps-dir`, para las pruebas); en `shell.js`, el `import` y la
+  llamada.
+- **La prueba de arranque** (`kernel/c1.sh`, `c1.py`, `c1-steps.sh`, `c1-init.sh`, `tests_c1.rs` y
+  su entrada en `tests.rs`) y los dos `.desktop` (`kernel/c1-applications/`), escritos y sin correr.
+
+Lo que se probó, en el anfitrión:
+- **Las pruebas de Rust**: 26 (`wm.rs`, `deco.rs`, `paint.rs`, `ctl.rs`), compiladas para Linux en
+  Windows y corridas en un contenedor de Ubuntu. Pasan.
+- **`kernel/c1-host.sh`**: `helix-display` con `wev`, `weston-simple-touch`, `weston-simple-shm`, una
+  ventana de GTK 3 con su menú y `serve.py`, en un contenedor, con la entrada por la FIFO y la
+  pantalla leída píxel a píxel. Pasan las 14 comprobaciones: el marco con foco y sin él, en los sitios
+  de N12; el clic que sube y da el foco; mover por el título; cerrar con el botón; GTK 3 pide la
+  decoración del servidor (la de KDE) y no dibuja la suya; cambiar el tamaño por el borde (GTK se
+  pinta a 520×300); su menú se abre, se elige en él y se cierra con un clic fuera; maximizar (GTK a
+  1280×772), volver con doble clic, minimizar y volver con `focus`; Alt+Tab y Alt+F4; el escritorio
+  abajo, sin marco y fuera de la lista, con sus zonas encima; `weston-simple-shm` a 60 cuadros por
+  segundo, y a ninguno minimizado; `serve.py` (`/windows`, `/apps`, `/launch`, la espera de
+  `?wait`); `watch`; y terminar con `SIGTERM`.
+- **El escritorio de verdad**, en otro contenedor de Ubuntu: `helix-kiosk` con WebKitGTK, `ui/` y
+  `serve.py` sobre este `helix-display`, con los dos programas abiertos por `POST /launch`. Las
+  ventanas salen con su marco sobre el escritorio, la barra de tareas las enseña, un clic en su botón
+  minimiza la que está delante y trae la otra, e Inicio lleva «Programas de este equipo» con los dos.
+- **Los pasos de la prueba de arranque, ensayados sin QEMU**: `c1-steps.sh` tal cual, en ese mismo
+  contenedor, con la FIFO en lugar de QMP y el fichero de la pantalla en lugar de `screendump`, y
+  `c1.py compare` de ese ensayo contra sí mismo. Las comprobaciones propias de `c1.py` dan C1.1, C1.2
+  y C1.3; que Hélix y Linux den lo mismo no se puede ensayar así.
+- **La prueba del hito H** (`ui/test/desktop_test.py`, en Edge): 8 de 8. Sin `helix-display` no se
+  ve nada nuevo.
+- `helix-kiosk` compila como en `n13-build.sh` (`-Wall -Wextra -Werror`), y el núcleo con
+  `tests_c1.rs`, como en `check.sh`.
+
+Lo que cambió al construirlo, y por qué:
+- **El siguiente tamaño de un cambio de tamaño** se pide cuando el programa contesta con
+  `ack_configure`, no con el `commit` de después: GTK contesta enseguida, pero no pinta si el tamaño
+  no cambió, y el arrastre se quedaba sin pedir ninguno.
+- **Las zonas de encima no llevan los 44 píxeles** de las etiquetas de la barra de tareas: el fondo
+  de la página que hay ahí cortaba una caja negra en la ventana que pasaba por debajo. Las etiquetas
+  quedan tapadas por las ventanas. Y como las zonas son rectángulos, en las esquinas redondeadas de
+  la barra se ve un poco del fondo de la página sobre la ventana que pasa por debajo.
+- **Un clic en el botón de la barra de tareas**: al apretarlo, el escritorio coge el teclado (es una
+  de sus zonas), y la lista cambiaba antes de soltar. Los botones se cambian ahora en su sitio, y el
+  clic minimiza la ventana que tuvo el teclado la última vez, o trae la otra.
+- **La prueba de arranque empieza con el asistente del primer arranque hecho**, como la del hito H:
+  abierto tapa toda la página, y por tanto también las ventanas.
+- **`weston-simple-touch` es medio transparente** (ARGB con alfa): se ve el escritorio a través.
+  `helix-display` mezcla ahora los píxeles con alfa (N12 los tomaba opacos). `wev` es opaco y su trama
+  de N12 queda igual.
+
+Lo que falta: correr `kernel/c1.sh` (necesita N13: el escritorio sobre el núcleo propio), y lo que
+`run.sh` y el disco tienen que añadir: `weston-simple-touch` (de `n12-debs.txt`, SHA-256
+`efde3b27…a105`) en el disco y en el árbol de N12, `c1-steps.sh` y los `.desktop` en el disco,
+`windows.js` y `serve_windows.py` en la lista de `n13-tree.sh`, y `ONLY=C1`. Y que `AGENTS.md` diga
+que `serve.py` ya abre programas (C1), y H2 lo mire también en `serve_windows.py`.
+
 ## I1 · Un instalador
 
 **Diseño** (fijado el 2026-11-14, antes de construirlo):
