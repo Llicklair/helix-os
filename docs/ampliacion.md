@@ -1609,3 +1609,140 @@ D4 suena por `virtio-snd`, que solo existe en máquinas virtuales. Los PC tienen
 | H1.1 | **Suena exacto.** Un WAV por `helix-play` en `intel-hda`: el WAV que graba QEMU tiene las mismas muestras |
 | H1.2 | **Como Linux.** El `snd-hda-intel` de Ubuntu, en la misma máquina, con `aplay`: la misma grabación |
 | H1.3 | **D4, igual.** D4 sigue pasando con `virtio-snd` |
+
+**Diseño detallado** (2026-11-14, antes de construirlo):
+- **Dónde va.** El driver es `kernel/helix-user/src/bin/hda.rs`. Lo que no toca el hardware va
+  aparte, en `hda/codec.rs`: cómo se escribe cada verbo, el formato de un flujo, el grafo de un
+  códec y la búsqueda del camino. Ese fichero se compila también en el anfitrión, con sus pruebas
+  (`hda/tests.rs`, con `rustc --test`), sin QEMU. Todo sale de la especificación 1.0a de Intel: ni
+  el `snd-hda-intel` de Linux ni sus tablas de códecs, ni el código de QEMU.
+- **Con el núcleo, lo de D4, sin cambiar el protocolo** (`sound-protocol.rs`): las mismas páginas
+  compartidas (la de control y 64 KiB de búfer), `READY`, las órdenes (`SET_PARAMS`, `PREPARE`,
+  `START`, `STOP`) con su `DONE`, y `PLAYED`. El driver dice lo que puede su convertidor con los
+  números de virtio, que son los que entiende el núcleo: S16_LE siempre, S32_LE si el convertidor
+  sabe 32 bits; las frecuencias de la lista de HD Audio que el formato de flujo puede escribir (de
+  8000 a 192000 Hz); y 2 canales. Así `sound.rs`, `/dev/snd/pcmC0D0p`, `helix-sound` y `helix-play`
+  no cambian.
+- **La controladora** (capítulos 3 y 4 de la especificación). Con el registro de la BAR 0 (16 KiB):
+  - para todos los flujos (`RUN` a 0), el CORB y el RIRB, y la resetea (`CRST` a 0 y luego a 1).
+    Pide sus páginas de DMA después de pararla, como los demás drivers. Espera 1 ms (la
+    especificación pide 521 µs) y lee en `STATESTS` qué códecs hay;
+  - el CORB y el RIRB, del tamaño más grande que acepte (256 entradas), en una página: los verbos
+    van uno a uno, y la respuesta se espera mirando `RIRBWP`. Sin interrupciones (`INTCTL` a 0): se
+    sondea, como en los demás drivers. Una respuesta no solicitada se salta;
+  - el flujo de salida es el primer descriptor de salida, que van detrás de los de entrada
+    (`GCAP`); si no hay, el primero bidireccional, con `DIR`. Su número de flujo es el 1;
+  - si `GCAP` dice que no sabe direcciones de 64 bits, todas sus páginas tienen que estar por
+    debajo de 4 GiB, o se para y lo dice.
+- **Los códecs** (capítulo 7). De cada uno, el nodo raíz da sus grupos de funciones; se usa el de
+  audio. Se pone en D0 y se leen sus nodos: qué es cada uno (`Audio Widget Capabilities`), de los
+  pines sus capacidades y su configuración por defecto (`GET_CONFIG_DEFAULT`), las listas de
+  conexiones (forma corta y larga, con rangos), las capacidades de los amplificadores (las del nodo
+  si las tiene, si no las del grupo) y los formatos de los convertidores (igual).
+- **El camino**:
+  - los pines candidatos: que puedan sacar sonido, conectados a algo (no «sin conexión física»), y
+    de salida de línea, altavoz o auriculares, en ese orden; dentro de cada clase, por asociación,
+    secuencia y número de nodo, y los códecs por su dirección;
+  - de cada pin, por orden, una búsqueda en anchura por sus conexiones, a través de mezcladores y
+    selectores, hasta un convertidor de salida que no sea digital (HDMI, S/PDIF). Hasta 5 saltos.
+    El primer camino que encuentra es el que usa;
+  - en el camino: cada nodo que lo permite, a D0; los selectores, y los pines con más de una
+    conexión, eligen la entrada del camino (`SET_CONNECTION_SELECT`); los amplificadores de salida,
+    sin silenciar y a 0 dB (su `offset`); en un mezclador, la entrada del camino a 0 dB y las demás
+    silenciadas; el pin, con la salida activa (`OUT`, y `H-Phn` si son auriculares y el pin lo
+    sabe), y `EAPD` si lo tiene. El volumen no es del driver: lo pone R2/S2 en `helix-sound`.
+- **El flujo**:
+  - `SET_PARAMS` guarda los tamaños y el formato: `SDnFMT` y el del convertidor son los mismos 16
+    bits (tipo PCM, base de 48 o 44,1 kHz, multiplicador, divisor, bits y canales menos uno);
+  - `PREPARE`: para el flujo y lo resetea (`SRST`), pone a cero el búfer, y escribe la lista de
+    búferes (BDL): una entrada por cada trozo de página del búfer, que nunca cruza una página. La
+    especificación pide al menos dos; si el búfer cabe en una página, la primera se parte en dos
+    por un múltiplo de 128 bytes. `CBL` es el tamaño del búfer y `LVI` la última entrada. Al
+    convertidor, su formato y el flujo 1, canal 0;
+  - `START` pone `RUN`; `STOP` lo quita y espera a leerlo a 0.
+- **Qué ha sonado**. HD Audio no espera a que le den periodos, como virtio: su DMA da vueltas al
+  búfer sin parar. Por eso:
+  - el driver lee `SDnLPIB` cada vez que mira (cada 8 tics, unos 4 ms) y lleva la cuenta de bytes
+    tocados desde el `PREPARE`, con las vueltas. Si entre dos miradas pasó tanto tiempo que pudo
+    dar una vuelta entera, añade las que dice el reloj (1907 tics por segundo), redondeadas, solo
+    si pasó más de medio búfer;
+  - antes de decírselo al núcleo, pone a cero lo que el DMA ya tocó. Si el DMA pasa de lo escrito,
+    toca silencio, nunca muestras viejas;
+  - manda `PLAYED` cada vez que la cuenta cruza el final de un periodo.
+- **En el núcleo**, cambios pequeños:
+  - `sound.rs`: busca primero `virtio-sound`, y si no está, una controladora de clase 04, subclase
+    03 (HD Audio, de quien sea), y arranca `hda`. `rogue` usa la misma. `INFO` dice el nombre del
+    driver que hay (`virtio-snd` sigue diciendo lo mismo, y D4 compara esa línea con Linux);
+  - lo tocado, que el núcleo recortaba a lo dado (`GIVEN`), se recorta al mayor de lo dado y lo
+    escrito. Con virtio no cambia nada (el dispositivo nunca toca más de lo dado); con HD Audio, un
+    DMA que alcanza lo escrito es un *xrun*, como lo trata ALSA;
+  - `programs.rs` lleva `hda`.
+- **Fuera de H1**: grabar, saber qué hay enchufado (las respuestas no solicitadas de los pines),
+  HDMI y S/PDIF, más de dos canales, 20 y 24 bits, el búfer de posiciones por DMA (basta `LPIB`),
+  las interrupciones, el ahorro de energía, y los ajustes propios de cada fabricante. Si hay
+  `virtio-sound` y HD Audio a la vez, solo `virtio-sound`.
+- **La prueba, en detalle** (`kernel/h1.sh`, `h1.py`, `h1-init.sh` y `tests_h1.rs`, como D4):
+  - QEMU con `-device intel-hda -device hda-output,audiodev=snd0,mixer=off` y el WAV a 48000 Hz,
+    estéreo y 16 bits. `mixer=off` porque con el mezclador de QEMU los amplificadores del códec
+    pasan a ser un volumen de QEMU, y cuánto escala a 0 dB lo decide QEMU, no la especificación:
+    sin él, las muestras salen como entran. Los verbos de los amplificadores se prueban en el
+    anfitrión;
+  - Hélix (el fichero de arranque `h1.boot`): un `hda` que toca el byte de después de sus
+    registros, parado; el driver, en el anillo 3, listo; `linux-check sonido`, que en HD Audio
+    tiene que escribir su señal, vaciarla con `DRAIN` y dar `EPIPE` tras quedarse sin nada; y
+    `helix-sound` con un `helix-play` de `/tmp/h1.wav`, que hace `linux-check onda h1`: la señal
+    `a` de D4 y medio segundo de silencio detrás, para que lo que QEMU tenga aún dentro al parar el
+    flujo caiga en silencio y no en la señal;
+  - Linux: el 6.8 de Ubuntu con `snd-hda-intel`, `snd-hda-codec-generic` y lo que necesitan (de
+    `linux-modules-extra`, como D4), y `aplay -D hw:0,0` de `alsa-utils` con su `libasound` y su
+    configuración (los paquetes de Ubuntu 24.04, con su SHA-256 fijado) y la glibc de N6, sobre el
+    mismo `/tmp/h1.wav`;
+  - `h1.py`, en cada WAV: la señal entera, muestra a muestra y seguida, y fuera de ella solo ceros.
+    En el de Hélix, antes, la señal de `linux-check sonido`: sus muestras no cero, en orden, tienen
+    que ser el principio de esa señal (nada ajeno, nada viejo); cuánta hay se dice, pero no cuenta
+    para H1.1. Como las dos señales nunca tienen un cero, las muestras no cero en orden dicen todo
+    lo que sonó.
+
+**Construida en su rama, sin probar todavía en QEMU** (2026-11-14):
+- El driver es `kernel/helix-user/src/bin/hda.rs`, y su parte sin hardware `hda/codec.rs`, con sus
+  pruebas en `hda/tests.rs`. En el núcleo, `sound.rs` (la tarjeta: `virtio-sound` y si no, clase
+  04/03; `rogue`; el nombre de `INFO`; lo tocado recortado al mayor de lo dado y lo escrito),
+  `programs.rs` (`hda`), y la prueba de arranque `tests_h1.rs`. La prueba de fuera es
+  `kernel/h1.sh`, `h1.py` y `h1-init.sh`, y `linux-check onda h1` hace el fichero.
+- Compila todo lo que toca: `helix-user` (con `hda`), el núcleo con él dentro, y `linux-check` y
+  `helix-sound` para musl. `cargo fmt --check` del núcleo, limpio.
+- Probado en el anfitrión, sin QEMU:
+  - las 15 pruebas de `hda/tests.rs`
+    (`rustc --edition 2024 --test kernel/helix-user/src/bin/hda/tests.rs`): los verbos bit a bit,
+    el formato de flujo en las dos direcciones (de 8000 a 192000 Hz, y lo que no se puede decir),
+    lo que se ofrece al núcleo, las listas de conexiones (cortas, largas y con rangos), el camino
+    en un códec como el de QEMU (con y sin amplificador), en uno con forma de Realtek de
+    sobremesa (la salida de línea trasera por su mezclador, y sin ella los auriculares), en uno
+    con solo auriculares conectados, en uno con un selector, solo HDMI, y varios códecs; la BDL
+    (nunca cruza una página, siempre dos entradas); y la cuenta de lo que pasó el DMA, con vueltas
+    perdidas y con el reloj un 10 % desviado. Pasaron las 15;
+  - `h1.py` con WAV hechos a mano: acepta la señal entera rodeada de ceros, y la de
+    `linux-check sonido` cortada o con su final más tarde; rechaza muestras viejas antes o después,
+    un hueco, la señal corta, y en el de Linux algo más que la señal. Los 11 casos, como se
+    esperaba;
+  - `linux-check onda h1` en un contenedor: 168000 muestras, la señal `a` y 24000 de ceros;
+  - `h1.sh` entero con un QEMU de mentira (que no arranca nada), en el contenedor de siempre: saca
+    y comprueba los seis módulos de `linux-modules-extra`, hace el `initramfs`, y dentro (con
+    `chroot`) `aplay --version` arranca con su `libasound` y la glibc, `aplay -L` lee su
+    configuración, y sin tarjeta dice que no hay la 0. Los tres paquetes de ALSA se bajan del
+    archivo de Ubuntu con su SHA-256.
+- Falta todo lo que necesita arrancar: H1.1, H1.2, y H1.3 (`ONLY=D4`, sin cambiar). `run.sh` aún
+  no tiene `ONLY=H1` (lo añade quien junta las ramas).
+- Lo que puede fallar al arrancar, dicho antes:
+  - no se ha visto ni un registro de una controladora de verdad: el orden del reinicio, los
+    punteros del CORB y el RIRB, y el `SRST` del flujo salen de la especificación, con esperas que
+    acaban aunque la controladora no conteste como dice;
+  - QEMU sigue su reloj virtual y el núcleo sus tics: si el DMA de QEMU fuera más despacio que lo
+    nominal mientras el driver no mira medio búfer, la corrección por el reloj contaría una vuelta
+    de más;
+  - en el PC de Marcos (Z390, Realtek ALC1220) no se ha probado nada. Sale por la salida de línea
+    de atrás si la BIOS la marca así; los auriculares de delante no suenan mientras haya salida de
+    línea (no se mira qué está enchufado). Linux, en los Intel desde Skylake, toca en el espacio
+    de configuración PCI un bit de reloj alrededor del reinicio y la clase de tráfico (`TCSEL`), y
+    el driver del anillo 3 no puede escribir ahí: si el códec no aparece, es lo primero que mirar.
+    Algunos ALC1220 necesitan además ajustes propios del fabricante, que H1 deja fuera.

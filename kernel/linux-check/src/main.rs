@@ -38,7 +38,7 @@
 //! - ampliacion.md, U1 (u1.rs): `usuarios`, who a process is and what it may do (said the same on
 //!   Hélix and Linux), and `entra <user> <password> [program]`, Hélix's login.
 //! - ampliacion.md, D4 (d4.rs): `sonido`, ALSA's device to play (said the same on Hélix and
-//!   Linux), and `onda <a|b> <file>`, a WAV of a fixed signal.
+//!   Linux), and `onda <a|b|h1> <file>`, a WAV of a fixed signal (h1: ampliacion.md, H1).
 //! - ampliacion.md, P1 (p1.rs): `reloj <file>`, `pulsadas <device> <file>` and `intenta`.
 //! - ampliacion.md, G1 (g1.rs): `grupos`, process groups, sessions, stop and continue (said the same
 //!   on Hélix and Linux).

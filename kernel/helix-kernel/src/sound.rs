@@ -6,9 +6,13 @@
 //! another PREPARE, DRAIN waits until everything is played. What the device offers is what
 //! Linux's virtio_snd makes of what the device says (sound/virtio/virtio_pcm.c), with a buffer
 //! of 64 KiB at most. One at a time opens it.
+//!
+//! On a PC (ampliacion.md, H1) the card is an Intel HD Audio controller, and its driver
+//! helix-user's hda, which speaks the same protocol and says what it can do with virtio's numbers:
+//! nothing here knows which card is below, but for INFO's name.
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU16, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU16, AtomicU64, Ordering};
 
 use crate::arch::{Global, without_interrupts};
 use crate::ipc::{self, Cap, DEVICE, GRANT, MESSAGE, Message, RECEIVE, SEND};
@@ -27,6 +31,20 @@ use protocol::{BUFFER_MAX, Command, Info, SHARED_PAGES, control, kind};
 /// virtio-sound (virtio 1.2, a modern device).
 const VENDOR: u16 = 0x1af4;
 const DEVICE_ID: u16 = 0x1059;
+/// ampliacion.md, H1: a PC's Intel High Definition Audio controller, whoever made it (class 04,
+/// subclass 03), whose driver is helix-user's hda. Used when there is no virtio-sound.
+const HD_AUDIO: [u8; 2] = [0x04, 0x03];
+
+/// The sound card: its PCI number, its driver's name and its program. virtio-sound first, then
+/// an HD Audio controller.
+fn card() -> Option<(u16, &'static str, &'static [u8])> {
+    if let Some(n) = pci::find(VENDOR, DEVICE_ID) {
+        return Some((n, "virtio-snd", programs::VIRTIO_SND));
+    }
+    (0..pci::count() as u16)
+        .find(|&n| pci::get(n).is_some_and(|d| d.class[..2] == HD_AUDIO))
+        .map(|n| (n, "hda", programs::HDA))
+}
 
 const EINVAL: i64 = 22;
 const EFAULT: i64 = 14;
@@ -211,9 +229,20 @@ static PCM: Global<Pcm> = Global::new(Pcm {
 /// The channel the driver speaks on, which only the kernel takes (u16::MAX: none).
 static CHANNEL: AtomicU16 = AtomicU16::new(u16::MAX);
 static DRIVER: AtomicU64 = AtomicU64::new(0);
+/// Which driver was started (H1): 0 none, 1 virtio-snd, 2 hda.
+static KIND: AtomicU8 = AtomicU8::new(0);
 
 fn pcm() -> &'static mut Pcm {
     unsafe { &mut *PCM.get() }
+}
+
+/// The name of the driver that was started, if one was.
+pub fn driver() -> Option<&'static str> {
+    match KIND.load(Ordering::Relaxed) {
+        1 => Some("virtio-snd"),
+        2 => Some("hda"),
+        _ => None,
+    }
 }
 
 /// Starts the sound card's driver, if there is a card: its task.
@@ -221,13 +250,14 @@ pub fn start() -> Result<u64, &'static str> {
     if DRIVER.load(Ordering::Relaxed) != 0 {
         return Err("started already");
     }
-    let n = pci::find(VENDOR, DEVICE_ID).ok_or("no sound card (virtio-sound)")?;
+    let (n, name, program) = card().ok_or("no sound card (virtio-sound or HD Audio)")?;
     let channel = ipc::create().ok_or("no room for another channel")?;
     let commands = ipc::create().ok_or("no room for another channel")?;
     CHANNEL.store(channel, Ordering::Relaxed);
+    KIND.store(if name == "hda" { 2 } else { 1 }, Ordering::Relaxed);
     let driver = task::spawn(
-        "virtio-snd",
-        programs::VIRTIO_SND,
+        name,
+        program,
         0,
         false,
         &[
@@ -247,15 +277,9 @@ pub fn start() -> Result<u64, &'static str> {
 /// A driver started to misbehave (as N5.1): with its card and nothing else, it touches the
 /// first byte after its registers. Its task.
 pub fn rogue() -> Result<u64, &'static str> {
-    let n = pci::find(VENDOR, DEVICE_ID).ok_or("no sound card (virtio-sound)")?;
+    let (n, name, program) = card().ok_or("no sound card (virtio-sound or HD Audio)")?;
     let none = Cap { channel: 0, rights: 0 };
-    task::spawn(
-        "virtio-snd",
-        programs::VIRTIO_SND,
-        protocol::start::ROGUE,
-        false,
-        &[none, Cap { channel: n, rights: DEVICE }],
-    )
+    task::spawn(name, program, protocol::start::ROGUE, false, &[none, Cap { channel: n, rights: DEVICE }])
 }
 
 /// What the driver said its output stream can do, once it is ready.
@@ -324,7 +348,10 @@ pub fn deliver(m: &Message) {
                 if generation != p.generation || !matches!(p.state, State::Running | State::Draining) {
                     return;
                 }
-                p.hw = (bytes / s.frame_bytes).min(p.given);
+                // Never past what was given or written, whichever is further. virtio's device
+                // never plays past what it was given; HD Audio's DMA runs on (H1), and reaching
+                // what was written is an xrun, as ALSA has it.
+                p.hw = (bytes / s.frame_bytes).min(p.given.max(p.appl));
                 if p.state == State::Draining && p.hw >= p.appl {
                     // Everything is played: the stream stops (SETUP, as after a drain on Linux).
                     p.state = State::Setup;
@@ -710,8 +737,14 @@ pub fn ioctl(id: u64, request: u64, at: u64, nonblocking: bool, written: u64) ->
             call::TSTAMP | call::TTSTAMP | call::USER_PVERSION => done(0),
             call::INFO => {
                 let mut i = [0u8; 288];
-                i[16..26].copy_from_slice(b"virtio-snd");
-                i[80..92].copy_from_slice(b"VirtIO PCM 0");
+                // The driver's name, and its stream's (H1: hda's for an HD Audio card).
+                let (id, name): (&[u8], &[u8]) = if driver() == Some("hda") {
+                    (b"hda", b"HD Audio PCM 0")
+                } else {
+                    (b"virtio-snd", b"VirtIO PCM 0")
+                };
+                i[16..16 + id.len()].copy_from_slice(id);
+                i[80..80 + name.len()].copy_from_slice(name);
                 i[160..172].copy_from_slice(b"subdevice #0");
                 put32(&mut i, 200, 1); // subdevices_count; none available, it is open
                 done(if copy_to_user(at, &i) { 0 } else { -EFAULT })

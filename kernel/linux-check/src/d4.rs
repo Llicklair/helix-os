@@ -24,6 +24,8 @@ const RATE: u32 = 48_000;
 const SIGNAL: (u32, usize) = (0x5eed_0001, 98_304);
 const A: (u32, usize) = (0x5eed_000a, 144_000);
 const B: (u32, usize) = (0x5eed_000b, 144_000);
+/// H1's silence after signal a, in frames (half a second).
+const H1_SILENCE: usize = 24_000;
 const ENOENT: i64 = -2;
 
 /// A signal: `frames` stereo frames from `seed`.
@@ -117,17 +119,24 @@ pub fn sonido() {
     println!("D4 end");
 }
 
-/// `onda <a|b> <file>`: a WAV of the server test's signal a or b.
+/// `onda <a|b|h1> <file>`: a WAV of the server test's signal a or b. And h1 (ampliacion.md, H1):
+/// signal a, then half a second of silence, so that what QEMU still holds of a stream when it
+/// stops is silence.
 pub fn onda(which: &str, file: &str) -> i32 {
-    let s = match which {
-        "a" => A,
-        "b" => B,
+    let samples = match which {
+        "a" => signal(A),
+        "b" => signal(B),
+        "h1" => {
+            let mut s = signal(A);
+            s.resize(s.len() + H1_SILENCE * 2, 0);
+            s
+        }
         _ => {
-            eprintln!("onda: a or b");
+            eprintln!("onda: a, b or h1");
             return 2;
         }
     };
-    match std::fs::write(file, wav::write(RATE, 2, &signal(s))) {
+    match std::fs::write(file, wav::write(RATE, 2, &samples)) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("onda: {file}: {e}");
