@@ -4,7 +4,9 @@
 //!
 //! - wl_compositor 4, wl_shm 1 (XRGB8888 and ARGB8888, both taken as opaque) and xdg_wm_base 2;
 //! - wl_seat 6: a keyboard, with the XKB keymap «us» of keymap-us.xkb, and a pointer;
-//! - wl_output 3, and wl_data_device_manager 3, empty (no clipboard yet).
+//! - wl_output 3, and wl_data_device_manager 3, empty (no clipboard yet);
+//! - hito N13: xdg_popup (GTK's tooltips and menus), over its parent where its positioner says,
+//!   closed by a press outside it.
 //!
 //! It puts every window on the screen (/dev/fb0) at a fixed place, one after the other (hito
 //! N13: or over the whole screen, if it asks to be fullscreen), gives the keyboard to the last one, and the pointer to the one under it, from the evdev devices
@@ -72,6 +74,40 @@ enum Kind {
     Positioner,
     XdgSurface,
     Toplevel,
+    Popup,
+}
+
+/// Hito N13: what an xdg_positioner says, for a popup (GTK's tooltips and menus): its size, the
+/// rectangle of the parent it is anchored to, the anchor and gravity (xdg-shell's enums) and an
+/// offset. Constraints are not applied: the popup goes where it asks.
+#[derive(Clone, Copy, Default)]
+struct Placement {
+    size: (i32, i32),
+    rect: (i32, i32, i32, i32),
+    anchor: u32,
+    gravity: u32,
+    offset: (i32, i32),
+}
+
+impl Placement {
+    /// Where the popup goes, from its parent's window geometry, as xdg-shell says: the anchor's
+    /// point of the rectangle, the popup on the gravity's side of it, then the offset.
+    fn at(&self) -> (i32, i32) {
+        // anchor and gravity: 0 none, 1 top, 2 bottom, 3 left, 4 right, 5 top_left,
+        // 6 bottom_left, 7 top_right, 8 bottom_right: (left, right, top, bottom).
+        fn sides(e: u32) -> (bool, bool, bool, bool) {
+            (matches!(e, 3 | 5 | 6), matches!(e, 4 | 7 | 8), matches!(e, 1 | 5 | 7), matches!(e, 2 | 6 | 8))
+        }
+        let (x, y, w, h) = self.rect;
+        let (left, right, top, bottom) = sides(self.anchor);
+        let ax = if left { x } else if right { x + w } else { x + w / 2 };
+        let ay = if top { y } else if bottom { y + h } else { y + h / 2 };
+        let (gl, gr, gt, gb) = sides(self.gravity);
+        let (pw, ph) = self.size;
+        let px = if gl { ax - pw } else if gr { ax } else { ax - pw / 2 };
+        let py = if gt { ay - ph } else if gb { ay } else { ay - ph / 2 };
+        (px + self.offset.0, py + self.offset.1)
+    }
 }
 
 struct Object {
@@ -108,6 +144,15 @@ struct Surface {
     acked: bool,
     /// Hito N13: it asked for the whole screen (xdg_toplevel.set_fullscreen).
     fullscreen: bool,
+    /// Hito N13: a popup (a tooltip, a menu): its xdg_popup, its parent's wl_surface, and where it
+    /// goes and how big, from the parent's window geometry (its positioner, when it was made).
+    popup: Option<u32>,
+    parent: u32,
+    placed_at: (i32, i32),
+    size: (i32, i32),
+    /// Where its window geometry starts in it (xdg_surface.set_window_geometry): a popup is placed
+    /// from there.
+    geometry: (i32, i32),
     mapped: bool,
     at: (i32, i32),
     app_id: String,
@@ -126,6 +171,8 @@ struct Client {
     pools: HashMap<u32, Pool>,
     buffers: HashMap<u32, Buffer>,
     surfaces: HashMap<u32, Surface>,
+    /// Hito N13: what each xdg_positioner says.
+    positioners: HashMap<u32, Placement>,
     gone: bool,
 }
 
@@ -415,7 +462,63 @@ impl Server {
             (Kind::DataSource, 1) | (Kind::DataDevice, 2) => self.client(c).delete(id),
             (Kind::DataSource, _) | (Kind::DataDevice, _) => {}
             (Kind::WmBase, 0) => self.client(c).delete(id),
-            (Kind::WmBase, 1) => self.client(c).new_object(a.u()?, Kind::Positioner, version, 0)?,
+            (Kind::WmBase, 1) => {
+                let p = a.u()?;
+                let cl = self.client(c);
+                cl.new_object(p, Kind::Positioner, version, 0)?;
+                cl.positioners.insert(p, Placement::default());
+            }
+            // Hito N13: what a positioner says (size, anchor rectangle, anchor, gravity, offset).
+            (Kind::Positioner, 1..=6) => {
+                let cl = self.client(c);
+                let p = cl.positioners.entry(id).or_default();
+                match opcode {
+                    1 => p.size = (a.i()?, a.i()?),
+                    2 => p.rect = (a.i()?, a.i()?, a.i()?, a.i()?),
+                    3 => p.anchor = a.u()?,
+                    4 => p.gravity = a.u()?,
+                    6 => p.offset = (a.i()?, a.i()?),
+                    _ => {} // constraint adjustment: not applied
+                }
+            }
+            // Hito N13: get_popup (GTK's tooltips and menus): made, placed by its positioner from
+            // its parent, and configured at its first commit, as a toplevel is.
+            (Kind::XdgSurface, 2) => {
+                let (p, parent, positioner) = (a.u()?, a.u()?, a.u()?);
+                let cl = self.client(c);
+                let s = cl.objects[&id].surface;
+                let parent_surface = cl.objects.get(&parent).map(|o| o.surface).unwrap_or(0);
+                let place = cl.positioners.get(&positioner).copied().unwrap_or_default();
+                cl.new_object(p, Kind::Popup, version, s)?;
+                let surf = cl.surfaces.get_mut(&s).ok_or("a surface that is gone")?;
+                surf.popup = Some(p);
+                surf.parent = parent_surface;
+                surf.placed_at = place.at();
+                surf.size = place.size;
+            }
+            (Kind::XdgSurface, 3) => {
+                let (x, y) = (a.i()?, a.i()?);
+                let s = self.client(c).objects[&id].surface;
+                if let Some(surf) = self.client(c).surfaces.get_mut(&s) {
+                    surf.geometry = (x, y);
+                }
+            }
+            // xdg_popup.destroy: off the screen; grab: it takes the keyboard while it is there.
+            (Kind::Popup, 0) => {
+                let s = self.client(c).objects[&id].surface;
+                self.unmap(c, s);
+                if let Some(surf) = self.client(c).surfaces.get_mut(&s) {
+                    surf.popup = None;
+                }
+                self.client(c).delete(id);
+            }
+            (Kind::Popup, 1) => {
+                let s = self.client(c).objects[&id].surface;
+                if self.client(c).surfaces.get(&s).is_some_and(|surf| surf.mapped) {
+                    self.focus_keyboard(Some((c, s)));
+                }
+            }
+            (Kind::Popup, _) => {}
             (Kind::WmBase, 2) => {
                 let (x, s) = (a.u()?, a.u()?);
                 let cl = self.client(c);
@@ -426,7 +529,11 @@ impl Server {
                 cl.surfaces.get_mut(&s).ok_or("a surface that is gone")?.xdg = Some(x);
             }
             (Kind::WmBase, 3) | (Kind::Positioner, _) if opcode != 0 || kind == Kind::WmBase => {}
-            (Kind::Positioner, 0) => self.client(c).delete(id),
+            (Kind::Positioner, 0) => {
+                let cl = self.client(c);
+                cl.positioners.remove(&id);
+                cl.delete(id);
+            }
             (Kind::XdgSurface, 0) | (Kind::Toplevel, 0) => {
                 let s = self.client(c).objects[&id].surface;
                 if kind == Kind::Toplevel {
@@ -547,12 +654,13 @@ impl Server {
             cl.send(Ev::new(b, 0));
         }
         let s = cl.surfaces.get_mut(&id).unwrap();
-        if s.toplevel.is_some() && s.xdg.is_some() && !s.configure_sent {
+        if (s.toplevel.is_some() || s.popup.is_some()) && s.xdg.is_some() && !s.configure_sent {
             s.configure_sent = true;
             self.configure(c, id);
         }
         let s = self.client(c).surfaces.get(&id).unwrap();
-        let (ready, has, mapped) = (s.acked && s.toplevel.is_some(), s.content.is_some(), s.mapped);
+        let role = s.toplevel.is_some() || s.popup.is_some();
+        let (ready, has, mapped) = (s.acked && role, s.content.is_some(), s.mapped);
         if ready && has && !mapped {
             self.map(c, id);
         } else if mapped && !has {
@@ -569,6 +677,13 @@ impl Server {
         let serial = self.next_serial();
         let cl = self.client(c);
         let Some(s) = cl.surfaces.get(&id) else { return };
+        // Hito N13: a popup, where its positioner put it and the size it asked for.
+        if let (Some(p), Some(x)) = (s.popup, s.xdg) {
+            let ((px, py), (pw, ph)) = (s.placed_at, s.size);
+            cl.send(Ev::new(p, 0).i(px).i(py).i(pw).i(ph));
+            cl.send(Ev::new(x, 0).u(serial));
+            return;
+        }
         let (Some(t), Some(x), full) = (s.toplevel, s.xdg, s.fullscreen) else { return };
         if full {
             let states: Vec<u8> = [2u32, 4].iter().flat_map(|v| v.to_le_bytes()).collect();
@@ -580,6 +695,21 @@ impl Server {
     }
 
     fn map(&mut self, c: usize, id: u32) {
+        // Hito N13: a popup goes over its parent, where it was placed from the parent's window
+        // geometry and less its own (a shadow GTK draws around it), and does not take the keyboard.
+        let popup = self.client(c).surfaces.get(&id).filter(|s| s.popup.is_some()).map(|s| (s.parent, s.placed_at, s.geometry));
+        if let Some((parent, (px, py), (gx, gy))) = popup {
+            let (pat, pgeo) = self.client(c).surfaces.get(&parent).map_or(((0, 0), (0, 0)), |p| (p.at, p.geometry));
+            let at = (pat.0 + pgeo.0 + px - gx, pat.1 + pgeo.1 + py - gy);
+            let s = self.client(c).surfaces.get_mut(&id).unwrap();
+            s.mapped = true;
+            s.at = at;
+            let (w, h) = s.content.as_ref().map(|c| (c.0, c.1)).unwrap_or((0, 0));
+            println!("helix-display: popup at {},{}, {w}x{h}", at.0, at.1);
+            self.windows.push((c, id));
+            self.update_pointer(None);
+            return;
+        }
         let full = self.client(c).surfaces.get(&id).is_some_and(|s| s.fullscreen);
         let at = if full { (0, 0) } else { (FIRST.0 + STEP.0 * self.placed, FIRST.1 + STEP.1 * self.placed) };
         if !full {
@@ -730,6 +860,23 @@ impl Server {
     fn button(&mut self, code: u16, pressed: bool) {
         println!("helix-display: button {code} {}", if pressed { "down" } else { "up" });
         let time = sys::now_ms();
+        // Hito N13: a press outside the popups on the screen closes them (xdg_popup.popup_done),
+        // the last one first, as a menu closes when one clicks elsewhere.
+        if pressed {
+            let outside: Vec<(usize, u32)> = self
+                .windows
+                .iter()
+                .rev()
+                .filter(|&&w| Some(w) != self.pointer_on)
+                .filter_map(|&(c, s)| {
+                    let p = self.clients[c].as_ref()?.surfaces.get(&s)?.popup?;
+                    Some((c, p))
+                })
+                .collect();
+            for (c, p) in outside {
+                self.client(c).send(Ev::new(p, 1));
+            }
+        }
         if let Some((c, s)) = self.pointer_on {
             self.serial += 1;
             let serial = self.serial;
@@ -893,6 +1040,7 @@ fn name_of(k: Kind) -> &'static str {
         Kind::Positioner => "xdg_positioner",
         Kind::XdgSurface => "xdg_surface",
         Kind::Toplevel => "xdg_toplevel",
+        Kind::Popup => "xdg_popup",
     }
 }
 
@@ -1004,6 +1152,7 @@ fn main() {
                     pools: HashMap::new(),
                     buffers: HashMap::new(),
                     surfaces: HashMap::new(),
+                    positioners: HashMap::new(),
                     gone: false,
                 }));
             }
