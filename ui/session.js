@@ -3,6 +3,11 @@
 // cannot show or change anything either; here is only the screen that asks for the
 // password. Use of the desktop is told to the server (at most every 20 s), which locks it
 // after a while without any; so does this page, at the same time.
+//
+// On Hélix's own kernel (docs/ampliacion.md, L1) the password is the account's: the server
+// asks the kernel (`/lock` says `account`), and there is no password of the desktop. There this
+// is also the person's session: `sessionInfo()` says who, and `logout()` ends it (Inicio's menu,
+// and S2's power menu, use them).
 
 const $ = (id) => document.getElementById(id);
 let state = { has_password: false, locked: false, wait_s: 0, idle_s: 300 };
@@ -122,3 +127,25 @@ export async function setPassword(current, password) {
 }
 
 export const hasPassword = () => state.has_password;
+
+/** L1: the lock is the account's (Hélix's own kernel): the desktop has no password of its own. */
+export const accountLock = () => !!state.account;
+
+let session = null;
+
+/** L1: who this session is, on Hélix's own kernel ({name, full, uid, helix, can_logout}); null
+ *  where the server does not say (the prototype in a browser). */
+export async function sessionInfo() {
+  try {
+    const r = await fetch("/session", { cache: "no-store" });
+    if (r.ok) session = await r.json();
+  } catch { /* no server */ }
+  return session;
+}
+
+/** L1: ends this person's session: everything of theirs ends, and the greeter comes back. Says
+ *  whether the server took it. */
+export async function logout() {
+  const { status } = await post("/session/logout");
+  return status === 200;
+}

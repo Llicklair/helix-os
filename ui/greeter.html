@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- docs/ampliacion.md, L1: the greeter. Zero telemetry, enforced by the browser: it may only
+     talk to its own origin, as the desktop. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Hélix · Entrar</title>
+<link rel="stylesheet" href="/greeter.css">
+</head>
+<body>
+<main id="greeter">
+  <header class="brand"><span id="logo" aria-hidden="true"></span><h1>Hélix</h1></header>
+  <p id="hint" class="muted">Elige quién eres.</p>
+  <div id="people" role="group" aria-label="Personas"></div>
+  <form id="enter" hidden>
+    <div class="who"><span id="who-avatar" class="avatar big" aria-hidden="true"></span><span id="who-name"></span><span id="who-account" class="muted"></span></div>
+    <input id="password" type="password" autocomplete="current-password" aria-label="Contraseña" placeholder="Contraseña">
+    <div class="row"><button type="button" id="back" class="btn">Volver</button><button type="submit" id="go" class="btn primary">Entrar</button></div>
+    <p id="said" class="said" role="status" aria-live="polite"></p>
+  </form>
+</main>
+<script type="module" src="/greeter.js"></script>
+</body>
+</html>

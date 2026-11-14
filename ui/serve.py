@@ -41,6 +41,10 @@ import secrets
 import threading
 import time
 
+# docs/ampliacion.md, L1 and U2: the greeter, a person's session, and Ajustes › Personas, on
+# Hélix's own kernel (serve_session.py).
+import serve_session
+
 HERE = os.path.dirname(os.path.realpath(__file__))
 DEFAULT = os.path.join(HERE, "composition.json")
 # Where the composition you changed and its history live (--state-dir; here by default).
@@ -392,6 +396,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return True
 
     def do_GET(self):
+        if serve_session.handle(self, "GET"):
+            return None
         path, _, query = self.path.partition("?")
         if path == "/lock":
             # The lock screen says whose desktop it is (hito I4), as a lock screen does.
@@ -440,6 +446,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(size))
 
     def do_POST(self):
+        if serve_session.handle(self, "POST"):
+            return None
         if self.locked_out("POST", self.path):
             return None
         try:
@@ -507,6 +515,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self.reply(200, json.dumps({"ok": True, "applying": asked and bool(SETUP_DIR)}))
 
     def do_PUT(self):
+        if serve_session.handle(self, "PUT"):
+            return None
         if self.locked_out("PUT", self.path):
             return None
         if self.path == "/vfs":
@@ -570,7 +580,9 @@ def main():
     ap.add_argument("--update-status", help="what helix-update-report says of the version and the last update (hito J)")
     ap.add_argument("--port", type=int, default=8090)
     ap.add_argument("--idle-lock", type=int, default=IDLE_LOCK_S, help="seconds without use before it locks (for tests)")
+    serve_session.add_args(ap)
     args = ap.parse_args()
+    serve_session.configure(args)
     IDLE_LOCK_S = args.idle_lock
     if args.state_dir:
         os.makedirs(args.state_dir, exist_ok=True)
@@ -584,7 +596,7 @@ def main():
     POWER_DIR = args.power_dir
     SETUP_DIR = args.setup_dir
     UPDATE_STATUS = args.update_status or UPDATE_STATUS
-    LOCK = Lock()
+    LOCK = serve_session.make_lock(Lock) or Lock()
     if args.run:
         Handler.run = os.path.basename(os.path.normpath(args.run))
         Handler.status_path = os.path.join(args.run, "control", "status.json")

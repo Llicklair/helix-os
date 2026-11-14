@@ -14,7 +14,7 @@
 import { initClock } from "./clock.js";
 import { icon } from "./icons.js";
 import { makeApps, plain } from "./apps.js";
-import { lockedByServer, lockNow, startLocked, watchUse } from "./session.js";
+import { lockedByServer, lockNow, logout, sessionInfo, startLocked, watchUse } from "./session.js";
 import { startSetup } from "./setup.js";
 import { flush, initVfs, vfs } from "./vfs.js";
 
@@ -563,6 +563,7 @@ function withComp(change) { const c = structuredClone(comp); change(c); return c
 function understand(raw) {
   const s = norm(raw);
   let m;
+  if (/^(cierra|cerrar|salir de)( la)? sesion$/.test(s)) { askLogout(); return null; }
   if (/^(apaga|apagar)( el equipo| el ordenador)?$/.test(s)) { askPower("poweroff"); return null; }
   if (/^(reinicia|reiniciar)( el equipo| el ordenador)?$/.test(s)) { askPower("reboot"); return null; }
   if (/^(acerca de|sobre)( este equipo| mi equipo| el equipo)?$|^que equipo (es|tengo)$/.test(s)) { closeStart(); closeSearch(); openApp("settings", undefined, { page: "about" }); return null; }
@@ -709,6 +710,31 @@ function askPower(action) {
   $("dialog").hidden = false;
 }
 
+/** L1: ends the person's session, once they say so: everything of theirs ends, and the greeter
+ *  comes back (helix-session). Only in a session of Hélix's own kernel. */
+async function askLogout() {
+  closeStart();
+  closeSearch();
+  const who = await sessionInfo();
+  if (!who?.can_logout) {
+    notify({ title: "Cerrar sesión", text: "Este escritorio corre fuera de un equipo Hélix: aquí no hay sesión que cerrar.", quiet: true });
+    return;
+  }
+  const yes = el("button", { class: "btn primary", type: "button", text: "Cerrar sesión", on: { click: async () => {
+    $("dialog").hidden = true;
+    await flush();
+    if (!(await logout())) notify({ title: "Cerrar sesión", text: "No he podido pedírselo al equipo." });
+  } } });
+  $("dialog").replaceChildren(el("div", { class: "dialog-box", role: "dialog", "aria-label": "Cerrar sesión" },
+    el("h2", { text: "¿Cerrar sesión?" }),
+    el("p", { text: `Se cierra todo lo que tienes abierto${who.full ? `, ${who.full}` : ""}, y vuelve la pantalla de entrada.` }),
+    el("div", { class: "row" },
+      el("button", { class: "btn", type: "button", text: "Cancelar", on: { click: () => { $("dialog").hidden = true; } } }),
+      yes)));
+  $("dialog").hidden = false;
+  yes.focus();
+}
+
 async function power(action) {
   let r = null;
   try {
@@ -774,6 +800,10 @@ async function main() {
   $("power-menu").replaceChildren(
     el("button", { class: "power-item", type: "button", on: { click: () => askPower("reboot") } }, icon("helix", 16), el("span", { text: "Reiniciar" })),
     el("button", { class: "power-item", type: "button", on: { click: () => askPower("poweroff") } }, icon("power", 16), el("span", { text: "Apagar" })));
+  // L1: on Hélix's own kernel, the session can end from here too.
+  sessionInfo().then((who) => {
+    if (who?.can_logout) $("power-menu").prepend(el("button", { class: "power-item", type: "button", on: { click: askLogout } }, icon("lock", 16), el("span", { text: "Cerrar sesión" })));
+  });
   $("start-input").addEventListener("input", (e) => filterStart(e.target.value));
   $("start-input").addEventListener("keydown", (e) => {
     if (e.key !== "Enter") return;

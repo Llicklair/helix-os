@@ -3,7 +3,8 @@
 // that the shell calls when the composition or the live state changes.
 import { addAlarm, addTimer, cancelTimer, clockData, onClockChange, removeAlarm, toggleAlarm } from "./clock.js";
 import { icon } from "./icons.js";
-import { hasPassword, lockState, setPassword } from "./session.js";
+import { mountPeople } from "./people.js";
+import { accountLock, hasPassword, lockState, setPassword } from "./session.js";
 import { chooseSetup, setupState } from "./setup.js";
 import { makeTerminal } from "./terminal.js";
 import { PLACES, vfs } from "./vfs.js";
@@ -264,7 +265,7 @@ export function makeApps(sys) {
       responsible: "tú", caps: ["escribir: la composición del escritorio"],
       mount(body, _sys, arg) {
         let page = arg?.page || "look";
-        const pages = { look: "Personalización", time: "Teclado y hora", lock: "Bloqueo", privacy: "Privacidad y permisos", agent: "Agente", advanced: "Avanzado", about: "Acerca de" };
+        const pages = { look: "Personalización", time: "Teclado y hora", lock: "Bloqueo", people: "Personas", privacy: "Privacidad y permisos", agent: "Agente", advanced: "Avanzado", about: "Acerca de" };
         const set = (why, change) => { const c = structuredClone(sys.comp()); change(c); sys.applyDirect(c, why); };
         const draw = () => {
           const comp = sys.comp();
@@ -320,6 +321,13 @@ export function makeApps(sys) {
                 el("div", { class: "setting" }, el("h3", { text: "Zona horaria" }), zone));
             });
             main.append(box, say);
+          } else if (page === "people") {
+            mountPeople(main, { el, btn }); // U2: people.js
+          } else if (page === "lock" && accountLock()) {
+            // L1: on Hélix's own kernel, the lock is the account's.
+            main.append(el("div", { class: "setting" }, el("h3", { text: "Bloqueo" }),
+              el("p", { text: "El escritorio se bloquea con la contraseña de tu cuenta, desde Inicio, con Super+L o tras 5 minutos sin usarlo. Se cambia en Personas." }),
+              btn("Abrir Personas", () => { page = "people"; draw(); })));
           } else if (page === "lock") {
             const has = hasPassword();
             const say = el("p", { class: "muted", role: "status" });
