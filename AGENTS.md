@@ -509,7 +509,9 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     tiene que cambiarle un byte, o su SHA-256 es el de uno del disco.
   - La vista previa (`ONLY=PREVIEW RUNS=0 bash kernel/run.sh`, `kernel/preview.sh`) no es una
     prueba: el sistema en http://localhost:8080, con la pantalla, el teclado y el ratón por QMP
-    (`preview.py`). `PREVIEW_MODE=desktop` arranca el escritorio de N13 en vez de la terminal.
+    (`preview.py`). Por defecto (`PREVIEW_MODE=system`) es el arranque del sistema de B1: la
+    pantalla de arranque, la de entrada y la sesión de cada persona. `console` arranca la terminal,
+    y `desktop` el escritorio de N13 solo.
     Ocupa el `run.sh` de esta copia hasta que se para (`docker stop helix-os-preview`).
   - U1, los usuarios, sin root: un proceso solo cambia de usuario por `/dev/helix/login`
     (`login.rs`), con la contraseña. Ningún `fs` deja a nadie saltarse los permisos, salvo al

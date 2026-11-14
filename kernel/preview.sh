@@ -8,7 +8,7 @@
 # previews, made the first time with ana's home (/ana, hers and 0700); QEMU's virtio keyboard and
 # the screen. The boot file preview.boot (helix-kernel/src/preview.rs) starts the system with
 # helix-term and its login, and stays. It runs until the container is stopped.
-#   bash /k/preview.sh                (PREVIEW_PORT: 8080; PREVIEW_MODE: console, or desktop)
+#   bash /k/preview.sh                (PREVIEW_PORT: 8080; PREVIEW_MODE: system, console or desktop)
 set -uo pipefail
 OUT=/out
 ESP=/tmp/esp-preview
@@ -17,8 +17,15 @@ if [ ! -f "$HOME_IMG" ]; then
   python3 /k/helixfs.py "$HOME_IMG" --empty --version 3 --free-mib 64 --folder /ana --owner /ana=1001:1001:0700 || exit 1
 fi
 rm -rf "$ESP" && cp -r "$OUT/esp" "$ESP" && rm -f "$ESP/HELIX/PROGRAMS/only"
-# PREVIEW_MODE=desktop: Hélix's desktop (kernel/desktop.sh) instead of the console.
-echo "${PREVIEW_MODE:-console}" > "$ESP/HELIX/PROGRAMS/preview.boot"
+# PREVIEW_MODE=system (the default): the system boot of B1, as an installed system boots, with its
+# boot screen, the greeter and each person's session (system.boot). console: the system with
+# helix-term and its login; desktop: Hélix's desktop alone (kernel/desktop.sh), as N13 runs it.
+MODE=${PREVIEW_MODE:-system}
+if [ "$MODE" = system ]; then
+  echo system > "$ESP/HELIX/PROGRAMS/system.boot"
+else
+  echo "$MODE" > "$ESP/HELIX/PROGRAMS/preview.boot"
+fi
 cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/vars-preview.fd
 rm -f /tmp/qmp-preview.sock "$OUT/preview-serial.log"
 qemu-system-x86_64 -machine q35 -cpu max -m 2048 \
