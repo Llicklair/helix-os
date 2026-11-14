@@ -1360,6 +1360,13 @@ Cambiado después de esos arranques, antes de cerrar R1:
 Con eso, otra vez: `ONLY=N15`, sus 10 comprobaciones y 6 de 6 criterios del anfitrión; `ONLY=SYS`,
 sus 12; y `ONLY=R1` entero, con las 45 líneas iguales a Linux.
 
+**Nota del 2026-11-14, al probar la cuarta tanda.** El arranque completo (`RUNS=1`), que no se pasó
+al cerrar R1, falló en N8.4 (c): `linux-check inet` esperaba `EAFNOSUPPORT` para `AF_NETLINK`, como
+fijó N15 (R7) cuando Hélix no tenía netlink. Con R1 sí lo tiene, para `NETLINK_ROUTE`. Cambia la
+comprobación, no el criterio de N8.4 (ningún derecho de más): un `socket(AF_NETLINK, SOCK_STREAM)`
+da `ESOCKTNOSUPPORT`, como en Linux (R1 daba `EINVAL`, que no es lo que da Linux, y se corrige), y
+uno de datagramas de `NETLINK_ROUTE` se abre. `AF_INET6` sigue dando `EAFNOSUPPORT`.
+
 No cuenta: falta su tanda.
 
 ## B1 · Arrancar en el escritorio

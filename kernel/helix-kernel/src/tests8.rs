@@ -157,13 +157,14 @@ pub fn run(r: &mut Report) {
     immune::set_law("").expect("an empty law parses");
     let law_ok = law.code() == 0 && blocks >= 1;
     // (c) AF_INET opens (hito N15 R7, docs/nucleo.md: it used to be EAFNOSUPPORT here because
-    // there was no network); AF_INET6 and AF_NETLINK still do not. `linux-check inet` exits 0
+    // there was no network); AF_INET6 still does not, and AF_NETLINK, since R1 (docs/ampliacion.md),
+    // only for NETLINK_ROUTE's datagrams, as on Linux. `linux-check inet` exits 0
     // when all three match, and prints a line each (seen on the serial port).
     let inet = boot_file("linux-check", &[b"linux-check", b"inet"]);
     let rights = freeze_ok && law_ok && inet.code() == 0;
     let (count, before, after) = frozen.map_or((0, Vec::new(), Vec::new()), |(n, b, a, _)| (n, b, a));
     r.check("N8", 4, "no extra rights", rights, format_args!(
-        "(a) a process of {count} threads making calls without end, frozen: their calls {before:?} -> {after:?} in 50 ticks ({}); (b) with \"{rule}\", `linux-check law-thread`: {} (exit {}), {blocks} block(s) told ({}); (c) `linux-check inet` (N15 R7: AF_INET opens, AF_INET6 and AF_NETLINK do not): {} (exit {})",
+        "(a) a process of {count} threads making calls without end, frozen: their calls {before:?} -> {after:?} in 50 ticks ({}); (b) with \"{rule}\", `linux-check law-thread`: {} (exit {}), {blocks} block(s) told ({}); (c) `linux-check inet` (N15 R7: AF_INET opens, AF_INET6 does not; R1: NETLINK_ROUTE's datagrams open, its streams do not): {} (exit {})",
         ok(freeze_ok), text(&law.stdout), law.code(), ok(law_ok), text(&inet.stdout).replace('\n', "; "), inet.code()));
 
     // --- N8.5 health: a hundred runs of case 4.

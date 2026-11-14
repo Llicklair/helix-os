@@ -52,9 +52,11 @@ fn helix_files() -> Vec<(String, String)> {
 
 /// Whether `ls -ld` said a folder of `name`'s (owner and group) with rwx------.
 fn owned_0700(said: &str, name: &str) -> bool {
+    // `ls -ld`'s line, alone or quoted inside what `linux-check entra` says ("... says
+    // \"drwx------ 2 luis luis ...\"").
     said.lines().any(|l| {
-        let f: Vec<&str> = l.split_whitespace().collect();
-        f.len() > 3 && f[0] == "drwx------" && f[2] == name && f[3] == name
+        let f: Vec<&str> = l.split_whitespace().map(|w| w.trim_matches('"')).collect();
+        f.iter().position(|&w| w == "drwx------").is_some_and(|i| f.len() > i + 3 && f[i + 2] == name && f[i + 3] == name)
     })
 }
 

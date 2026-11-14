@@ -453,8 +453,10 @@ pub fn sockets() -> ! {
 
 /// AF_INET and the families Hélix does not have (N8.4 c). Since hito N15 (the network, docs/
 /// nucleo.md, R7) a socket(AF_INET, SOCK_STREAM) succeeds, as it does on Linux: it used to give
-/// EAFNOSUPPORT because there was no network. AF_INET6 and AF_NETLINK still give EAFNOSUPPORT on
-/// Hélix (IPv6 and netlink are what N15 does not cover). This runs only on Hélix.
+/// EAFNOSUPPORT because there was no network. AF_INET6 still gives EAFNOSUPPORT on Hélix (IPv6 is
+/// what N15 does not cover). Since R1 (docs/ampliacion.md) netlink is there for NETLINK_ROUTE:
+/// a stream of it gives ESOCKTNOSUPPORT, as on Linux, and a datagram socket opens. This runs only
+/// on Hélix.
 pub fn inet() -> ! {
     let mut wrong = 0;
     // AF_INET now opens, as Linux (N15 R7): a valid descriptor, closed again.
@@ -465,11 +467,20 @@ pub fn inet() -> ! {
     } else {
         sys(CLOSE, inet as u64, 0, 0);
     }
-    // IPv6 and netlink: still not here.
-    for (family, name) in [(10u64, "AF_INET6"), (16, "AF_NETLINK")] {
-        let r = sys(SOCKET, family, SOCK_STREAM, 0);
-        println!("inet: socket({name}): {r}");
-        wrong += (r != EAFNOSUPPORT) as i32;
+    // IPv6: still not here.
+    let r = sys(SOCKET, 10, SOCK_STREAM, 0);
+    println!("inet: socket(AF_INET6): {r}");
+    wrong += (r != EAFNOSUPPORT) as i32;
+    // Netlink (R1): no streams, as Linux (ESOCKTNOSUPPORT); NETLINK_ROUTE's datagrams open.
+    let r = sys(SOCKET, 16, SOCK_STREAM, 0);
+    println!("inet: socket(AF_NETLINK, SOCK_STREAM): {r}");
+    wrong += (r != -94) as i32;
+    let r = sys(SOCKET, 16, 2, 0);
+    println!("inet: socket(AF_NETLINK, SOCK_DGRAM, NETLINK_ROUTE): {}", if r >= 0 { "a descriptor".to_string() } else { r.to_string() });
+    if r < 0 {
+        wrong += 1;
+    } else {
+        sys(CLOSE, r as u64, 0, 0);
     }
     std::process::exit(wrong)
 }

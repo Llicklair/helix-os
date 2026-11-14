@@ -25,10 +25,11 @@ use crate::{files, immune, input, net, person, storage, system};
 
 /// About a second, in timer ticks.
 const SECOND: u64 = 1_907;
-const CHECK: &str = "python3.12 /usr/share/helix/settings-check.py";
+/// Python by its whole path: the kernel's sh has no /usr/bin in its PATH.
+const CHECK: &str = "/usr/bin/python3.12 /usr/share/helix/settings-check.py";
 /// serve.py as the session would start it, on its own port, with a state folder and a home.
 const SERVE: &str = "mkdir -p /tmp/s2-state /tmp/s2-home && echo '{\"done\": true}' > /tmp/s2-state/setup.local.json \
-  && python3.12 -u /usr/share/helix/ui/serve.py --port 8090 --state-dir /tmp/s2-state --home /tmp/s2-home \
+  && /usr/bin/python3.12 -u /usr/share/helix/ui/serve.py --port 8090 --state-dir /tmp/s2-state --home /tmp/s2-home \
   > /tmp/s2-serve.log 2>&1 &";
 
 /// Which boot of kernel/r2.sh or kernel/s2.sh this is, if it is one.

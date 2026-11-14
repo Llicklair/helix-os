@@ -404,7 +404,7 @@ pub fn socket(p: &mut Task, ty: u64, protocol: u64) -> i64 {
         return -EPROTONOSUPPORT;
     }
     if !matches!(ty & 0xf, 2 | 3) {
-        return -22; // EINVAL: only datagrams, as Linux
+        return -94; // ESOCKTNOSUPPORT: only datagrams and raw, as Linux's netlink_create
     }
     let Some(fd) = p.free_fd(0) else { return -EMFILE };
     let nl = Netlink { pid: 0, groups: 0, queue: VecDeque::new() };
