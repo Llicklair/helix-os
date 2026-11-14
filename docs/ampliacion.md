@@ -1562,6 +1562,230 @@ Linux, y las fotos tienen que ser iguales):
 | C1.2 | **Mover, el foco y cerrar** con el ratón de QMP: las fotos, iguales en los dos |
 | C1.3 | **La barra de tareas** las lista (`serve.py`), en los dos |
 
+**Diseño detallado** (2026-11-14, antes de construirlo):
+
+*Las capas de la pantalla.* `helix-display` pinta, de abajo arriba:
+1. el fondo de Hélix;
+2. **el escritorio**: la ventana cuyo `app_id` es `helix-desktop`. Lo pone `helix-kiosk` con
+   `g_set_prgname` antes de `gtk_init` (GTK 3 manda el `prgname` como `app_id`). Siempre abajo, a
+   pantalla completa (se le manda el tamaño de la pantalla aunque no lo pida), sin marco, fuera de la
+   lista de ventanas y sin cerrar ni minimizar;
+3. **las ventanas de los programas**, en su orden, cada una con su marco;
+4. **las zonas del escritorio que van encima**: rectángulos del escritorio que la página dice que
+   no se tapan (la barra de arriba, la barra de tareas y, mientras están abiertos, Inicio, la
+   búsqueda, las notificaciones, los menús y los diálogos). Se pintan otra vez encima de las
+   ventanas, y el ratón ahí va al escritorio. Así una ventana no tapa la barra de tareas, e Inicio
+   se ve encima de todo;
+5. **los menús** (`xdg_popup`), los de las ventanas y los del propio escritorio;
+6. el cursor.
+
+*Qué ventanas llevan marco.* Toda ventana (`xdg_toplevel`) que no sea el escritorio ni esté a
+pantalla completa, salvo que el programa diga que dibuja el suyo:
+- `zxdg_decoration_manager_v1` (versión 1): el modo que pida el programa (`client_side` o
+  `server_side`), y `server_side` si no pide ninguno;
+- `org_kde_kwin_server_decoration_manager` (versión 1), la que mira GTK 3: el modo por defecto es
+  `Server` (2), y GTK 3 entonces no dibuja el suyo. Si el programa pide `Client` o `None`, sin marco;
+- un programa que no usa ninguna de las dos (`wev`, `weston-simple-shm`) lleva marco.
+
+*El marco.* Un borde de 1 píxel y una barra de título de 28 encima del contenido. En la barra, el
+título con la letra del núcleo (`font.txt`, la de `helix-term`, a 12 por 18 píxeles; lo que no es
+ASCII pasa a su letra sin tilde, o a «?»), cortado con «...» si no cabe, y a la derecha tres botones
+de 36 píxeles: minimizar, maximizar (o volver) y cerrar. Con el foco, la barra es más clara, el
+título blanco y el borde del color de acento del escritorio (el verde, `#4fc3a1`); sin el foco,
+más oscura y con el título gris. El botón bajo el ratón se ilumina (cerrar, en rojo). Maximizada,
+sin borde. El tamaño que se le pide al programa es siempre el del contenido: el marco va aparte.
+
+*Dónde va cada ventana.*
+- **La primera**, con su contenido en (32, 32) desde la esquina del área de trabajo, y cada
+  siguiente 48 píxeles más abajo y a la derecha, y de vuelta al principio cada 8. Con el área de
+  trabajo de por defecto (la pantalla entera) quedan donde las ponía N12: `wev` en 32,32 y el
+  siguiente en 80,80. La línea «window APP at X,Y, WxH» dice, como en N12, dónde está el contenido.
+- **Una ventana con padre** (`set_parent`, un diálogo), centrada sobre su padre.
+- **El área de trabajo** la dice la página (la pantalla sin la barra de arriba ni la de tareas). Es
+  donde se colocan y donde se maximizan.
+
+*Con el ratón.*
+- **Un clic en cualquier parte de una ventana** la sube arriba y le da el foco del teclado
+  (`wl_keyboard.enter`, y `ACTIVATED` en su `configure`). Un clic en el escritorio le da el foco, y
+  el escritorio se queda abajo.
+- **Arrastrar el título** la mueve. El título no puede salir por arriba del área de trabajo, y de la
+  barra siempre se ven al menos 64 píxeles. Doble clic en el título (menos de 400 ms y 4 píxeles):
+  maximizar o volver.
+- **Arrastrar un borde o una esquina** cambia el tamaño. Los bordes se cogen desde 6 píxeles fuera
+  del marco hasta el borde. El tamaño nuevo se pide con `xdg_toplevel.configure` y el estado
+  `RESIZING`, respetando `set_min_size` y `set_max_size` (y un mínimo propio de 64 por 32). Se pide
+  uno a la vez: el siguiente, cuando el programa contestó al anterior (`ack_configure` y su
+  `commit`). Al estirar por la izquierda o por arriba, el lado contrario no se mueve.
+- **Los botones** actúan al soltar encima del mismo botón. Cerrar manda `xdg_toplevel.close`, y el
+  programa decide. Maximizar pide el tamaño del área de trabajo menos la barra de título, con
+  `MAXIMIZED`, y guarda el sitio y el tamaño de antes para volver. Minimizar la quita de la pantalla
+  y el foco pasa a la de debajo; vuelve con la barra de tareas o con Alt+Tab.
+- Los programas pueden pedir lo mismo: `move` y `resize` (los que dibujan su propio marco),
+  `set_maximized`, `unset_maximized`, `set_minimized`, `set_fullscreen` y `unset_fullscreen`.
+- **Mientras se aprieta un botón sobre un programa**, el ratón sigue siendo suyo aunque salga de la
+  ventana (como en Wayland: lo que se arrastra no se pierde).
+- **El cursor.** Sobre un programa, el que el programa pone con `wl_pointer.set_cursor` (una
+  superficie suya, con su punto caliente; ninguna, sin cursor), hasta que el ratón sale de él. Sobre
+  el marco y el fondo, el de `helix-display`: la flecha de N12, y flechas dobles en los bordes y las
+  esquinas.
+
+*Con el teclado.*
+- **Alt+Tab** (y Mayúsculas+Alt+Tab, hacia atrás) recorre las ventanas de arriba abajo, y el
+  escritorio al final. Cada Tab sube la siguiente (y la saca si estaba minimizada) y le da el foco;
+  mientras no se suelta Alt, se sigue por la misma lista. Si no hay ninguna ventana de programa, Alt+Tab
+  llega al escritorio como hasta ahora, y la página cambia entre sus propias ventanas.
+- **Alt+F4** cierra la ventana con el foco (`xdg_toplevel.close`), si no es el escritorio.
+- Las teclas que se queda `helix-display` no le llegan a nadie, ni al bajar ni al subir. Todo lo
+  demás va a quien tiene el foco, como en N12.
+
+*Menús: `xdg_popup` y `xdg_positioner`.* El sitio de un menú sale de su posicionador, relativo a la
+geometría de su padre (otra ventana o otro menú): el punto de anclaje en el rectángulo de anclaje
+(`anchor`), hacia dónde crece (`gravity`) y el desplazamiento (`offset`). Si se sale de la pantalla,
+lo que permita `constraint_adjustment`: primero darle la vuelta (`flip_x`, `flip_y`), luego
+deslizarlo (`slide_x`, `slide_y`) y por último encogerlo (`resize_x`, `resize_y`). Con `grab`, el
+teclado va al menú, y un clic fuera de las superficies de ese programa cierra todos sus menús
+(`popup_done`, de arriba abajo) y no llega a nadie. Si el padre se va, sus menús también.
+
+*Subsuperficies: `wl_subcompositor`* (versión 1; GTK y WebKit pueden usarlas). Cada
+subsuperficie se pinta en su sitio relativo a su padre (`set_position`), encima o debajo de él y de
+sus hermanas (`place_above`, `place_below`). En modo `sync` (el de por defecto) lo que hace su
+`commit` espera al `commit` del padre; en `desync`, va enseguida. El ratón llega a la subsuperficie
+que está debajo.
+
+*También* `set_window_geometry` (la parte de la superficie que es la ventana: el marco va alrededor
+de ella, y lo de fuera, como las sombras de GTK, se pinta pero no cuenta), `set_title` y
+`set_app_id` en cualquier momento.
+
+*Lo que cuesta.* Una ventana quieta no cuesta nada:
+- **El daño.** Se pinta otra vez solo lo que cambió: lo que dice `damage` o `damage_buffer` de
+  cada `commit`, lo que tapaba y destapa una ventana que se mueve, aparece, se va, sube o cambia de
+  tamaño, el título y los botones cuyo aspecto cambia, las zonas de encima que cambian, y dónde
+  estaba y dónde está el cursor. Son hasta 16 rectángulos; con más, el que los contiene a todos. Cada
+  uno se compone entero (fondo, ventanas, marcos, zonas, menús y cursor) y se copia a `/dev/fb0`. Del
+  búfer de un programa se copia solo la parte dañada, si no cambió de tamaño.
+- **Los `frame` callbacks** se contestan después de pintar, y solo los de las superficies que están
+  en la pantalla: los de una ventana minimizada esperan a que vuelva, así que un programa que anima
+  minimizado se para. Una ventana tapada por otra sí recibe los suyos.
+- **Como mucho 60 veces por segundo**: entre pintar y pintar pasan al menos 16 ms. Sin nada que
+  hacer, `helix-display` duerme en su `poll` sin límite de tiempo.
+- La medida de N12 (Q6, «the whole screen composed and shown») sigue siendo la de pintar la
+  pantalla entera, que ahora solo pasa al arrancar y cuando cambia toda: se dice cuántas veces fue,
+  y aparte cuánto tarda pintar una parte. Y `weston-simple-shm` ya no hace tantos cuadros como
+  puede (en un contenedor, sin límite, fueron 4554 en 4 s), sino unos 60 por segundo.
+
+*La conexión de control: `$XDG_RUNTIME_DIR/helix-display.ctl`* (`/tmp` si no está la variable),
+un socket `AF_UNIX` de tipo `SOCK_STREAM`, con permisos 0600, para quien es la sesión (`serve.py`).
+Una orden por línea, en UTF-8; la respuesta, una o varias líneas:
+
+| Orden | Respuesta |
+|---|---|
+| `list` | una línea `window ID ESTADO FOCO APP_ID TÍTULO` por ventana, de arriba abajo, y `end VERSIÓN`. `ESTADO` es `normal`, `maximized`, `minimized` o `fullscreen`; `FOCO`, `focused` o `-`. `APP_ID` y `TÍTULO` van con `%XX` en los bytes de control, el espacio, `%` y 0x7f |
+| `focus ID` | la saca si estaba minimizada, la sube y le da el foco: `ok`, o `error POR QUÉ` |
+| `minimize ID`, `maximize ID` (maximizar o volver), `close ID` | `ok` o `error POR QUÉ` |
+| `area X Y W H` | el área de trabajo: `ok`. Las maximizadas se ajustan a la nueva |
+| `top X Y W H [X Y W H]...` | las zonas del escritorio que van encima, hasta 16 (ninguna, sin números): `ok` |
+| `watch` | `ok`, y luego una línea `changed VERSIÓN` cada vez que cambia la lista |
+
+- `ID` es un número de `helix-display` para cada ventana mientras existe, no el de Wayland.
+  `VERSIÓN` sube con cada cambio de la lista: una ventana nueva o que se va, su título, su
+  `app_id`, su estado o el foco. El escritorio y los menús no están en la lista.
+- Hasta 16 conexiones de control y líneas de 4096 bytes; lo que pase de ahí se corta.
+- **`helix-display ctl ORDEN...`** es el mismo programa como cliente, para los guiones y las
+  pruebas: escribe la respuesta, y sale con 0 si acabó en `ok` o `end`.
+
+*`serve.py`* (en `ui/serve_windows.py`, que `serve.py` importa; en `serve.py`, solo el reparto de las
+rutas). Todas pasan por `locked_out`, como las demás:
+- **`GET /windows`**: `{available, version, windows: [{id, app_id, title, state, focused, app,
+  name}]}`, de `list`. `app` y `name` son la aplicación cuyo `.desktop` corresponde al `app_id`
+  (por su nombre de fichero, su `StartupWMClass` o el programa de su `Exec`). Sin
+  `helix-display` (el prototipo en el navegador), `available: false` y ninguna. Con
+  `?wait=VERSIÓN` espera hasta 20 s a que la versión cambie (`watch`), para que la barra se
+  entere al momento sin preguntar sin parar.
+- **`POST /windows/ID/focus`, `/minimize`, `/maximize` y `/close`**, **`POST /windows/area`**
+  (`{x, y, w, h}`) y **`POST /windows/top`** (`{rects: [[x, y, w, h], ...]}`).
+- **`GET /apps`**: los `.desktop` de `/usr/share/applications` (los del disco sellado) y de
+  `~/.local/share/applications` (los de la persona, que mandan si se llaman igual), del tipo
+  `Application`, sin `NoDisplay`, `Hidden` ni `Terminal`, y con su `TryExec` si lo tienen. De cada
+  una: su id (el nombre del fichero sin `.desktop`), `Name[es]` o `Name`, y si tiene icono.
+  **`GET /apps/ID/icon`**: el icono, si es un PNG o un SVG (una ruta, o un nombre en
+  `/usr/share/icons/hicolor` y `/usr/share/pixmaps`).
+- **`POST /launch`** (`{id}`): arranca el `Exec` de esa aplicación, y nada más: la orden sale del
+  fichero, partida como dice la especificación de freedesktop.org (comillas y `\`), sin los códigos
+  de campo (`%f`, `%U`...) y sin pasar por una shell. De la página solo llega el id. Corre como
+  `serve.py` (la persona, L1), en su propia sesión (`setsid`), sin entrada ni salida, en la casa de la
+  persona, con `WAYLAND_DISPLAY` y `XDG_RUNTIME_DIR`; un hilo lo recoge al acabar.
+  - **A1**: si el núcleo no lo deja correr (`EACCES`: no es del disco sellado y nadie lo aprobó),
+    y existe `/dev/helix/proposals`, propone `program RUTA` con el nombre de la aplicación como
+    porqué, y contesta 403 con `approval: proposed`: la persona lo aprueba en Ctrl+Alt+H y lo
+    vuelve a abrir. Sin ese fichero, 403 sin propuesta.
+- **Esto cambia una regla de `AGENTS.md`**: «`serve.py` no ejecuta programas, y no debe poder
+  hacerlo» (hito H, H2). C1 lo pide: «Los lanza `serve.py`, como la persona». Lo que puede correr
+  queda acotado a lo de arriba. La comprobación de H2 solo busca en el texto de `serve.py`, así que
+  sigue pasando, pero ya no dice toda la verdad: hay que cambiar esa línea de `AGENTS.md` y lo que
+  mira H2 (lo hace quien junta las ramas; aquí no se toca).
+
+*La página.* En `ui/windows.js`, nuevo; en `shell.js`, solo importarlo y llamarlo:
+- **La barra de tareas** lleva, después de las aplicaciones de la página, un botón por ventana de
+  programa: su icono (el de su `.desktop`, o un cuadrado), su título al pasar el ratón, un punto si
+  está abierta y el del color de acento si tiene el foco, como las de la página. Un clic: si tiene el
+  foco, la minimiza; si no, la trae. Con el botón derecho, un menú: traer, minimizar, maximizar y
+  cerrar.
+- **Inicio** lleva una sección «Programas de este equipo» con los de `GET /apps`; un clic los lanza.
+  Si hace falta la aprobación, lo dice con un aviso. Sin programas, la sección no está.
+- **El área de trabajo y las zonas de encima**: la página las calcula de la barra de arriba, la
+  barra de tareas (con 44 píxeles más hacia dentro para sus etiquetas) y lo que esté abierto encima
+  (Inicio, la búsqueda, las notificaciones, el menú, los diálogos, los avisos, el bloqueo y el
+  asistente), y las manda cuando cambian.
+- Sin `helix-display` (el prototipo en el navegador, las pruebas del hito H) no cambia nada: ni
+  botones ni sección.
+
+*Para probar en el anfitrión.*
+- **La lógica pura** (la pila, el foco, Alt+Tab, dónde va cada ventana, qué hay bajo el ratón,
+  mover y cambiar el tamaño con sus límites, el marco y sus botones, los menús y su posicionador, y
+  el texto de la conexión de control) va en módulos sin llamadas al sistema, con sus pruebas
+  (`cargo test`). El programa entero solo compila para Linux: las pruebas se compilan para
+  `x86_64-unknown-linux-musl` en Windows y se corren en un contenedor de Ubuntu.
+- **Con programas de verdad**, en un contenedor de Ubuntu 24.04 con `weston`, `wev` y
+  `gtk-3-examples`: `helix-display` pinta en un fichero (`HELIX_DISPLAY_FB_FILE`, de N12) y lee la
+  entrada de una FIFO (`HELIX_DISPLAY_INPUT`, nuevo: rutas de más, separadas por «:», con eventos
+  de evdev; la abre para leer y escribir, para que no se cierre). Solo para probar: la pone quien
+  arranca el servidor, no un programa de la sesión. `ui/serve.py` contra la misma conexión de
+  control.
+
+*La prueba de arranque* (`kernel/c1.sh`, `c1.py`, `c1-steps.sh`, `c1-init.sh` y
+`helix-kernel/src/tests_c1.rs`, como N13: Hélix con el fichero de arranque `c1.boot`, y el Linux 6.8
+de Ubuntu con OVMF, los dos con 2 GiB, el teclado y la tableta virtio y QMP):
+- **Los programas**: `wev` (de N12) y `weston-simple-touch` (del mismo paquete de Weston de N12, con
+  las mismas bibliotecas que `weston-simple-shm`: ninguna nueva en el disco). Ninguno dibuja marco, y
+  los dos se quedan quietos (mirado en un contenedor: dos fotos a 2 s, iguales); si no, las fotos no
+  podrían ser iguales. `weston-simple-shm` anima, y se prueba en el anfitrión. Los programas de
+  Weston con marco propio (`weston-eventdemo` y los demás de su `toytoolkit`) no conocen
+  `xdg-decoration`, y llevarían dos marcos. Cada uno con un `.desktop` de Hélix en
+  `/usr/share/applications` (`kernel/c1-applications/`), así que también salen en Inicio.
+- **Los pasos**, los mismos en los dos (`c1-steps.sh`, como el usuario 1000):
+  1. `helix-display`, `serve.py` y `helix-kiosk` en modo de prueba, como N13, hasta que el
+     escritorio carga y se asienta; los dos programas, lanzados con `POST /launch`; cuando están en
+     la pantalla, `helix-display ctl list` y `GET /windows`, y la foto 1 (C1.1 y C1.3).
+  2. El host arrastra por su título la ventana de abajo: sube, coge el foco y se mueve. Foto 2.
+  3. Un clic en el contenido de la otra: sube y coge el foco. Foto 3.
+  4. Un clic en su botón de cerrar: el programa se va, y el foco vuelve a la que queda. Foto 4,
+     con la barra de tareas con una.
+
+  Tras cada paso, la lista de `helix-display ctl` y la de `GET /windows`, y las líneas de lo que
+  hizo el gestor. Dónde hacer clic lo calcula `c1.py` de las líneas «window ... at» y de la
+  disposición del marco (los mismos números que `deco.rs`).
+- **Se compara**: las cuatro fotos, byte a byte, entre Hélix y Linux, y todas las líneas «C1 ...».
+  Además, en la foto 1, `c1.py` mira por su cuenta que alrededor de cada ventana está su marco
+  (los colores del borde y de la barra, con foco y sin él) y que fuera se ve el escritorio.
+- **Lo que hay que añadir al disco y a `run.sh`** (lo hace quien junta las ramas): los `.desktop`,
+  `weston-simple-touch`, `c1-steps.sh`, `windows.js` y `serve_windows.py` en el árbol de N13, y
+  `ONLY=C1`.
+
+*Fuera de C1*: el portapapeles y arrastrar entre programas, el tacto y las tabletas, más de una
+pantalla y otras escalas, `xdg-activation`, `layer-shell`, colocar en mosaico o pegar a los bordes,
+animaciones y sombras, y no pintar lo que está tapado. El escritorio queda siempre debajo: una
+ventana de la página no puede subir por encima de una de un programa.
+
 ## I1 · Un instalador
 
 **Diseño** (fijado el 2026-11-14, antes de construirlo):
