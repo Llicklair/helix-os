@@ -29,7 +29,11 @@ use crate::linux::{Output, Task};
 use crate::memory;
 use crate::trap::{NAMES, SYSCALL_KERNEL_RSP, TICKS, TrapFrame};
 
-pub const MAX_THREADS: usize = 64;
+/// The threads the scheduler holds at once, of the kernel and of every task. 64 was enough for
+/// the boot tests; a person's session is not: WebKit's three processes alone have about 40, and
+/// in the first system boot with a session the desktop's server could not start a thread for
+/// each request ("can't start new thread"), and the shell stopped half drawn.
+pub const MAX_THREADS: usize = 512;
 /// A limited task gets one turn in this many.
 const LIMITED_SHARE: u8 = 4;
 
