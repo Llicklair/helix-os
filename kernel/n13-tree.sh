@@ -33,8 +33,13 @@ rm -rf "$DEST/etc/init.d" "$DEST/etc/cron.daily" "$DEST/etc/logrotate.d" "$DEST/
 tar -xf "$OUT/n13/generated.tar" -C "$DEST"
 install -D -m 0755 "$OUT/n13/helix-kiosk" "$DEST/usr/bin/helix-kiosk"
 mkdir -p "$DEST/usr/share/helix/ui"
-for f in index.html shell.css shell.js apps.js clock.js icons.js session.js terminal.js vfs.js composition.json serve.py; do
-  cp "$OUT/n13/ui/$f" "$DEST/usr/share/helix/ui/$f"
+# Every file of the shell, as ui/ has them (its pages, scripts, styles, lists and server): not its
+# tests, its README or what a run of it left behind (*.local.*). A fixed list here missed
+# setup-lists.json, which serve.py reads at start, when the shell grew.
+for f in "$OUT"/n13/ui/*; do
+  name=$(basename "$f")
+  case "$name" in README.md | *.local.*) continue ;; esac
+  [ -f "$f" ] && cp "$f" "$DEST/usr/share/helix/ui/$name"
 done
 install -D -m 0644 "$K/n13-steps.sh" "$DEST/usr/share/helix/n13-steps.sh"
 mkdir -p "$DEST/etc"
