@@ -1,0 +1,113 @@
+# N13, último arranque de desarrollo del 2026-11-14 (ONLY=N13 RUNS=0, sin la traza): las líneas clave
+# Hélix (kernel/out/n13-serial.log):
+HELIX-KERNEL: N13: Hélix's desktop on its own kernel (hito N13, kernel/n13.sh)
+HELIX-N13: the framebuffer 1280x800; 2 virtio-input device(s); frames free 513713 of 520441
+N13-MEASURED kiosk starts: realtime 1793786417.435 monotonic 14.435 free 2000692 KiB
+N13-MEASURED desktop loaded: realtime 1793786441.452 monotonic 38.452 free 1472840 KiB
+N13 helix-display: ready on /tmp/run/wayland-0, the screen 1280x800
+N13 helix-display: window helix-kiosk at 0,0, 1280x800
+N13 helix-desktop: test mode: no animations, the page's clock fixed at 1793786400000
+N13 helix-desktop: session started, showing http://127.0.0.1:8090/?unlock&open=security
+N13 helix-desktop: shell loaded: http://127.0.0.1:8090/?unlock&open=security
+N13 helix-desktop: probe: trying to reach http://198.51.100.7/ from the page
+N13 helix-desktop: probe: a request from the page to http://198.51.100.7/: refused by the page's CSP (http://198.51.100.7/)
+N13 helix-desktop: refused to leave the machine: http://198.51.100.7/
+N13 helix-desktop: settled; windows: Seguridad
+N13 shot 1
+N13 kill-named WebKitWebProces: 1 killed
+N13 helix-desktop: the web process ended (crashed); loading the shell again
+N13 helix-desktop: shell loaded: http://127.0.0.1:8090/?unlock&open=security
+N13 helix-desktop: settled; windows: Seguridad
+N13 shot 2
+N13 helix-display: key 87 down
+N13 helix-display: key 87 up
+N13 helix-display: button 272 down
+N13 helix-display: button 272 up
+N13 helix-display: key 35 down
+N13 helix-display: key 35 up
+N13 helix-display: key 24 down
+N13 helix-display: key 24 up
+N13 helix-display: key 38 down
+N13 helix-display: key 38 up
+N13 helix-display: key 30 down
+N13 helix-display: key 30 up
+N13 helix-display: button 272 down
+N13 helix-display: button 272 up
+N13 helix-display: button 272 down
+N13 helix-display: button 272 up
+N13 helix-display: key 88 down
+N13 helix-display: key 88 up
+N13 helix-desktop: settled; windows: Seguridad, Archivos
+N13 shot 3
+N13 note: hola
+N13-MEASURED end: realtime 1793786553.786 monotonic 150.786 free 1440728 KiB
+N13-STDERR display: helix-display: ready on /tmp/run/wayland-0, the screen 1280x800, 3 input device(s)
+N13-STDERR display: helix-display: window helix-kiosk at 0,0, 1280x800
+N13-STDERR display: helix-display: popup at -4,101, 379x54
+N13-STDERR display: helix-display: client 0 (it closed the connection): : 3 frames in 88049 ms; the whole screen composed and shown in 12058 us (median of 47)
+N13-STDERR display: helix-display: client 0 (it closed the connection): helix-kiosk: 37 frames in 112963 ms; the whole screen composed and shown in 12058 us (median of 47)
+N13-STDERR display: helix-display: ended
+N13-STDERR display: N13-ENDED display: 0
+HELIX-KERNEL: N13.4 Hélix's rules, no exceptions: PASS (while the desktop ran, the kernel refused 0 writable and executable page(s) and 0 executable mapping(s) not of a file of the sealed disk (none: ok); the page did not leave the machine, by its CSP and by the kiosk (ok); the steps ended well (ok))
+HELIX-KERNEL: N13.5 isolated: PASS (the web process killed (SIGKILL), the kiosk loaded the desktop again and it settled (ok); kernel/n13.sh compares the screenshot with E1's)
+HELIX-KERNEL: PASS
+# Linux (kernel/out/n13-linux.log):
+HELIX-N13-LINUX: /dev/fb0 1, input devices event0 event1 event2 event3 mice mouse0 
+N13-MEASURED kiosk starts: realtime 1793786423.884 monotonic 19.643 free 1291292 KiB
+N13-MEASURED desktop loaded: realtime 1793786435.919 monotonic 31.678 free 1280956 KiB
+N13 helix-display: ready on /tmp/run/wayland-0, the screen 1280x800
+N13 helix-display: window helix-kiosk at 0,0, 1280x800
+N13 helix-desktop: test mode: no animations, the page's clock fixed at 1793786400000
+N13 helix-desktop: session started, showing http://127.0.0.1:8090/?unlock&open=security
+N13 helix-desktop: shell loaded: http://127.0.0.1:8090/?unlock&open=security
+N13 helix-desktop: probe: trying to reach http://198.51.100.7/ from the page
+N13 helix-desktop: probe: a request from the page to http://198.51.100.7/: refused by the page's CSP (http://198.51.100.7/)
+N13 helix-desktop: refused to leave the machine: http://198.51.100.7/
+N13 helix-desktop: settled; windows: Seguridad
+N13 shot 1
+N13 kill-named WebKitWebProces: 1 killed
+N13 helix-desktop: the web process ended (crashed); loading the shell again
+N13 helix-desktop: shell loaded: http://127.0.0.1:8090/?unlock&open=security
+N13 helix-desktop: settled; windows: Seguridad
+N13 shot 2
+N13 helix-display: key 87 down
+N13 helix-display: key 87 up
+N13 helix-display: button 272 down
+N13 helix-display: button 272 up
+N13 helix-display: key 35 down
+N13 helix-display: key 35 up
+N13 helix-display: key 24 down
+N13 helix-display: key 24 up
+N13 helix-display: key 38 down
+N13 helix-display: key 38 up
+N13 helix-display: key 30 down
+N13 helix-display: key 30 up
+N13 helix-display: button 272 down
+N13 helix-display: button 272 up
+N13 helix-display: button 272 down
+N13 helix-display: button 272 up
+N13 helix-display: key 88 down
+N13 helix-display: key 88 up
+N13 helix-desktop: settled; windows: Seguridad
+N13 shot 3
+N13 note: hola
+N13-MEASURED end: realtime 1793786542.401 monotonic 138.160 free 1283792 KiB
+N13-STDERR display: helix-display: ready on /tmp/run/wayland-0, the screen 1280x800, 4 input device(s)
+N13-STDERR display: helix-display: window helix-kiosk at 0,0, 1280x800
+N13-STDERR display: helix-display: popup at -4,101, 379x54
+N13-STDERR display: helix-display: client 0 (recvmsg: error 104): helix-kiosk: 34 frames in 109227 ms; the whole screen composed and shown in 36757 us (median of 44)
+N13-STDERR display: helix-display: client 0 (recvmsg: error 104): : 3 frames in 86411 ms; the whole screen composed and shown in 36757 us (median of 44)
+N13-STDERR display: helix-display: ended
+N13-STDERR display: N13-ENDED display: 0
+HELIX-N13-LINUX: done
+# kernel/n13.py compare:
+[n13] E1: the desktop's screenshots of Hélix and Linux are the same, byte for byte: yes
+[n13] E2: after the input, the screenshots the same (NO); Archivos open ('N13 helix-desktop: settled; windows: Seguridad, Archivos'); the note keeps "hola" on both (['N13 note: hola'] ['N13 note: hola'])
+[n13] E5: after the web process was killed, each system's screenshot is its E1's again: yes
+[n13] the 36 lines "N13 ..." of Hélix and the 36 of Linux are the same: NO
+[n13]   first difference, line 34: Hélix 'N13 helix-desktop: settled; windows: Seguridad, Archivos', Linux 'N13 helix-desktop: settled; windows: Seguridad'
+[n13] E6, Hélix: N13-MEASURED kiosk starts: wall clock less time since boot +3.000 s, N13-MEASURED desktop loaded: wall clock less time since boot +3.000 s, N13-MEASURED end: wall clock less time since boot +3.000 s (ok)
+[n13] E6, Linux: N13-MEASURED kiosk starts: wall clock less time since boot +4.241 s, N13-MEASURED desktop loaded: wall clock less time since boot +4.241 s, N13-MEASURED end: wall clock less time since boot +4.241 s (ok)
+[n13] E8, Hélix: the desktop loaded 24.0 s after the kiosk started; the session took 527852 KiB of free memory
+[n13] E8, Linux: the desktop loaded 12.0 s after the kiosk started; the session took 10336 KiB of free memory
+[n13] E1, E2, E5 or E6: not met

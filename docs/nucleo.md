@@ -3023,6 +3023,102 @@ por el camino, y difiere del diseño fijado o no se esperaba:
 Los criterios no se mueven. Falta que el escritorio cargue, el lado de Linux de `kernel/n13.sh`, y
 después la tanda medida, con el PC libre.
 
+**Estado (2026-11-14): el escritorio carga, se dibuja y recibe la entrada sobre el núcleo propio; N13
+sigue en construcción.** Arranques de desarrollo (`ONLY=N13`, solo Hélix salvo donde se dice), en la
+cuarta tanda (`docs/ampliacion.md`). Lo que paraba el escritorio, por orden de aparición:
+- **El `int3` del proceso de red no era de WebKit sino de GLib.** La traza (`TRACE=1`) copia ahora al
+  puerto serie lo que los programas trazados escriben en su salida de error, y con eso salió:
+  «Settings schema 'org.gnome.system.proxy' is not installed». Lo pide el resolvedor de proxy de GNOME
+  de `glib-networking`, y GLib para el proceso (`g_error`, que acaba en `int3`). La sonda de Linux
+  tenía el paquete `gsettings-desktop-schemas`; la lista de `kernel/n13-debs.sh` no, porque solo toma
+  los dueños de los ficheros que la sesión abre, y la sesión solo abre el fichero de esquemas
+  compilado, que se hace al hacer el disco. Ahora está en la lista (46.1-0ubuntu1, el de la sonda).
+  No era cosa del núcleo.
+- **Un `int3` en el anillo 3 daba `#GP`**, porque la puerta del vector 3 era de anillo 0. Ahora es un
+  punto de ruptura (`#BP`) que termina el programa con `SIGTRAP`, como en Linux.
+- **WebKit mataba cada proceso web por su memoria**: «Unable to shrink memory footprint of process
+  (70833 MB) below the kill thresold (8192 MB)». JavaScriptCore reserva decenas de GiB que no toca, y
+  `/proc/<pid>/statm` decía residente todo lo mapeado. Ahora dice las páginas que hay de verdad en la
+  memoria, y cuáles son de un fichero o compartidas (lo que WebKit resta); `stat` y `status`, igual.
+- **`lseek` en un fichero de `/proc` daba `ESPIPE`.** El monitor de memoria de WebKit (en el quiosco)
+  rebobina `/proc/meminfo` con `fseek` antes de cada lectura, y paraba con «Failed to get the memory
+  usage». Ahora `lseek` y `pread` van como el `seq_file` de Linux: al volver al principio, el fichero
+  se hace otra vez con lo que sabe el núcleo en ese momento.
+- **El reloj del núcleo se atrasaba.** Contaba las interrupciones del temporizador, y una que llega
+  mientras la anterior espera, o con las interrupciones cerradas, se pierde. Con la traza, que escribe
+  mucho por el puerto serie (milisegundos cada línea bajo emulación, con las interrupciones cerradas),
+  el núcleo contaba ocho veces menos tiempo que el reloj de QEMU: cada espera, cada plazo y cada medida
+  de N13 (E6 y E8 leen estos relojes) salían mal. Linux lleva la hora con el TSC. Ahora el núcleo mide
+  al arrancar el TSC contra la cuenta del temporizador del APIC, y cada interrupción pone los ticks en
+  lo que dice el TSC (y nunca menos de uno más). Es un cambio del diseño de los relojes («los ticks del
+  núcleo»): siguen siendo ticks, pero ya no se pierden.
+- **`serve.py` creció**: lee `setup-lists.json` al arrancar, y `kernel/n13-tree.sh` copiaba una lista
+  fija de ficheros de `ui/`. Ahora copia todos los de `ui/` salvo su README y lo que deja una ejecución
+  (`*.local.*`).
+- **`helix-display` no tenía ventanas emergentes.** GTK hace con `xdg_popup` los avisos de los
+  elementos con título (un *tooltip*, al dejar el ratón encima) y los menús. `helix-display` no creaba
+  ese objeto, y la siguiente petición de GTK sobre él lo hacía echar al quiosco («a request to object
+  28, which is not there»), que terminaba. Ahora las crea, las pone sobre su ventana donde dice su
+  `xdg_positioner` (de sus restricciones, solo deslizarlas dentro de la pantalla), y una pulsación
+  fuera de ellas las cierra (`popup_done`). Igual en Linux: es el mismo programa. (En la rama de la
+  tanda, el `helix-display` de C1 ya trae sus propias ventanas emergentes.)
+- **El SHA-256 del sello pesaba.** Con un perfil por muestreo (QMP, `info registers` cada 50 ms)
+  mientras cargaba el escritorio: un 31 % del tiempo en `fs`, y de eso dos tercios en su SHA-256, que
+  comprueba cada contenido del disco sellado la primera vez que lo lee (N11); un 16 % en
+  `sched::switch`. El SHA-256 de `helix-user` usa ahora las instrucciones SHA de la CPU si CPUID las
+  tiene (QEMU las emula enteras), con la respuesta conocida de «abc» comprobada antes; si no, el código
+  de siempre. El arranque hasta el quiosco bajó de 20 s a 15 s, y la carga unos 2 s. La CPU de este PC
+  no las tiene: en él, nada cambia.
+
+Lo que cambia del procedimiento de la prueba (no de los criterios), y por qué:
+- **El asistente del primer arranque (hito I, `ui/setup.js`)** llegó después de fijar la entrada de
+  E2, y tapa el escritorio hasta que se completa: los clics y las teclas de E2 iban a él.
+  `n13-steps.sh` lo da por hecho en la carpeta de estado antes de arrancar `serve.py`, en los dos
+  sistemas. Y **Archivos pide permiso** la primera vez que se abre (`askGrant`): el doble clic de E2
+  abría ese diálogo, no la ventana. `n13-steps.sh` deja el permiso dado en la composición de la que
+  parte `serve.py`.
+- **`linux-check kill-named`** dice el nombre como lo guarda `comm` (15 bytes, como Linux:
+  «WebKitWebProces»); `tests_n13.rs` buscaba el nombre entero.
+- **El lado de Linux de `kernel/n13.sh` no había corrido nunca.** Su `initramfs` va comprimido con
+  `gzip` (sin comprimir, 480 MiB, Linux decía «Initramfs unpacking failed: write error», muy
+  probablemente por no caber con sus ficheros en sus 2 GiB; son los mismos ficheros), y su `init`
+  levanta `lo`, como hace todo Linux al arrancar (sin eso, 127.0.0.1 era «Network is unreachable»).
+- **Los pasos esperan a «shell loaded: http://127.0.0.1:8090/»**: la página de error del quiosco
+  también dice «shell loaded», sin dirección, y se tomaba por el escritorio.
+- **Pausas en la entrada de E2** (4 s entre el clic, las teclas, el ratón a Archivos, el doble clic y
+  F12): seguidos, en Hélix y en Linux por igual, la nota guardaba «ol» y el doble clic no abría nada.
+  WebKit manda a la página los eventos del ratón y los del teclado en dos colas, cada una esperando a
+  que la página tome el anterior; lo más probable es que bajo emulación una tecla adelantara al clic.
+- **Tras matar el proceso web, 30 s antes de asentar la página** (eran 10): en Linux la ventana
+  Seguridad aún no se había vuelto a abrir a los 10 s, y asentar para los temporizadores de la página.
+
+**Medido en esos arranques de desarrollo** (no es la tanda; con otras ramas compilando en el mismo PC,
+así que aproximado), sin la traza y con el reloj ya arreglado. El último completo, Hélix y Linux:
+- **E1: las fotos del escritorio de Hélix y de Linux son iguales, byte a byte.** E4 pasa: ninguna
+  página escribible y ejecutable, ningún código que no sea del disco sellado, y la sonda dice las dos
+  cosas. E5: tras matar el proceso web, cada foto vuelve a ser la de E1. E6: la hora, dentro de los
+  5 s en los dos. El arranque de prueba de Hélix dice PASS (N13.4 y N13.5).
+- **E2 no**: en Hélix, tras la entrada, está abierta la ventana de Archivos y la nota guarda «hola»;
+  en Linux, la nota guarda «hola» pero el doble clic no abrió Archivos. En el arranque anterior fue al
+  revés con la nota (Hélix «hol», Linux «hola»). La entrada de E2 bajo emulación depende del momento
+  en los dos sistemas; en Hélix además llega tarde a veces (abajo).
+- **Lo que tarda (E8, aún sin medir de verdad)**: del arranque del quiosco a la página cargada, 24,0 a
+  26,6 s en Hélix, 12,0 a 17,2 s en Linux, que lee sus ficheros de la memoria (el `initramfs`) y no
+  comprueba ningún sello. Del arranque del núcleo de Hélix a la primera foto, unos 80 s del reloj del
+  ordenador.
+- **La entrada llega tarde en Hélix, a veces.** En la vista previa (`PREVIEW_MODE=desktop`): tras
+  escribir «hola» en la nota y esperar 10 s, la pantalla decía «ho»; al mover el ratón, sin más, salió
+  «hola». Lo último de una ráfaga de entrada se queda parado en algún punto hasta que llega otro
+  evento. En Linux no se ha visto. Sin encontrar todavía dónde; lo revisado (las esperas de `poll`, los
+  eventfd, los timerfd, los futex, los sockets y el driver de virtio-input) despierta bien.
+- **La vista previa en modo escritorio funciona**: `ONLY=PREVIEW PREVIEW_MODE=desktop RUNS=0 bash
+  kernel/run.sh`, en http://localhost:8080, con la hora de verdad, el asistente del primer arranque,
+  la nota y el permiso de Archivos usados con el ratón y el teclado de la página.
+
+Las fotos y las líneas del puerto serie, en `docs/evidence/n13/2026-11-14/`. Los criterios no se
+mueven. Falta: encontrar por qué la entrada se queda parada en Hélix, que E2 salga igual en los dos,
+y la tanda medida (E3, E7 y E8 con ella), con el PC libre.
+
 ## Hito N15 · la red: un driver y una pila propios, fuera del núcleo (fijado el 2026-11-06, antes de construirlo)
 
 El 2026-11-06 Marcos pidió avanzar con lo que más le falta al núcleo para ser un sistema operativo
