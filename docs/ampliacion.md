@@ -1809,6 +1809,137 @@ navegador (`ui/vfs.js`).
 | F1.2 | **En Hélix**, lo escrito en *Notas* lo lee `cat` en la terminal (T1), y sigue ahí en el arranque siguiente |
 | F1.3 | **Cada uno lo suyo.** Lo de fuera de la casa, rechazado por `serve.py`; y la casa de otra persona, por el núcleo (`EACCES`) |
 
+**Diseño detallado** (2026-11-14, antes de construirlo):
+- **Dónde.** `ui/serve_files.py`, importado por `serve.py`, que solo le pasa las peticiones de `/files`
+  (unas pocas líneas en `serve.py`). Se enciende con `--home DIR`: la sesión de L1 pasa su `HOME`.
+  Sin `--home` todo sigue como hoy, con el sistema de prueba de `vfs.js`: el prototipo en Windows,
+  Hélix Live y el arranque de N13, que mira la nota rápida en `vfs.local.json`.
+- **Las rutas** van relativas a la casa, con `/`, en el JSON o en `?path=` (`""` es la casa).
+  - Se rechaza (400, `bad path`) una ruta absoluta, con `..` o `.`, con partes vacías o con un byte 0.
+  - Luego se resuelven los enlaces (`realpath`), y lo que acaba fuera de la casa se rechaza (403,
+    `outside`). Lo que se lee o se escribe se resuelve entero. Lo que se renombra, se mueve o va a la
+    papelera es la entrada misma: un enlace se mueve como enlace, y nunca se sigue fuera de la casa.
+    Los ficheros se abren con `O_NOFOLLOW`.
+  - Los permisos no los mira `serve.py`: es la persona (L1), y el núcleo dice que no con `EACCES`.
+- **Los errores**, de `errno` a HTTP: `ENOENT` 404; `EACCES`, `EPERM` y `EROFS` 403; `EEXIST`,
+  `ENOTEMPTY`, `EXDEV` y `EBUSY` 409; `ENOTDIR`, `EISDIR`, `EINVAL`, `ENAMETOOLONG` y `ELOOP` 400;
+  `ENOSPC` y `EDQUOT` 507; `EFBIG` 413; lo demás, 500. El cuerpo lleva el nombre (`{"error":
+  "EACCES"}`), y la página lo cuenta en español.
+- **Las llamadas:**
+
+  | Llamada | Qué hace |
+  |---|---|
+  | `GET /files/info` | Si hay ficheros de verdad: la casa, la persona y las carpetas de siempre, que hace si faltan |
+  | `GET /files/list?path=` | Lo que hay en una carpeta: nombre, tipo (carpeta, fichero, enlace u otro), clase (texto, imagen u otra, por la extensión), tamaño, fecha de cambio, permisos y si está oculto (empieza por punto) |
+  | `GET /files/read?path=` | El texto de un fichero (UTF-8 sin bytes 0, hasta 8 MiB) y su fecha de cambio en ns. Si no es texto, 415; si es más grande, 413 |
+  | `GET /files/raw?path=` | Los bytes de una imagen (png, jpg, gif, webp y svg), si su extensión y su firma cuadran. Lo demás, 415 |
+  | `POST /files/write` | `{path, text, mode, expect}`, de una vez: un fichero temporal en la misma carpeta (`O_EXCL`), `fsync`, `rename` encima y `fsync` de la carpeta. `mode`: `replace` (con `expect`, la fecha de cuando se leyó: si cambió, 409), `new` (si existe, 409) o `free` (si existe, «nombre (2).txt»). Al reemplazar, quedan los permisos del que había |
+  | `POST /files/mkdir`, `rename`, `move`, `copy` | Nunca encima de algo que ya está (409), y una carpeta no va dentro de sí misma. Copiar a un nombre ocupado da uno libre, como el prototipo; los enlaces se copian como enlaces |
+  | `POST /files/trash`, `GET /files/trash`, `POST /files/restore`, `delete` y `empty` | La papelera: llevar, listar, sacar, borrar una del todo y vaciarla |
+  | `GET /files/folders?path=` | Las carpetas para Mover y Copiar: hasta tres niveles y 500 |
+  | `GET /files/find?q=&content=1` | Buscar por nombre o en el texto: hasta 200, sin entrar en lo oculto ni en la papelera |
+
+- **La papelera**, la de la especificación de freedesktop.org (Trash 1.0): `~/.local/share/Trash`
+  (0700), con `files/` e `info/`.
+  - Llevar algo: primero `info/N.trashinfo` con `O_EXCL`, que reserva el nombre N (si está,
+    «N (2)»). Lleva `[Trash Info]`, `Path=` con la ruta absoluta escapada como en las URL (RFC
+    2396), y `DeletionDate=` con la hora local, `AAAA-MM-DDThh:mm:ss`. Luego, `rename` a `files/N`.
+  - Sacar: a su `Path`, rehaciendo sus carpetas si faltan, y con un nombre libre si el suyo está
+    ocupado, como el prototipo. Un `Path` de fuera de la casa no se saca (403).
+  - Vaciar y borrar del todo, sin seguir enlaces. Lo que está en `files/` sin su `.trashinfo`
+    también se lista, sin origen.
+  - Las carpetas de siempre no van a la papelera, como en el prototipo.
+- **Las carpetas de siempre** (las *XDG user dirs*): si existe `~/.config/user-dirs.dirs`, sus
+  nombres para el escritorio, los documentos, las descargas, las imágenes, la música y los vídeos
+  (solo los de dentro de la casa). Si no, Escritorio, Documentos, Descargas, Imágenes, Música y
+  Vídeos, y se escribe ese fichero con ellas, para que los programas de Linux usen las mismas.
+- **Las imágenes** salen con su tipo, `X-Content-Type-Options: nosniff` y una CSP propia
+  (`default-src 'none'; style-src 'unsafe-inline'; sandbox`): un SVG abierto como página no corre
+  nada. La CSP de la página no cambia: `img-src 'self'` ya las deja ver.
+- **La llave de la sesión.** Con `--home` o `--terminal` (T1), `/files` y `/pty` solo contestan a
+  la página de la sesión. Por `127.0.0.1` llega cualquier programa de la máquina: los servicios son
+  `helix` (U1), y otra persona podría leer los ficheros o abrir una terminal como la de la sesión.
+  - `serve.py` hace una llave al arrancar (32 bytes al azar) y la escribe en `--key-file` (por
+    defecto, `key.local.json` en su carpeta de estado), 0600. Nunca la escribe en su salida.
+  - La página entra una vez por `/?key=LLAVE`. `serve.py` le da una cookie (`helix-key-PUERTO`,
+    `HttpOnly`, `SameSite=Strict`) y la manda a `/`, sin la llave en la dirección.
+  - Además, contra otras páginas del navegador: el `Host` tiene que ser `127.0.0.1` o `localhost`
+    (contra el *DNS rebinding*), el `Origin`, si viene, el de la propia página, y lo que se manda,
+    `application/json`, que una página de fuera no puede mandar sin preguntar antes (y `serve.py`
+    no contesta a esa pregunta).
+  - **Lo que pide a L1**: arrancar `serve.py` con `--home "$HOME" --terminal --key-file F`, esperar
+    a «Hélix shell:», y abrir el quiosco con `HELIX_SHELL` igual a la `url` de ese fichero.
+- **En la página.** `ui/files.js` pregunta `GET /files/info` al empezar. Si hay ficheros de verdad,
+  *Archivos*, *Notas* y *Papelera* trabajan con `/files`, con el mismo aspecto: los sitios a la
+  izquierda (ahora con «Carpeta personal», Escritorio y Vídeos), nueva carpeta, nueva nota,
+  renombrar, mover, copiar, a la papelera, restaurar, vaciar, buscar, y «Ocultos» para ver lo que
+  empieza por punto. Sin la llave, *Archivos* lo dice, en vez de enseñar el sistema de prueba.
+  *Archivos* sigue pidiendo su permiso.
+  - Abrir según la clase: el texto en *Notas*; las imágenes en el *Visor de imágenes*, nuevo
+    (`ui/viewer.js`: la imagen ajustada a la ventana o a su tamaño, y la anterior y la siguiente de
+    la carpeta); y lo demás dice «No hay ningún programa para abrir esto». Un fichero de clase
+    «otra» se prueba como texto antes de decirlo.
+  - *Notas* guarda de una vez. Si el fichero cambió en el disco desde que lo abrió (por ejemplo,
+    con `vi` en la terminal), lo dice y pregunta antes de pisarlo. Una nota nueva toma un nombre
+    libre.
+  - El buscador de la barra busca también en los ficheros de verdad.
+  - La nota rápida y el *Calendario* siguen en el sistema de prueba (el arranque de N13 mira la nota
+    rápida ahí).
+- Fuera de F1: arrastrar y soltar, seleccionar varios, miniaturas, abrir con otros programas (C1),
+  las papeleras de otros discos (`$topdir/.Trash`) y `directorysizes`.
+
+**Cómo se probará, en detalle**:
+- `ui/test/serve_files_test.py` (`unittest`) prueba `serve_files.py` sobre una casa de prueba: las
+  rutas que se rechazan, los enlaces que salen, escribir de una vez (y que nada quede a medias si
+  falla), los conflictos, la papelera con sus `.trashinfo`, sacar a un nombre ocupado, vaciar, los
+  errores, las carpetas de siempre y la llave. En Windows y en el Ubuntu 24.04 de un contenedor.
+- F1.1 es `ui/test/files_test.py`: Edge sin pantalla, como `desktop_test.py`, con una casa vacía.
+  Hace una carpeta y una nota, la renombra, la lleva a la papelera, la saca y la edita; abre una
+  imagen y un fichero sin programa; y compara lo que enseña la pantalla con lo que hay en el disco
+  (`.trashinfo` incluidos). Una vez con `serve.py` en el anfitrión, y otra en el contenedor, como
+  una persona sin privilegios.
+- F1.2 y F1.3 en Hélix: `ui/test/session_check.py`, que corre dentro de Hélix, en la sesión de la
+  persona, y habla con `serve.py` como la página, con su llave: escribe una nota como *Notas*, la
+  lee con `cat` en una terminal de T1, y la vuelve a leer en el arranque siguiente; pide rutas de
+  fuera (400 y 403 de `serve.py`) y, en la terminal, la casa de otra persona (`Permission denied`,
+  del núcleo). Se escribe ahora y se corre al juntar las ramas, con la sesión de L1.
+
+**Construida en su rama, sin probar todavía en QEMU** (2026-11-14):
+- `ui/serve_files.py` (`/files`), `ui/serve_guard.py` (la llave de la sesión y las comprobaciones
+  de `Host`, `Origin` y `Content-Type`) y unas 30 líneas en `serve.py`: los argumentos y un
+  `extra()` que pasa `/?key=`, `/files` y `/pty` a sus módulos, detrás de `locked_out`.
+- En la página: `ui/files.js` (*Archivos*, *Notas* y *Papelera* sobre `/files`), `ui/viewer.js` (el
+  visor) y `ui/files.css`. En `apps.js`, `shell.js` e `index.html`, una línea por cosa: cada app
+  mira primero si hay ficheros de verdad, y el buscador de la barra también los busca.
+- Por el camino, al construir:
+  - en *Archivos*, elegir algo ya no vuelve a dibujar la vista, y los botones están siempre (los
+    que no valen, apagados). Si no, el segundo clic de un doble clic caía en otro sitio: los
+    botones nuevos empujaban la rejilla hacia abajo;
+  - «Restaurar» dice de dónde venía en la línea de abajo, no en el botón, por lo mismo;
+  - copiar acaba con un `sync`, para que en Hélix sea un solo *commit* y no uno por fichero;
+  - mover, renombrar, hacer carpetas y la papelera hacen `fsync` de sus carpetas: en Hélix,
+    cada uno es un *commit* del volumen de datos (V1), y así siguen ahí en el arranque siguiente.
+- Pruebas del anfitrión, todas pasadas:
+  - `ui/test/serve_files_test.py`: 26 de 26 en el Ubuntu 24.04 del contenedor, como `ana`; y en
+    Windows, 22 (las 4 de enlaces, permisos y modos de POSIX no se pueden allí);
+  - F1.1 (`ui/test/files_test.py`), 9 de 9 con `serve.py` en Windows y 9 de 9 con `serve.py` en
+    el contenedor, como `ana`: las carpetas de siempre y `user-dirs.dirs`, hacer, renombrar, la
+    papelera con su `.trashinfo`, sacar, editar (y preguntar si cambió en el disco), el visor,
+    «No hay ningún programa», la pantalla igual al disco, vaciar, y una página sin la llave;
+  - la parte de F1.3 que es de `serve.py`, en las dos: `../`, rutas absolutas y enlaces que salen,
+    400 y 403;
+  - el hito H (`ui/test/desktop_test.py`, sin `--home`), 8 de 8 con la ventana a 1600 px. A
+    1280 px se para en H4, también en `main` sin esta rama (07101b0): el aviso de la alarma tapa
+    el botón de cerrar del Reloj.
+- `ui/test/session_check.py` (F1.2 y F1.3 en Hélix) se probó en el contenedor, no en Hélix.
+- Falta:
+  - F1.2 y F1.3 en Hélix, con la sesión de L1 y dos arranques;
+  - que el disco de Hélix lleve los ficheros nuevos de `ui/`, y que L1 arranque `serve.py` con
+    `--home`, `--terminal` y `--key-file`, y el quiosco con la `url` de la llave.
+- Sin hacer: la nota rápida y el *Calendario* siguen en el sistema de prueba; una ruta con bytes
+  que no son UTF-8 se ve, pero no se abre por `GET` (el navegador no la sabe escribir en la
+  dirección); ni arrastrar, ni miniaturas.
+
 ## T1 · Una terminal de verdad en el escritorio
 
 Hoy la *Terminal* del escritorio es un cascarón con órdenes propias: no corre ningún programa.
@@ -1828,6 +1959,135 @@ Hoy la *Terminal* del escritorio es un cascarón con órdenes propias: no corre 
 | T1.1 | **Órdenes.** `ls --color`, `echo` y `printf` con colores: el texto y los colores de la pantalla son los esperados (`serve.py` en un contenedor de Linux, Playwright en el anfitrión) |
 | T1.2 | **Programas de pantalla completa.** `vi` de BusyBox abre, se escribe y guarda, y el fichero tiene lo escrito; `top` pinta y sale con `q` |
 | T1.3 | **En Hélix**, `id` en la terminal del escritorio dice la persona de la sesión |
+
+**Diseño detallado** (2026-11-14, antes de construirlo):
+- **Dónde.** `ui/serve_pty.py`, importado por `serve.py`, que le pasa las peticiones de `/pty`. Se
+  enciende con `--terminal`. Sin él, `serve.py` no ejecuta nada, como hasta ahora, y la *Terminal*
+  sigue con sus órdenes propias.
+- **El intérprete** es el de la persona en `/etc/passwd` (`pwd.getpwuid(os.getuid())`; si falta o no
+  se puede ejecutar, `/bin/sh`). Corre como intérprete de entrada (`argv[0]` con «-», como lo
+  arranca `login`), en su casa (`--home`), y con un entorno limpio, como el de `login`: `HOME`,
+  `USER`, `LOGNAME`, `SHELL`, `PATH`, `TERM=xterm-256color` y `COLORTERM=truecolor`; de `serve.py`
+  solo pasan `LANG`, `LC_ALL`, `TZ`, `XDG_RUNTIME_DIR` y `WAYLAND_DISPLAY`.
+- **Cómo se arranca:** con `os.forkpty()`, que hace una pareja de Y1 (`/dev/ptmx`) y deja al hijo
+  como líder de su sesión, con el esclavo como terminal de control (`setsid` y `TIOCSCTTY`).
+  - El hijo solo devuelve `SIGPIPE` a lo de siempre (Python lo ignora, y se heredaría), entra en la
+    casa y hace `execve`. Todo lo demás se prepara antes de `fork`, porque `serve.py` tiene hilos.
+  - Ningún descriptor de `serve.py` pasa al intérprete: todos son `O_CLOEXEC`.
+  - En Hélix, `fork` copia la memoria de `serve.py`, unos MB, una vez por pestaña.
+- **Las llamadas:**
+
+  | Llamada | Qué hace |
+  |---|---|
+  | `GET /pty` | Si hay terminal: el intérprete y las sesiones que hay, para volver a ellas al recargar la página |
+  | `POST /pty` | `{cols, rows}`: una sesión nueva. Ocho a la vez como mucho (429) |
+  | `POST /pty/poll` | `{sessions: {id: desde}}`: espera hasta 20 s a que alguna tenga algo nuevo, y da lo de cada una desde ese byte (en base64, hasta 256 KiB), dónde sigue, y si su intérprete acabó y cómo. Una sola espera por página para todas sus pestañas: el navegador abre 6 conexiones por origen como mucho |
+  | `POST /pty/ID/input` | `{data}`: lo tecleado, en UTF-8, hasta 64 KiB |
+  | `POST /pty/ID/resize` | `{cols, rows}`: `TIOCSWINSZ` en el maestro, y el núcleo manda `SIGWINCH` (Y1) |
+  | `DELETE /pty/ID` | Cerrar: `SIGHUP` y `SIGCONT` a su grupo; si a los 3 s sigue, `SIGKILL`. Luego se cierra el maestro, y el núcleo cuelga el esclavo |
+
+  - Un hilo por sesión lee el maestro (`poll` y `read`) y guarda lo último (512 KiB) por su
+    posición en bytes. La página pide desde donde se quedó: si una petición falla, no se pierde nada.
+  - Al acabar el intérprete se recoge con `waitpid`. Si `serve.py` muere, el núcleo cuelga los
+    esclavos y los intérpretes reciben `SIGHUP`.
+  - Las sesiones no caducan: con el escritorio bloqueado (423), siguen.
+  - La llave (F1), el bloqueo (`locked_out`) y las comprobaciones de `Host`, `Origin` y
+    `Content-Type`, como en `/files`.
+- **`ui/vt.js`, el emulador**, sin DOM (se prueba en Node):
+  - una rejilla de celdas, cada una con su letra y su estilo (un número: cada estilo distinto se
+    guarda una vez);
+  - las líneas, con la marca de las que siguen en la siguiente; el historial hacia atrás (5000
+    líneas) y la pantalla alternativa.
+- **El analizador** es una máquina de estados escrita aquí, desde ECMA-48 y la documentación de
+  xterm (*ctlseqs*): ground, ESC, CSI (parámetros, `?` y `>`, intermedios), OSC, y las cadenas que
+  se ignoran (DCS, SOS, PM y APC). Entiende:
+  - C0: BEL, BS, HT, LF, VT, FF, CR, SO y SI;
+  - ESC: `7` y `8` (DECSC y DECRC), `D` (IND), `E` (NEL), `M` (RI), `H` (HTS), `c` (RIS), `=` y `>`
+    (el teclado numérico), y `( 0` y `( B` (las líneas de DEC);
+  - CSI: CUU, CUD, CUF, CUB, CNL, CPL, CHA, CUP, HVP, VPA, VPR, HPA, HPR, CHT, CBT, ED, EL, ECH, ICH,
+    DCH, IL, DL, SU, SD, REP, TBC, DECSTBM, `s` y `u` (guardar y devolver el cursor), SGR (16, 256 y
+    24 bits, también con «:»), DSR 5 y 6, DA primario y secundario, y SM y RM 4 (insertar);
+  - DECSET y DECRST: 1 (las teclas del cursor de aplicación), 6 (origen), 7 (saltar de línea al
+    final), 25 (ver el cursor), 47, 1047, 1048 y 1049 (la pantalla alternativa y el cursor), y 2004
+    (pegar entre corchetes). Los demás se ignoran;
+  - OSC 0 y 2: el título de la pestaña;
+  - UTF-8: lo decodifica el navegador, con un `TextDecoder` por sesión que aguanta los cortes entre
+    trozos; las letras anchas de Asia oriental y los emoji ocupan dos celdas, y las marcas que se
+    combinan van con la letra de antes.
+  - Lo que el programa pide que se conteste (DSR, DA) vuelve por `/pty/ID/input`.
+- **La vista** (`ui/vtview.js`): una fila del DOM por línea, dibujada en trozos (`span`) de un
+  mismo estilo, con `textContent`, nunca HTML.
+  - El trabajo se junta, porque en Hélix la página corre sin JIT: lo que llega se analiza al
+    llegar, y se pinta una vez por fotograma (`requestAnimationFrame`), solo las filas que cambiaron.
+    Al subir la pantalla se mueven filas del DOM en vez de repintarlas todas, y una tira de letras
+    ASCII va por un camino corto del analizador.
+  - Las teclas, a bytes como xterm: las flechas (con el modo de aplicación, `ESC O`), Inicio, Fin,
+    RePág, AvPág, Insert, Supr y F1 a F12, con Mayús, Alt y Ctrl (`CSI 1;m`); Ctrl+letra; Alt, un
+    `ESC` delante; Retroceso, DEL (127); Intro, CR.
+  - Copiar y pegar: se selecciona con el ratón (con doble clic, una palabra). Ctrl+Mayús+C copia;
+    Ctrl+Mayús+V y Mayús+Insert pegan (con 2004, entre `ESC [200~` y `ESC [201~`).
+  - La rueda y Mayús+RePág/AvPág recorren el historial. En la pantalla alternativa, la rueda manda
+    flechas.
+  - Las teclas del escritorio (Alt+Tab, Ctrl+Alt+T, Super) siguen siendo del escritorio. Las demás,
+    con la terminal delante, son del intérprete (también Ctrl+K y Esc).
+- **Las pestañas** (`ui/terminal.js`): «+» o Ctrl+Mayús+T abren otra, Ctrl+Mayús+W la cierra, y
+  Ctrl+RePág y Ctrl+AvPág cambian de una a otra; cada una con su título. Cerrar la ventana cierra
+  sus sesiones. Tras recargar la página (desbloquear la recarga, por ejemplo), abrir la *Terminal* vuelve a las
+  sesiones que seguían, con lo que guardaba `serve.py`.
+- Sin `/pty` (el prototipo en Windows, Hélix Live, `serve.py` sin `--terminal`), la *Terminal* de
+  siempre, con sus órdenes.
+- **Nota (2026-11-14), un cambio en el hito H.** H2 (`docs/sistema.md`) fijó que `serve.py` «no
+  tiene forma» de ejecutar programas, y `ui/test/desktop_test.py` lo comprueba buscando en su
+  código. T1 lo cambia porque su diseño lo pide: con `--terminal`, `serve.py` ejecuta un programa,
+  el intérprete de la persona, como ella. Sin `--terminal`, sigue sin ejecutar nada. La comprobación
+  de H2 pasa a mirar justo eso: que `serve.py` no tiene ninguna llamada que ejecute, que la única de
+  `serve_pty.py` es el `execve` del intérprete, y que un `serve.py` sin `--terminal` dice 404 a
+  `POST /pty`. La línea de `AGENTS.md` que lo dice la cambia quien junta las ramas.
+- Fuera de T1: el ratón para los programas (modos 1000 a 1006), imágenes en la terminal, recolocar
+  las líneas al cambiar el ancho, y el modo paquete.
+
+**Cómo se probará, en detalle**:
+- `ui/test/vt_test.mjs`, en Node: el analizador y la rejilla, secuencia a secuencia.
+- `ui/test/terminal_test.py`: `serve.py` en un Ubuntu 24.04 de Docker, como una persona sin
+  privilegios cuyo intérprete es el `sh` de BusyBox, como en Hélix; Edge sin pantalla en el
+  anfitrión. T1.1: `ls --color`, `echo` y `printf` con colores de 16, 256 y 24 bits, mirando el
+  texto y el color de cada trozo en la pantalla. T1.2: `busybox vi` abre, se escribe, se guarda con
+  `:wq`, y el fichero del contenedor tiene lo escrito; `busybox top` pinta y sale con `q`. También
+  las pestañas, copiar y pegar, y volver a las sesiones tras recargar.
+- T1.3 en Hélix: `ui/test/session_check.py` (el de F1) abre una sesión y comprueba que `id` dice la
+  persona de la sesión.
+
+**Construida en su rama, sin probar todavía en QEMU** (2026-11-14):
+- `ui/serve_pty.py` (`/pty`), detrás de la llave de F1; `ui/vt.js` (el emulador, sin DOM),
+  `ui/vtview.js` (la vista y las teclas), `ui/vt.css`, y en `ui/terminal.js` la *Terminal* con
+  pestañas. Las órdenes propias de H2 siguen ahí, para cuando no hay `/pty`.
+- La comprobación de H2 en `ui/test/desktop_test.py` mira ahora lo que dice la nota de arriba,
+  leyendo las llamadas con `ast`; y `docs/sistema.md` lleva una nota en H2 que lo cuenta.
+- Por el camino, al construir:
+  - el historial se recorta de 256 en 256 líneas (guarda entre 5000 y 5256): quitar una a una,
+    con el historial lleno, movía las 5000 en cada línea nueva;
+  - la rejilla se mide en píxeles de la maqueta: mientras la ventana se abre está escalada, y
+    salían filas de menos;
+  - si el navegador corta una espera de `/pty/poll` (cambian las pestañas), `serve.py` ya no
+    escribe un error.
+- Pruebas del anfitrión, todas pasadas:
+  - `ui/test/vt_test.mjs` en Node: 25 de 25;
+  - `ui/test/terminal_test.py` (`serve.py` en el contenedor, como `ana`, con el `sh` de BusyBox;
+    Edge en el anfitrión): 6 de 6, con JIT y sin él (`JITLESS=1`, el `--jitless` de V8):
+    - T1.1: `ls --color` (la carpeta, azul brillante y en negrita; el programa, verde), `echo`,
+      y `printf` con 16, 256 y 24 bits, mirando la celda y el color con que se pinta; `stty
+      size` dice el tamaño de la rejilla, e `id`, `uid=1001(ana)`;
+    - T1.2: `busybox vi` en la pantalla alternativa, escribe dos líneas (una con ñ), `:wq`, y el
+      fichero del contenedor las tiene; `busybox top` pinta y sale con `q`;
+    - también dos pestañas, pegar (con 2004), copiar con doble clic y Ctrl+Mayús+C, volver a las
+      dos sesiones tras recargar la página, y que cerrar la ventana acaba sus intérpretes;
+  - el analizador, en Node sin JIT: unos 1,8 MB/s con `seq` y 3 MB/s con `ls --color`. En Hélix
+    no se ha medido: su WebKit sin JIT, en QEMU, irá bastante más lento.
+- `ui/test/session_check.py id` (T1.3) se probó en el contenedor, no en Hélix.
+- Falta: T1.3 en Hélix, con la sesión de L1. En Hélix, cada pestaña nueva copia la memoria de
+  `serve.py` (`fork` copia, no comparte); no se ha medido cuánto tarda.
+- Sin hacer: el ratón para los programas, recolocar las líneas al cambiar el ancho, y el teclado
+  numérico en modo de aplicación (se apunta, pero las teclas mandan lo mismo).
 
 ## C1 · Ventanas de programas
 

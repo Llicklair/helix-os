@@ -1,0 +1,11 @@
+/* F1 (docs/ampliacion.md): Archivos over the real files, and the image viewer. */
+.item.hidden-file { opacity: .6; }
+.files-main .actions .spacer { flex: 1; }
+.files-main .actions .btn:disabled { opacity: .45; cursor: default; }
+
+.viewer { display: flex; flex-direction: column; height: 100%; outline: none; }
+.viewer .toolbar { margin-bottom: 8px; }
+.viewer-name { font-family: var(--display); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 50%; }
+.viewer-stage { flex: 1; min-height: 0; overflow: auto; display: grid; place-items: center; border-radius: 12px; border: 1px solid var(--edge);
+  background: repeating-conic-gradient(color-mix(in srgb, var(--text) 7%, transparent) 0 25%, transparent 0 50%) 0 0 / 22px 22px; }
+.viewer-image.fit { max-width: 100%; max-height: 100%; object-fit: contain; }

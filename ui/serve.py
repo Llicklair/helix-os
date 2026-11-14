@@ -43,6 +43,9 @@ import time
 
 import serve_network  # ampliacion.md, R2: GET and POST /network
 import serve_system  # ampliacion.md, S2: /sound, /time, /power, /system and /processes
+import serve_files  # F1 (docs/ampliacion.md): /files, the person's own files
+import serve_guard  # F1 and T1: the session's key, which /files and /pty ask for
+import serve_pty    # T1: /pty, the person's shell on a pseudoterminal
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 DEFAULT = os.path.join(HERE, "composition.json")
@@ -323,7 +326,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.reply(423, json.dumps({"locked": True, "error": "the desktop is locked"}))
         return True
 
+    def extra(self, method):
+        """F1 and T1 (docs/ampliacion.md): the session's key (/?key=), /files and /pty, each in its
+        own module; while the desktop is locked, refused as everything else (423)."""
+        path, _, query = self.path.partition("?")
+        if serve_guard.enter(self, method, path, query):
+            return True
+        for part in (serve_files, serve_pty):
+            if part.owns(path):
+                if not self.locked_out(method, path):
+                    part.handle(self, method, path, query)
+                return True
+        return False
+
     def do_GET(self):
+        if self.extra("GET"):
+            return None
         path, _, query = self.path.partition("?")
         if path == "/lock":
             # The lock screen says whose desktop it is (hito I4), as a lock screen does.
@@ -373,7 +391,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return None
         return json.loads(self.rfile.read(size))
 
+    def do_DELETE(self):
+        if not self.extra("DELETE"):
+            self.reply(404, "not found\n", "text/plain")
+
     def do_POST(self):
+        if self.extra("POST"):
+            return None
         if self.locked_out("POST", self.path):
             return None
         try:
@@ -507,10 +531,11 @@ def main():
     ap.add_argument("--net-root", help="read /sys/class/net, /proc/net/route, resolv.conf and proposals under DIR")
     ap.add_argument("--proc-root", help="read /proc, /etc/passwd and /etc/helix/version under DIR")
     ap.add_argument("--zoneinfo", help="the zone files (TZif) to use instead of /usr/share/zoneinfo")
-    ap.add_argument("--home", help="the person's home, where the zone is kept (on Hélix: HOME)")
     ap.add_argument("--sound-socket", help="helix-sound's socket (/tmp/helix/sound.sock)")
     ap.add_argument("--launch-socket", help="helix-launch's control socket (/tmp/helix/launch.sock)")
     ap.add_argument("--time-socket", help="helix-time's socket (/tmp/helix/time.sock)")
+    for part in (serve_files, serve_pty, serve_guard):
+        part.add_arguments(ap)  # --home, --terminal, --key-file
     args = ap.parse_args()
     IDLE_LOCK_S = args.idle_lock
     if args.state_dir:
@@ -530,6 +555,11 @@ def main():
                            home=args.home, power_dir=POWER_DIR, zones=ZONES, zoneinfo_dir=args.zoneinfo,
                            sound_socket=args.sound_socket, launch_socket=args.launch_socket, time_socket=args.time_socket)
     LOCK = Lock()
+    # F1 and T1: the person's files and shell, only for the page that has the session's key.
+    serve_files.configure(args.home)
+    serve_pty.configure(args.terminal, args.home)
+    if args.home or args.terminal:
+        serve_guard.configure(args.key_file or os.path.join(args.state_dir or HERE, "key.local.json"), args.port)
     if args.run:
         Handler.run = os.path.basename(os.path.normpath(args.run))
         Handler.status_path = os.path.join(args.run, "control", "status.json")

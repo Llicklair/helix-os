@@ -11,6 +11,9 @@ funciona todavía**, y la propia interfaz dice qué no.
 ```bash
 python ui/serve.py --run lab/out/gate-1b-wide     # y abre http://127.0.0.1:8090
 python ui/serve.py                                # sin conexión con el sistema inmune
+# F1 y T1: tus ficheros y tu intérprete (este último solo en Linux o en Hélix). Abre la `url`
+# que deja --key-file: lleva la llave de la sesión
+python ui/serve.py --home "$HOME" --terminal --key-file /tmp/helix-ui-key.json
 ```
 
 ## Qué toma del whitepaper
@@ -40,8 +43,9 @@ De otros sistemas toma:
 | Funciona | No funciona todavía |
 |---|---|
 | Ventanas (mover, media pantalla, maximizar, minimizar, redimensionar), barra de tareas, inicio, notificaciones, bloqueo, menú contextual | El navegador: solo explica por qué no hay red |
-| *Archivos*, *Notas* y *Papelera*, sobre un sistema de ficheros de prueba guardado en tu navegador | El sistema de ficheros real |
-| *Ajustes*: modo, acento, fondo, barra arriba o abajo, permisos | *Terminal*: es un cascarón |
+| *Archivos*, *Notas* y *Papelera*: con `--home`, sobre tus ficheros de verdad, con la papelera de freedesktop.org y un visor de imágenes (F1); sin él, sobre un sistema de ficheros de prueba | La nota rápida y el *Calendario*, sobre los ficheros de verdad |
+| *Ajustes*: modo, acento, fondo, barra arriba o abajo, permisos | |
+| *Terminal*: con `--terminal`, tu intérprete por un pseudoterminal, con un emulador propio y pestañas (T1); sin él, órdenes propias | El ratón para los programas de la terminal |
 | *Seguridad*: el sistema inmune en directo, explicado para personas, con los detalles técnicos plegados, y notificaciones cuando algo escala o el kernel bloquea | Revertir o tolerar desde la interfaz: hoy es `helix revert <pid> --why …` (R3: una persona, con un motivo) |
 | El agente: abrir y cerrar apps, modo, acento, fondo, barra, anclar y desanclar, «¿qué pasa?», «¿qué es…?» | Lenguaje natural de verdad (hace falta un modelo local) |
 
@@ -60,3 +64,11 @@ De otros sistemas toma:
   `/time`, `/power`, `/system` y `/processes`), que importa `serve.py`; y en la página
   `network.js`, `sound.js`, `datetime.js`, `power.js`, `system.js` y `system.css`. Se prueban con
   `python ui/test/settings_test.py` (Playwright) y `python ui/test/serve_system_test.py`.
+- F1 y T1 (`docs/ampliacion.md`): `serve_files.py` (`/files`), `serve_pty.py` (`/pty`) y
+  `serve_guard.py` (la llave de la sesión), que `serve.py` importa; `files.js`, `files.css` y
+  `viewer.js` (*Archivos*, *Notas*, *Papelera* y el visor sobre los ficheros de verdad); `vt.js`
+  (el emulador de terminal, sin DOM), `vtview.js` (cómo se ve y sus teclas) y `vt.css`.
+- Pruebas: `test/desktop_test.py` (hito H), `test/files_test.py` (F1.1, `--linux` con `serve.py`
+  en un contenedor), `test/terminal_test.py` (T1.1 y T1.2), `test/serve_files_test.py`,
+  `test/vt_test.mjs` (con `node --test`) y `test/session_check.py` (F1.2, F1.3 y T1.3, dentro de
+  Hélix).

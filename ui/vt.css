@@ -1,0 +1,56 @@
+/* T1 (docs/ampliacion.md): the Terminal over the person's shell (ui/vtview.js). The 16 colors
+   are the theme's; the other 240 of the 256 and the 24-bit ones come inline. */
+.vt-body { padding: 4px 10px 10px; overflow: hidden; }
+.vt-app { display: flex; flex-direction: column; height: 100%; }
+.vt-tabs { display: flex; gap: 4px; align-items: center; margin-bottom: 6px; overflow-x: auto; flex: none; }
+.vt-tab { display: flex; align-items: center; border-radius: 10px; border: 1px solid var(--edge); background: transparent; max-width: 220px; }
+.vt-tab.on { background: color-mix(in srgb, var(--accent) 16%, transparent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+.vt-tab.unseen .vt-tab-name { color: var(--accent); }
+.vt-tab.ended .vt-tab-name { color: var(--faint); }
+.vt-tab button { border: 0; background: transparent; color: var(--text); cursor: pointer; font: 12.5px var(--font); }
+.vt-tab-name { padding: 4px 6px 4px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vt-tab-close { padding: 2px 8px 4px 2px; color: var(--muted) !important; }
+.vt-tab-close:hover { color: var(--text) !important; }
+.vt-tab-new { width: 28px; height: 28px; border-radius: 10px; border: 1px solid var(--edge); background: transparent; color: var(--muted); cursor: pointer; font-size: 16px; }
+.vt-tab-new:hover { color: var(--text); background: var(--glass-hi); }
+.vt-stage { position: relative; flex: 1; min-height: 0; }
+
+.vt {
+  --vt-bg: #0b1016; --vt-fg: #d8e1ea; --vt-cursor: #3df5c4; --vt-sel: rgba(90, 169, 255, .38);
+  --vt-0: #1f262e; --vt-1: #e25563; --vt-2: #4cc28a; --vt-3: #d6b24b; --vt-4: #4f8fe6; --vt-5: #b07de0; --vt-6: #3dbac5; --vt-7: #c4ccd6;
+  --vt-8: #5d6874; --vt-9: #ff7f8a; --vt-10: #7ddfa8; --vt-11: #f0cf6c; --vt-12: #7cb1ff; --vt-13: #cea2ff; --vt-14: #70dbe4; --vt-15: #f3f6f9;
+  position: absolute; inset: 0; overflow: hidden; border-radius: 12px; border: 1px solid var(--edge); padding: 8px 10px;
+  background: var(--vt-bg); color: var(--vt-fg); cursor: text; font: 13px/17px var(--mono); font-variant-ligatures: none;
+}
+:root[data-mode="light"] .vt {
+  --vt-bg: #f8fafc; --vt-fg: #1b2430; --vt-cursor: #0f8f6f; --vt-sel: rgba(58, 160, 255, .3);
+  --vt-0: #1b2430; --vt-1: #c0303f; --vt-2: #1f8a55; --vt-3: #9a7410; --vt-4: #2763c2; --vt-5: #8340b8; --vt-6: #13838d; --vt-7: #8a96a3;
+  --vt-8: #5d6874; --vt-9: #e0424f; --vt-10: #26a466; --vt-11: #b88a16; --vt-12: #3778e0; --vt-13: #9d55d6; --vt-14: #1a9ba6; --vt-15: #f3f6f9;
+}
+.vt[hidden] { display: none; }
+.vt.bell { box-shadow: inset 0 0 0 2px var(--vt-cursor); }
+.vt-rows { position: relative; height: 100%; overflow: hidden; white-space: pre; line-height: 17px; }
+.vt-row { height: 17px; white-space: pre; overflow: hidden; }
+.vt-probe { position: absolute; visibility: hidden; white-space: pre; left: 0; top: 0; }
+.vt-input { position: absolute; left: 10px; top: 8px; width: 1px; height: 17px; padding: 0; border: 0; margin: 0; opacity: 0; resize: none; overflow: hidden; outline: none; }
+.vt-back { position: absolute; right: 14px; bottom: 10px; padding: 2px 10px; border-radius: 10px; font: 12px var(--font);
+  background: color-mix(in srgb, var(--vt-fg) 14%, var(--vt-bg)); color: var(--vt-fg); pointer-events: none; }
+
+.vt .b { font-weight: 700; } .vt .i { font-style: italic; } .vt .d { opacity: .62; }
+.vt .u { text-decoration: underline; } .vt .s { text-decoration: line-through; } .vt .u.s { text-decoration: underline line-through; }
+.vt .h { color: transparent !important; }
+.vt .w { display: inline-block; width: calc(var(--cw) * 2); overflow: hidden; vertical-align: top; }
+.vt .ffg { color: var(--vt-fg); } .vt .fbg { color: var(--vt-bg); } .vt .gfg { background: var(--vt-fg); } .vt .gbg { background: var(--vt-bg); }
+.vt .f0 { color: var(--vt-0); } .vt .f1 { color: var(--vt-1); } .vt .f2 { color: var(--vt-2); } .vt .f3 { color: var(--vt-3); }
+.vt .f4 { color: var(--vt-4); } .vt .f5 { color: var(--vt-5); } .vt .f6 { color: var(--vt-6); } .vt .f7 { color: var(--vt-7); }
+.vt .f8 { color: var(--vt-8); } .vt .f9 { color: var(--vt-9); } .vt .f10 { color: var(--vt-10); } .vt .f11 { color: var(--vt-11); }
+.vt .f12 { color: var(--vt-12); } .vt .f13 { color: var(--vt-13); } .vt .f14 { color: var(--vt-14); } .vt .f15 { color: var(--vt-15); }
+.vt .g0 { background: var(--vt-0); } .vt .g1 { background: var(--vt-1); } .vt .g2 { background: var(--vt-2); } .vt .g3 { background: var(--vt-3); }
+.vt .g4 { background: var(--vt-4); } .vt .g5 { background: var(--vt-5); } .vt .g6 { background: var(--vt-6); } .vt .g7 { background: var(--vt-7); }
+.vt .g8 { background: var(--vt-8); } .vt .g9 { background: var(--vt-9); } .vt .g10 { background: var(--vt-10); } .vt .g11 { background: var(--vt-11); }
+.vt .g12 { background: var(--vt-12); } .vt .g13 { background: var(--vt-13); } .vt .g14 { background: var(--vt-14); } .vt .g15 { background: var(--vt-15); }
+.vt .cur { outline: 1px solid var(--vt-cursor); outline-offset: -1px; }
+.vt.focused .cur { background: var(--vt-cursor); color: var(--vt-bg); outline: 0; }
+.vt.focused .cur.under { background: transparent; color: inherit; box-shadow: inset 0 -2px 0 var(--vt-cursor); }
+.vt.focused .cur.bar { background: transparent; color: inherit; box-shadow: inset 2px 0 0 var(--vt-cursor); }
+.vt .sel { background: var(--vt-sel) !important; }

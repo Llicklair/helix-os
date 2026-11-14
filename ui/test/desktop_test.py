@@ -9,6 +9,7 @@ equipo» with a machine back on its version after an update that did not come up
     python ui/test/desktop_test.py [OUT]
 """
 
+import ast
 import json
 import os
 import re
@@ -82,6 +83,23 @@ class Server:
                 return json.load(f)
         except (OSError, ValueError):
             return None
+
+
+def program_calls(name):
+    """What a module of ui/ calls that runs a program (os.exec*, os.spawn*, os.posix_spawn*,
+    os.fork*, os.system, os.popen), and the modules for it that it imports (subprocess, pty)."""
+    with open(os.path.join(UI, name), encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    found = []
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "os" and re.match(r"(exec|spawn|posix_spawn|fork|system|popen)", node.func.attr)):
+            found.append("os." + node.func.attr)
+        if isinstance(node, ast.Import):
+            found += [f"import {a.name}" for a in node.names if a.name in ("subprocess", "pty", "multiprocessing")]
+        if isinstance(node, ast.ImportFrom) and node.module in ("subprocess", "pty", "multiprocessing"):
+            found.append(f"import {node.module}")
+    return found
 
 
 def open_app(page, name):
@@ -299,8 +317,11 @@ def main():
         system = json.loads(urllib.request.urlopen(server.url + "/system").read())
         machine = (outputs["uname"].startswith("núcleo ") and outputs["free"].startswith("total ")) if system.get("available") \
             else ("fuera de un equipo" in outputs["uname"] and "no hay" in outputs["ps"])
-        no_exec = not re.search(r"\b(subprocess|os\.system|os\.popen|os\.exec\w*|os\.spawn\w*|pty)\b",
-                                open(os.path.join(UI, "serve.py"), encoding="utf-8").read())
+        # T1 (docs/ampliacion.md, note of 2026-11-14): with --terminal, serve.py runs one program, the
+        # person's shell, by serve_pty.py's only execve; without it, it runs none.
+        no_exec = (program_calls("serve.py") == [] and program_calls("serve_files.py") == [] and program_calls("serve_guard.py") == []
+                   and sorted(program_calls("serve_pty.py")) == ["os.execve", "os.forkpty"]
+                   and server.status("POST", "/pty", {"cols": 80, "rows": 24}) == 404)
         terminal_ok = (outputs["pwd"] == "/Documentos" and "Bienvenida.txt" in outputs["ls"] and outputs["ls prueba"] == ""
                        and "b.txt" in outputs["ls /Descargas"] and "/Documentos/Ideas.txt" in outputs["find / *.txt"]
                        and "sistema inmune" in outputs["grep sistema"] and "LID-DS" in outputs["cat Ideas.txt"]
@@ -311,7 +332,7 @@ def main():
         check("H2 the Terminal", terminal_ok,
               f"pwd {outputs['pwd']!r}; mkdir, touch, mv, cp and rm left on the machine Descargas/b.txt, an empty Documentos/prueba and b.txt in the Papelera; "
               f"find, grep and cat read the files; uname {outputs['uname']!r} and free {outputs['free']!r}, as /system says; "
-              f"`bash` refused; serve.py has no way to run a program ({no_exec})")
+              f"`bash` refused; serve.py runs no program, serve_pty.py only the shell's execve, and without --terminal POST /pty is 404 ({no_exec})")
         page.wait_for_timeout(400)  # the opening animations
         page.screenshot(path=os.path.join(OUT, "terminal.png"))
         close_app(page, "Terminal")

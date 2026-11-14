@@ -1,6 +1,7 @@
 // The shell's apps. Each says what it is for, who answers for it and what it may touch
 // (its capabilities); `mount(body, sys, arg)` fills its window and may return an `update`
 // that the shell calls when the composition or the live state changes.
+import { mountFiles, mountNotes, mountTrash, realFiles } from "./files.js";
 import { addAlarm, addTimer, cancelTimer, clockData, onClockChange, removeAlarm, toggleAlarm } from "./clock.js";
 import { datetimePanel } from "./datetime.js";
 import { icon } from "./icons.js";
@@ -9,8 +10,9 @@ import { hasPassword, lockState, setPassword } from "./session.js";
 import { soundControls } from "./sound.js";
 import { aboutPage, bytes, stateWord } from "./system.js";
 import { chooseSetup, setupState } from "./setup.js";
-import { makeTerminal } from "./terminal.js";
+import { makeTerminal, mountTerminal, realTerminal } from "./terminal.js";
 import { PLACES, vfs } from "./vfs.js";
+import { viewerApp } from "./viewer.js";
 
 const VERB = { read: "leer", write: "escribir en", connect: "conectarse al puerto", exec: "ejecutar" };
 const RANK = { log: 1, watch: 2, limit: 3, isolate: 4 };
@@ -111,6 +113,7 @@ export function makeApps(sys) {
       purpose: "Ver, abrir, organizar y buscar tus documentos.",
       responsible: "Hélix", caps: ["leer y escribir tus documentos"], needsGrant: true,
       mount(body, _sys, arg) {
+        if (realFiles()) return mountFiles(body, sys, arg); // F1: the person's own files
         let path = arg?.path || ["Documentos"];
         let selected = null;
         let asking = null;   // the form of a rename, move or copy, while it is open
@@ -224,6 +227,7 @@ export function makeApps(sys) {
       purpose: "Escribir y guardar notas de texto en tus documentos.",
       responsible: "Hélix", caps: ["escribir en tus documentos"],
       mount(body, _sys, arg) {
+        if (realFiles()) return mountNotes(body, sys, arg); // F1
         let path = arg?.path || null;
         const folder = arg?.folder || ["Documentos"];
         const name = el("input", { class: "name", "aria-label": "Nombre de la nota", value: path ? path.at(-1) : "Nota nueva.txt" });
@@ -579,9 +583,15 @@ export function makeApps(sys) {
 
     terminal: {
       name: "Terminal", icon: "terminal", aliases: ["terminal", "consola", "shell"],
-      purpose: "Órdenes de texto sobre tus archivos y el equipo, con capacidades explícitas: no ejecuta programas.",
-      responsible: "tú", caps: ["leer y escribir tus documentos", "leer el estado del equipo"],
+      // T1: with the server's --terminal, the person's own shell (terminal.js); without it, H2's.
+      get purpose() {
+        return realTerminal() ? "Tu intérprete de órdenes, en tu carpeta personal: lo que corre ahí lo hace como tú."
+          : "Órdenes de texto sobre tus archivos y el equipo, con capacidades explícitas: no ejecuta programas.";
+      },
+      responsible: "tú",
+      get caps() { return realTerminal() ? ["ejecutar programas como tú"] : ["leer y escribir tus documentos", "leer el estado del equipo"]; },
       mount(body) {
+        if (realTerminal()) return mountTerminal(body, sys);
         const term = makeTerminal();
         const out = el("div", { class: "term", role: "log", "aria-live": "polite", text: "Escribe help para ver las órdenes.\n" + term.prompt() });
         const input = el("input", { class: "term-input", "aria-label": "Orden", placeholder: "escribe una orden y pulsa Intro", autocomplete: "off", spellcheck: "false" });
@@ -616,6 +626,7 @@ export function makeApps(sys) {
       purpose: "Lo que borras espera aquí hasta que vacíes la papelera.",
       responsible: "tú", caps: ["escribir en tus documentos"],
       mount(body) {
+        if (realFiles()) return mountTrash(body, sys); // F1: freedesktop.org's trash
         const draw = () => {
           const items = vfs.list(["Papelera"]);
           body.replaceChildren(
@@ -629,6 +640,8 @@ export function makeApps(sys) {
         return draw;
       },
     },
+
+    viewer: viewerApp(sys), // F1
 
     composition: {
       name: "Composición", icon: "sparkle", aliases: ["composicion", "historial", "fichero del escritorio"],
