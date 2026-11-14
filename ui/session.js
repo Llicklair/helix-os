@@ -40,8 +40,11 @@ function showLock(user) {
   $("lock-user").textContent = user || state.user || "";
   const tick = () => {
     const d = new Date();
-    $("lock-time").textContent = d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" });
-    const date = d.toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long" });
+    // On Hélix, the person's zone (S2), which the server says; else the page's own.
+    let zone = state.timezone ? { timeZone: state.timezone } : {};
+    try { d.toLocaleTimeString("es-ES", zone); } catch { zone = {}; }
+    $("lock-time").textContent = d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit", ...zone });
+    const date = d.toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long", ...zone });
     $("lock-date").textContent = date.charAt(0).toUpperCase() + date.slice(1);
   };
   tick();

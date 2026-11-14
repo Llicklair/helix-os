@@ -800,9 +800,17 @@ async function main() {
   $("power-menu").replaceChildren(
     el("button", { class: "power-item", type: "button", on: { click: () => askPower("reboot") } }, icon("helix", 16), el("span", { text: "Reiniciar" })),
     el("button", { class: "power-item", type: "button", on: { click: () => askPower("poweroff") } }, icon("power", 16), el("span", { text: "Apagar" })));
-  // L1: on Hélix's own kernel, the session can end from here too.
-  sessionInfo().then((who) => {
-    if (who?.can_logout) $("power-menu").prepend(el("button", { class: "power-item", type: "button", on: { click: askLogout } }, icon("lock", 16), el("span", { text: "Cerrar sesión" })));
+  // L1: «Cerrar sesión» (on Hélix's own kernel) and «Bloquear», by S2's power.js where it is
+  // there (addPowerItem); without it, «Cerrar sesión» goes first in this menu.
+  sessionInfo().then(async (who) => {
+    const items = [{ id: "lock", label: "Bloquear", icon: "lock", run: () => lock() }];
+    if (who?.can_logout) items.unshift({ id: "logout", label: "Cerrar sesión", icon: "lock", run: askLogout });
+    let power = null;
+    try { power = await import("./power.js"); } catch { /* not here */ }
+    for (const item of items) {
+      if (power?.addPowerItem) power.addPowerItem(item);
+      else if (item.id === "logout") $("power-menu").prepend(el("button", { class: "power-item", type: "button", on: { click: item.run } }, icon(item.icon, 16), el("span", { text: item.label })));
+    }
   });
   $("start-input").addEventListener("input", (e) => filterStart(e.target.value));
   $("start-input").addEventListener("keydown", (e) => {

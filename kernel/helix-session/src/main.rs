@@ -41,7 +41,7 @@ const ORIGIN: &str = "http://127.0.0.1:8090";
 const PORT: u16 = 8090;
 /// What Hélix's rules ask of WebKit (kernel/desktop.sh, hito N13): no JIT, Mesa's softpipe, Skia
 /// on the CPU, no DMA-BUF nor compositing, no GStreamer plugins.
-const KIOSK_ENV: [(&str, &str); 8] = [
+const KIOSK_ENV: [(&str, &str); 7] = [
     ("JSC_useJIT", "0"),
     ("GALLIUM_DRIVER", "softpipe"),
     ("DRAW_USE_LLVM", "0"),
@@ -49,10 +49,12 @@ const KIOSK_ENV: [(&str, &str); 8] = [
     ("WEBKIT_DISABLE_DMABUF_RENDERER", "1"),
     ("WEBKIT_DISABLE_COMPOSITING_MODE", "1"),
     ("GST_PLUGIN_SYSTEM_PATH_1_0", "/nonexistent"),
-    ("TZ", "Europe/Madrid"),
 ];
 /// How many times the session starts its server or its kiosk again before it ends itself.
 const RESTARTS: u32 = 3;
+/// The zone of a session whose person did not choose one (S2 keeps theirs in
+/// ~/.config/helix/timezone), and the greeter's: kernel/desktop.sh's.
+const ZONE: &str = "Europe/Madrid";
 
 fn say(text: &str) {
     println!("helix-session: {text}");
@@ -246,7 +248,7 @@ impl Greeter {
     fn kiosk(home: &str, token: &str) -> Result<(Child, std::process::ChildStdout), String> {
         let (way, kept) = display()?;
         let url = format!("{ORIGIN}/greeter.html?token={token}");
-        let env = [("HOME", home.to_string()), ("XDG_RUNTIME_DIR", format!("{RUN}/run"))];
+        let env = [("HOME", home.to_string()), ("XDG_RUNTIME_DIR", format!("{RUN}/run")), ("TZ", ZONE.to_string())];
         let mut child = kiosk(&url, kept, &env, Stdio::piped());
         sys::close(kept);
         drop(way);
@@ -344,6 +346,68 @@ fn greeter(listener: &UnixListener) -> Result<Entered, String> {
     }
 }
 
+/// What a session may ask of the system's services, whose sockets are the system's account's and
+/// no person's (L1's design, 2026-11-14): the socket, if this line may go there. Only powering
+/// off or rebooting of helix-launch (never stopping a service); helix-sound's volume (its HVOL
+/// lines) and helix-time's (S2's), one short line each.
+fn brokered(service: &str, line: &str) -> Option<&'static str> {
+    if line.is_empty() || line.len() > 200 || line.contains(['\n', '\0']) {
+        return None;
+    }
+    match service {
+        "launch" if line == "poweroff" || line == "reboot" => Some("/tmp/helix/launch.sock"),
+        "sound" if line.starts_with("HVOL") => Some("/tmp/helix/sound.sock"),
+        "time" => Some("/tmp/helix/time.sock"),
+        _ => None,
+    }
+}
+
+/// The line, to its service, as the system's account; what the service answers (64 KiB at most,
+/// until it closes or 3 s go by).
+fn broker(service: &str, line: &str) -> Vec<u8> {
+    let Some(path) = brokered(service, line) else { return b"error not something a session may ask".to_vec() };
+    let mut s = match UnixStream::connect(path) {
+        Ok(s) => s,
+        Err(e) => return format!("error {path}: {e}").into_bytes(),
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+    if s.write_all(format!("{line}\n").as_bytes()).is_err() {
+        return format!("error {path}: could not write").into_bytes();
+    }
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    while out.len() < 65_536 {
+        match s.read(&mut buf) {
+            Ok(n) if n > 0 => out.extend_from_slice(&buf[..n]),
+            _ => break,
+        }
+    }
+    out
+}
+
+/// `answer N\n` and N bytes.
+fn answer(to: &mut UnixStream, bytes: &[u8]) {
+    let _ = to.write_all(format!("answer {}\n", bytes.len()).as_bytes());
+    let _ = to.write_all(bytes);
+}
+
+/// The N bytes after an `answer N` line, waiting at most 10 s.
+fn answered(from: &mut UnixStream) -> Option<Vec<u8>> {
+    let n: usize = line(from, 10_000)?.strip_prefix("answer ")?.parse().ok()?;
+    let mut out = vec![0u8; n.min(65_536)];
+    let mut at = 0;
+    while at < out.len() {
+        if sys::poll(&[(from.as_raw_fd(), sys::POLLIN)], 10_000)[0] == 0 {
+            return None;
+        }
+        match from.read(&mut out[at..]) {
+            Ok(k) if k > 0 => at += k,
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
 /// A session, until it ends: what it asks on its link is served meanwhile.
 fn session(mut e: Entered) {
     say(&format!("session {} started (process {})", e.name, e.pid));
@@ -372,6 +436,13 @@ fn session(mut e: Entered) {
                 }
             }
             Some(l) if l == "ready" => say(&format!("session {} ready", e.name)),
+            // Only the session there is (one at a time: the one at the screen) asks.
+            Some(l) if l.starts_with("ask ") => {
+                let (service, what) = l[4..].split_once(' ').unwrap_or((&l[4..], ""));
+                let got = broker(service, what);
+                say(&format!("session {} asked {service} {what:?}: {} bytes", e.name, got.len()));
+                answer(&mut e.link, &got);
+            }
             Some(other) => say(&format!("session {} said {other:?}", e.name)),
             None => {}
         }
@@ -480,6 +551,14 @@ fn session_main(name: &str) -> ! {
     let state = format!("{home}/.config/helix-desktop");
     let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&state);
     let token = sys::random_hex(16);
+    // S2: the person's zone, for everything of the session.
+    let zone = std::fs::read_to_string(format!("{home}/.config/helix/timezone"))
+        .ok()
+        .map(|z| z.trim().to_string())
+        .filter(|z| {
+            !z.is_empty() && !z.contains("..") && z.chars().all(|c| c.is_ascii_alphanumeric() || "_+-/".contains(c))
+        })
+        .unwrap_or_else(|| ZONE.to_string());
     let (mut theirs, serve_end) = UnixStream::pair().expect("a socketpair");
     let kept_link = sys::dup(serve_end.as_raw_fd());
     drop(serve_end);
@@ -489,6 +568,7 @@ fn session_main(name: &str) -> ! {
         ("LOGNAME", name.to_string()),
         ("SHELL", shell.clone()),
         ("XDG_RUNTIME_DIR", run.clone()),
+        ("TZ", zone.clone()),
     ];
     let start_server = |kept_link: RawFd| {
         // Only serve.py gets its link: closed on exec again once it started.
@@ -498,7 +578,7 @@ fn session_main(name: &str) -> ! {
         for (k, v) in &env {
             c.env(k, v);
         }
-        c.env("TZ", "Europe/Madrid").env("HELIX_SESSION_TOKEN", &token).env("HELIX_SESSION_FD", kept_link.to_string());
+        c.env("HELIX_SESSION_TOKEN", &token).env("HELIX_SESSION_FD", kept_link.to_string());
         let started = c.current_dir(&home).spawn();
         sys::cloexec(kept_link, true);
         started
@@ -530,6 +610,11 @@ fn session_main(name: &str) -> ! {
         if got[0] != 0 {
             match line(&mut theirs, 1000).as_deref() {
                 Some("logout") => log_out(&mut [&mut server, &mut desk]),
+                // L1: a system service, through the manager (`ask SERVICE LINE`).
+                Some(l) if l.starts_with("ask ") => {
+                    let got = link.write_all(format!("{l}\n").as_bytes()).ok().and_then(|_| answered(&mut link));
+                    answer(&mut theirs, &got.unwrap_or_else(|| b"error the session manager did not answer".to_vec()));
+                }
                 Some("wayland") => match more_display(&mut link) {
                     Some(fd) => {
                         sys::send_fd(theirs.as_raw_fd(), b"ok\n", fd);

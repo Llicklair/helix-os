@@ -234,6 +234,45 @@ def wayland_fd():
     return session_request("wayland")[1]
 
 
+def broker(service, line):
+    """A line to a system service whose socket is the system's account's (S2: `launch` for
+    poweroff and reboot, `sound` for helix-sound's HVOL lines, `time` for helix-time), through the
+    session and helix-session, which checks what may go: the service's answer, as text, or None
+    off a session of Hélix. An answer starting with "error " is helix-session's."""
+    if SESSION_SOCKET is None or "\n" in line:
+        return None
+    with SESSION_LOCK:
+        try:
+            SESSION_SOCKET.settimeout(15)
+            SESSION_SOCKET.sendall(f"ask {service} {line}\n".encode())
+            head = b""
+            while not head.endswith(b"\n") and len(head) < 64:
+                got = SESSION_SOCKET.recv(1)
+                if not got:
+                    return None
+                head += got
+            n = int(head.decode().split()[1])
+            body = b""
+            while len(body) < n:
+                got = SESSION_SOCKET.recv(n - len(body))
+                if not got:
+                    break
+                body += got
+            return body.decode("utf-8", "replace")
+        except (OSError, ValueError, IndexError) as e:
+            say(f"session: ask {service}: {e}")
+            return None
+
+
+def person_zone():
+    """S2: the zone the person chose (~/.config/helix/timezone), or None."""
+    try:
+        zone = open(os.path.join(os.environ.get("HOME", ""), ".config", "helix", "timezone"), encoding="utf-8").read().strip()
+    except OSError:
+        return None
+    return zone if zone and ".." not in zone and all(c.isalnum() or c in "_+-/" for c in zone) else None
+
+
 def _write_device(name, text):
     """Writes `text` to /dev/helix/NAME in one write: None, or the errno."""
     try:
@@ -349,7 +388,8 @@ def make_lock(Lock):
             return {"account": True}
 
         def state(self):
-            return dict(super().state(), account=True)
+            # The lock screen's clock goes by the person's zone (S2), not the kiosk's.
+            return dict(super().state(), account=True, timezone=person_zone())
 
         def _check(self, password):
             if not isinstance(password, str) or not password or "\n" in password:

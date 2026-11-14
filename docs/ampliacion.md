@@ -1582,6 +1582,17 @@ verdad arranca en su pantalla gráfica, y la consola queda para cuando hace falt
   `helix-system`, el secreto de su `serve.py`), pero si se queda con el puerto 8090, la siguiente
   sesión no arranca. Hace falta que el núcleo cierre una sesión entera (una señal a todo lo que
   salió de un `/dev/helix/login`): queda para después.
+- **Nota** (2026-11-14, después de este diseño y antes de probarlo, a petición de la línea de los
+  ajustes, S2): los servicios del sistema (`helix-launch`, `helix-sound`, `helix-time`) tienen sus
+  sockets en `/tmp/helix`, de la cuenta del sistema; abrirlos a todos dejaría a cualquier programa
+  apagar el equipo o parar servicios. El `serve.py` de una persona no los abre: le pide a su sesión
+  `ask SERVICIO LÍNEA` por su enlace (`HELIX_SESSION_FD`, que solo tiene él), la sesión se lo pasa
+  al gestor, y el gestor, como cuenta del sistema, lo manda al socket y devuelve la respuesta
+  (`answer N` y N bytes). Solo lo pide la sesión que hay, que es la que está en la pantalla (una a
+  la vez), y solo pasa lo permitido: de `launch`, `poweroff` y `reboot` (nunca parar un servicio);
+  de `sound`, las líneas `HVOL` del volumen; de `time`, una línea corta. En `serve_session.py`,
+  `broker(servicio, línea)`. La zona horaria de la persona (`~/.config/helix/timezone`, de S2) va en
+  `TZ` a todo lo de su sesión, y el reloj de la pantalla de bloqueo la usa.
 - **La prueba** (`kernel/l1.sh`, `l1.py`, `tests_l1.rs`): el arranque del sistema de B1 con un
   volumen de datos (`/home/ana`), y `l1.boot`. QMP hace de persona con el teclado (y Super, Intro,
   las flechas). El núcleo de prueba lee los registros (`sesiones.log`, los de `serve.py`) y
