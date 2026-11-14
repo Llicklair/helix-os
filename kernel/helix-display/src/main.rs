@@ -394,7 +394,8 @@ impl Server {
             // damage (surface coordinates) and damage_buffer (the buffer's): the same, at scale 1.
             (Kind::Surface, 2 | 9) => {
                 let r = a.rect()?;
-                let r = Rect::new(r.x.max(-(1 << 20)), r.y.max(-(1 << 20)), r.w.clamp(0, 1 << 20), r.h.clamp(0, 1 << 20));
+                let r =
+                    Rect::new(r.x.max(-(1 << 20)), r.y.max(-(1 << 20)), r.w.clamp(0, 1 << 20), r.h.clamp(0, 1 << 20));
                 self.client(c).surface(id)?.damage.push(r);
             }
             (Kind::Surface, 3) => {
@@ -591,7 +592,8 @@ impl Server {
                 let surf = cl.surface(s)?;
                 surf.role = Role::Popup;
                 if let Some(ps) = parent_surface {
-                    surf.popup = Some(Popup { object: p, parent: ps, positioner: pos, rel: Rect::default(), grab: false });
+                    surf.popup =
+                        Some(Popup { object: p, parent: ps, positioner: pos, rel: Rect::default(), grab: false });
                 } else {
                     // Without a parent (layer-shell's way), it has nowhere to go: it is told it closed.
                     cl.send(Ev::new(p, 1));
@@ -641,7 +643,12 @@ impl Server {
             (Kind::DecoManager, 1) => {
                 let (d, t) = (a.u()?, a.u()?);
                 let cl = self.client(c);
-                let s = cl.objects.get(&t).filter(|o| o.kind == Kind::Toplevel).map(|o| o.surface).ok_or("a decoration of no toplevel")?;
+                let s = cl
+                    .objects
+                    .get(&t)
+                    .filter(|o| o.kind == Kind::Toplevel)
+                    .map(|o| o.surface)
+                    .ok_or("a decoration of no toplevel")?;
                 cl.new_object(d, Kind::Decoration, version, s)?;
                 self.decorate(c, s, Deco::Server, Some(d));
             }
@@ -1032,7 +1039,12 @@ impl Server {
             .popups
             .iter()
             .filter(|p| p.0 == c)
-            .filter(|p| self.clients[c].as_ref().and_then(|cl| cl.surfaces.get(&p.1)?.popup.as_ref()).is_some_and(|x| x.parent == s))
+            .filter(|p| {
+                self.clients[c]
+                    .as_ref()
+                    .and_then(|cl| cl.surfaces.get(&p.1)?.popup.as_ref())
+                    .is_some_and(|x| x.parent == s)
+            })
             .map(|p| p.1)
             .collect();
         for child in children {
@@ -1264,7 +1276,9 @@ impl Server {
                 return;
             }
             Ok(n) => n,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::Interrupted => return,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::Interrupted => {
+                return;
+            }
             Err(_) => {
                 self.controls[k].gone = true;
                 return;
@@ -1481,7 +1495,13 @@ fn main() {
                     continue;
                 }
                 let _ = stream.set_nonblocking(true);
-                server.controls.push(Control { stream, input: Vec::new(), out: Vec::new(), watching: false, gone: false });
+                server.controls.push(Control {
+                    stream,
+                    input: Vec::new(),
+                    out: Vec::new(),
+                    watching: false,
+                    gone: false,
+                });
             }
         }
         for (i, d) in devices.iter().enumerate() {

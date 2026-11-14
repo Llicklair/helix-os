@@ -90,7 +90,8 @@ impl Screen {
         let (x0, w) = (r.x as usize, r.w as usize);
         for y in r.y as usize..r.bottom() as usize {
             let line = &self.canvas[y * self.width + x0..y * self.width + x0 + w];
-            let to = unsafe { std::slice::from_raw_parts_mut((self.fb.ptr.add(y * self.stride) as *mut u32).add(x0), w) };
+            let to =
+                unsafe { std::slice::from_raw_parts_mut((self.fb.ptr.add(y * self.stride) as *mut u32).add(x0), w) };
             if self.swap {
                 for (d, &p) in to.iter_mut().zip(line) {
                     *d = (p & 0xff00) | (p >> 16 & 0xff) | (p & 0xff) << 16;

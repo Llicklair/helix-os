@@ -559,7 +559,12 @@ impl Wm {
     /// Who gets the keyboard when the focused window goes: the top window on the screen, else
     /// the desktop.
     fn next_focus(&self) -> Option<u32> {
-        self.stack.iter().rev().copied().find(|&id| self.get(id).is_some_and(|w| !w.minimized && !w.desktop)).or(self.desktop())
+        self.stack
+            .iter()
+            .rev()
+            .copied()
+            .find(|&id| self.get(id).is_some_and(|w| !w.minimized && !w.desktop))
+            .or(self.desktop())
     }
 
     fn set_focus(&mut self, to: Option<u32>, fx: &mut Vec<Effect>) {
@@ -729,7 +734,8 @@ impl Wm {
             return fx;
         }
         self.area = r;
-        let maximized: Vec<u32> = self.wins.iter().filter(|w| w.mapped && w.mode == Mode::Maximized).map(|w| w.id).collect();
+        let maximized: Vec<u32> =
+            self.wins.iter().filter(|w| w.mapped && w.mode == Mode::Maximized).map(|w| w.id).collect();
         for id in maximized {
             self.damage_win(id, &mut fx);
             let w = self.get_mut(id).unwrap();
@@ -966,12 +972,13 @@ impl Wm {
             self.swallowed.insert(code);
             return (true, fx);
         }
-        if alt && code == KEY_F4 {
-            if let Some(f) = self.focus.filter(|&f| self.get(f).is_some_and(|w| !w.desktop)) {
-                fx.push(Effect::Close(f));
-                self.swallowed.insert(code);
-                return (true, fx);
-            }
+        if alt
+            && code == KEY_F4
+            && let Some(f) = self.focus.filter(|&f| self.get(f).is_some_and(|w| !w.desktop))
+        {
+            fx.push(Effect::Close(f));
+            self.swallowed.insert(code);
+            return (true, fx);
         }
         (false, fx)
     }
@@ -1221,14 +1228,24 @@ pub fn place_popup(p: &Positioner, origin: (i32, i32), bounds: Rect) -> Rect {
     let out_x = |r: &Rect| on_screen(r).x < bounds.x || on_screen(r).right() > bounds.right();
     let out_y = |r: &Rect| on_screen(r).y < bounds.y || on_screen(r).bottom() > bounds.bottom();
     if out_x(&r) && p.adjust & adjust::FLIP_X != 0 {
-        let q = Positioner { anchor: flip_x(p.anchor), gravity: flip_x(p.gravity), offset: (-p.offset.0, p.offset.1), ..*p };
+        let q = Positioner {
+            anchor: flip_x(p.anchor),
+            gravity: flip_x(p.gravity),
+            offset: (-p.offset.0, p.offset.1),
+            ..*p
+        };
         let f = unconstrained(&q);
         if !out_x(&f) {
             r.x = f.x;
         }
     }
     if out_y(&r) && p.adjust & adjust::FLIP_Y != 0 {
-        let q = Positioner { anchor: flip_y(p.anchor), gravity: flip_y(p.gravity), offset: (p.offset.0, -p.offset.1), ..*p };
+        let q = Positioner {
+            anchor: flip_y(p.anchor),
+            gravity: flip_y(p.gravity),
+            offset: (p.offset.0, -p.offset.1),
+            ..*p
+        };
         let f = unconstrained(&q);
         if !out_y(&f) {
             r.y = f.y;
@@ -1470,7 +1487,10 @@ mod tests {
         let fx = m.release((p.0 + 900, 200));
         assert!(fx.contains(&Effect::Configure(a)));
         assert_eq!(m.configure_of(a).1, vec![ACTIVATED]);
-        assert_eq!(resized_to(Rect::new(0, 0, 100, 100), edge::BOTTOM | edge::RIGHT, (-90, -90), (0, 0), (0, 0)), (MIN_W, MIN_H));
+        assert_eq!(
+            resized_to(Rect::new(0, 0, 100, 100), edge::BOTTOM | edge::RIGHT, (-90, -90), (0, 0), (0, 0)),
+            (MIN_W, MIN_H)
+        );
         assert_eq!(resized_to(Rect::new(0, 0, 100, 100), edge::TOP, (0, 30), (0, 0), (0, 0)), (100, 70));
     }
 
@@ -1679,7 +1699,8 @@ mod tests {
         assert_eq!(place_popup(&s, (100, 100), bounds), Rect::new(200, 40, 150, 100));
         assert_eq!(place_popup(&s, (1000, 100), bounds), Rect::new(-150, 40, 150, 100));
         // Centered, with an offset; and made smaller when nothing else is allowed.
-        let c = Positioner { size: (100, 100), anchor_rect: Rect::new(0, 0, 50, 50), offset: (5, 7), ..Default::default() };
+        let c =
+            Positioner { size: (100, 100), anchor_rect: Rect::new(0, 0, 50, 50), offset: (5, 7), ..Default::default() };
         assert_eq!(place_popup(&c, (500, 500), bounds), Rect::new(-20, -18, 100, 100));
         let r = Positioner { adjust: adjust::RESIZE_Y, ..c };
         assert_eq!(place_popup(&r, (500, 0), bounds), Rect::new(-20, 0, 100, 82));
@@ -1695,7 +1716,10 @@ mod tests {
         m.set_app_id(b, "simple-touch");
         m.toggle_maximize(b).unwrap();
         let l = m.list();
-        assert_eq!(l[0], Entry { id: b, state: "maximized", focused: true, app_id: "simple-touch".into(), title: String::new() });
+        assert_eq!(
+            l[0],
+            Entry { id: b, state: "maximized", focused: true, app_id: "simple-touch".into(), title: String::new() }
+        );
         assert_eq!(l[1], Entry { id: a, state: "normal", focused: false, app_id: "wev".into(), title: "wev".into() });
         assert!(m.listed(a) && !m.listed(99));
     }

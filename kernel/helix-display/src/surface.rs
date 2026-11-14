@@ -139,15 +139,15 @@ fn copy_rects(buf: &Buffer, content: &mut Content, rects: &[Rect]) -> bool {
             let from = buf.offset + y * buf.stride + r.x as usize * 4;
             let line = &bytes[from..from + r.w as usize * 4];
             let to = &mut content.px[y * content.w + r.x as usize..y * content.w + r.right() as usize];
+            let (pixels, _) = line.as_chunks::<4>();
             if buf.format == 1 {
-                for (d, p) in to.iter_mut().zip(line.chunks_exact(4)) {
+                for (d, p) in to.iter_mut().zip(pixels) {
                     *d = u32::from_le_bytes([p[0], p[1], p[2], 0xff]);
                 }
             } else {
-                for (d, p) in to.iter_mut().zip(line.chunks_exact(4)) {
-                    let v = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
+                for (d, p) in to.iter_mut().zip(pixels) {
                     translucent |= p[3] != 0xff;
-                    *d = v;
+                    *d = u32::from_le_bytes(*p);
                 }
             }
         }
@@ -244,10 +244,16 @@ impl Server {
         match surf.role {
             Role::Toplevel => surf.mapped && surf.win.is_some_and(|w| self.wm.shown(w)),
             Role::Popup => {
-                surf.mapped && surf.popup.as_ref().is_some_and(|p| self.shown_in(c, cl, Server::root_of(cl, p.parent), depth + 1))
+                surf.mapped
+                    && surf
+                        .popup
+                        .as_ref()
+                        .is_some_and(|p| self.shown_in(c, cl, Server::root_of(cl, p.parent), depth + 1))
             }
             Role::Sub => surf.sub.as_ref().is_some_and(|sub| self.shown_in(c, cl, sub.parent, depth + 1)),
-            Role::Cursor => matches!(self.cursor, crate::seat::Cursor::Surface { c: cc, s: ss, .. } if cc == c && ss == s),
+            Role::Cursor => {
+                matches!(self.cursor, crate::seat::Cursor::Surface { c: cc, s: ss, .. } if cc == c && ss == s)
+            }
             Role::None => false,
         }
     }
@@ -270,7 +276,13 @@ impl Server {
 
     /// The surface of the tree of `s` (whose corner is at `origin`) that is at `p`, from the
     /// top down, and where in it.
-    pub(crate) fn surface_at(cl: &Client, s: u32, origin: (i32, i32), p: (i32, i32), depth: u32) -> Option<(u32, (i32, i32))> {
+    pub(crate) fn surface_at(
+        cl: &Client,
+        s: u32,
+        origin: (i32, i32),
+        p: (i32, i32),
+        depth: u32,
+    ) -> Option<(u32, (i32, i32))> {
         let surf = cl.surfaces.get(&s)?;
         if depth > 32 {
             return None;

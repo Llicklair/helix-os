@@ -14,7 +14,11 @@ use crate::{Ev, Kind, Server, sys};
 pub enum Cursor {
     Shape(Shape),
     /// A program's surface, with its hot spot.
-    Surface { c: usize, s: u32, hot: (i32, i32) },
+    Surface {
+        c: usize,
+        s: u32,
+        hot: (i32, i32),
+    },
     Hidden,
 }
 
@@ -77,7 +81,12 @@ impl Server {
         match self.cursor {
             Cursor::Shape(shape) => deco::cursor_rect(shape, self.pointer),
             Cursor::Surface { c, s, hot } => {
-                let size = self.clients.get(c).and_then(|x| x.as_ref()).and_then(|cl| cl.surfaces.get(&s)).map_or((0, 0), |x| x.size());
+                let size = self
+                    .clients
+                    .get(c)
+                    .and_then(|x| x.as_ref())
+                    .and_then(|cl| cl.surfaces.get(&s))
+                    .map_or((0, 0), |x| x.size());
                 Rect::new(self.pointer.0 - hot.0, self.pointer.1 - hot.1, size.0, size.1)
             }
             Cursor::Hidden => Rect::default(),
@@ -365,7 +374,11 @@ impl Server {
     /// manager gave it to.
     pub(crate) fn sync_keyboard(&mut self) {
         let menu = self.popups.iter().rev().copied().find(|&(c, s)| {
-            self.clients.get(c).and_then(|x| x.as_ref()).and_then(|cl| cl.surfaces.get(&s)?.popup.as_ref()).is_some_and(|p| p.grab)
+            self.clients
+                .get(c)
+                .and_then(|x| x.as_ref())
+                .and_then(|cl| cl.surfaces.get(&s)?.popup.as_ref())
+                .is_some_and(|p| p.grab)
         });
         let to = menu.or_else(|| self.wm.focus.and_then(|id| self.windows.get(&id).copied()));
         self.focus_keyboard(to);

@@ -76,9 +76,12 @@ pub fn open() -> Vec<Device> {
         .filter_map(|n| {
             std::fs::OpenOptions::new().read(true).custom_flags(0x800).open(format!("/dev/input/event{n}")).ok()
         })
-        .chain(extra.split(':').filter(|p| !p.is_empty()).filter_map(|p| {
-            std::fs::OpenOptions::new().read(true).write(true).custom_flags(0x800).open(p).ok()
-        }))
+        .chain(
+            extra
+                .split(':')
+                .filter(|p| !p.is_empty())
+                .filter_map(|p| std::fs::OpenOptions::new().read(true).write(true).custom_flags(0x800).open(p).ok()),
+        )
         .map(|file| {
             let fd = file.as_raw_fd();
             Device { abs_range: (range(fd, 0), range(fd, 1)), file }

@@ -42,17 +42,23 @@ pub fn parse(line: &str) -> Result<Order, String> {
         "maximize" => Order::Maximize(number(words.next())?),
         "close" => Order::Close(number(words.next())?),
         "area" => {
-            let (x, y, w, h) = (number(words.next())?, number(words.next())?, number(words.next())?, number(words.next())?);
+            let (x, y, w, h) =
+                (number(words.next())?, number(words.next())?, number(words.next())?, number(words.next())?);
             Order::Area(Rect::new(x, y, w, h))
         }
         "top" => {
             let n: Vec<&str> = words.by_ref().collect();
-            if n.len() % 4 != 0 || n.len() > 16 * 4 {
+            if !n.len().is_multiple_of(4) || n.len() > 16 * 4 {
                 return Err("top takes up to 16 rectangles of four numbers".into());
             }
             let mut rects = Vec::new();
             for r in n.chunks(4) {
-                rects.push(Rect::new(number(Some(r[0]))?, number(Some(r[1]))?, number(Some(r[2]))?, number(Some(r[3]))?));
+                rects.push(Rect::new(
+                    number(Some(r[0]))?,
+                    number(Some(r[1]))?,
+                    number(Some(r[2]))?,
+                    number(Some(r[3]))?,
+                ));
             }
             Order::Top(rects)
         }

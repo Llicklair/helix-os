@@ -106,7 +106,8 @@ impl Server {
             return true;
         }
         self.clients.iter().enumerate().any(|(c, cl)| {
-            cl.as_ref().is_some_and(|cl| cl.surfaces.iter().any(|(&s, surf)| !surf.frames.is_empty() && self.shown(c, s)))
+            cl.as_ref()
+                .is_some_and(|cl| cl.surfaces.iter().any(|(&s, surf)| !surf.frames.is_empty() && self.shown(c, s)))
         })
     }
 
@@ -134,8 +135,12 @@ impl Server {
         let shown: Vec<(usize, Vec<u32>)> = (0..self.clients.len())
             .filter_map(|c| {
                 let cl = self.clients[c].as_ref()?;
-                let ids: Vec<u32> =
-                    cl.surfaces.iter().filter(|(s, x)| !x.frames.is_empty() && self.shown(c, **s)).map(|(s, _)| *s).collect();
+                let ids: Vec<u32> = cl
+                    .surfaces
+                    .iter()
+                    .filter(|(s, x)| !x.frames.is_empty() && self.shown(c, **s))
+                    .map(|(s, _)| *s)
+                    .collect();
                 (!ids.is_empty()).then_some((c, ids))
             })
             .collect();
@@ -201,7 +206,9 @@ impl Server {
         match *cursor {
             Cursor::Shape(shape) => deco::draw_cursor(&mut canvas, r, shape, *pointer),
             Cursor::Surface { c, s, hot } => {
-                if let Some(content) = clients.get(c).and_then(|x| x.as_ref()).and_then(|cl| cl.surfaces.get(&s)?.content.as_ref()) {
+                if let Some(content) =
+                    clients.get(c).and_then(|x| x.as_ref()).and_then(|cl| cl.surfaces.get(&s)?.content.as_ref())
+                {
                     blit(&mut canvas, content, (pointer.0 - hot.0, pointer.1 - hot.1), r);
                 }
             }

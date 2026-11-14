@@ -70,8 +70,9 @@ settle() {
 # What the window manager did and was given since the step before (its lines from the $1-th on),
 # the windows as helix-display lists them and as serve.py does (C1.3), and the kiosk's lines
 # from the $2-th "$3" on (not what it reports every 15 s).
+WM_LINES="ready on\|window \|wm: \|key \|button "
 said() {
-  grep "window \|wm: \|key \|button " "$DISPLAY_LOG" | busybox awk -v from="$1" 'NR >= from' | sed "s/^/C1 /"
+  grep "$WM_LINES" "$DISPLAY_LOG" | busybox awk -v from="$1" 'NR >= from' | sed "s/^/C1 /"
   helix-display ctl list | sed "s/^/C1 list: /"
   wget -q -O - "$SHELL_URL/windows" | sed "s/^/C1 windows: /"
   echo
@@ -81,7 +82,7 @@ said() {
 
 # How many lines of the window manager there are now: the next step says those after them.
 mark() {
-  grep -c "window \|wm: \|key \|button " "$DISPLAY_LOG" > /tmp/c1-mark
+  grep -c "$WM_LINES" "$DISPLAY_LOG" > /tmp/c1-mark
 }
 since() {
   echo $(($(cat /tmp/c1-mark) + 1))
@@ -91,6 +92,9 @@ case "$1" in
   start)
     mkdir -p "$XDG_RUNTIME_DIR" "$HOME" /tmp/ui
     busybox chmod 700 "$XDG_RUNTIME_DIR"
+    # The first boot's assistant, done (as in hito H's test): open, it covers the whole page, and
+    # the page would stay over the windows.
+    echo '{"done": true}' > /tmp/ui/setup.local.json
     launch display "$DISPLAY_LOG" helix-display
     wait_for "$DISPLAY_LOG" "ready on" 1 600 || exit 1
     launch serve "$SERVE_LOG" python3.12 -u /usr/share/helix/ui/serve.py --state-dir /tmp/ui
