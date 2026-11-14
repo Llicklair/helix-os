@@ -49,7 +49,9 @@ pub const KERNEL_STACKS: u64 = 0xffff_e000_0000_0000;
 pub const KERNEL_STACK_PAGES: u64 = 4;
 /// Each kernel stack has a slot of this many pages: the first is the guard, never mapped.
 const STACK_SLOT_PAGES: u64 = 8;
-pub const MAX_STACKS: usize = 64;
+/// One kernel stack a thread (sched::MAX_THREADS): 512 slots, 16 MiB of addresses, their page
+/// tables made at boot; the frames only when a thread takes one.
+pub const MAX_STACKS: usize = crate::sched::MAX_THREADS;
 
 /// What a physical address looks like from the kernel.
 pub fn virt(phys: u64) -> *mut u8 {
