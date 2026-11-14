@@ -42,6 +42,10 @@ function drawTray() {
   if (!button) return;
   const s = stateOf(net);
   const label = s === "connected" && net.address ? `${STATES[s].label} (${net.address})` : STATES[s].label;
+  // Drawn again only when it changes: nothing repaints every 5 s for nothing (N13's screenshots).
+  const drawn = `${net ? s : "unknown"}|${label}`;
+  if (button.dataset.drawn === drawn) return;
+  button.dataset.drawn = drawn;
   button.replaceChildren(icon(STATES[s].icon, 18));
   button.dataset.state = net ? s : "unknown";
   button.className = "tray-btn" + (s === "connected" ? " ok" : s === "off" || s === "none" ? " off" : "");

@@ -31,7 +31,9 @@ export async function refreshSound() {
 
 function draw() {
   const button = document.getElementById("tray-vol");
-  if (button) {
+  // Drawn again only when it changes (N13 compares screenshots pixel by pixel).
+  if (button && button.dataset.drawn !== label(sound)) {
+    button.dataset.drawn = label(sound);
     button.replaceChildren(icon(iconName(sound), 18));
     button.setAttribute("aria-label", label(sound));
     button.title = label(sound);
@@ -82,7 +84,11 @@ export function soundControls(el) {
     const on = !!sound?.available;
     if (document.activeElement !== bar) bar.value = String(sound?.volume ?? 0);
     value.textContent = on ? `${sound.volume} %` : "—";
-    mute.replaceChildren(icon(sound?.muted ? "volumeMute" : "volume", 18));
+    const glyph = sound?.muted ? "volumeMute" : "volume";
+    if (mute.dataset.glyph !== glyph) {
+      mute.dataset.glyph = glyph;
+      mute.replaceChildren(icon(glyph, 18));
+    }
     mute.setAttribute("aria-label", sound?.muted ? "Quitar el silencio" : "Silenciar");
     mute.setAttribute("aria-pressed", String(!!sound?.muted));
     for (const c of [bar, mute, test]) c.disabled = !on;
