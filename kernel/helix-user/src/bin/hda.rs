@@ -102,6 +102,9 @@ const CRST: u32 = 1;
 const CORBRUN: u8 = 1 << 1;
 const CORBRPRST: u16 = 1 << 15;
 const RIRBDMAEN: u8 = 1 << 1;
+/// RIRBCTL: the response interrupt control (RINTCTL), which lets RINTCNT's count end and start
+/// again (4.4.2): with it off, QEMU's controller stops taking verbs after RINTCNT responses.
+const RINTCTL: u8 = 1;
 const RIRBWPRST: u16 = 1 << 15;
 /// RIRBSTS: a response came (RINTFL), the RIRB overran (RIRBOIS); written 1 to clear.
 const RIRB_STATUS: u8 = 1 | 1 << 2;
@@ -241,11 +244,12 @@ impl Controller {
         self.w32(RIRBLBASE, rirb as u32);
         self.w32(RIRBUBASE, (rirb >> 32) as u32);
         self.w16(RIRBWP, RIRBWPRST);
-        // A response a time is enough to count; no interrupt is asked (RINTCTL off).
+        // A response a time is counted (RINTCNT 1, RINTCTL on), and RIRBSTS is cleared after each,
+        // which starts the count again. No interrupt reaches anyone: INTCTL stays 0 (GIE off).
         self.w16(RINTCNT, 1);
         self.w8(RIRBSTS, RIRB_STATUS);
         (self.corb_wp, self.rirb_rp) = (0, 0);
-        self.w8(RIRBCTL, RIRBDMAEN);
+        self.w8(RIRBCTL, RIRBDMAEN | RINTCTL);
         self.w8(CORBCTL, CORBRUN);
         if !until(|| read8(regs + CORBCTL) & CORBRUN != 0, RESET_TICKS) {
             fail("hda: the CORB does not run");
