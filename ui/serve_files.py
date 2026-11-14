@@ -462,7 +462,7 @@ def find(query, content):
             is_folder = e.is_dir(follow_symlinks=False)
             rel = relative(e.path)
             if q in fold(e.name):
-                results.append({"path": rel, "name": e.name, "folder": is_folder})
+                results.append({"path": rel, "name": e.name, "folder": is_folder, "kind": kind_of(e.name, is_folder)})
             elif content and not is_folder and e.is_file(follow_symlinks=False) and budget > 0:
                 try:
                     size = e.stat(follow_symlinks=False).st_size
@@ -472,7 +472,7 @@ def find(query, content):
                         budget -= size
                         line = next((l for l in (text or "").split("\n") if q in fold(l)), None) if text else None
                         if line is not None:
-                            results.append({"path": rel, "name": e.name, "folder": False, "line": line[:200]})
+                            results.append({"path": rel, "name": e.name, "folder": False, "kind": "text", "line": line[:200]})
                 except OSError:
                     pass
             if is_folder:

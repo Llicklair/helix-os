@@ -17,6 +17,7 @@ import { makeApps, plain } from "./apps.js";
 import { lockedByServer, lockNow, startLocked, watchUse } from "./session.js";
 import { startSetup } from "./setup.js";
 import { flush, initVfs, vfs } from "./vfs.js";
+import { findSoon, initFiles, openPath, realFiles } from "./files.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -621,9 +622,11 @@ function searchItems(q) {
   }
   const apps = Object.keys(APPS).filter((id) => norm(APPS[id].name).includes(s) || APPS[id].aliases.some((a) => norm(a).includes(s)))
     .map((id) => ({ icon: APPS[id].icon, label: APPS[id].name, sub: "App", run: () => openApp(id) }));
-  const files = vfs.find(q).slice(0, 5).map((f) => ({
+  // F1: with real files, those of the person's home (they come a moment later).
+  const files = (realFiles() ? findSoon(q, refreshSearch) : vfs.find(q)).slice(0, 5).map((f) => ({
     icon: f.folder ? "folder" : "file", label: f.name, sub: f.path.slice(0, -1).join(" › ") || "Inicio",
-    run: () => (f.folder ? openApp("files", undefined, { path: f.path }) : openApp("notes", undefined, { path: f.path })) }));
+    run: () => (f.folder ? openApp("files", undefined, { path: f.path }) : realFiles() ? openPath(sys, f.path, f.kind)
+      : openApp("notes", undefined, { path: f.path })) }));
   const ask = { icon: "sparkle", label: `Pedírselo a Hélix: «${q.trim()}»`, sub: "Intro", stay: true, agent: true, run: () => respond(q) };
   return COMMAND.test(s + " ") ? [ask, ...apps, ...files] : [...apps, ...files, ask];
 }
@@ -728,6 +731,7 @@ async function main() {
   // Locked: the lock screen, and nothing else (the server would not give it anyway).
   if (await startLocked()) return;
   await initVfs(); // the desktop's files, from this machine's disk
+  await initFiles(); // F1: or the person's own, when the server has them
   await loadNotifications();
   comp = await getJSON("/composition");
   render();

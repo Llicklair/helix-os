@@ -1,12 +1,14 @@
 // The shell's apps. Each says what it is for, who answers for it and what it may touch
 // (its capabilities); `mount(body, sys, arg)` fills its window and may return an `update`
 // that the shell calls when the composition or the live state changes.
+import { mountFiles, mountNotes, mountTrash, realFiles } from "./files.js";
 import { addAlarm, addTimer, cancelTimer, clockData, onClockChange, removeAlarm, toggleAlarm } from "./clock.js";
 import { icon } from "./icons.js";
 import { hasPassword, lockState, setPassword } from "./session.js";
 import { chooseSetup, setupState } from "./setup.js";
 import { makeTerminal } from "./terminal.js";
 import { PLACES, vfs } from "./vfs.js";
+import { viewerApp } from "./viewer.js";
 
 const VERB = { read: "leer", write: "escribir en", connect: "conectarse al puerto", exec: "ejecutar" };
 const RANK = { log: 1, watch: 2, limit: 3, isolate: 4 };
@@ -113,6 +115,7 @@ export function makeApps(sys) {
       purpose: "Ver, abrir, organizar y buscar tus documentos.",
       responsible: "Hélix", caps: ["leer y escribir tus documentos"], needsGrant: true,
       mount(body, _sys, arg) {
+        if (realFiles()) return mountFiles(body, sys, arg); // F1: the person's own files
         let path = arg?.path || ["Documentos"];
         let selected = null;
         let asking = null;   // the form of a rename, move or copy, while it is open
@@ -226,6 +229,7 @@ export function makeApps(sys) {
       purpose: "Escribir y guardar notas de texto en tus documentos.",
       responsible: "Hélix", caps: ["escribir en tus documentos"],
       mount(body, _sys, arg) {
+        if (realFiles()) return mountNotes(body, sys, arg); // F1
         let path = arg?.path || null;
         const folder = arg?.folder || ["Documentos"];
         const name = el("input", { class: "name", "aria-label": "Nombre de la nota", value: path ? path.at(-1) : "Nota nueva.txt" });
@@ -626,6 +630,7 @@ export function makeApps(sys) {
       purpose: "Lo que borras espera aquí hasta que vacíes la papelera.",
       responsible: "tú", caps: ["escribir en tus documentos"],
       mount(body) {
+        if (realFiles()) return mountTrash(body, sys); // F1: freedesktop.org's trash
         const draw = () => {
           const items = vfs.list(["Papelera"]);
           body.replaceChildren(
@@ -639,6 +644,8 @@ export function makeApps(sys) {
         return draw;
       },
     },
+
+    viewer: viewerApp(sys), // F1
 
     composition: {
       name: "Composición", icon: "sparkle", aliases: ["composicion", "historial", "fichero del escritorio"],
