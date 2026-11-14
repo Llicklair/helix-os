@@ -49,8 +49,13 @@ fn stderr(id: u64, name: &str, nr: u64, f: &TrapFrame, result: i64) {
         }
     }
     for line in text.split(|&c| c == b'\n').filter(|l| !l.is_empty()) {
-        kprintln!("T {id} {name} stderr: {}", alloc::string::String::from_utf8_lossy(line));
+        kprintln!("T {id} {name} stderr: {} @{}ms", alloc::string::String::from_utf8_lossy(line), ms());
     }
+}
+
+/// Milliseconds since boot, at the end of the trace's lines: how long things take, and how often.
+fn ms() -> u64 {
+    crate::trap::TICKS.load(core::sync::atomic::Ordering::Relaxed) * crate::linux::NS_PER_TICK / 1_000_000
 }
 
 pub fn done(nr: u64, f: &TrapFrame, result: i64) {
@@ -78,15 +83,35 @@ pub fn done(nr: u64, f: &TrapFrame, result: i64) {
         return;
     }
     let args = [f.rdi, f.rsi, f.rdx, f.r10, f.r8, f.r9];
+    // A futex wait that timed out: the time it asked for (a timespec, absolute or not), to tell a
+    // short period of the program from a deadline taken wrong.
+    if nr == 202 && result == -110 {
+        let mut ts = [0u8; 16];
+        if f.r10 != 0 && crate::syscall::copy_from_user(f.r10, &mut ts) {
+            let s = u64::from_le_bytes(ts[..8].try_into().unwrap_or([0; 8]));
+            let n = u64::from_le_bytes(ts[8..].try_into().unwrap_or([0; 8]));
+            let wall = crate::linux::realtime_base_ns() + ms() * 1_000_000;
+            kprintln!(
+                "T {id} {name} futex {:#x} op {:#x} timed out; asked {s}.{n:09}, wall clock {}.{:09} @{}ms",
+                f.rdi,
+                f.rsi,
+                wall / 1_000_000_000,
+                wall % 1_000_000_000,
+                ms()
+            );
+            return;
+        }
+    }
     let path = path_argument(nr).and_then(|i| crate::linux::path(args[i]).ok());
     let path = path.as_deref().map(|p| core::str::from_utf8(p).unwrap_or("?")).unwrap_or("");
     kprintln!(
-        "T {id} {name} {}({:#x}, {:#x}, {:#x}, {:#x}) {path} = {result}",
+        "T {id} {name} {}({:#x}, {:#x}, {:#x}, {:#x}) {path} = {result} @{}ms",
         crate::linux::name_of(nr),
         args[0],
         args[1],
         args[2],
-        args[3]
+        args[3],
+        ms()
     );
 }
 
@@ -99,12 +124,13 @@ pub fn fault(f: &TrapFrame, address: u64) {
     let mut code = [0u8; 16];
     let read = crate::syscall::copy_from_user(f.rip, &mut code);
     kprintln!(
-        "T {id} {name} FAULT vector {} error {:#x} at {:#x} address {address:#x} fs {:#x} gs {:#x} code {code:02x?} ({read})",
+        "T {id} {name} FAULT vector {} error {:#x} at {:#x} address {address:#x} fs {:#x} gs {:#x} code {code:02x?} ({read}) @{}ms",
         f.vector,
         f.error,
         f.rip,
         sched::fs_base(),
-        sched::gs_base()
+        sched::gs_base(),
+        ms()
     );
     kprintln!(
         "T {id} rax {:#x} rbx {:#x} rcx {:#x} rdx {:#x} rsi {:#x} rdi {:#x} rbp {:#x} rsp {:#x} r8 {:#x} r9 {:#x} r10 {:#x} r11 {:#x} r12 {:#x} r13 {:#x} r14 {:#x} r15 {:#x}",
