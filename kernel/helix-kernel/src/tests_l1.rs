@@ -94,6 +94,10 @@ pub fn run(r: &mut Report) {
     let none_else =
         !processes_of(HELIX).iter().any(|(_, exe)| exe.ends_with("helix-kiosk") || exe.ends_with("python3.12"));
     kprintln!("HELIX-L1: ana's processes: {}", programs(ANA));
+    let asked = loaded && until(LOADS, || seen(ANA_LOG, &mut a, "HELIX-L1: ana: ", "GET /setup ", 1));
+    // It is drawn a moment after it was asked for.
+    until(20, || false);
+    kprintln!("HELIX-L1: the assistant asked for (ok: {asked})");
     kprintln!("HELIX-L1: desktop");
     let settings = "/home/ana/.config/helix-desktop/setup.local.json";
     let kept = loaded && until(300, || !kernel_text(settings).is_empty());

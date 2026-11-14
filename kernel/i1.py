@@ -98,9 +98,9 @@ def person(qmp, serial, target, seconds=3600):
             elif what == "screen":
                 done.add(what)
                 q = q or Qmp(qmp)
-                time.sleep(60)
+                time.sleep(5)
                 q.call("screendump", filename="/out/i1-screen.ppm")
-                print("[i1] the screen, a minute after the system started: /out/i1-screen.ppm")
+                print("[i1] the screen, with the greeter there: /out/i1-screen.ppm")
         time.sleep(1)
     print("[i1] the boot never said it was done")
     return 1

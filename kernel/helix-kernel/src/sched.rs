@@ -285,8 +285,20 @@ pub fn set_fpu_state(state: Option<&[u8; 512]>) {
 
 struct Scheduler {
     slots: Vec<Option<Thread>>,
+    /// One past the highest slot in use: the slots are taken from the first free one, so the
+    /// round, and every search, looks at `slots[..top]` and not at all 512 (with 512, a switch
+    /// with little to run walked 448 empty slots more than with 64: M11.1 went up).
+    top: usize,
     current: usize,
     next_id: u64,
+}
+
+impl Scheduler {
+    /// The slots that may hold a thread.
+    #[inline(always)]
+    fn used(&mut self) -> &mut [Option<Thread>] {
+        &mut self.slots[..self.top]
+    }
 }
 
 #[unsafe(link_section = ".data.hot")]
@@ -307,7 +319,7 @@ fn current() -> Option<&'static mut Thread> {
 }
 
 fn find(id: u64) -> Option<&'static mut Thread> {
-    sched().slots.iter_mut().flatten().find(|t| t.id == id)
+    sched().used().iter_mut().flatten().find(|t| t.id == id)
 }
 
 /// What a task is, as /proc/helix/tasks says it (ampliacion.md, A1).
@@ -326,7 +338,7 @@ pub struct TaskInfo {
 pub fn tasks() -> Vec<TaskInfo> {
     without_interrupts(|| {
         sched()
-            .slots
+            .used()
             .iter()
             .flatten()
             .filter(|t| !t.idle)
@@ -354,7 +366,7 @@ pub fn init() {
     without_interrupts(|| {
         let mut slots: Vec<Option<Thread>> = (0..MAX_THREADS).map(|_| None).collect();
         slots[0] = Some(Thread::new("boot", core::ptr::null_mut(), memory::root(), None));
-        unsafe { *SCHED.get() = Some(Scheduler { slots, current: 0, next_id: 1 }) };
+        unsafe { *SCHED.get() = Some(Scheduler { slots, top: 1, current: 0, next_id: 1 }) };
         reset_area(unsafe { &mut (*FPU_CLEAN.get()).0 });
         // What MXCSR may hold here: the mask fxsave writes (0 means the old default).
         let mut probe = FpuArea([0; arch::REGISTERS]);
@@ -402,6 +414,7 @@ fn insert_at(mut thread: Thread) -> Option<(u64, usize)> {
             }
         }
         s.slots[free] = Some(thread);
+        s.top = s.top.max(free + 1);
         Some((id, free))
     })
 }
@@ -581,8 +594,9 @@ fn switch_once() -> *mut TrapFrame {
     let now = TICKS.load(Ordering::Relaxed);
     let held = PERSON.load(Ordering::Relaxed);
     let mut next = None;
-    for step in 1..=MAX_THREADS {
-        let i = (from + step) % MAX_THREADS;
+    let top = s.top;
+    for step in 1..=top {
+        let i = (from + step) % top;
         let Some(t) = s.slots[i].as_mut() else { continue };
         if t.ending.is_some() || t.idle || t.wake_at > now || t.frozen || t.stopped || (held && t.linux.is_some()) {
             continue;
@@ -605,7 +619,7 @@ fn switch_once() -> *mut TrapFrame {
         next = Some(i);
         break;
     }
-    let next = next.or_else(|| s.slots.iter().position(|t| t.as_ref().is_some_and(|t| t.idle)));
+    let next = next.or_else(|| s.used().iter().position(|t| t.as_ref().is_some_and(|t| t.idle)));
     let Some(i) = next else { panic!("no thread left to run") };
     let t = s.slots[i].as_ref().unwrap();
     if i != from {
@@ -682,9 +696,9 @@ pub fn yield_to(id: u64, frame: *mut TrapFrame) -> *mut TrapFrame {
         t.frame = frame;
     }
     let s = sched();
-    if let Some(i) = s.slots.iter().position(|t| t.as_ref().is_some_and(|t| t.id == id)) {
+    if let Some(i) = s.used().iter().position(|t| t.as_ref().is_some_and(|t| t.id == id)) {
         // The round goes on from the one before it.
-        s.current = (i + MAX_THREADS - 1) % MAX_THREADS;
+        s.current = (i + s.top - 1) % s.top;
     }
     switch()
 }
@@ -703,7 +717,7 @@ pub fn block_on(channel: u16, frame: *mut TrapFrame) -> *mut TrapFrame {
 
 /// A message came to `channel`: whoever waits on it gets to run.
 pub fn wake(channel: u16) {
-    for t in sched().slots.iter_mut().flatten() {
+    for t in sched().used().iter_mut().flatten() {
         if t.blocked_on == Some(channel) {
             t.blocked_on = None;
         }
@@ -804,7 +818,7 @@ pub fn linux_of(id: u64) -> Option<&'static mut Task> {
 
 /// Each Linux task that is not freed: its id, whether it ended, and what it has.
 pub fn each_linux(mut f: impl FnMut(u64, bool, &mut Task)) {
-    for t in sched().slots.iter_mut().flatten() {
+    for t in sched().used().iter_mut().flatten() {
         let ended = t.ending.is_some();
         if let Some(p) = t.linux.as_deref_mut() {
             f(t.id, ended, p);
@@ -939,7 +953,7 @@ pub static PERSON: AtomicBool = AtomicBool::new(false);
 /// `f` for thread `id`, and for every other thread of its process if it is a Linux task.
 fn each_of_process(id: u64, mut f: impl FnMut(&mut Thread)) {
     let pid = find(id).and_then(|t| t.linux.as_deref().map(|l| l.pid));
-    for t in sched().slots.iter_mut().flatten() {
+    for t in sched().used().iter_mut().flatten() {
         let same = match (pid, t.linux.as_deref()) {
             (Some(pid), Some(l)) => l.pid == pid,
             _ => t.id == id,
@@ -1122,7 +1136,7 @@ fn reap_or_wait(id: u64, wait: bool) -> Option<(Ending, Option<Output>)> {
     loop {
         let done = without_interrupts(|| {
             let s = sched();
-            let Some(i) = s.slots.iter().position(|t| t.as_ref().is_some_and(|t| t.id == id)) else {
+            let Some(i) = s.used().iter().position(|t| t.as_ref().is_some_and(|t| t.id == id)) else {
                 return Some(None);
             };
             // A Linux process's first thread is freed with the process: once every other
@@ -1142,6 +1156,9 @@ fn reap_or_wait(id: u64, wait: bool) -> Option<(Ending, Option<Output>)> {
                 return None;
             };
             let t = s.slots[i].take()?;
+            while s.top > 1 && s.slots[s.top - 1].is_none() {
+                s.top -= 1;
+            }
             if let Some((slot, _)) = t.stack {
                 memory::free_kernel_stack(slot);
             }

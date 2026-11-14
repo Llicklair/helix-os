@@ -102,8 +102,11 @@ case "$1" in
     launch kiosk "$KIOSK_LOG" helix-kiosk
     wait_for "$KIOSK_LOG" "shell loaded: http://127.0.0.1:8090/" 1 36000 || exit 1
     wait_for "$DISPLAY_LOG" "window helix-desktop at 0,0" 1 600 || exit 1
-    # The page asks serve.py what it has to ask, and tells helix-display its work area.
-    sleep 15
+    # The page asks serve.py what it has to ask, and tells helix-display its work area: the
+    # programs open once it did, inside it (with a fixed 15 s, the first chain on Hélix opened
+    # them before, at 32,32, under the page's top bar). At most an hour.
+    wait_for "$DISPLAY_LOG" "the work area" 1 36000 || exit 1
+    sleep 2
     # The two programs, as Inicio opens them. (Their numbers are not the same on both.)
     for app in helix-wev helix-simple-touch; do
       wget -q -O - --header "Content-Type: application/json" --post-data "{\"id\": \"$app\"}" "$SHELL_URL/launch" \

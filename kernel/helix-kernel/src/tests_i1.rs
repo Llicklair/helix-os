@@ -17,6 +17,7 @@ use alloc::vec::Vec;
 use crate::sched::Personality;
 use crate::storage::protocol::{Request, SLOT_DATA, op};
 use crate::tests::{Report, wait_ticks};
+use crate::tests_b1::{SESSIONS_LOG, kernel_text, until};
 use crate::tests_m7::{ok, sh};
 use crate::{files, immune, input, person, storage, system};
 
@@ -28,6 +29,8 @@ const TARGET_BYTES: u64 = 2 << 30;
 const USER: &str = "marcos";
 const PASSWORD: &str = "puerta-marcos";
 const UID: u32 = 1002;
+/// How long the greeter may take to load, under QEMU with no KVM (N13, L1).
+const LOADS: u64 = 2400;
 
 /// Which boot of kernel/i1.sh this is, if it is one.
 pub fn boot() -> Option<u32> {
@@ -237,10 +240,23 @@ fn installed(r: &mut Report) {
         "/home/{USER} is {UID}'s and 0700 ({}); /home/.helix/passwd has the account ({}); `{USER}` enters with the password given to the installer ({}; needs U2's accounts on the data volume)",
         ok(theirs), ok(account), ok(enters)));
 
-    // The system, for the login screen: kernel/i1.py takes its picture (I1.3, judged as L1 does).
-    match system::start() {
-        Ok(_) => kprintln!("HELIX-I1: screen"),
-        Err(why) => kprintln!("HELIX-I1: the system did not start: {why}"),
-    }
-    wait_ticks(120 * SECOND);
+    // The system, for the login screen (I1.3), judged as L1.1 judges it: the greeter's line of
+    // the people it shows, in the sessions' log. Then kernel/i1.py takes its picture.
+    let started = match system::start() {
+        Ok(_) => true,
+        Err(why) => {
+            kprintln!("HELIX-I1: the system did not start: {why}");
+            false
+        }
+    };
+    let shown = started && until(LOADS, || kernel_text(SESSIONS_LOG).contains("greeter shown"));
+    until(60, || kernel_text(SESSIONS_LOG).contains("greeter: people"));
+    let log = kernel_text(SESSIONS_LOG);
+    let people = log.lines().rev().find(|l| l.contains("greeter: people")).unwrap_or("").to_string();
+    let them = people.contains(&format!("{USER} (Marcos)")) && !people.contains("helix-system");
+    r.check("I1", 3, "the login screen shows the first person", shown && them, format_args!(
+        "the system up ({}), the greeter shown ({}); {people:?}: {USER} with their name, and not the system's account ({})",
+        ok(started), ok(shown), ok(them)));
+    kprintln!("HELIX-I1: screen");
+    wait_ticks(30 * SECOND);
 }

@@ -92,12 +92,12 @@ else
 fi
 python3 /k/helixfs.py --check "$PARTS/data.img" | sed "s/^/  [host] /"
 
-# 3. Boot 2, the installed disk alone.
+# 3. Boot 2, the installed disk alone (2 GiB, as B1 and L1: the greeter is WebKit).
 echo 2 > /tmp/i1.boot
 mcopy -o -i "$TARGET@@1048576" /tmp/i1.boot ::/HELIX/PROGRAMS/i1.boot || bad "cannot add i1.boot to the installed ESP"
 rm -f /tmp/qmp-i1.sock "$OUT/i1-serial-2.log" "$OUT/i1-screen.ppm"
 # shellcheck disable=SC2046
-timeout "$LIMIT" qemu-system-x86_64 -machine q35 -cpu max -m 1024 -no-reboot $(FIRMWARE i1b) \
+timeout "$LIMIT" qemu-system-x86_64 -machine q35 -cpu max -m 2048 -no-reboot $(FIRMWARE i1b) \
   -drive if=none,id=target,format=raw,file=$TARGET \
   -device virtio-blk-pci,drive=target,disable-legacy=on,serial=helix-destino \
   -device virtio-keyboard-pci,id=kbd0,disable-legacy=on \
@@ -112,12 +112,9 @@ echo "[i1] Hélix's boot 2, from the installed disk alone: QEMU exit $code"
 if [ "$code" != 33 ] || ! grep -aq "HELIX-KERNEL: PASS" "$OUT/i1-serial-2.log"; then
   bad "Hélix's boot 2 did not pass"
 fi
-# The login screen with the person: as L1's own test judges it, once L1 is here.
-if [ -f /k/l1.py ] && [ -f "$OUT/i1-screen.ppm" ]; then
-  python3 /k/l1.py persons "$OUT/i1-screen.ppm" Marcos || bad "I1.3: the login screen does not show the person"
-else
-  echo "[i1] I1.3, the login screen: $OUT/i1-screen.ppm, not judged here (it needs L1's check)"
-fi
+# The login screen with the person: judged in the boot, as L1.1 judges it (the greeter's line of
+# its people); its picture is kept for the record.
+[ -f "$OUT/i1-screen.ppm" ] && echo "[i1] I1.3, the login screen's picture: $OUT/i1-screen.ppm"
 [ "$(sha256sum < "$OUT/disk.img")" = "$sealed_before" ] && echo "[i1] the sealed disk, the same after both boots" ||
   bad "the sealed disk changed"
 [ "$fail" = 0 ]

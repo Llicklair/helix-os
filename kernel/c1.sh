@@ -70,6 +70,9 @@ else
   install -D -m 0644 /k/c1-steps.sh /tmp/c1-root/usr/share/helix/c1-steps.sh
   mkdir -p /tmp/c1-root/usr/share/applications && cp /k/c1-applications/*.desktop /tmp/c1-root/usr/share/applications/
   python3 /k/n13.py cpio /tmp/c1-root /k/c1-init.sh /tmp/virtio_input.ko.zst /tmp/c1.cpio || exit 1
+  # Compressed, as kernel/n13.sh does (2026-11-14): uncompressed, Linux said "Initramfs unpacking
+  # failed: write error" (the archive and its files beside it do not fit in its 2 GiB).
+  gzip -1 -f /tmp/c1.cpio && mv /tmp/c1.cpio.gz /tmp/c1.cpio
   rm -f /tmp/qmp-c1l.sock /tmp/c1-linux-*.ppm "$OUT/c1-linux.log"
   # As kernel/n12.sh boots it: without SMAP, the framebuffer console not deferred and no cursor.
   # shellcheck disable=SC2046

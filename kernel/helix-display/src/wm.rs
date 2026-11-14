@@ -745,6 +745,19 @@ impl Wm {
             self.damage_win(id, &mut fx);
             fx.push(Effect::Configure(id));
         }
+        // The others, into the area as a move puts them (moved_to), if they were out of it.
+        let normal: Vec<u32> =
+            self.wins.iter().filter(|w| w.mapped && !w.desktop && w.mode == Mode::Normal).map(|w| w.id).collect();
+        for id in normal {
+            let w = self.get(id).unwrap();
+            let (x, y) = moved_to(w.rect, (0, 0), r, w.decorated);
+            if (x, y) != (w.rect.x, w.rect.y) {
+                self.damage_win(id, &mut fx);
+                let w = self.get_mut(id).unwrap();
+                (w.rect.x, w.rect.y) = (x, y);
+                self.damage_win(id, &mut fx);
+            }
+        }
         fx
     }
 
@@ -1329,6 +1342,22 @@ mod tests {
         }
         let d = shown(&mut m, 100, 100);
         assert_eq!(m.get(d).unwrap().rect, Rect::new(32, 72, 100, 100));
+    }
+
+    #[test]
+    fn a_new_area_takes_the_windows_in() {
+        // Placed with the whole screen as the area, then the page says its bars: the title bar
+        // goes below the top bar, as a move would put it.
+        let mut m = wm();
+        let a = shown(&mut m, 640, 480);
+        assert_eq!(m.get(a).unwrap().rect, Rect::new(32, 32, 640, 480));
+        m.set_area(Rect::new(0, 44, 1280, 680));
+        assert_eq!(m.get(a).unwrap().rect, Rect::new(32, 44 + TITLE + BORDER, 640, 480));
+        // Already in: it stays where it is.
+        let b = shown(&mut m, 100, 100);
+        let before = m.get(b).unwrap().rect;
+        m.set_area(Rect::new(0, 40, 1280, 684));
+        assert_eq!(m.get(b).unwrap().rect, before);
     }
 
     #[test]

@@ -1283,7 +1283,10 @@ impl Server {
             ctl::Order::Focus(_) | ctl::Order::Minimize(_) | ctl::Order::Maximize(_) | ctl::Order::Close(_) => {
                 Err("no such window")
             }
-            ctl::Order::Area(r) => Ok(self.wm.set_area(r)),
+            ctl::Order::Area(r) => {
+                println!("helix-display: the work area {},{}, {}x{}", r.x, r.y, r.w, r.h);
+                Ok(self.wm.set_area(r))
+            }
             ctl::Order::Top(rects) => Ok(self.wm.set_top(rects)),
         };
         match result {

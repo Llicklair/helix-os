@@ -305,6 +305,28 @@ def change_name(name):
 ROUTES_GET = {"/network": serve_network.get, **serve_system.GET}
 ROUTES_POST = {"/network": serve_network.post, **serve_system.POST}
 
+# The first requests, and any slow one later, go to the log with when each came (since the
+# server started) and how long it took: where a slow desktop's time goes, the page's or the
+# server's (L1's first chain: Ana's desktop took minutes to be usable). Never the query (the
+# session's key goes in one).
+STARTED = time.monotonic()
+TIMELINE_FIRST = 80
+TIMELINE_SLOW = 2.0
+timeline_lock = threading.Lock()
+timeline_count = [0]
+
+
+def timeline(method, path, began):
+    took = time.monotonic() - began
+    with timeline_lock:
+        timeline_count[0] += 1
+        n = timeline_count[0]
+    where, _, query = path.partition("?")
+    # A request that waits for a change on purpose (GET /windows?wait) is not a slow one.
+    waits = "wait" in [k.split("=")[0] for k in query.split("&")]
+    if n <= TIMELINE_FIRST or (took >= TIMELINE_SLOW and not waits):
+        print(f"serve: request {n} at {began - STARTED:.1f} s: {method} {where} in {took:.2f} s", flush=True)
+
 
 class Handler(http.server.BaseHTTPRequestHandler):
     run = None
@@ -315,6 +337,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+    began = None
+
+    def parse_request(self):
+        self.began = time.monotonic()
+        return super().parse_request()
+
+    def handle_one_request(self):
+        self.began = None
+        super().handle_one_request()
+        if self.began is not None and getattr(self, "command", None):
+            timeline(self.command, self.path, self.began)
 
     def reply(self, code, body, kind="application/json"):
         data = body.encode("utf-8") if isinstance(body, str) else body
