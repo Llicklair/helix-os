@@ -50,9 +50,10 @@ impl Sha256 {
             self.compress(&block);
             self.filled = 0;
         }
-        while data.len() >= 64 {
-            self.compress(data[..64].try_into().unwrap());
-            data = &data[64..];
+        let whole = data.len() / 64 * 64;
+        if whole > 0 {
+            self.compress_blocks(&data[..whole]);
+            data = &data[whole..];
         }
         self.block[..data.len()].copy_from_slice(data);
         self.filled = data.len();
@@ -74,7 +75,23 @@ impl Sha256 {
         out
     }
 
+    /// Whole blocks (`data.len()` a multiple of 64): with the CPU's SHA instructions if it has
+    /// them, or one at a time in plain Rust.
+    fn compress_blocks(&mut self, data: &[u8]) {
+        if sha_ni::usable() {
+            unsafe { sha_ni::compress(&mut self.state, data) };
+            return;
+        }
+        for block in data.chunks_exact(64) {
+            self.compress_plain(block.try_into().unwrap());
+        }
+    }
+
     fn compress(&mut self, block: &[u8; 64]) {
+        self.compress_blocks(block);
+    }
+
+    fn compress_plain(&mut self, block: &[u8; 64]) {
         let mut w = [0u32; 64];
         for i in 0..16 {
             w[i] = u32::from_be_bytes(block[i * 4..i * 4 + 4].try_into().unwrap());
@@ -103,6 +120,184 @@ impl Sha256 {
         }
         for (s, v) in self.state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
             *s = s.wrapping_add(v);
+        }
+    }
+}
+
+/// SHA-256 with the CPU's SHA extensions (Intel SDM: SHA256RNDS2, SHA256MSG1, SHA256MSG2), when
+/// CPUID says it has them and SSSE3. Hito N13 (2026-11-14): the file server checks every content
+/// of the sealed disk the first time it reads it, and loading the desktop reads hundreds of MiB;
+/// under QEMU's emulation the hash in plain Rust was about a fifth of the whole machine's time,
+/// and QEMU (TCG) emulates these instructions as a whole. The register layout is the SDM's: one
+/// register holds the state words A, B, E, F (A in the highest lane), another C, D, G, H, and
+/// xmm0 the next two message words with their round constants. Before the first use, a known
+/// answer (FIPS 180-4's "abc") is checked against the plain code; if it differs, the plain code
+/// is used. Ring 3 has the SSE registers as its own (the kernel gives them at first use), and no
+/// Rust code of this target uses them, so the assembly may.
+mod sha_ni {
+    use core::sync::atomic::{AtomicU8, Ordering};
+
+    /// 0: not known yet; 1: no; 2: yes.
+    static USABLE: AtomicU8 = AtomicU8::new(0);
+
+    #[repr(C, align(16))]
+    struct Aligned<T>(T);
+
+    static K16: Aligned<[u32; 64]> = Aligned(super::K);
+    /// pshufb: each 32-bit word's bytes reversed (the message is big-endian).
+    static SWAP: Aligned<[u8; 16]> = Aligned([3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12]);
+
+    pub fn usable() -> bool {
+        match USABLE.load(Ordering::Relaxed) {
+            1 => false,
+            2 => true,
+            _ => {
+                let yes = has_it() && agrees();
+                USABLE.store(if yes { 2 } else { 1 }, Ordering::Relaxed);
+                yes
+            }
+        }
+    }
+
+    fn has_it() -> bool {
+        // CPUID.7.0:EBX bit 29 is SHA; CPUID.1:ECX bit 9 is SSSE3 (pshufb, palignr).
+        let (max, _) = cpuid(0, 0);
+        if max < 7 {
+            return false;
+        }
+        let (_, ecx1) = cpuid(1, 0);
+        let (ebx7, _) = cpuid(7, 0);
+        ebx7 & (1 << 29) != 0 && ecx1 & (1 << 9) != 0
+    }
+
+    /// (eax, ecx) of leaf 0 and 1 as asked, (ebx, ecx) of leaf 7: what is needed here.
+    fn cpuid(leaf: u32, sub: u32) -> (u32, u32) {
+        let r = core::arch::x86_64::__cpuid_count(leaf, sub);
+        if leaf == 7 { (r.ebx, r.ecx) } else { (r.eax, r.ecx) }
+    }
+
+    /// The hash of "abc" both ways.
+    fn agrees() -> bool {
+        let mut block = [0u8; 64];
+        block[..3].copy_from_slice(b"abc");
+        block[3] = 0x80;
+        block[63] = 24;
+        let mut plain = super::Sha256::new();
+        plain.compress_plain(&block);
+        let mut fast = super::Sha256::new().state;
+        unsafe { compress(&mut fast, &block) };
+        plain.state == fast
+            && fast[0] == 0xba7816bf
+            && fast[7] == 0xf20015ad
+    }
+
+    /// One group of four rounds: the message words in `$m` plus their constants at `$k` bytes
+    /// into the table, two rounds into the C, D, G, H register (which becomes A, B, E, F), and
+    /// two more back.
+    macro_rules! rounds {
+        ($m:literal, $k:literal) => {
+            concat!(
+                "movdqa xmm0, ", $m, "\n",
+                "paddd xmm0, [{k} + ", $k, "]\n",
+                "sha256rnds2 xmm2, xmm1, xmm0\n",
+                "pshufd xmm0, xmm0, 0x0E\n",
+                "sha256rnds2 xmm1, xmm2, xmm0\n",
+            )
+        };
+    }
+
+    /// The next four message words into `$w` (which holds those of 16 before): σ0 of the next
+    /// ones (MSG1, with `$w1`, those of 12 before), those of 7 before (from `$w2` and `$w3`,
+    /// 8 and 4 before), and σ1 of the last two (MSG2, with `$w3`).
+    macro_rules! schedule {
+        ($w:literal, $w1:literal, $w2:literal, $w3:literal) => {
+            concat!(
+                "sha256msg1 ", $w, ", ", $w1, "\n",
+                "movdqa xmm10, ", $w3, "\n",
+                "palignr xmm10, ", $w2, ", 4\n",
+                "paddd ", $w, ", xmm10\n",
+                "sha256msg2 ", $w, ", ", $w3, "\n",
+            )
+        };
+    }
+
+    /// Hashes `data` (whole 64-byte blocks) into `state`. The caller knows the CPU has SHA and
+    /// SSSE3.
+    pub unsafe fn compress(state: &mut [u32; 8], data: &[u8]) {
+        let blocks = data.len() / 64;
+        if blocks == 0 {
+            return;
+        }
+        unsafe {
+            core::arch::asm!(
+                // The state, as the SDM's layout: xmm1 = [F, E, B, A], xmm2 = [H, G, D, C] (lane 0 first).
+                "movdqu xmm10, [{s}]",
+                "movdqu xmm2, [{s} + 16]",
+                "pshufd xmm10, xmm10, 0x1B",
+                "pshufd xmm2, xmm2, 0x1B",
+                "movdqa xmm1, xmm2",
+                "punpckhqdq xmm1, xmm10",
+                "punpcklqdq xmm2, xmm10",
+                "movdqa xmm7, [{swap}]",
+                "2:",
+                "movdqa xmm8, xmm1",
+                "movdqa xmm9, xmm2",
+                "movdqu xmm3, [{d}]",
+                "pshufb xmm3, xmm7",
+                "movdqu xmm4, [{d} + 16]",
+                "pshufb xmm4, xmm7",
+                "movdqu xmm5, [{d} + 32]",
+                "pshufb xmm5, xmm7",
+                "movdqu xmm6, [{d} + 48]",
+                "pshufb xmm6, xmm7",
+                rounds!("xmm3", "0"),
+                rounds!("xmm4", "16"),
+                rounds!("xmm5", "32"),
+                rounds!("xmm6", "48"),
+                schedule!("xmm3", "xmm4", "xmm5", "xmm6"),
+                rounds!("xmm3", "64"),
+                schedule!("xmm4", "xmm5", "xmm6", "xmm3"),
+                rounds!("xmm4", "80"),
+                schedule!("xmm5", "xmm6", "xmm3", "xmm4"),
+                rounds!("xmm5", "96"),
+                schedule!("xmm6", "xmm3", "xmm4", "xmm5"),
+                rounds!("xmm6", "112"),
+                schedule!("xmm3", "xmm4", "xmm5", "xmm6"),
+                rounds!("xmm3", "128"),
+                schedule!("xmm4", "xmm5", "xmm6", "xmm3"),
+                rounds!("xmm4", "144"),
+                schedule!("xmm5", "xmm6", "xmm3", "xmm4"),
+                rounds!("xmm5", "160"),
+                schedule!("xmm6", "xmm3", "xmm4", "xmm5"),
+                rounds!("xmm6", "176"),
+                schedule!("xmm3", "xmm4", "xmm5", "xmm6"),
+                rounds!("xmm3", "192"),
+                schedule!("xmm4", "xmm5", "xmm6", "xmm3"),
+                rounds!("xmm4", "208"),
+                schedule!("xmm5", "xmm6", "xmm3", "xmm4"),
+                rounds!("xmm5", "224"),
+                schedule!("xmm6", "xmm3", "xmm4", "xmm5"),
+                rounds!("xmm6", "240"),
+                "paddd xmm1, xmm8",
+                "paddd xmm2, xmm9",
+                "add {d}, 64",
+                "dec {n}",
+                "jnz 2b",
+                // Back to a, b, c, d, e, f, g, h.
+                "movdqa xmm10, xmm1",
+                "punpckhqdq xmm10, xmm2",
+                "pshufd xmm10, xmm10, 0xB1",
+                "movdqu [{s}], xmm10",
+                "punpcklqdq xmm1, xmm2",
+                "pshufd xmm1, xmm1, 0xB1",
+                "movdqu [{s} + 16], xmm1",
+                s = in(reg) state.as_mut_ptr(),
+                d = inout(reg) data.as_ptr() => _,
+                n = inout(reg) blocks => _,
+                k = in(reg) K16.0.as_ptr(),
+                swap = in(reg) SWAP.0.as_ptr(),
+                options(nostack),
+            );
         }
     }
 }
