@@ -41,6 +41,9 @@ import secrets
 import threading
 import time
 
+# C1: the windows of programs and launching them (docs/ampliacion.md); here, only its routes.
+import serve_windows
+
 HERE = os.path.dirname(os.path.realpath(__file__))
 DEFAULT = os.path.join(HERE, "composition.json")
 # Where the composition you changed and its history live (--state-dir; here by default).
@@ -396,6 +399,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/lock":
             # The lock screen says whose desktop it is (hito I4), as a lock screen does.
             return self.reply(200, json.dumps(dict(LOCK.state(), user=composition().get("user")), ensure_ascii=False))
+        if serve_windows.serves("GET", path):
+            return None if self.locked_out("GET", path) else self.reply(*serve_windows.get(path, query))
         api = path in ("/composition", "/history", "/state", "/system", "/processes", "/vfs", "/clock", "/notifications",
                        "/setup")
         if api and self.locked_out("GET", path):
@@ -467,6 +472,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(code, json.dumps({"result": result, "wait_s": round(wait, 1)}))
         if self.path == "/setup":
             return self.first_boot(data)
+        if serve_windows.serves("POST", self.path):
+            return self.reply(*serve_windows.post(self.path, data))
         if self.path != "/power":
             return self.reply(404, "not found\n", "text/plain")
         action = data.get("action")
@@ -570,7 +577,9 @@ def main():
     ap.add_argument("--update-status", help="what helix-update-report says of the version and the last update (hito J)")
     ap.add_argument("--port", type=int, default=8090)
     ap.add_argument("--idle-lock", type=int, default=IDLE_LOCK_S, help="seconds without use before it locks (for tests)")
+    serve_windows.add_arguments(ap)
     args = ap.parse_args()
+    serve_windows.configure(args)
     IDLE_LOCK_S = args.idle_lock
     if args.state_dir:
         os.makedirs(args.state_dir, exist_ok=True)

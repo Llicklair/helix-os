@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Touch test
+Name[es]=Prueba de toque
+Comment=A still window of Weston's simple clients (weston-simple-touch, of Ubuntu)
+Comment[es]=Una ventana quieta de los clientes sencillos de Weston (weston-simple-touch, de Ubuntu)
+Exec=weston-simple-touch
+StartupWMClass=simple-touch
+Categories=Development;
