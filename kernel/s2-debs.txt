@@ -1,0 +1,5 @@
+# ampliacion.md, S2: the packages of Ubuntu 24.04 whose files the system's settings need on the
+# sealed disk: SHA-256 and where each is in the archive, as kernel/n13-debs.txt says them. Ubuntu's
+# zone files (/usr/share/zoneinfo), which `date` and serve.py's zoneinfo read. The same entry is in
+# kernel/n13-debs.txt already, so a disk with N13's tree has them; this list is for a disk without it.
+2f6794a7f31753fc947d9ac02ff03ea46510f34864f9d132a93d7b105e3c4447 pool/main/t/tzdata/tzdata_2026e-0ubuntu0.24.04.1_all.deb

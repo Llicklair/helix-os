@@ -142,6 +142,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_r1::run(&mut r, boot);
         verdict(r)
     }
+    // ampliacion.md, R2 and S2: the boots of the desktop's settings (kernel/r2.sh, kernel/s2.sh).
+    if let Some(which) = crate::tests_settings::boot() {
+        arch::enable_interrupts();
+        crate::tests_settings::run(&mut r, &which);
+        verdict(r)
+    }
     // Not a test: the system, for a person to look at and use (kernel/preview.sh).
     if crate::preview::boot() {
         arch::enable_interrupts();
