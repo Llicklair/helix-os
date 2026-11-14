@@ -39,6 +39,8 @@ for f in "$OUT"/n13/ui/*.html "$OUT"/n13/ui/*.css "$OUT"/n13/ui/*.js "$OUT"/n13/
   case "$f" in *.local.json) continue ;; esac
   cp "$f" "$DEST/usr/share/helix/ui/"
 done
+# F1 and T1: the checks they run inside Hélix, as the session's person (session_check.py).
+install -D -m 0644 "$OUT/n13/ui/test/session_check.py" "$DEST/usr/share/helix/ui/test/session_check.py"
 install -D -m 0644 "$K/n13-steps.sh" "$DEST/usr/share/helix/n13-steps.sh"
 mkdir -p "$DEST/etc"
 printf '127.0.0.1 localhost\n' > "$DEST/etc/hosts"
