@@ -21,6 +21,18 @@
 //! `helix-launchctl` asks this manager, on CONTROL, one line each: `list`, `status NAME`,
 //! `start NAME` (now, and again as before) and `stop NAME` (SIGTERM, and not again until
 //! `start`).
+//!
+//! ampliacion.md, B1: in the system boot the kernel starts it with `--desktop`, and it also reads
+//! every file of /etc/helix/desktop.d. A line may say its service's environment before its program
+//! (`NAME=VALUE` words), and a third way to start, for the desktop:
+//!
+//! ```text
+//! NAME desktop [NAME=VALUE...] PROGRAM ARGUMENTS...   # kept alive, but not forever
+//! ```
+//!
+//! If one of them ends three times in a row (without running a minute in between), every `desktop`
+//! service is stopped and held, why goes to DESKTOP_FAILED, and the kernel is asked to bring the
+//! terminal (helix-term, console 2) to the front, which says it on the screen.
 
 use std::arch::asm;
 use std::ffi::CString;
@@ -38,6 +50,12 @@ const STATE: &str = "/tmp/servicios/estado";
 const RUN: &str = "/tmp/helix";
 const CONTROL: &str = "/tmp/helix/launch.sock";
 const LOGS: &str = "/tmp/helix/log";
+/// B1: the system boot's desktop services, and where it says why the desktop could not start.
+const DESKTOP_D: &str = "/etc/helix/desktop.d";
+const DESKTOP_FAILED: &str = "/tmp/helix/desktop.failed";
+/// A `desktop` service that runs this long has not failed to start.
+const HEALTHY: Duration = Duration::from_secs(60);
+const GIVE_UP_AFTER: u32 = 3;
 /// The least time between two starts of one service (launchd's ThrottleInterval: 10 s).
 const THROTTLE: Duration = Duration::from_secs(1);
 /// How long services have to end after SIGTERM, before SIGKILL.
@@ -54,6 +72,7 @@ unsafe fn syscall(n: u64, a: u64, b: u64, c: u64, d: u64) -> i64 {
 
 const OPEN: u64 = 2;
 const POLL: u64 = 7;
+const IOCTL: u64 = 16;
 const RT_SIGACTION: u64 = 13;
 const DUP2: u64 = 33;
 const GETPID: u64 = 39;
@@ -70,6 +89,9 @@ const WNOHANG: u64 = 1;
 const O_WRONLY_CREAT_APPEND: u64 = 0o1 | 0o100 | 0o2000;
 
 static TERM: AtomicBool = AtomicBool::new(false);
+/// B1: the services' logs, readable by all, but in the system boot only by the system's account:
+/// what the desktop's services say is about the people who use it.
+static PRIVATE_LOGS: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn on_term(_: i32) {
     TERM.store(true, Ordering::SeqCst);
@@ -106,14 +128,20 @@ impl Listener {
 enum How {
     OnDemand(Listener),
     KeepAlive,
+    /// B1: kept alive, until it ends GIVE_UP_AFTER times in a row.
+    Desktop,
 }
 
 struct Service {
     name: String,
     how: How,
     argv: Vec<CString>,
+    /// B1: what its line adds to its environment (`NAME=VALUE`).
+    env: Vec<CString>,
     /// Where its standard output and error go.
     log: CString,
+    /// B1: how many times in a row it ended without running HEALTHY.
+    fails: u32,
     pid: Option<i64>,
     starts: u64,
     /// The last code it ended with (128 and the signal, if a signal ended it).
@@ -168,8 +196,15 @@ fn read_services(file: &str, text: &str, out: &mut Vec<Service>) -> Result<(), S
                 (*name, How::OnDemand(listen(socket).map_err(|e| bad(&e))?), program)
             }
             [name, "keep-alive", program @ ..] if !program.is_empty() => (*name, How::KeepAlive, program),
+            [name, "desktop", program @ ..] if !program.is_empty() => (*name, How::Desktop, program),
             _ => return Err(bad("expected `NAME on-demand SOCKET PROGRAM...` or `NAME keep-alive PROGRAM...`")),
         };
+        // B1: its environment, before its program.
+        let set = program.iter().take_while(|w| w.contains('=') && !w.starts_with('/')).count();
+        let (env, program) = program.split_at(set);
+        if program.is_empty() {
+            return Err(bad("no program after the environment"));
+        }
         if out.iter().any(|s| s.name == *name) {
             return Err(bad(&format!("a second service named {name}")));
         }
@@ -179,7 +214,9 @@ fn read_services(file: &str, text: &str, out: &mut Vec<Service>) -> Result<(), S
             name: name.to_string(),
             how,
             argv,
+            env: env.iter().map(|w| CString::new(*w).unwrap()).collect(),
             log,
+            fails: 0,
             pid: None,
             starts: 0,
             last: None,
@@ -190,18 +227,22 @@ fn read_services(file: &str, text: &str, out: &mut Vec<Service>) -> Result<(), S
     Ok(())
 }
 
-/// Every service: /etc/helix/services, then each file of /etc/helix/services.d, by name.
-fn all_services() -> Result<Vec<Service>, String> {
+/// Every service: /etc/helix/services, then each file of /etc/helix/services.d, by name; and with
+/// `desktop` (B1), each of /etc/helix/desktop.d.
+fn all_services(desktop: bool) -> Result<Vec<Service>, String> {
     let mut out = Vec::new();
     let text = std::fs::read_to_string(SERVICES).map_err(|e| format!("{SERVICES}: {e}"))?;
     read_services(SERVICES, &text, &mut out)?;
-    if let Ok(dir) = std::fs::read_dir(SERVICES_D) {
-        let mut files: Vec<_> = dir.flatten().map(|e| e.path()).collect();
-        files.sort();
-        for file in files {
-            let name = file.display().to_string();
-            let text = std::fs::read_to_string(&file).map_err(|e| format!("{name}: {e}"))?;
-            read_services(&name, &text, &mut out)?;
+    let folders: &[&str] = if desktop { &[SERVICES_D, DESKTOP_D] } else { &[SERVICES_D] };
+    for folder in folders {
+        if let Ok(dir) = std::fs::read_dir(folder) {
+            let mut files: Vec<_> = dir.flatten().map(|e| e.path()).collect();
+            files.sort();
+            for file in files {
+                let name = file.display().to_string();
+                let text = std::fs::read_to_string(&file).map_err(|e| format!("{name}: {e}"))?;
+                read_services(&name, &text, &mut out)?;
+            }
         }
     }
     Ok(out)
@@ -211,15 +252,17 @@ fn all_services() -> Result<Vec<Service>, String> {
 /// and execve.
 fn start(s: &mut Service, now: Instant) {
     let mut env: Vec<CString> = vec![CString::new("PATH=/bin:/usr/bin").unwrap(), CString::new("HOME=/").unwrap()];
+    env.extend(s.env.iter().cloned());
     let socket = match &s.how {
         How::OnDemand(listener) => Some(listener.fd()),
-        How::KeepAlive => None,
+        How::KeepAlive | How::Desktop => None,
     };
     let pid = unsafe { syscall(FORK, 0, 0, 0, 0) };
     if pid == 0 {
         // The child: what it writes goes to its log (if the log cannot be opened, where the
         // manager's goes).
-        let log = unsafe { syscall(OPEN, s.log.as_ptr() as u64, O_WRONLY_CREAT_APPEND, 0o644, 0) };
+        let mode = if PRIVATE_LOGS.load(Ordering::SeqCst) { 0o600 } else { 0o644 };
+        let log = unsafe { syscall(OPEN, s.log.as_ptr() as u64, O_WRONLY_CREAT_APPEND, mode, 0) };
         if log >= 0 {
             unsafe {
                 syscall(DUP2, log as u64, 1, 0, 0);
@@ -290,8 +333,45 @@ fn reap(services: &mut [Service]) -> bool {
             s.last = Some(code);
             println!("helix-launch: {} ended with {code} (process {pid})", s.name);
             any = true;
+            // B1: a desktop service that did not run a minute has failed once more.
+            if matches!(s.how, How::Desktop) {
+                let ran = s.last_start.map_or(Duration::ZERO, |t| t.elapsed());
+                s.fails = if ran >= HEALTHY { 1 } else { s.fails + 1 };
+            }
         }
     }
+}
+
+/// B1: if a desktop service has ended GIVE_UP_AFTER times in a row, every desktop service is
+/// stopped and held, why goes to DESKTOP_FAILED, and the terminal comes to the front.
+fn give_up_if_failing(services: &mut [Service]) -> bool {
+    let Some(i) = services.iter().position(|s| matches!(s.how, How::Desktop) && !s.held && s.fails >= GIVE_UP_AFTER)
+    else {
+        return false;
+    };
+    let (name, program, last) = {
+        let s = &services[i];
+        (s.name.clone(), s.argv[0].to_string_lossy().into_owned(), s.last.unwrap_or(0))
+    };
+    let log = std::fs::read_to_string(format!("{LOGS}/{name}.log")).unwrap_or_default();
+    let words = log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("(nothing)").to_string();
+    for s in services.iter_mut().filter(|s| matches!(s.how, How::Desktop)) {
+        s.held = true;
+        if let Some(pid) = s.pid {
+            unsafe { syscall(KILL, pid as u64, SIGTERM, 0, 0) };
+        }
+    }
+    let why = format!(
+        "The desktop could not start: {name} ({program}) ended {GIVE_UP_AFTER} times in a row, the last time with {last}.\nIts last words: {words}\nThe terminal is here instead. Ctrl+Alt+F1 goes back to the desktop if it starts again.\n"
+    );
+    let _ = std::fs::write(DESKTOP_FAILED, &why);
+    print!("helix-launch: {why}");
+    // HELIX_CONSOLE_SHOW 2, on /dev/fb0: the kernel lets the system's account.
+    let fb = CString::new("/dev/fb0").unwrap();
+    let fd = unsafe { syscall(OPEN, fb.as_ptr() as u64, 2, 0, 0) };
+    let shown = if fd >= 0 { unsafe { syscall(IOCTL, fd as u64, 0x48c2, 2, 0) } } else { fd };
+    println!("helix-launch: the terminal to the front: {}", if shown == 0 { "done".into() } else { format!("error {}", -shown) });
+    true
 }
 
 /// What comes after every service is stopped: the end of helix-launch, or (E1) the machine's.
@@ -355,6 +435,7 @@ fn describe(s: &Service) -> String {
     let how = match &s.how {
         How::OnDemand(l) => format!("on-demand {}", l.says()),
         How::KeepAlive => String::from("keep-alive"),
+        How::Desktop => String::from("desktop"),
     };
     format!("{} {} {pid} {} {last} {how}\n", s.name, s.state(), s.starts)
 }
@@ -441,7 +522,14 @@ fn main() {
         [on_term as *const () as u64, 0x0400_0000 /* SA_RESTORER */, launch_restorer as *const () as u64, 0];
     unsafe { syscall(RT_SIGACTION, SIGTERM, action.as_ptr() as u64, 0, 8) };
     let _ = std::fs::create_dir_all(LOGS);
-    let mut services = match all_services() {
+    let desktop = std::env::args().nth(1).as_deref() == Some("--desktop");
+    let _ = std::fs::remove_file(DESKTOP_FAILED);
+    if desktop {
+        use std::os::unix::fs::PermissionsExt;
+        PRIVATE_LOGS.store(true, Ordering::SeqCst);
+        let _ = std::fs::set_permissions(LOGS, std::fs::Permissions::from_mode(0o700));
+    }
+    let mut services = match all_services(desktop) {
         Ok(s) => s,
         Err(why) => {
             eprintln!("helix-launch: {why}");
@@ -464,10 +552,11 @@ fn main() {
             stop(&mut services, began, Then::End);
         }
         let mut changed = reap(&mut services);
+        changed |= give_up_if_failing(&mut services);
         let now = Instant::now();
         // The keep-alive ones that are not running, once their interval is over.
         for s in services.iter_mut() {
-            if matches!(s.how, How::KeepAlive) && s.pid.is_none() && s.may_start(now) {
+            if matches!(s.how, How::KeepAlive | How::Desktop) && s.pid.is_none() && s.may_start(now) {
                 start(s, now);
                 changed = true;
             }

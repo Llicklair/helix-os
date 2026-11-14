@@ -48,6 +48,10 @@ const MOD1: u32 = 8;
 const MOD4: u32 = 64;
 
 const POLLIN: i16 = 1;
+/// ampliacion.md, B1: the kernel's consoles (helix-kernel/src/consoles.rs), on /dev/fb0.
+const POLLPRI: i16 = 2;
+const CONSOLE_CLAIM: u64 = 0x48c0;
+const CONSOLE_STATE: u64 = 0x48c1;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -262,9 +266,34 @@ struct Server {
     locked: u32,
     dirty: bool,
     composed: Vec<u64>,
+    /// ampliacion.md, B1: whether it says each key on its output (not in the system boot, where
+    /// they are the person's: HELIX_DISPLAY_KEYS=quiet), and the window that had the keyboard
+    /// when its console went behind.
+    log_keys: bool,
+    away_focus: Option<(usize, u32)>,
 }
 
 impl Server {
+    /// B1: its console went behind (Ctrl+Alt+F2): what it draws no longer shows, and the window
+    /// with the keyboard loses it, so that no key stays down for it.
+    fn go_behind(&mut self) {
+        self.away_focus = self.keyboard;
+        self.focus_keyboard(None);
+        self.depressed = 0;
+        println!("helix-display: its console is behind");
+    }
+
+    /// B1: its console is in front again: everything drawn again, and the keyboard back.
+    fn come_back(&mut self) {
+        self.dirty = true;
+        if let Some((c, s)) = self.away_focus.take()
+            && self.clients.get(c).is_some_and(|cl| cl.as_ref().is_some_and(|cl| cl.surfaces.contains_key(&s)))
+        {
+            self.focus_keyboard(Some((c, s)));
+        }
+        println!("helix-display: its console is in front again");
+    }
+
     fn next_serial(&mut self) -> u32 {
         self.serial += 1;
         self.serial
@@ -691,7 +720,9 @@ impl Server {
     }
 
     fn key(&mut self, code: u16, pressed: bool) {
-        println!("helix-display: key {code} {}", if pressed { "down" } else { "up" });
+        if self.log_keys {
+            println!("helix-display: key {code} {}", if pressed { "down" } else { "up" });
+        }
         let time = sys::now_ms();
         let bit = match code {
             42 | 54 => SHIFT,
@@ -914,6 +945,12 @@ fn main() {
     let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
     let name = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());
     let path = format!("{dir}/{name}");
+    // B1: its own folder, only its account's, if it is not there (the system boot's,
+    // /tmp/helix/display): nobody else connects; helix-session hands a session its connection.
+    if std::env::var("XDG_RUNTIME_DIR").is_ok() && !std::path::Path::new(&dir).exists() {
+        use std::os::unix::fs::DirBuilderExt;
+        let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir);
+    }
     let screen = match Screen::open() {
         Ok(s) => s,
         Err(e) => {
@@ -921,6 +958,14 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // B1: console 1 of the kernel's (HELIX_CONSOLE_CLAIM); on Linux, ENOTTY, and nothing changes.
+    let claimed = sys::ioctl(screen.fd(), CONSOLE_CLAIM, 1 as *mut u8);
+    if claimed == -1 || claimed == -13 {
+        println!("helix-display: the kernel did not give it the screen (error {})", -claimed);
+        std::process::exit(1);
+    }
+    let consoles = claimed == 0;
+    let mut in_front = !consoles || sys::ioctl(screen.fd(), CONSOLE_STATE, std::ptr::null_mut()) != 0;
     let _ = std::fs::remove_file(&path);
     let listener = match UnixListener::bind(&path) {
         Ok(l) => l,
@@ -950,6 +995,8 @@ fn main() {
         locked: 0,
         dirty: true,
         composed: Vec::new(),
+        log_keys: std::env::var("HELIX_DISPLAY_KEYS").as_deref() != Ok("quiet"),
+        away_focus: None,
     };
     server.pointer = (server.screen.width as i32 / 2, server.screen.height as i32 / 2);
     server.compose();
@@ -990,7 +1037,18 @@ fn main() {
         fds.extend(devices.iter().map(|d| (d.fd(), POLLIN)));
         let live: Vec<usize> = (0..server.clients.len()).filter(|&c| server.clients[c].is_some()).collect();
         fds.extend(live.iter().map(|&c| (server.clients[c].as_ref().unwrap().stream.as_raw_fd(), POLLIN)));
+        // B1: the kernel says (POLLPRI) when its console comes to the front or goes behind.
+        if consoles {
+            fds.push((server.screen.fd(), POLLPRI));
+        }
         let got = sys::poll(&fds, if ending.is_some() { 100 } else { -1 });
+        if consoles && got.last().is_some_and(|&r| r & POLLPRI != 0) {
+            let now = sys::ioctl(server.screen.fd(), CONSOLE_STATE, std::ptr::null_mut()) == 1;
+            if now != in_front {
+                in_front = now;
+                if now { server.come_back() } else { server.go_behind() }
+            }
+        }
         if got[0] != 0 {
             while let Ok((stream, _)) = listener.accept() {
                 let _ = stream.set_nonblocking(true);
@@ -1020,7 +1078,7 @@ fn main() {
                 server.drop_client(c, &why);
             }
         }
-        if server.dirty {
+        if server.dirty && in_front {
             server.compose();
         }
         for c in 0..server.clients.len() {

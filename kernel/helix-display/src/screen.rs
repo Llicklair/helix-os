@@ -114,6 +114,11 @@ impl Screen {
         Ok(Screen { _file: file, fb, width, height, stride, swap: red == 0, canvas: vec![GROUND; width * height] })
     }
 
+    /// The framebuffer's descriptor (ampliacion.md, B1: the kernel's consoles are asked on it).
+    pub fn fd(&self) -> std::os::fd::RawFd {
+        self._file.as_raw_fd()
+    }
+
     /// Puts the ground, `windows` from the bottom up and the cursor at `cursor` on the canvas.
     pub fn compose(&mut self, windows: &[Window], cursor: (i32, i32)) {
         self.canvas.fill(GROUND);

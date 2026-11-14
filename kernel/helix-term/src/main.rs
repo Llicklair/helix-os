@@ -29,6 +29,13 @@ const TIOCGPTN: u64 = 0x8004_5430;
 const TIOCSPTLCK: u64 = 0x4004_5431;
 const TIOCSWINSZ: u64 = 0x5414;
 const EV_KEY: u16 = 1;
+/// ampliacion.md, B1: the kernel's consoles (helix-kernel/src/consoles.rs): this is console 2,
+/// behind the desktop in the system boot; and where helix-launch says why the desktop could not
+/// start.
+const CONSOLE_CLAIM: u64 = 0x48c0;
+const CONSOLE_STATE: u64 = 0x48c1;
+const POLLPRI: i16 = 2;
+const DESKTOP_FAILED: &str = "/tmp/helix/desktop.failed";
 
 /// The palette: Hélix's ground and the eight colors, then their bright ones (0x00RRGGBB).
 const PALETTE: [u32; 16] = [
@@ -66,7 +73,7 @@ struct Screen {
     /// Red at bit 0 (a framebuffer of format 0): the palette's bytes swapped.
     swap: bool,
     font: Vec<([u8; 7], usize)>,
-    _fd: RawFd,
+    fd: RawFd,
 }
 
 impl Screen {
@@ -89,15 +96,19 @@ impl Screen {
             return Err(format!("/dev/fb0: {width}x{height}, {bits} bits: not one this knows"));
         }
         let pixels = sys::map(fd, stride * height).map_err(|e| format!("/dev/fb0: mmap: error {e}"))? as *mut u32;
-        let screen = Screen { pixels, width, height, stride: stride / 4, swap: red == 0, font: glyphs(), _fd: fd };
-        // The whole screen, past the grid's last column and row too: nothing of what was there.
-        let ground = screen.color(grid::BG);
-        for y in 0..height {
-            for x in 0..width {
-                unsafe { pixels.add(y * screen.stride + x).write_volatile(ground) };
+        let screen = Screen { pixels, width, height, stride: stride / 4, swap: red == 0, font: glyphs(), fd };
+        screen.clear();
+        Ok(screen)
+    }
+
+    /// The whole screen, past the grid's last column and row too: nothing of what was there.
+    fn clear(&self) {
+        let ground = self.color(grid::BG);
+        for y in 0..self.height {
+            for x in 0..self.width {
+                unsafe { self.pixels.add(y * self.stride + x).write_volatile(ground) };
             }
         }
-        Ok(screen)
     }
 
     fn color(&self, index: u8) -> u32 {
@@ -200,6 +211,10 @@ fn main() {
     let size = [rows as u16, cols as u16, screen.width as u16, screen.height as u16];
     sys::ioctl(master, TIOCSWINSZ, size.as_ptr() as *mut u8);
     let inputs = keyboards();
+    // B1: console 2 of the kernel's; on Linux, or in a boot with no consoles, always in front.
+    let consoles = sys::ioctl(screen.fd, CONSOLE_CLAIM, 2 as *mut u8) == 0;
+    let mut in_front = !consoles || sys::ioctl(screen.fd, CONSOLE_STATE, std::ptr::null_mut()) != 0;
+    let mut told_why = false;
     let mut sh = shell(&slave);
     eprintln!(
         "helix-term: ready, {cols}x{rows} on a screen of {}x{}, {} input device(s), the shell is process {sh}",
@@ -218,7 +233,30 @@ fn main() {
         let timeout = held.map_or(1000, |(_, at)| at.saturating_sub(now) as i32);
         let mut fds = vec![(master, sys::POLLIN)];
         fds.extend(inputs.iter().map(|&fd| (fd, sys::POLLIN)));
+        if consoles {
+            fds.push((screen.fd, POLLPRI));
+        }
         let ready = sys::poll(&fds, timeout.max(1));
+        // B1: in front now, or behind: in front, everything drawn again, with no key held from
+        // before; and, the first time, why the desktop could not start, if it could not.
+        if consoles && ready.last().is_some_and(|&r| r & POLLPRI != 0) {
+            let now = sys::ioctl(screen.fd, CONSOLE_STATE, std::ptr::null_mut()) == 1;
+            if now != in_front {
+                in_front = now;
+                held = None;
+                keyboard = Keyboard::default();
+                if now {
+                    screen.clear();
+                    grid.dirty.iter_mut().for_each(|d| *d = true);
+                    if !told_why && let Ok(why) = std::fs::read_to_string(DESKTOP_FAILED) {
+                        told_why = true;
+                        let text = why.replace('\n', "\r\n");
+                        grid.feed(format!("\r\n\x1b[33m{text}\x1b[0m\r\nlogin: ").as_bytes());
+                    }
+                }
+                eprintln!("helix-term: its console is {}", if now { "in front" } else { "behind" });
+            }
+        }
         if ready.first().is_some_and(|&r| r & sys::POLLIN != 0) {
             loop {
                 let n = sys::read(master, &mut buf);
@@ -266,6 +304,8 @@ fn main() {
             sh = shell(&slave);
             eprintln!("helix-term: the shell ended; the new one is process {sh}");
         }
-        screen.draw(&mut grid);
+        if in_front {
+            screen.draw(&mut grid);
+        }
     }
 }
