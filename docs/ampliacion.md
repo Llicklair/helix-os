@@ -1390,6 +1390,106 @@ verdad arranca en su pantalla gráfica, y la consola queda para cuando hace falt
 | B1.3 | **Si el escritorio cae.** Con `helix-display` sin poder arrancar (un fichero de prueba lo impide), el sistema acaba en la consola, y la consola dice por qué |
 | B1.4 | **Lo demás, igual.** SYS, K1, U1 y P1 pasan |
 
+**Diseño detallado** (2026-11-14, antes de construirlo):
+- **Qué arranque es el del sistema.** Hoy un arranque sin fichero de arranque es el de las pruebas
+  N1 a N11 (`kernel/run.sh`), y eso no cambia. El arranque del sistema es el que lleva en la
+  partición de arranque `\HELIX\PROGRAMS\system.boot` (su texto da igual). Es el fichero que lleva un
+  sistema instalado (I1 lo escribe), no uno de prueba: así se lee «sin fichero de prueba de
+  arranque» en la prueba de B1. Lo hace `helix-kernel/src/startup.rs`.
+- **La pantalla de arranque** (`bootscreen.rs`): el fondo de Hélix, «Hélix» en el centro con la
+  letra del núcleo (`font.txt`) a escala de la pantalla (cada punto, `alto / 90` píxeles; la tilde
+  de la é la dibuja aparte), y debajo una barra de un tercio del ancho que se llena en cuatro pasos:
+  el disco, la entrada, el sistema (`helix-launch` arrancado) y la pantalla (`helix-display` la
+  toma). El puerto serie dice cada paso (`HELIX-BOOT: step N of 4: ...`). Si algo del núcleo falla
+  (el disco no arranca, `helix-launch` no arranca), lo dice debajo de la barra, en rojo, con la
+  letra a escala 2, y en el puerto serie (`HELIX-BOOT: FAILED: ...`). El núcleo pinta mientras
+  nadie tiene la pantalla delante.
+- **La cuenta del sistema.** `helix-system` (999, grupo 999), en `/etc/passwd` y `/etc/group` del
+  disco sellado (`kernel/accounts.py`), con `!` en `/etc/shadow`: no tiene contraseña, nadie entra
+  como ella. En el arranque del sistema, el núcleo arranca `helix-launch` con sus credenciales
+  (`system::start_desktop`), y todos los servicios son suyos. En los arranques de prueba (SYS, K1,
+  U1, P1, R1...) siguen siendo `helix`, como fijó U1: sus pruebas no cambian.
+- **El orden.** `helix-launch --desktop` lee también `/etc/helix/desktop.d/*`
+  (`kernel/desktop.d/escritorio`): `pantalla` (`helix-display`, con
+  `XDG_RUNTIME_DIR=/tmp/helix/display`) y `sesiones` (`helix-session`, de L1), que espera al socket
+  de la pantalla. `consola` (`helix-term`) sigue, de `services.d`. Una línea de servicio acepta ahora
+  `NOMBRE=VALOR` delante del programa (su entorno), y un modo nuevo, `desktop`: se mantiene vivo
+  como `keep-alive`, pero si termina tres veces seguidas (sin haber corrido 60 s entre medias), el
+  gestor deja de arrancar los servicios `desktop`, escribe por qué en `/tmp/helix/desktop.failed`
+  (el servicio, su último código y la última línea de su registro) y pide al núcleo que traiga la
+  consola delante.
+- **Las consolas** (`consoles.rs`). La 1 es el escritorio (`helix-display`) y la 2 la terminal
+  (`helix-term`). Cada una la reclama su programa con un `ioctl` sobre su descriptor de `/dev/fb0`,
+  propio de Hélix (en Linux da `ENOTTY`, y los dos lo ignoran):
+  - `HELIX_CONSOLE_CLAIM` (`0x48C0`, el número de la consola como argumento);
+  - `HELIX_CONSOLE_STATE` (`0x48C1`): 1 si está delante, 0 si detrás, y olvida el aviso pendiente;
+  - `HELIX_CONSOLE_SHOW` (`0x48C2`, la consola): la trae delante. Solo la cuenta del sistema (lo usa
+    `helix-launch` al rendirse).
+
+  Solo en el arranque del sistema (`consoles::enable`): en los demás, reclamar no hace nada y
+  `STATE` dice siempre 1, así que `helix-term` y `helix-display` se portan como hoy en K1, N12 y N13.
+- **De quién es la pantalla.** El núcleo lleva qué consola está delante (0 al principio: la suya,
+  la de arranque).
+  - Cuando la consola 1 la reclama por primera vez, pasa delante y la de arranque termina. Si la 2
+    reclama antes, espera detrás.
+  - Ctrl+Alt+F1 y Ctrl+Alt+F2, vistos en `input::deliver` como Ctrl+Alt+H, traen esa consola si
+    alguien la reclamó y sigue vivo; si no, nada. Ninguna de esas teclas llega a nadie.
+  - Lo que una consola de detrás pinta no llega a la pantalla, sin que ella colabore: el núcleo
+    cambia las páginas de su `mmap` de `/dev/fb0` por una página propia que no se ve (todas a la
+    misma), y al traerla delante le devuelve las del framebuffer (`memory::remap`). El núcleo apunta
+    cada `mmap` de `/dev/fb0` (proceso, dirección, páginas), y antes de cambiar una página mira que
+    sigue siendo la del framebuffer o la suya. Los hijos que hace `fork` no se tocan (`helix-term`
+    hace `execve` en seguida).
+  - Al cambiar, el núcleo avisa a las dos: `poll` de `/dev/fb0` da `POLLPRI` hasta que la consola
+    pregunta con `HELIX_CONSOLE_STATE`. La que pasa delante lo pinta todo otra vez; la que pasa
+    detrás deja de pintar y olvida las teclas que tenía apretadas (y `helix-display` quita el foco
+    del teclado a su ventana, `wl_keyboard.leave`, y lo devuelve al volver).
+- **De quién es la entrada.** Con las consolas en marcha, de `/dev/input/eventN` solo lee la consola
+  de delante: para las demás no hay nada que leer (`poll` no avisa, `read` espera o da `EAGAIN`). Al
+  cambiar de consola, lo que nadie leyó se tira.
+- **Solo la cuenta del sistema** abre `/dev/fb0` y `/dev/input/eventN` en el arranque del sistema
+  (`EACCES` para las demás): ningún programa de una persona puede pintar encima de la pantalla de
+  entrada ni leer las teclas de otra.
+- **Si el escritorio cae.** Lo decide `helix-launch` (los servicios `desktop`, arriba): pide
+  `HELIX_CONSOLE_SHOW 2`, y `helix-term`, al pasar delante, escribe en su pantalla lo que dice
+  `/tmp/helix/desktop.failed`, antes del «login:». Si es el núcleo el que falla, lo dice la pantalla
+  de arranque.
+- **La prueba** (`kernel/b1.sh`, `b1.py` y `tests_b1.rs`):
+  - B1.1 y B1.2: `system.boot` y el disco sellado con un volumen de datos. El núcleo de prueba
+    (`tests_b1.rs`, con el fichero `b1.boot` = `watch`) hace lo mismo que el arranque del sistema y
+    dice por el puerto serie cada cambio de consola. `b1.py` saca fotos por QMP: la de arranque (el
+    fondo, y la barra donde la pinta el núcleo) y luego la de entrada (`helix-session` dice
+    `greeter shown`; su color de fondo, `#0b1220`, en la mayor parte de la foto). Ctrl+Alt+F2: lee
+    «login:» con `font.txt`, como `k1.py`; Ctrl+Alt+F1: la foto, igual que antes de F2 (menos del
+    0,5 % de los píxeles distintos, por el cursor de texto). Al final entra como `helix` en la
+    consola y hace `touch /tmp/b1.done`.
+  - B1.3: `b1.boot` = `no-desktop`: el núcleo no deja reclamar la consola 1 (`EPERM`), así que
+    `helix-display` termina con error en cada arranque. El núcleo espera a que la consola 2 esté
+    delante y `b1.py` lee en la foto la razón (`the desktop could not start`) y el «login:».
+  - B1.4: los arranques de SYS, K1, U1 y P1, sin cambios.
+
+**Construida en su rama, sin probar todavía en QEMU** (2026-11-14):
+- En el núcleo: `startup.rs` (el arranque del sistema, con `system.boot`), `bootscreen.rs` (la
+  pantalla de arranque), `consoles.rs` (las consolas: quién tiene la pantalla y la entrada, la
+  página que nadie ve, los `ioctl` y `POLLPRI`), y lo poco que tocan en `linux.rs` (abrir `/dev/fb0`
+  y `/dev/input`, su `mmap`, `poll` y `read`), `input.rs` (Ctrl+Alt+F1 y F2), `screen.rs`,
+  `task.rs` (`spawn_from_disk_as`) y `system.rs` (`start_desktop`). La prueba, `tests_b1.rs`.
+- `helix-launch --desktop`, `kernel/desktop.d/escritorio`, el modo `desktop` y el entorno en las
+  líneas de servicio, y sus registros 0600 en ese arranque. `helix-display` y `helix-term` reclaman
+  su consola, dejan de pintar detrás y lo pintan todo al volver; `helix-display` ya no dice las
+  teclas en su registro si se lo piden (`HELIX_DISPLAY_KEYS=quiet`). `kernel/accounts.py` tiene
+  `helix-system`.
+- `kernel/b1.sh` y `b1.py`.
+- Compilan el núcleo, el cargador, `helix-launch`, `helix-display`, `helix-term` y `linux-check`, y
+  `cargo fmt --check` del espacio de trabajo pasa. Ninguna prueba de arranque se ha corrido: QEMU
+  es de N13 durante la tanda.
+- Lo que falta para correrla: que `run.sh` meta en el disco `/usr/bin/helix-session`,
+  `/etc/helix/desktop.d/*` y los ficheros nuevos de `ui/`, y un brazo `ONLY=B1`. Y que el escritorio
+  cargue en el núcleo propio (N13): sin eso, B1.1 no ve la pantalla de entrada.
+- Sin probar, y donde puede fallar: que WebKit acepte la conexión de `WAYLAND_SOCKET` (L1); el
+  cambio de páginas del `mmap` con más de una CPU (la mejora 13 tendría que avisar a las demás), y
+  que el aviso de `POLLPRI` llegue a tiempo.
+
 ## L1 · Entrar desde el escritorio
 
 **Diseño** (fijado el 2026-11-14, antes de construirlo):
@@ -1419,6 +1519,138 @@ verdad arranca en su pantalla gráfica, y la consola queda para cuando hace falt
 | L1.4 | **Bloquear.** Se bloquea y se desbloquea con la contraseña de su cuenta, y no con otra |
 | L1.5 | **Cerrar sesión.** No queda ningún proceso de ana, vuelve la pantalla de entrada, entra `helix`, y `helix` no puede leer la casa de ana (`EACCES`) |
 
+**Diseño detallado** (2026-11-14, antes de construirlo):
+- **Quién es quién.** `helix-session` y `helix-display` son servicios, de la cuenta del sistema
+  `helix-system` (999, ver B1), que no es una persona: no sale en la pantalla de entrada y no tiene
+  contraseña. `helix` (1000) sigue siendo una persona, y en el arranque del sistema ya no es la de
+  los servicios. Lo de cada persona queda entre ella y el núcleo:
+  - la pantalla de entrada (su página, su servidor y su quiosco) es de `helix-system`;
+  - la sesión de una persona (todos sus procesos) es suya, y solo suya;
+  - `/dev/fb0` y la entrada son de `helix-system` (B1): un programa de una persona no puede pintar
+    encima de la pantalla de entrada ni leer teclas.
+- **`helix-session`** (`kernel/helix-session`, Rust con la biblioteca estándar, como
+  `helix-launch`), en tres papeles:
+  - **el gestor** (sin argumentos, de `helix-system`): espera al socket de la pantalla
+    (`/tmp/helix/display/wayland-0`), enseña la pantalla de entrada, hace entrar y espera a que
+    acabe cada sesión; y vuelta a empezar. Dice lo que hace en su registro
+    (`/tmp/helix/log/sesiones.log`): `greeter shown`, `login NAME: wrong`, `session NAME started
+    (process N)`, `session NAME ended`;
+  - **el hijo que entra**: lo hace el gestor con `fork`. Escribe «nombre\ncontraseña\n» en
+    `/dev/helix/login`. Si cuadra, ya es esa persona, y hace `execve` de
+    `/usr/bin/helix-session --session`. Si no, termina con 1 (y el gestor responde «mal»);
+  - **la sesión** (`--session`, ya la persona): lidera su propia sesión de G1 (`setsid`), prepara su
+    sitio (`~/.config/helix-desktop`, 0700, para los ajustes del escritorio; `/tmp/run-<uid>`,
+    0700, su `XDG_RUNTIME_DIR`), arranca `serve.py` y luego `helix-kiosk`, con `HOME`, `USER`,
+    `LOGNAME` y `SHELL` de `/etc/passwd`, y los vigila: si uno termina, lo arranca otra vez, tres
+    veces como mucho; después cierra la sesión.
+- **Cómo se sirve la pantalla de entrada.** El gestor arranca `serve.py --greeter`, de
+  `helix-system`, en el puerto de siempre (127.0.0.1:8090, el único que deja el quiosco): solo da
+  `greeter.html`, `greeter.js`, `greeter.css`, `icons.js`, `GET /greeter/people` y
+  `POST /greeter/login`; nada del escritorio. Habla con el gestor por un socket
+  (`/tmp/helix/session/greeter.sock`, en una carpeta 0700 de `helix-system`), una petición por
+  conexión: `login\nNOMBRE\nCONTRASEÑA\n`, y la respuesta `ok`, `wrong` o `error POR QUÉ`. El
+  servidor no mira contraseñas: las pasa.
+- **La página** (`ui/greeter.html`, `greeter.js`, `greeter.css`), con el aspecto del escritorio:
+  - `/greeter/people` lee `/etc/passwd`: las cuentas de 1000 a 59999, por número, cada una con su
+    nombre completo (el primer trozo del campo de nombre, hasta la coma) o, si no tiene, su nombre
+    de cuenta, y su inicial en un círculo de un color que sale de su nombre (seis colores, los de
+    acento del escritorio);
+  - cada persona es un botón; con las flechas o el tabulador se elige, con Intro se abre su campo de
+    contraseña, y Esc vuelve. Al empezar tiene el foco la primera, y la página no tiene nada que se
+    mueva ni reloj (las fotos de B1 tienen que poder ser iguales);
+  - con la contraseña mal, «Contraseña incorrecta» cuando responde el núcleo (a los 2 s), y el campo
+    vacío otra vez; mientras, «Comprobando…».
+- **Entrar**, paso a paso:
+  1. el servidor pide `login`; el gestor hace el hijo y le da una pareja de sockets (`socketpair`),
+     su enlace con la sesión, y una conexión ya hecha con `helix-display`;
+  2. si el hijo termina con 1, el gestor responde `wrong`;
+  3. si entra, la sesión dice `entered` por el enlace; el gestor responde `ok`, para el quiosco y el
+     servidor de la pantalla de entrada (son suyos: puede), y dice `go`;
+  4. la sesión arranca `serve.py` y el quiosco, y dice `ready`.
+- **El quiosco de la sesión y `helix-display`.** El socket de la pantalla está en una carpeta 0700 de
+  `helix-system`: ninguna persona puede conectar. La conexión la hace el gestor y la sesión la hereda,
+  y el quiosco la recibe como `WAYLAND_SOCKET` (la variable de `libwayland` para una conexión ya
+  hecha, con el descriptor sin `FD_CLOEXEC`). Si la sesión necesita otra (el quiosco arranca otra
+  vez; los programas de C1), la pide por el enlace (`wayland\n`) y el gestor se la pasa con
+  `SCM_RIGHTS`. `serve.py` puede pedirla igual a la sesión, por su propio enlace
+  (`HELIX_SESSION_FD`): `wayland\n` da un descriptor, `logout\n` cierra la sesión.
+- **Que nadie más hable con el `serve.py` de una persona.** 127.0.0.1 lo alcanza cualquier proceso
+  del equipo (un servicio, un agente). El gestor da a cada servidor (el de entrada y el de cada
+  sesión) un secreto nuevo, 16 bytes de `/dev/urandom` en hexadecimal, por el entorno
+  (`HELIX_SESSION_TOKEN`), nunca en los argumentos. El quiosco abre `/?token=...`; el servidor
+  responde con una cookie (`HttpOnly`, `SameSite=Strict`) y desde entonces pide la cookie en cada
+  petición: sin ella, 403. Sin `HELIX_SESSION_TOKEN` (el prototipo, las pruebas de `ui/test`), no se
+  pide nada, como hoy.
+- **Los ajustes de cada persona** van a su casa: `serve.py --state-dir ~/.config/helix-desktop`.
+  La casa de `helix` sigue siendo `/wine` (U1), en memoria.
+- **Bloquear.** En una sesión de Hélix, `serve.py` bloquea siempre (no hace falta poner contraseña)
+  y desbloquea escribiendo en `/dev/helix/login` el nombre de su propia cuenta y lo escrito. U1 ya lo
+  deja sin efectos: si cuadra, las credenciales que da son las que el proceso ya tiene (`Credentials::of`
+  de la misma cuenta, con los mismos grupos), y si no, `EACCES` a los 2 s. Nunca escribe otro nombre:
+  con la contraseña de otra persona, no desbloquea (ni se hace esa persona). La espera de 2 s del
+  núcleo es la única: la de H1 (`wait_s`) no se usa.
+- **La contraseña propia del escritorio desaparece en Hélix.** `GET /lock` dice `account: true`;
+  *Ajustes › Bloqueo* explica que se usa la de la cuenta y manda a *Ajustes › Personas*, y el paso del
+  asistente del primer arranque no pide contraseña. Sin Hélix (no hay `/dev/helix/login`: el
+  prototipo en Windows, Hélix Live), todo sigue como en H1.
+- **Cerrar sesión** (Inicio › el menú de apagar, «Cerrar sesión»; o escribir «cerrar sesión» en la
+  búsqueda de Inicio): `POST /session/logout`; `serve.py` lo dice a la sesión, y la sesión manda
+  `SIGTERM` a todos los procesos de la persona (`kill(-1, ...)`, que en U1 llega solo a los suyos),
+  espera 2 s, `SIGKILL` a los que queden, y termina. El gestor lo ve (`wait4`) y vuelve a la pantalla
+  de entrada. En `ui/session.js`: `sessionInfo()` y `logout()`, para el menú de S2.
+- **Lo que no cubre.** Si una persona mata su propio proceso de sesión, el gestor vuelve a la
+  pantalla de entrada, pero lo demás de esa persona puede seguir corriendo: nadie más puede
+  matarlo (no hay root). No puede leer nada de la siguiente (permisos, pantalla y entrada de
+  `helix-system`, el secreto de su `serve.py`), pero si se queda con el puerto 8090, la siguiente
+  sesión no arranca. Hace falta que el núcleo cierre una sesión entera (una señal a todo lo que
+  salió de un `/dev/helix/login`): queda para después.
+- **Nota** (2026-11-14, después de este diseño y antes de probarlo, a petición de la línea de los
+  ajustes, S2): los servicios del sistema (`helix-launch`, `helix-sound`, `helix-time`) tienen sus
+  sockets en `/tmp/helix`, de la cuenta del sistema; abrirlos a todos dejaría a cualquier programa
+  apagar el equipo o parar servicios. El `serve.py` de una persona no los abre: le pide a su sesión
+  `ask SERVICIO LÍNEA` por su enlace (`HELIX_SESSION_FD`, que solo tiene él), la sesión se lo pasa
+  al gestor, y el gestor, como cuenta del sistema, lo manda al socket y devuelve la respuesta
+  (`answer N` y N bytes). Solo lo pide la sesión que hay, que es la que está en la pantalla (una a
+  la vez), y solo pasa lo permitido: de `launch`, `poweroff` y `reboot` (nunca parar un servicio);
+  de `sound`, las líneas `HVOL` del volumen; de `time`, una línea corta. En `serve_session.py`,
+  `broker(servicio, línea)`. La zona horaria de la persona (`~/.config/helix/timezone`, de S2) va en
+  `TZ` a todo lo de su sesión, y el reloj de la pantalla de bloqueo la usa.
+- **La prueba** (`kernel/l1.sh`, `l1.py`, `tests_l1.rs`): el arranque del sistema de B1 con un
+  volumen de datos (`/home/ana`), y `l1.boot`. QMP hace de persona con el teclado (y Super, Intro,
+  las flechas). El núcleo de prueba lee los registros (`sesiones.log`, los de `serve.py`) y
+  `/proc/<pid>/status`, y dice por el puerto serie lo que ve:
+  - L1.1: `serve.py --greeter` dice a quién enseña (`greeter: people helix (Hélix), ana (Ana)`);
+  - L1.2: `ana` con una contraseña mal: `login ana: wrong` a los 2 s o más, y ningún proceso de ana;
+  - L1.3: con la buena, `serve.py` y `helix-kiosk` de uid 1001, y tras pasar el asistente del primer
+    arranque (Intro), `~/.config/helix-desktop/setup.local.json` en su casa, suyo;
+  - L1.4: Super+L, una contraseña mal (la de `helix`): sigue bloqueado; la suya: desbloqueado (lo
+    dice el registro de `serve.py`);
+  - L1.5: «cerrar sesion» en Inicio; ningún proceso de 1001, `greeter shown` otra vez; entra
+    `helix`, sus procesos son 1000, y `linux-check entra helix ... ls /home/ana` da `Permission
+    denied`.
+
+**Construida en su rama, sin probar todavía en QEMU** (2026-11-14):
+- `kernel/helix-session`: el gestor, el hijo que entra y la sesión, con la conexión de la pantalla
+  pasada por `WAYLAND_SOCKET` y `SCM_RIGHTS`, el secreto de cada servidor, el cierre de sesión con
+  `kill(-1, ...)`, la zona horaria de la persona y lo que la sesión pide a los servicios del sistema
+  (`ask`).
+- En `ui/`: `serve_session.py` (lo importa `serve.py`, con cuatro líneas en él), `greeter.html`,
+  `greeter.js` y `greeter.css`; en `session.js`, `sessionInfo()`, `logout()` y `accountLock()`; en
+  `shell.js`, «Cerrar sesión» y «Bloquear» en el menú de apagar (por `addPowerItem` de `power.js`
+  de S2 donde está) y «cerrar sesión» en la búsqueda de Inicio; *Ajustes › Bloqueo* y el
+  asistente del primer arranque, con la contraseña de la cuenta.
+- La prueba: `tests_l1.rs`, `kernel/l1.sh` y `l1.py`, sin correr. En el anfitrión,
+  `ui/test/greeter_test.py` (Playwright y Edge sin pantalla, contra `serve.py --greeter` y un
+  `helix-session` de mentira): 11 de 11, el secreto y su cookie, las personas con su nombre y su
+  inicial, el teclado, «Contraseña incorrecta» a los 2,0 s, la entrada, nada del escritorio, dos
+  fotos iguales y una persona nueva que aparece; y el bloqueo de la cuenta, que solo escribe el
+  nombre de la propia sesión. `ui/test/desktop_test.py`: H1 a H3, H5, H6, I7 y J5 pasan; H4 (el
+  aviso del temporizador «té», que espera 15 s) falló en dos ejecuciones y pasó en la tercera, y con
+  el `ui/` de `main` también falló una vez: no viene de estos cambios.
+- Sin probar: que GTK y WebKit tomen `WAYLAND_SOCKET` (con `GDK_BACKEND=wayland`); que el
+  `serve.py` de una persona arranque en el núcleo propio (lo de N13); y el reparto de `ask` con los
+  sockets de S2, cuyo formato (`HVOL`, `helix-time`) no he visto.
+
 ## U2 · Contraseñas y cuentas nuevas
 
 Las cuentas de U1 están en el disco sellado, que no se escribe. Un sistema de verdad deja cambiar
@@ -1445,6 +1677,87 @@ la contraseña y hacer cuentas nuevas.
 | U2.2 | **Mal, nada.** Con la actual mal, `EACCES`, y la de antes sigue valiendo |
 | U2.3 | **Una cuenta nueva.** `account luis`, aprobada con su contraseña escrita en la consola de la persona: luis aparece en la pantalla de entrada, entra, y su casa es suya y 0700 |
 | U2.4 | **Sin la persona, nada.** Una propuesta rechazada no hace ninguna cuenta, y ningún fichero de `/home/.helix` cambia |
+
+**Diseño detallado** (2026-11-14, antes de construirlo):
+- **Los ficheros** (lo que también escribe el instalador de I1 para la primera persona). En el
+  volumen de datos, en `/home/.helix` (carpeta del usuario 0, 0700, como la de A1 y R1):
+  - `passwd`, 0644, una línea por cuenta como las de `/etc/passwd`:
+    `luis:x:1002:1002:Luis García:/home/luis:/bin/sh`;
+  - `group`, 0644: `luis:x:1002:`;
+  - `shadow`, 0600, como `/etc/shadow`, con la contraseña en el formato de U1
+    (`$helix-pbkdf2-sha256$100000$<sal, 16 bytes en hexadecimal>$<clave, 32 bytes en
+    hexadecimal>`, con una sal nueva de `rdrand` cada vez): `luis:$helix-pbkdf2-sha256$...:::::::`.
+    Una línea por nombre: al cambiar una contraseña se reescribe el fichero entero;
+  - la casa, `/home/<nombre>`, del uid y el gid de la cuenta, 0700. Los tres ficheros y la carpeta,
+    del usuario 0.
+- **Cómo se juntan** (`helix-kernel/src/accounts_text.rs`, sin nada del núcleo, para poder probarlo
+  en el anfitrión): primero las líneas del disco sellado, luego las del volumen de datos.
+  - En `passwd` y `group`, una línea de datos cuyo nombre o cuyo número ya está se ignora: las
+    cuentas del disco sellado no se pueden tapar ni cambiar de número;
+  - en `shadow`, la línea de datos de un nombre manda sobre la del disco sellado;
+  - el número de una cuenta nueva es uno más que el mayor uid o gid, de 1000 a 59999, de los cuatro
+    ficheros (el gid es el mismo). Como no se borran cuentas, no se repite ninguno.
+- **Lo que ven los programas.** El núcleo lleva en memoria las líneas de datos (las lee su hilo, el
+  de U2, al empezar y después de cada cambio). Mientras haya alguna, abrir `/etc/passwd` o
+  `/etc/group` da lo juntado (de la personalidad, como `/etc/resolv.conf` en R1; 0644 y del usuario
+  0), y la pantalla de entrada, `ls -l` o `id` ven las cuentas nuevas. `/etc/shadow` no cambia: no
+  lo lee nadie.
+- **Entrar** (U1) mira lo juntado: el hilo de `login.rs` lee los seis ficheros.
+- **`/dev/helix/passwd`**, de todos, solo se escribe: «actual\nnueva\n» en un solo `write` (512 bytes
+  como mucho). La cuenta es la del uid real del proceso: nadie cambia la de otro. El hilo del núcleo
+  (`accounts.rs`) comprueba la actual como `login.rs`, y el proceso espera sin ocupar el procesador:
+  - mal: `EACCES` a los 2 s, y nada cambia;
+  - la nueva, de 4 a 128 bytes: si no, `EINVAL`;
+  - sin volumen de datos: `EROFS`;
+  - bien: reescribe `/home/.helix/shadow` con la línea de esa cuenta nueva, hace un *commit*
+    (`SYNC`) y da los bytes escritos.
+- **La propuesta `account`**: la primera línea, `account <nombre> <nombre completo…>`; la segunda,
+  por qué (P1). El nombre: de 1 a 31 letras de `a` a `z`, cifras, `-` o `_`, empezando por una letra;
+  el nombre completo, de 1 a 64 caracteres, sin `:`, `,` ni saltos de línea. Si no, `EINVAL`. Si el
+  nombre ya es de una cuenta (lo que el núcleo tiene en memoria), `EEXIST`.
+- **En la consola de la persona**, al pulsar A en una propuesta `account`, la consola no la aprueba
+  aún: pide la contraseña de la cuenta nueva, dos veces, sin enseñarla (ni por el puerto serie), con
+  el teclado de EE. UU. (Mayús, letras, cifras y signos), Retroceso, Intro para seguir y Esc para
+  volver a la propuesta sin aprobarla. Si las dos no son iguales o es de menos de 4, lo dice y la
+  pide otra vez. Con las dos iguales, la propuesta queda aprobada y el hilo de U2 hace la cuenta:
+  las tres líneas, la casa (`MKDIR`, `CHOWN`, `CHMOD`) y un *commit*. Si no puede (sin volumen de
+  datos, el nombre ya está), la propuesta queda `failed: ...`. La contraseña solo vive en la memoria
+  del núcleo hasta que el hilo la convierte en su clave, y entonces se borra.
+- **Para eso**, `input.rs` le pasa a la consola de la persona también las teclas que se sueltan
+  (por Mayús): `person::key_event`.
+- **En el escritorio**, *Ajustes › Personas* (`ui/people.js`):
+  - quién eres (tu cuenta y tu nombre) y las personas del equipo;
+  - cambiar tu contraseña: la actual, la nueva y otra vez la nueva. `POST /people/password` en
+    `serve.py`, que escribe en `/dev/helix/passwd` (como la persona de la sesión). «Hecho», «La
+    contraseña actual no es esa» (`EACCES`), «Tiene que tener 4 caracteres o más» (`EINVAL`);
+  - proponer una persona nueva: su nombre de cuenta, su nombre completo y por qué.
+    `POST /people/propose` escribe la propuesta en `/dev/helix/proposals` y explica que la persona
+    la aprueba con Ctrl+Alt+H, donde escribe su contraseña;
+  - sin Hélix, la página lo dice y no deja nada.
+- **La prueba** (`kernel/u2.sh`, `u2.py`, `tests_u2.rs`): dos arranques del sistema de B1 con el
+  mismo volumen de datos (con `/home/ana`), y `u2.boot`:
+  - arranque 1: `ana` cambia su contraseña de `puerta-ana` a `nueva-ana` (U2.1) y la cambia mal
+    (U2.2), con `linux-check entra` y `/dev/helix/passwd`; entrar con cada una, por
+    `/dev/helix/login`. Una propuesta `account eva Eva` rechazada en la consola (R): ninguna cuenta,
+    y los SHA-256 de los ficheros de `/home/.helix`, los mismos (U2.4). `account luis Luis García`,
+    aprobada (A, `puerta-luis` dos veces): `/etc/passwd` lo dice, la pantalla de entrada también
+    (`greeter: people ...`), `luis` entra por ella (QMP) y su sesión es suya; `ls -ld /home/luis`,
+    `drwx------` de `luis` (U2.3);
+  - arranque 2: `nueva-ana` entra y `puerta-ana` no (U2.1); `luis` sigue y entra.
+
+**Construida en su rama, sin probar todavía en QEMU** (2026-11-14):
+- En el núcleo: `accounts_text.rs` (juntar las cuentas, sin nada del núcleo), `accounts.rs` (su
+  hilo, `/dev/helix/passwd`, hacer la cuenta y la contraseña en la consola de la persona), y en
+  `login.rs` (entra con lo juntado), `person.rs` (el tipo `account`, `key_event`, `settle`),
+  `linux.rs` (`/dev/helix/passwd`) y `procfs.rs` (`/etc/passwd` y `/etc/group` juntados).
+  `linux-check clave`.
+- En `ui/`: `people.js` (*Ajustes › Personas*) y sus tres llamadas en `serve_session.py`.
+- La prueba: `tests_u2.rs`, `kernel/u2.sh` y `u2.py`, sin correr. En el anfitrión,
+  `kernel/accounts-test.rs` (`rustc --test`): 6 de 6, las cuentas de datos no tapan las selladas,
+  la contraseña de datos manda, los números no se repiten, los nombres, las líneas de `shadow` y
+  los formatos de U1.
+- Sin probar: todo lo del núcleo, también que el *commit* de `/home/.helix` vuelva en el segundo
+  arranque, y *Ajustes › Personas* en un navegador (solo compila y carga).
 
 ## R2 · El escritorio con la red
 

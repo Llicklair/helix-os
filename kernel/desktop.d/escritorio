@@ -1,0 +1,9 @@
+# docs/ampliacion.md, B1 and L1: the desktop of the system boot, at /etc/helix/desktop.d/escritorio,
+# which helix-launch reads only with --desktop (the kernel starts it so in the system boot, as the
+# system's account, helix-system). Kept alive, until one ends three times in a row: then the
+# terminal comes to the front and says why.
+# The display server, its socket in a folder only the system's account reaches (helix-session
+# hands each session its connection), and not saying the person's keys in its log.
+pantalla  desktop  XDG_RUNTIME_DIR=/tmp/helix/display HELIX_DISPLAY_KEYS=quiet  /usr/bin/helix-display
+# The session manager (L1): the greeter, and each person's session.
+sesiones  desktop  /usr/bin/helix-session

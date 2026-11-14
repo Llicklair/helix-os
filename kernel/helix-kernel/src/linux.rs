@@ -126,6 +126,9 @@ pub(crate) enum What {
     Proposals(RefCell<(Vec<u8>, usize)>),
     /// U1: /dev/helix/login, where a process asks to become a user (login.rs).
     Login,
+    /// ampliacion.md, U2: /dev/helix/passwd, where a process changes its own password
+    /// (accounts.rs).
+    Passwd,
     /// ampliacion.md, R1: a netlink socket of NETLINK_ROUTE (netif.rs).
     Netlink(Rc<RefCell<crate::netif::Netlink>>),
     /// Y1: a pseudo-terminal's master (/dev/ptmx) and its slave (/dev/pts/N, /dev/tty; tty.rs).
@@ -1157,6 +1160,10 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
             (Some(open), _) if crate::netif::is_ifreq(b) && matches!(open.what, What::Socket(_) | What::Netlink(_)) => {
                 crate::netif::ioctl(b, c)
             }
+            // ampliacion.md, B1: the consoles' own calls, on /dev/fb0 (consoles.rs).
+            (Some(open), crate::consoles::CLAIM..=crate::consoles::SHOW) if matches!(open.what, What::Framebuffer) => {
+                crate::consoles::ioctl(p.pid, p.creds.euid, b, c)
+            }
             // Hito N12: what the framebuffer is (FBIOGET_VSCREENINFO, FBIOGET_FSCREENINFO).
             (Some(open), 0x4600 | 0x4602) if matches!(open.what, What::Framebuffer) => {
                 let copied = if b == 0x4600 {
@@ -1884,7 +1891,9 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
             }
             return pipe.borrow_mut().read(id, buffers, open.nonblocking.get());
         }
-        What::Event(n) => return read_events(id, *n, buffers, open.nonblocking.get()),
+        What::Event(n) => {
+            return read_events(id, *n, buffers, open.nonblocking.get(), crate::consoles::may_read(p.pid));
+        }
         // ampliacion.md, Y1: a pseudo-terminal.
         What::PtyMaster(t) | What::PtySlave(t) => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
@@ -1924,8 +1933,8 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
 }
 
 /// A read of /dev/input/eventN (hito N12): whole events only, as evdev gives them; with none,
-/// EAGAIN, or the task waits for the next ones.
-fn read_events(id: u64, n: usize, buffers: &[(u64, u64)], nonblocking: bool) -> Step {
+/// EAGAIN, or the task waits for the next ones. B1: a console behind (`front` false) has none.
+fn read_events(id: u64, n: usize, buffers: &[(u64, u64)], nonblocking: bool, front: bool) -> Step {
     // ampliacion.md, D5: one that was unplugged, as Linux's evdev says it.
     if input::gone(n) {
         return Step::Done(-ENODEV);
@@ -1935,7 +1944,7 @@ fn read_events(id: u64, n: usize, buffers: &[(u64, u64)], nonblocking: bool) -> 
     if most == 0 {
         return Step::Done(-EINVAL);
     }
-    let events = input::take(n, most);
+    let events = if front { input::take(n, most) } else { Vec::new() };
     if events.is_empty() {
         if nonblocking {
             return Step::Done(-EAGAIN);
@@ -2113,6 +2122,32 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
             let mut lines = bytes.split(|&c| c == b'\n');
             let (user, password) = (lines.next().unwrap_or(&[]), lines.next().unwrap_or(&[]));
             let asked = !user.is_empty() && crate::login::ask(id, user, password);
+            bytes.fill(0);
+            if asked { Step::Block } else { Step::Done(-EINVAL) }
+        }
+        // ampliacion.md, U2: "current\nnew\n", all in one write: the process's own account's
+        // password changes (the kernel's accounts thread says, and it waits meanwhile); EACCES
+        // after 2 s if the current one is wrong.
+        What::Passwd => {
+            let total: u64 = buffers.iter().map(|b| b.1).sum();
+            if let Some(answer) = crate::accounts::answer(id) {
+                return Step::Done(if answer == 0 { total as i64 } else { answer });
+            }
+            if crate::accounts::waiting(id) {
+                return Step::Block;
+            }
+            if total > 512 {
+                return Step::Done(-EINVAL);
+            }
+            let mut bytes = alloc::vec![0u8; total as usize];
+            let mut at = 0;
+            for &(ptr, len) in buffers {
+                if !copy_from_user(ptr, &mut bytes[at..at + len as usize]) {
+                    return Step::Done(-EFAULT);
+                }
+                at += len as usize;
+            }
+            let asked = crate::accounts::ask_change(id, p.creds.uid, &bytes);
             bytes.fill(0);
             if asked { Step::Block } else { Step::Done(-EINVAL) }
         }
@@ -2380,6 +2415,10 @@ fn device(path: &[u8]) -> Option<What> {
     if path == b"/dev/helix/login" {
         return Some(What::Login);
     }
+    // U2: changing one's own password, anyone's.
+    if path == b"/dev/helix/passwd" {
+        return Some(What::Passwd);
+    }
     let n: usize = core::str::from_utf8(path.strip_prefix(b"/dev/input/event")?).ok()?.parse().ok()?;
     input::exists(n).then_some(What::Event(n))
 }
@@ -2455,6 +2494,10 @@ fn open_path(p: &mut Task, id: u64, program: &'static str, full: Vec<u8>, folder
         return Step::Done(fd as i64);
     }
     if let Some(what) = device(&full) {
+        // ampliacion.md, B1: in the system boot, the screen and the input are the system's.
+        if matches!(what, What::Framebuffer | What::Event(_)) && !crate::consoles::may_open(p.creds.euid) {
+            return Step::Done(-EACCES);
+        }
         let Some(fd) = p.free_fd(0) else { return Step::Done(-EMFILE) };
         if matches!(what, What::Framebuffer) {
             screen::give_away(); // the kernel's bars end: the screen is the program's now
@@ -3332,6 +3375,7 @@ fn poll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
             Some(What::Reads(pipe) | What::Writes(pipe)) => pipe.borrow_mut().wait(id),
             Some(What::Socket(socket)) => sockets::register_poll(socket, id),
             Some(What::Event(n)) => input::wait(*n, id),
+            Some(What::Framebuffer) => crate::consoles::wait(id), // ampliacion.md, B1
             Some(What::PtyMaster(t) | What::PtySlave(t)) => t.borrow_mut().wait(id),
             Some(What::Counter(c)) => c.borrow_mut().wait(id),
             Some(What::Timer(t)) => {
@@ -3382,7 +3426,7 @@ fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
         Some(What::Disk { .. }) => events & 5, // a file is always ready, as on Linux
         Some(What::Output(_)) => events & 4, // POLLOUT
         Some(What::Null(_)) => events & 5,  // always ready, as on Linux
-        Some(What::Login) => events & 4,    // U1: written, never read
+        Some(What::Login | What::Passwd) => events & 4, // U1, U2: written, never read
         Some(What::Netlink(nl)) => (if nl.borrow().readable() { 1 } else { 0 } | 4) & events, // R1
         Some(What::Socket(socket)) => socket.borrow().events(events),
         // A pipe, as Linux says: POLLIN with bytes, POLLHUP with no writers; POLLOUT with
@@ -3395,7 +3439,8 @@ fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
             let pipe = pipe.borrow();
             (if pipe.len() < crate::pipes::SIZE { events & 4 } else { 0 }) | if pipe.readers() == 0 { 8 } else { 0 }
         }
-        Some(What::Framebuffer) => events & 5,
+        // ampliacion.md, B1: POLLPRI when its console came to the front or went behind.
+        Some(What::Framebuffer) => events & 5 | if crate::consoles::changed(p.pid) { events & 2 } else { 0 },
         // ampliacion.md, D4: POLLOUT with room in the buffer, POLLERR when it ran dry.
         Some(What::Sound) => crate::sound::poll(events),
         Some(What::PtyMaster(t)) => crate::tty::poll(t, true, events),
@@ -3406,7 +3451,7 @@ fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
         Some(What::Event(n)) => {
             if input::gone(*n) {
                 0x18 // POLLERR | POLLHUP: unplugged (D5)
-            } else if input::ready(*n) {
+            } else if input::ready(*n) && crate::consoles::may_read(p.pid) {
                 events & 1
             } else {
                 0
@@ -3587,6 +3632,7 @@ fn epoll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
             Some(What::Reads(pipe) | What::Writes(pipe)) => pipe.borrow_mut().wait(id),
             Some(What::Socket(socket)) => sockets::register_poll(socket, id),
             Some(What::Event(n)) => input::wait(*n, id),
+            Some(What::Framebuffer) => crate::consoles::wait(id), // ampliacion.md, B1
             Some(What::PtyMaster(t) | What::PtySlave(t)) => t.borrow_mut().wait(id),
             Some(What::Counter(c)) => c.borrow_mut().wait(id),
             Some(What::Timer(t)) => {
@@ -3806,7 +3852,7 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
                 | What::PtySlave(_) => {
                     2 // O_RDWR
                 }
-                What::Login => 1, // O_WRONLY
+                What::Login | What::Passwd => 1, // O_WRONLY
                 What::Netlink(_) => 2,
                 What::Event(_) | What::Timer(_) | What::Made(_) | What::MadeFolder(_) | What::Epoll(_) => 0,
                 What::Output(_) | What::Writes(_) => 1,
@@ -4535,9 +4581,13 @@ fn map_framebuffer(p: &mut Task, hint: u64, len: u64, prot: u64, flags: u64, off
         return Step::Done(r);
     }
     let root = sched::current_root();
+    // ampliacion.md, B1: a console behind draws on a page nobody sees (consoles.rs).
+    let sink = crate::consoles::sink_for(p.pid);
     for i in 0..len.div_ceil(PAGE) {
-        memory::map(root, start + i * PAGE, fb.base + offset + i * PAGE, page_flags(prot) | memory::BORROWED);
+        let frame = sink.unwrap_or(fb.base + offset + i * PAGE);
+        memory::map(root, start + i * PAGE, frame, page_flags(prot) | memory::BORROWED);
     }
+    crate::consoles::mapped(p.pid, start, len.div_ceil(PAGE), offset);
     Step::Done(start as i64)
 }
 

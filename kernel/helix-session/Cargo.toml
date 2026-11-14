@@ -1,0 +1,10 @@
+[package]
+name = "helix-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# docs/ampliacion.md, L1: Hélix's session manager (the greeter, and each person's session), a
+# program of the user space on the Linux personality (x86_64-unknown-linux-musl, the standard
+# library, nothing from outside), on the sealed disk at /usr/bin/helix-session.
+[dependencies]

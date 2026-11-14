@@ -1,0 +1,48 @@
+/* The greeter (docs/ampliacion.md, L1), with the desktop's look (shell.css: "Bioluz"): its
+   colors and its fonts, glass cards over a dark ground. Nothing moves, and nothing is fetched. The
+   ground is #0b1220 all over, which kernel/b1.py looks for in its pictures. */
+:root {
+  --accent: #3df5c4;
+  --ground: #0b1220;
+  --glass: rgba(255, 255, 255, 0.05); --glass-hi: rgba(255, 255, 255, 0.09);
+  --edge: rgba(255, 255, 255, 0.10); --edge-hi: rgba(255, 255, 255, 0.18);
+  --text: #eef3f8; --muted: #9aa8b8; --isolate: #ff5f7e;
+  --display: Bahnschrift, "Segoe UI Variable Display", "DIN Alternate", "Segoe UI", system-ui, sans-serif;
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, Roboto, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--ground); color: var(--text); font: 15px/1.5 var(--font); overflow: hidden; -webkit-font-smoothing: antialiased; }
+[hidden] { display: none !important; }
+.muted { color: var(--muted); }
+
+#greeter { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; padding: 16px; }
+.brand { display: flex; align-items: center; gap: 14px; }
+.brand h1 { margin: 0; font: 300 46px/1 var(--display); letter-spacing: 1px; }
+#logo { color: var(--accent); display: inline-grid; }
+#hint { margin: 0; font-size: 15px; }
+
+#people { display: flex; flex-wrap: wrap; justify-content: center; gap: 18px; max-width: 900px; }
+.person { width: 168px; padding: 22px 12px 18px; display: flex; flex-direction: column; align-items: center; gap: 8px;
+  background: var(--glass); border: 1px solid var(--edge); border-radius: 18px; color: inherit; font: inherit; cursor: pointer; }
+.person:hover { background: var(--glass-hi); border-color: var(--edge-hi); }
+.person:focus-visible, .person:focus { outline: 2px solid var(--accent); outline-offset: 3px; }
+.person .name { font: 500 17px var(--display); text-align: center; overflow-wrap: anywhere; }
+.person .account { font-size: 12.5px; }
+
+.avatar { width: 72px; height: 72px; border-radius: 50%; display: inline-grid; place-items: center;
+  font: 700 30px var(--display); color: #04070c; }
+.avatar.big { width: 96px; height: 96px; font-size: 40px; }
+
+#enter { display: flex; flex-direction: column; align-items: center; gap: 14px; min-width: 300px; }
+.who { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+#who-name { font: 500 22px var(--display); }
+#password { width: 300px; padding: 11px 14px; border-radius: 12px; border: 1px solid var(--edge-hi); background: rgba(0, 0, 0, 0.25);
+  color: var(--text); font: inherit; }
+#password:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.row { display: flex; gap: 10px; }
+.btn { padding: 9px 18px; border-radius: 12px; border: 1px solid var(--edge-hi); background: var(--glass); color: inherit; font: inherit; cursor: pointer; }
+.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.btn.primary { background: var(--accent); border-color: transparent; color: #04070c; font-weight: 600; }
+.said { margin: 0; min-height: 1.5em; color: var(--muted); }
+.said.wrong { color: var(--isolate); }

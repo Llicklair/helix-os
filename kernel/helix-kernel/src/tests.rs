@@ -148,6 +148,27 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_settings::run(&mut r, &which);
         verdict(r)
     }
+    // ampliacion.md, B1, L1 and U2: the system boot with their tests (b1.boot, l1.boot, u2.boot).
+    if let Some(boot) = crate::tests_b1::boot() {
+        arch::enable_interrupts();
+        crate::tests_b1::run(&mut r, &boot);
+        verdict(r)
+    }
+    if crate::tests_l1::boot() {
+        arch::enable_interrupts();
+        crate::tests_l1::run(&mut r);
+        verdict(r)
+    }
+    if let Some(boot) = crate::tests_u2::boot() {
+        arch::enable_interrupts();
+        crate::tests_u2::run(&mut r, boot);
+        verdict(r)
+    }
+    // ampliacion.md, B1: the system boot (system.boot), the one a person uses: not a test.
+    if crate::startup::boot() {
+        arch::enable_interrupts();
+        crate::startup::run();
+    }
     // Not a test: the system, for a person to look at and use (kernel/preview.sh).
     if crate::preview::boot() {
         arch::enable_interrupts();

@@ -46,6 +46,9 @@ import serve_system  # ampliacion.md, S2: /sound, /time, /power, /system and /pr
 import serve_files  # F1 (docs/ampliacion.md): /files, the person's own files
 import serve_guard  # F1 and T1: the session's key, which /files and /pty ask for
 import serve_pty    # T1: /pty, the person's shell on a pseudoterminal
+# docs/ampliacion.md, L1 and U2: the greeter, a person's session, and Ajustes › Personas, on
+# Hélix's own kernel (serve_session.py).
+import serve_session
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 DEFAULT = os.path.join(HERE, "composition.json")
@@ -340,7 +343,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return False
 
     def do_GET(self):
-        if self.extra("GET"):
+        if serve_session.handle(self, "GET") or self.extra("GET"):
             return None
         path, _, query = self.path.partition("?")
         if path == "/lock":
@@ -392,11 +395,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return json.loads(self.rfile.read(size))
 
     def do_DELETE(self):
+        if serve_session.handle(self, "DELETE"):
+            return
         if not self.extra("DELETE"):
             self.reply(404, "not found\n", "text/plain")
 
     def do_POST(self):
-        if self.extra("POST"):
+        if serve_session.handle(self, "POST") or self.extra("POST"):
             return None
         if self.locked_out("POST", self.path):
             return None
@@ -464,6 +469,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return self.reply(200, json.dumps({"ok": True, "applying": asked and bool(SETUP_DIR)}))
 
     def do_PUT(self):
+        if serve_session.handle(self, "PUT"):
+            return None
         if self.locked_out("PUT", self.path):
             return None
         if self.path == "/vfs":
@@ -536,7 +543,9 @@ def main():
     ap.add_argument("--time-socket", help="helix-time's socket (/tmp/helix/time.sock)")
     for part in (serve_files, serve_pty, serve_guard):
         part.add_arguments(ap)  # --home, --terminal, --key-file
+    serve_session.add_args(ap)
     args = ap.parse_args()
+    serve_session.configure(args)
     IDLE_LOCK_S = args.idle_lock
     if args.state_dir:
         os.makedirs(args.state_dir, exist_ok=True)
@@ -554,11 +563,11 @@ def main():
     serve_system.configure(proc_root=args.proc_root, update_status=UPDATE_STATUS, state_dir=os.path.dirname(SETUP),
                            home=args.home, power_dir=POWER_DIR, zones=ZONES, zoneinfo_dir=args.zoneinfo,
                            sound_socket=args.sound_socket, launch_socket=args.launch_socket, time_socket=args.time_socket)
-    LOCK = Lock()
+    LOCK = serve_session.make_lock(Lock) or Lock()
     # F1 and T1: the person's files and shell, only for the page that has the session's key.
     serve_files.configure(args.home)
     serve_pty.configure(args.terminal, args.home)
-    if args.home or args.terminal:
+    if (args.home or args.terminal) and not serve_session.TOKEN:
         serve_guard.configure(args.key_file or os.path.join(args.state_dir or HERE, "key.local.json"), args.port)
     if args.run:
         Handler.run = os.path.basename(os.path.normpath(args.run))

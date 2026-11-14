@@ -276,7 +276,8 @@ def s2_power(browser):
     page.click("#power-menu [data-power=reboot]")
     page.click("#dialog [data-confirm=reboot]")
     page.wait_for_selector(".toast:has-text('fuera de un equipo Hélix')", timeout=9000)
-    ok = items == ["Reiniciar", "Apagar"] and asked == "¿Apagar el equipo?" and cancelled == [] and posted == [{"action": "poweroff"}] \
+    # L1 adds «Bloquear» (and «Cerrar sesión», in a session of Hélix's own kernel) after them.
+    ok = items[:2] == ["Reiniciar", "Apagar"] and set(items[2:]) <= {"Bloquear", "Cerrar sesión"} and asked == "¿Apagar el equipo?" and cancelled == [] and posted == [{"action": "poweroff"}] \
         and says == "Apagando…" and not errors
     check("S2.3 power from the start menu (host)", ok,
           f"the menu {items}; asked «{asked}»; after Cancelar {cancelled}; confirmed {posted}; the screen «{says}»; a 501 told")

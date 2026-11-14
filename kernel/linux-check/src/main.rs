@@ -37,6 +37,7 @@
 //!   the same on Hélix and Linux).
 //! - ampliacion.md, U1 (u1.rs): `usuarios`, who a process is and what it may do (said the same on
 //!   Hélix and Linux), and `entra <user> <password> [program]`, Hélix's login.
+//! - ampliacion.md, U2 (u2.rs): `clave <current> <new>`, Hélix's own password changed.
 //! - ampliacion.md, D4 (d4.rs): `sonido`, ALSA's device to play (said the same on Hélix and
 //!   Linux), and `onda <a|b|h1> <file>`, a WAV of a fixed signal (h1: ampliacion.md, H1).
 //! - ampliacion.md, P1 (p1.rs): `reloj <file>`, `pulsadas <device> <file>` and `intenta`.
@@ -58,6 +59,7 @@ mod p1;
 mod r1;
 mod sys;
 mod u1;
+mod u2;
 mod v1;
 mod y1;
 
@@ -172,6 +174,7 @@ fn main() {
         Some("usuarios") => u1::usuarios(),
         Some("red") => r1::red(args.get(2).map_or("now", |s| s)),
         Some("entra") => u1::entra(&args[2..]),
+        Some("clave") => u2::clave(&args[2..]),
         Some("onda") => std::process::exit(d4::onda(args.get(2).map_or("", |s| s), args.get(3).map_or("", |s| s))),
         Some("now") => n13::now(),
         Some("kill-named") => n13::kill_named(args.get(2).map_or("", |s| s)),

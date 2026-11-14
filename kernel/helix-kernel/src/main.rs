@@ -99,6 +99,17 @@ mod approvals;
 #[path = "../../helix-user/src/sha256.rs"]
 mod sha256;
 
+// ampliacion.md, the fourth batch: B1 (the system boot, its boot screen and the consoles) and U2
+// (passwords and new accounts), and their tests with L1's.
+mod accounts;
+mod accounts_text;
+mod bootscreen;
+mod consoles;
+mod startup;
+mod tests_b1;
+mod tests_l1;
+mod tests_u2;
+
 use helix_bootinfo::{BootInfo, MAGIC};
 
 /// Where helix-boot jumps, with interrupts off, on the loader's page tables and stack.

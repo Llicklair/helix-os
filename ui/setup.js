@@ -4,7 +4,7 @@
 // what the immune system is learning meanwhile. On a Hélix machine the server leaves the layout
 // and the zone for a root unit (helix-setup), which applies them and opens the desktop's session
 // again: the page comes back at the same step. It can be skipped; everything is in Ajustes too.
-import { hasPassword, lockState, setPassword } from "./session.js";
+import { accountLock, hasPassword, lockState, setPassword } from "./session.js";
 
 const $ = (id) => document.getElementById(id);
 const STEPS = [["keyboard", "Teclado"], ["zone", "Hora"], ["you", "Tú"], ["immune", "Sistema inmune"]];
@@ -145,7 +145,9 @@ function youStep(el) {
       el("p", { class: "muted", text: "Tu nombre sale en el menú de inicio y en la pantalla de bloqueo." }),
       name,
       el("h3", { text: "La contraseña del escritorio" }),
-      el("p", { class: "muted", text: has
+      el("p", { class: "muted", text: accountLock()
+        ? "El escritorio se bloquea con la contraseña de tu cuenta, la de entrar: se cambia en Ajustes › Personas."
+        : has
         ? "El escritorio ya tiene contraseña: se cambia en Ajustes."
         : "Opcional. Con ella, el escritorio se bloquea y, mientras lo está, el equipo no da nada sin ella. El equipo guarda solo una huella (scrypt), nunca la contraseña." }),
       el("div", { class: "row" }, pass, again),

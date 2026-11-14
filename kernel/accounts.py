@@ -6,7 +6,9 @@ standard library only.
 
 writes passwd, group and shadow there: `helix` (1000, the user of hito N10, at home in /wine)
 and `ana` (1001, at home in /home/ana, on the data volume of V1), each with a group of the same
-number. Their passwords are in Hélix's own form, PBKDF2 with HMAC-SHA256 (RFC 8018, RFC 2104):
+number; and `helix-system` (999, ampliacion.md B1 and L1), the system's own account, the one the
+services of the system boot run as: not a person, and with no password (`!`), so nobody enters as
+it. Their passwords are in Hélix's own form, PBKDF2 with HMAC-SHA256 (RFC 8018, RFC 2104):
 
     $helix-pbkdf2-sha256$<rounds>$<salt, 16 bytes in hex>$<key, 32 bytes in hex>
 
@@ -20,7 +22,8 @@ import sys
 
 ROUNDS = 100_000
 ACCOUNTS = [
-    # name, uid, gecos, home, password
+    # name, uid, gecos, home, password (None: none, nobody enters)
+    ("helix-system", 999, "Hélix (sistema)", "/", None),
     ("helix", 1000, "Hélix", "/wine", "puerta-helix"),
     ("ana", 1001, "Ana", "/home/ana", "puerta-ana"),
 ]
@@ -46,7 +49,7 @@ def main():
             f.write(f"{name}:x:{uid}:\n")
     with open(os.path.join(etc, "shadow"), "w", encoding="utf-8", newline="\n") as f:
         for name, _, _, _, password in ACCOUNTS:
-            f.write(f"{name}:{hashed(name, password)}:20400:0:99999:7:::\n")
+            f.write(f"{name}:{hashed(name, password) if password else '!'}:20400:0:99999:7:::\n")
     return 0
 
 
