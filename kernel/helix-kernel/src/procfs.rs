@@ -108,7 +108,7 @@ pub fn open(p: &Task, path: &[u8], writes: bool) -> Option<Result<What, i64>> {
     }
     if CPUS.contains(&path) {
         let made = b"0\n".to_vec();
-        return Some(if writes { Err(-EACCES) } else { Ok(What::Made(core::cell::RefCell::new((made, 0)))) });
+        return Some(if writes { Err(-EACCES) } else { Ok(What::Made(core::cell::RefCell::new((made, 0)), path.to_vec())) });
     }
     let made = match place(p, path)? {
         Place::Top => {
@@ -140,7 +140,7 @@ pub fn open(p: &Task, path: &[u8], writes: bool) -> Option<Result<What, i64>> {
         Place::File(b"meminfo") => meminfo(),
         Place::File(_) => uptime(),
     };
-    Some(if writes { Err(-EACCES) } else { Ok(What::Made(core::cell::RefCell::new((made, 0)))) })
+    Some(if writes { Err(-EACCES) } else { Ok(What::Made(core::cell::RefCell::new((made, 0)), path.to_vec())) })
 }
 
 /// The mode stat says of `path`, if it is the personality's.
@@ -168,6 +168,14 @@ fn process_file(t: &Task, pid: u64, file: &[u8]) -> Vec<u8> {
     let threads = processes::threads(pid).len().max(1);
     let map = t.memory_map();
     let pages: u64 = map.iter().map(|&(s, e, _)| (e - s) / memory::PAGE).sum();
+    // What is in memory, as proc(5) says: resident pages, and of them those of a file or shared
+    // (not the process's own). WebKit's memory footprint is resident minus shared, and it ends
+    // a web process whose footprint passes its kill threshold: with every reserved page counted
+    // as resident (JavaScriptCore reserves tens of GiB it never touches), it ended every one.
+    let (resident, shared) = memory::resident_in(t.root, 0, memory::USER_END);
+    // Code: what is executable; data: what is writable and not of a file, and the stack.
+    let text: u64 = map.iter().filter(|&&(_, _, prot)| prot & 4 != 0).map(|&(s, e, _)| (e - s) / memory::PAGE).sum();
+    let data: u64 = map.iter().filter(|&&(_, _, prot)| prot & 6 == 2).map(|&(s, e, _)| (e - s) / memory::PAGE).sum();
     let ppid = if t.parent == processes::ORPHAN { 1 } else { t.parent };
     let comm = String::from_utf8_lossy(&comm_of(t)).into_owned();
     // Hito N15: a process the immune system froze is stopped, as Linux says of a stopped one.
@@ -190,9 +198,9 @@ fn process_file(t: &Task, pid: u64, file: &[u8]) -> Vec<u8> {
             }
             out.into_bytes()
         }
-        b"statm" => format!("{pages} {pages} 0 0 0 {pages} 0\n").into_bytes(),
+        b"statm" => format!("{pages} {resident} {shared} {text} 0 {data} 0\n").into_bytes(),
         b"stat" => format!(
-            "{pid} ({comm}) {state} {ppid} {pgid} {sid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 {threads} 0 0 {} {pages} 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+            "{pid} ({comm}) {state} {ppid} {pgid} {sid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 {threads} 0 0 {} {resident} 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
             pages * memory::PAGE
         )
         .into_bytes(),
@@ -208,7 +216,7 @@ fn process_file(t: &Task, pid: u64, file: &[u8]) -> Vec<u8> {
             t.creds.sgid,
             t.creds.fsgid,
             pages * 4,
-            pages * 4,
+            resident * 4,
             groups = t.creds.groups().iter().map(|g| format!("{g} ")).collect::<String>()
         )
         .into_bytes(),
