@@ -147,6 +147,11 @@ mod sha_ni {
     /// pshufb: each 32-bit word's bytes reversed (the message is big-endian).
     static SWAP: Aligned<[u8; 16]> = Aligned([3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12]);
 
+    /// Never the CPU's instructions from now on (the kernel's: see `plain_only`).
+    pub fn refuse() {
+        USABLE.store(1, Ordering::Relaxed);
+    }
+
     pub fn usable() -> bool {
         match USABLE.load(Ordering::Relaxed) {
             1 => false,
@@ -319,6 +324,14 @@ mod sha_ni {
 }
 
 /// The SHA-256 of `data`.
+/// The kernel's own copy of this file (helix-kernel includes it): ring 0 does not have the SSE
+/// registers to itself (they hold a task's, and CR0.TS may be set for the next one), so the
+/// kernel calls this before its first hash and hashes in plain Rust. The first system boot with
+/// the CPU's instructions here stopped on #NM in the login thread's PBKDF2.
+pub fn plain_only() {
+    sha_ni::refuse();
+}
+
 pub fn hash(data: &[u8]) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(data);

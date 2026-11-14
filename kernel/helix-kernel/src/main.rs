@@ -125,6 +125,8 @@ extern "sysv64" fn _start(info: &'static BootInfo) -> ! {
         panic!("not started by helix-boot (boot information magic {:#x})", info.magic);
     }
     gdt::init();
+    // The SHA-256 the kernel shares with ring 3: never with the SSE registers in ring 0.
+    sha256::plain_only();
     arch::enable_sse();
     if arch::enable_avx() {
         kprintln!("HELIX-KERNEL: AVX on: its registers are kept with XSAVE");
