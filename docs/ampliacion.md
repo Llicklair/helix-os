@@ -1702,3 +1702,47 @@ D4 suena por `virtio-snd`, que solo existe en máquinas virtuales. Los PC tienen
     que ser el principio de esa señal (nada ajeno, nada viejo); cuánta hay se dice, pero no cuenta
     para H1.1. Como las dos señales nunca tienen un cero, las muestras no cero en orden dicen todo
     lo que sonó.
+
+**Construida en su rama, sin probar todavía en QEMU** (2026-11-14):
+- El driver es `kernel/helix-user/src/bin/hda.rs`, y su parte sin hardware `hda/codec.rs`, con sus
+  pruebas en `hda/tests.rs`. En el núcleo, `sound.rs` (la tarjeta: `virtio-sound` y si no, clase
+  04/03; `rogue`; el nombre de `INFO`; lo tocado recortado al mayor de lo dado y lo escrito),
+  `programs.rs` (`hda`), y la prueba de arranque `tests_h1.rs`. La prueba de fuera es
+  `kernel/h1.sh`, `h1.py` y `h1-init.sh`, y `linux-check onda h1` hace el fichero.
+- Compila todo lo que toca: `helix-user` (con `hda`), el núcleo con él dentro, y `linux-check` y
+  `helix-sound` para musl. `cargo fmt --check` del núcleo, limpio.
+- Probado en el anfitrión, sin QEMU:
+  - las 15 pruebas de `hda/tests.rs`
+    (`rustc --edition 2024 --test kernel/helix-user/src/bin/hda/tests.rs`): los verbos bit a bit,
+    el formato de flujo en las dos direcciones (de 8000 a 192000 Hz, y lo que no se puede decir),
+    lo que se ofrece al núcleo, las listas de conexiones (cortas, largas y con rangos), el camino
+    en un códec como el de QEMU (con y sin amplificador), en uno con forma de Realtek de
+    sobremesa (la salida de línea trasera por su mezclador, y sin ella los auriculares), en uno
+    con solo auriculares conectados, en uno con un selector, solo HDMI, y varios códecs; la BDL
+    (nunca cruza una página, siempre dos entradas); y la cuenta de lo que pasó el DMA, con vueltas
+    perdidas y con el reloj un 10 % desviado. Pasaron las 15;
+  - `h1.py` con WAV hechos a mano: acepta la señal entera rodeada de ceros, y la de
+    `linux-check sonido` cortada o con su final más tarde; rechaza muestras viejas antes o después,
+    un hueco, la señal corta, y en el de Linux algo más que la señal. Los 11 casos, como se
+    esperaba;
+  - `linux-check onda h1` en un contenedor: 168000 muestras, la señal `a` y 24000 de ceros;
+  - `h1.sh` entero con un QEMU de mentira (que no arranca nada), en el contenedor de siempre: saca
+    y comprueba los seis módulos de `linux-modules-extra`, hace el `initramfs`, y dentro (con
+    `chroot`) `aplay --version` arranca con su `libasound` y la glibc, `aplay -L` lee su
+    configuración, y sin tarjeta dice que no hay la 0. Los tres paquetes de ALSA se bajan del
+    archivo de Ubuntu con su SHA-256.
+- Falta todo lo que necesita arrancar: H1.1, H1.2, y H1.3 (`ONLY=D4`, sin cambiar). `run.sh` aún
+  no tiene `ONLY=H1` (lo añade quien junta las ramas).
+- Lo que puede fallar al arrancar, dicho antes:
+  - no se ha visto ni un registro de una controladora de verdad: el orden del reinicio, los
+    punteros del CORB y el RIRB, y el `SRST` del flujo salen de la especificación, con esperas que
+    acaban aunque la controladora no conteste como dice;
+  - QEMU sigue su reloj virtual y el núcleo sus tics: si el DMA de QEMU fuera más despacio que lo
+    nominal mientras el driver no mira medio búfer, la corrección por el reloj contaría una vuelta
+    de más;
+  - en el PC de Marcos (Z390, Realtek ALC1220) no se ha probado nada. Sale por la salida de línea
+    de atrás si la BIOS la marca así; los auriculares de delante no suenan mientras haya salida de
+    línea (no se mira qué está enchufado). Linux, en los Intel desde Skylake, toca en el espacio
+    de configuración PCI un bit de reloj alrededor del reinicio y la clase de tráfico (`TCSEL`), y
+    el driver del anillo 3 no puede escribir ahí: si el códec no aparece, es lo primero que mirar.
+    Algunos ALC1220 necesitan además ajustes propios del fabricante, que H1 deja fuera.
