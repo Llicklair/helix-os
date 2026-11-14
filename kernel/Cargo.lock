@@ -26,6 +26,10 @@ name = "helix-immune"
 version = "0.1.0"
 
 [[package]]
+name = "helix-install"
+version = "0.1.0"
+
+[[package]]
 name = "helix-kernel"
 version = "0.1.0"
 dependencies = [
