@@ -44,6 +44,7 @@
 #   ONLY=PREVIEW RUNS=0 bash kernel/run.sh   not a test: the system in a browser, http://localhost:8080 (kernel/preview.sh),
 #                                     until the container helix-os-preview is stopped; PREVIEW_MODE=desktop: the desktop
 #   ONLY=D4 RUNS=0 bash kernel/run.sh    kernel/d4.sh alone: sound, on Hélix and Linux (ampliacion.md, D4)
+#   ONLY=H1 RUNS=0 bash kernel/run.sh    kernel/h1.sh alone: sound on HD Audio, on Hélix and Linux (ampliacion.md, H1)
 #   ONLY=P1 RUNS=0 bash kernel/run.sh    kernel/p1.sh alone: the person's channel, QMP as the person (ampliacion.md, P1)
 #   ONLY=BOTH PIECE=G1 RUN="/usr/bin/linux-check grupos" RUNS=0 bash kernel/run.sh   kernel/both.sh: one order on Hélix and on Linux
 #   ONLY=K1 RUNS=0 bash kernel/run.sh    kernel/k1.sh alone: helix-term on the screen, QMP as the person (ampliacion.md, K1)
@@ -131,10 +132,26 @@ done
 # sound, kernel/d4.sh, which takes the module out and checks it.
 SOUND_DEB=linux-modules-extra-6.8.0-149-generic_6.8.0-149.149_amd64.deb
 SOUND_DEB_SHA256=0b890878fb95315151299fa4106f86be206ddd77a3116ffff18a02f01b83a5a6
-if [ "${ONLY:-}" = D4 ]; then
+if [ "${ONLY:-}" = D4 ] || [ "${ONLY:-}" = H1 ]; then
   mkdir -p out/sound
   [ -f "out/sound/$SOUND_DEB" ] || curl -fsSL -o "out/sound/$SOUND_DEB" "http://archive.ubuntu.com/ubuntu/pool/main/l/linux/$SOUND_DEB"
   echo "$SOUND_DEB_SHA256  out/sound/$SOUND_DEB" | sha256sum -c --quiet -
+fi
+# ampliacion.md, H1: aplay of Ubuntu for the Linux side of kernel/h1.sh (snd-hda-intel is in the
+# same linux-modules-extra package as virtio_snd).
+ALSA_UTILS_DEB=alsa-utils_1.2.9-1ubuntu5_amd64.deb
+ALSA_UTILS_DEB_SHA256=964331366e162595a595be0d4789e30fac939688006e0f0f569b53b0f6568716
+LIBASOUND_DEB=libasound2t64_1.2.11-1ubuntu0.3_amd64.deb
+LIBASOUND_DEB_SHA256=5d17bfb5683eb99f1be951fe48e1be5bf3c52391913b6b74a8aecf9b4f5e779f
+LIBASOUND_DATA_DEB=libasound2-data_1.2.11-1ubuntu0.3_all.deb
+LIBASOUND_DATA_DEB_SHA256=0c26896193480d9dbb055e85e8ddfb9c9f34cf19afee340987cd6311e2886fc1
+if [ "${ONLY:-}" = H1 ]; then
+  [ -f "out/sound/$ALSA_UTILS_DEB" ] || curl -fsSL -o "out/sound/$ALSA_UTILS_DEB" "http://archive.ubuntu.com/ubuntu/pool/main/a/alsa-utils/$ALSA_UTILS_DEB"
+  [ -f "out/sound/$LIBASOUND_DEB" ] || curl -fsSL -o "out/sound/$LIBASOUND_DEB" "http://archive.ubuntu.com/ubuntu/pool/main/a/alsa-lib/$LIBASOUND_DEB"
+  [ -f "out/sound/$LIBASOUND_DATA_DEB" ] || curl -fsSL -o "out/sound/$LIBASOUND_DATA_DEB" "http://archive.ubuntu.com/ubuntu/pool/main/a/alsa-lib/$LIBASOUND_DATA_DEB"
+  echo "$ALSA_UTILS_DEB_SHA256  out/sound/$ALSA_UTILS_DEB" | sha256sum -c --quiet -
+  echo "$LIBASOUND_DEB_SHA256  out/sound/$LIBASOUND_DEB" | sha256sum -c --quiet -
+  echo "$LIBASOUND_DATA_DEB_SHA256  out/sound/$LIBASOUND_DATA_DEB" | sha256sum -c --quiet -
 fi
 if [ ! -f out/n13/generated.tar ] || [ ! -f out/n13/helix-kiosk ] || [ helix-kiosk/kiosk.c -nt out/n13/helix-kiosk ] \
   || [ n13-debs.txt -nt out/n13/generated.tar ] || [ n13-build.sh -nt out/n13/generated.tar ]; then
@@ -283,7 +300,7 @@ status=0
 # The preview (kernel/preview.sh): its page, on this machine only, and a name to stop it by.
 PREVIEW=()
 [ "${ONLY:-}" = PREVIEW ] && PREVIEW=(--name helix-os-preview -p 127.0.0.1:8080:8080)
-MSYS_NO_PATHCONV=1 docker run --rm "${PREVIEW[@]}" -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D7_TIMEOUT="${D7_TIMEOUT:-1800}" -e D6_TIMEOUT="${D6_TIMEOUT:-1800}" -e V1_TIMEOUT="${V1_TIMEOUT:-1800}" -e U1_TIMEOUT="${U1_TIMEOUT:-1800}" -e A1_TIMEOUT="${A1_TIMEOUT:-1800}" -e R1_TIMEOUT="${R1_TIMEOUT:-1800}" -e PREVIEW_MODE="${PREVIEW_MODE:-console}" -e D5_TRACE="${D5_TRACE:-0}" -e D4_TIMEOUT="${D4_TIMEOUT:-1800}" -e P1_TIMEOUT="${P1_TIMEOUT:-1800}" -e PIECE="${PIECE:-}" -e RUN="${RUN:-}" -e K1_TIMEOUT="${K1_TIMEOUT:-1800}" -e E1_TIMEOUT="${E1_TIMEOUT:-1800}" -e SOUND_DEB="$SOUND_DEB" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
+MSYS_NO_PATHCONV=1 docker run --rm "${PREVIEW[@]}" -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D7_TIMEOUT="${D7_TIMEOUT:-1800}" -e D6_TIMEOUT="${D6_TIMEOUT:-1800}" -e V1_TIMEOUT="${V1_TIMEOUT:-1800}" -e U1_TIMEOUT="${U1_TIMEOUT:-1800}" -e A1_TIMEOUT="${A1_TIMEOUT:-1800}" -e R1_TIMEOUT="${R1_TIMEOUT:-1800}" -e PREVIEW_MODE="${PREVIEW_MODE:-console}" -e D5_TRACE="${D5_TRACE:-0}" -e D4_TIMEOUT="${D4_TIMEOUT:-1800}" -e H1_TIMEOUT="${H1_TIMEOUT:-1800}" -e P1_TIMEOUT="${P1_TIMEOUT:-1800}" -e PIECE="${PIECE:-}" -e RUN="${RUN:-}" -e K1_TIMEOUT="${K1_TIMEOUT:-1800}" -e E1_TIMEOUT="${E1_TIMEOUT:-1800}" -e SOUND_DEB="$SOUND_DEB" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
   set -o pipefail
   pass=0
@@ -328,6 +345,7 @@ MSYS_NO_PATHCONV=1 docker run --rm "${PREVIEW[@]}" -e RUNS="$RUNS" -e BOOT_TIMEO
     [ "$ONLY" = R1 ] && bash /k/r1.sh
     [ "$ONLY" = PREVIEW ] && bash /k/preview.sh
     [ "$ONLY" = D4 ] && bash /k/d4.sh
+    [ "$ONLY" = H1 ] && bash /k/h1.sh
     [ "$ONLY" = P1 ] && bash /k/p1.sh
     [ "$ONLY" = BOTH ] && bash /k/both.sh
     [ "$ONLY" = K1 ] && bash /k/k1.sh
