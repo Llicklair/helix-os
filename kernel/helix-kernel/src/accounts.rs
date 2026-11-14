@@ -150,7 +150,7 @@ fn load() {
 /// the file, or EACCES to write; none for any other path, or with no accounts there.
 pub fn open(path: &[u8], writes: bool) -> Option<Result<What, i64>> {
     let made = merged_view(path)?;
-    Some(if writes { Err(-EACCES) } else { Ok(What::Made(core::cell::RefCell::new((made, 0)))) })
+    Some(if writes { Err(-EACCES) } else { Ok(What::Made(core::cell::RefCell::new((made, 0)), path.to_vec())) })
 }
 
 /// The mode stat says of /etc/passwd and /etc/group while `open` gives them.

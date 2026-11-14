@@ -331,6 +331,28 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `trace` (`helix-kernel/src/trace.rs`): cada llamada que falla a una tarea de Wine, cada
     `execve`, `clone` y `exit`, y el volcado de cada fallo, por el puerto serie. Nunca en un
     arranque que cuenta.
+  - N13: la traza copia también lo que los programas trazados (el quiosco, WebKit, Python,
+    BusyBox, Wine) escriben en su salida de error (`stderr:`), y en un fallo la cima de la pila y
+    las direcciones de vuelta por la cadena de `rbp` (Ubuntu 24.04 compila con *frame pointers*):
+    con las líneas `mmap` de la traza se sabe de qué biblioteca es cada una. Así se vio que el
+    `int3` del proceso de red de WebKit era un `g_error` de GLib. Las líneas llevan `@<ms>`.
+  - Con la traza el arranque va lento de verdad (cada byte del puerto serie es una escritura en
+    la carpeta compartida con Windows), pero el reloj del núcleo no se atrasa: desde N13 los ticks
+    siguen al TSC (`apic::tick`), medido al arrancar contra el temporizador del APIC. Antes se
+    perdían las interrupciones que llegaban con las interrupciones cerradas, y el reloj iba hasta
+    ocho veces lento. Para medir tiempos, sin la traza.
+  - `/proc/<pid>/statm` dice las páginas que están de verdad en la memoria
+    (`memory::resident_in`): WebKit mata su proceso web si residente menos compartido pasa de 8 GiB,
+    y JavaScriptCore reserva decenas de GiB que no toca. Y `lseek` a 0 en un fichero de `/proc` lo
+    hace otra vez (el monitor de memoria de WebKit rebobina `/proc/meminfo`).
+  - Para saber en qué se va el tiempo de un arranque bajo QEMU sin tocar el núcleo: un segundo
+    `-qmp` y `human-monitor-command` «info registers» cada 50 ms (RIP, CPL, CR3, HLT), y los
+    símbolos con `nm` del ELF del núcleo o del programa de `helix-user` (están en 0x400000). Así
+    salió que el SHA-256 de `fs` era un quinto del tiempo cargando el escritorio; `helix-user` usa
+    ahora las instrucciones SHA si CPUID las da (QEMU TCG las emula; la CPU de este PC no las
+    tiene), con «abc» comprobado antes.
+  - El lado de Linux de `kernel/n13.sh` necesita su `initramfs` comprimido (480 MiB sin comprimir
+    no caben en 2 GiB) y `lo` levantado en su `init`.
   - N11, el sistema sellado. `kernel/run.sh` hace el disco en un primer contenedor y compila
     después el núcleo con su sello (`HELIX_SEAL`, de `out/disk.seal`: el SHA-256 de la tabla de
     inodos). El cargador sin sello va en `out/unsealed/`, y es el de la cadena de la mejora 7

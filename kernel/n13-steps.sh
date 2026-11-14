@@ -76,13 +76,25 @@ case "$1" in
   start)
     mkdir -p "$XDG_RUNTIME_DIR" "$HOME" /tmp/ui
     busybox chmod 700 "$XDG_RUNTIME_DIR"
+    # The first boot's assistant (hito I, ui/setup.js) came after E2's input was fixed: it covers
+    # the desktop until it is done, and the input is for the desktop. Done here, on both systems.
+    echo '{"done": true}' > /tmp/ui/setup.local.json
+    # And Archivos asks the person for leave to read and write the documents the first time it
+    # opens (ui/shell.js, askGrant): E2's double click is for its window, so the leave is given
+    # here, in the composition the shell server starts from, on both systems. The words are
+    # Archivos' caps in ui/apps.js, which granted() compares.
+    python3.12 -c 'import json, sys
+c = json.load(open(sys.argv[1], encoding="utf-8"))
+c["grants"] = {"files": ["leer y escribir tus documentos"]}
+json.dump(c, open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False)' \
+      /usr/share/helix/ui/composition.json /tmp/ui/composition.local.json
     launch display "$DISPLAY_LOG" helix-display
     wait_for "$DISPLAY_LOG" "ready on" 1 600 || exit 1
     launch serve "$SERVE_LOG" python3.12 -u /usr/share/helix/ui/serve.py --state-dir /tmp/ui
     wait_for "$SERVE_LOG" "Hélix shell:" 1 6000 || exit 1
     echo "N13-MEASURED kiosk starts: $(linux-check now)"
     launch kiosk "$KIOSK_LOG" helix-kiosk
-    wait_for "$KIOSK_LOG" "shell loaded" 1 36000 || exit 1
+    wait_for "$KIOSK_LOG" "shell loaded: http://127.0.0.1:8090/" 1 36000 || exit 1
     echo "N13-MEASURED desktop loaded: $(linux-check now)"
     # The probe goes 5 s after the load; then the page is left to finish what it asks.
     wait_for "$KIOSK_LOG" "refused to leave the machine" 1 6000 || exit 1
@@ -94,8 +106,11 @@ case "$1" in
   kill)
     wait_for "$DISPLAY_LOG" "key 87 up" 1 18000 || exit 1
     linux-check kill-named WebKitWebProcess | sed "s/^/N13 /"
-    wait_for "$KIOSK_LOG" "shell loaded" 2 36000 || exit 1
-    sleep 10
+    wait_for "$KIOSK_LOG" "shell loaded: http://127.0.0.1:8090/" 2 36000 || exit 1
+    # The page goes on starting after its load (it waits for the shell server, then opens the
+    # windows of the address): on Linux, 10 s after the reload, the Seguridad window was not
+    # open yet (2026-11-14). Settling stops the page's timers, so it gets 30 s first.
+    sleep 30
     settle 2 || exit 1
     kiosk_from 1 "the web process ended"
     ;;
@@ -120,5 +135,6 @@ case "$1" in
     # What the programs said besides: not compared.
     grep -v "helix-desktop:" "$KIOSK_LOG" | sed "s/^/N13-STDERR kiosk: /"
     sed "s/^/N13-STDERR serve: /" "$SERVE_LOG"
+    grep -v "key \|button \|pointer at" "$DISPLAY_LOG" | sed "s/^/N13-STDERR display: /"
     ;;
 esac

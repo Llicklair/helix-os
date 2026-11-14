@@ -210,7 +210,7 @@ pub fn open(p: &Task, id: u64, path: &[u8], flags: u64) -> Result<crate::linux::
         if !listed(id) {
             return Err(Step::Block);
         }
-        return Ok(crate::linux::What::Made(core::cell::RefCell::new((listing(), 0))));
+        return Ok(crate::linux::What::Made(core::cell::RefCell::new((listing(), 0)), path.to_vec()));
     }
     let target = match path {
         b"/dev/helix/system" => Target::System,

@@ -148,7 +148,7 @@ const FILES: [&[u8]; 7] = [b"address", b"carrier", b"operstate", b"mtu", b"ifind
 /// What `path` is if it is one of these files or folders: the file or folder made, or an error;
 /// none if it is not.
 pub fn open(path: &[u8], writes: bool) -> Option<Result<What, i64>> {
-    let made = |bytes: Vec<u8>| Ok(What::Made(RefCell::new((bytes, 0))));
+    let made = |bytes: Vec<u8>| Ok(What::Made(RefCell::new((bytes, 0)), path.to_vec()));
     let folder = |names: Vec<Vec<u8>>, kind: u8| {
         let mut entries = vec![(b".".to_vec(), DT_DIR), (b"..".to_vec(), DT_DIR)];
         entries.extend(names.into_iter().map(|n| (n, kind)));

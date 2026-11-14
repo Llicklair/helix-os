@@ -141,8 +141,9 @@ pub(crate) enum What {
     Timer(Rc<RefCell<crate::timers::Timer>>),
     /// A file of /proc, made by the personality when it was opened (procfs.rs, hito N13): its
     /// bytes, and how much has been read; or a folder of it: its entries (name, and d_type), and
-    /// how many have been read.
-    Made(RefCell<(Vec<u8>, usize)>),
+    /// how many have been read. A file keeps the path it was made from: an lseek back to its start
+    /// makes it again, as Linux's seq_file does (WebKit's memory monitor rereads /proc/meminfo so).
+    Made(RefCell<(Vec<u8>, usize)>, Vec<u8>),
     MadeFolder(RefCell<(Vec<(Vec<u8>, u8)>, usize)>),
     /// Hito N15: an epoll instance (epoll_create), the fds it watches and with what.
     Epoll(RefCell<Epoll>),
@@ -1535,6 +1536,7 @@ fn files(p: &mut Task, id: u64, name: &'static str, nr: u64, f: &TrapFrame) -> S
         LSEEK => match p.disk(a) {
             Some((handle, _)) => seek(p, id, handle, b, c),
             None if matches!(p.what(a), Some(What::Null(_) | What::Random)) => Step::Done(0),
+            None if matches!(p.what(a), Some(What::Made(..))) => Step::Done(seek_made(p, a, b as i64, c)),
             None if p.open(a) => Step::Done(-ESPIPE),
             None => Step::Done(-EBADF),
         },
@@ -1837,13 +1839,27 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
         | What::Socket(_)
         | What::Counter(_)
         | What::Timer(_)
-        | What::Made(_)
         | What::Proposals(_)
         | What::PtyMaster(_)
         | What::PtySlave(_)
             if at.is_some() =>
         {
             return Step::Done(-ESPIPE);
+        }
+        // A file of /proc at an offset (pread): from there, and its position stays.
+        What::Made(made, _) if at.is_some() => {
+            let (bytes, _) = &*made.borrow();
+            let mut from = (at.unwrap_or(0) as usize).min(bytes.len());
+            let mut total = 0;
+            for &(ptr, len) in buffers {
+                let n = (len as usize).min(bytes.len() - from);
+                if !copy_to_user(ptr, &bytes[from..from + n]) {
+                    return Step::Done(if total > 0 { total } else { -EFAULT });
+                }
+                from += n;
+                total += n as i64;
+            }
+            return Step::Done(total);
         }
         What::Counter(c) => {
             let (ptr, len) = buffers.first().copied().unwrap_or((0, 0));
@@ -1853,7 +1869,7 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
             let (ptr, len) = buffers.first().copied().unwrap_or((0, 0));
             return crate::timers::read_timer(t, id, open.nonblocking.get(), ptr, len);
         }
-        What::Made(made) | What::Proposals(made) => made,
+        What::Made(made, _) | What::Proposals(made) => made,
         // ampliacion.md, R1: the next answer of a netlink socket.
         What::Netlink(nl) => {
             return match crate::netif::receive(nl, buffers, 0, open.nonblocking.get()) {
@@ -2531,7 +2547,7 @@ fn open_path(p: &mut Task, id: u64, program: &'static str, full: Vec<u8>, folder
             Ok(what) => what,
             Err(e) => return Step::Done(e),
         };
-        if matches!(what, What::Made(_)) && (folder || flags & O_DIRECTORY != 0) {
+        if matches!(what, What::Made(..)) && (folder || flags & O_DIRECTORY != 0) {
             return Step::Done(-ENOTDIR);
         }
         let Some(fd) = p.free_fd(0) else { return Step::Done(-EMFILE) };
@@ -2782,6 +2798,32 @@ fn seek(p: &mut Task, id: u64, handle: u64, offset: u64, whence: u64) -> Step {
     Step::Done(errno(result))
 }
 
+/// lseek on a file of /proc or /sys (hito N13), as Linux's seq_file: SEEK_SET and SEEK_CUR, never
+/// before the start (EINVAL), SEEK_END not (EINVAL). Back to the start, the file is made again
+/// from what the kernel knows now: a program that keeps /proc/meminfo open and rewinds it reads
+/// the memory of now, not of when it opened it.
+#[inline(never)]
+fn seek_made(p: &Task, fd: u64, offset: i64, whence: u64) -> i64 {
+    let Some(What::Made(made, path)) = p.what(fd) else { return -EBADF };
+    let now = made.borrow().1 as i64;
+    let to = match whence {
+        0 => offset,
+        1 => now.saturating_add(offset),
+        _ => return -EINVAL,
+    };
+    if to < 0 {
+        return -EINVAL;
+    }
+    if to == 0 {
+        if let Some(Ok(What::Made(again, _))) = crate::procfs::open(p, path, false) {
+            made.borrow_mut().0 = again.into_inner().0;
+        }
+    }
+    let mut made = made.borrow_mut();
+    made.1 = (to as usize).min(made.0.len());
+    to
+}
+
 /// getdents64: the folder's next entries, in the server's records (the same layout).
 #[inline(never)]
 fn entries(p: &mut Task, id: u64, fd: u64, at: u64, count: u64) -> Step {
@@ -2957,7 +2999,7 @@ fn fstat(p: &mut Task, id: u64, fd: u64, at: u64) -> Step {
         What::Socket(socket) => (socket.borrow().number, 0o140777), // a socket, rwxrwxrwx
         // Hito N13: a file of /proc is r--r--r--, and says it is empty, as Linux's; a folder r-xr-xr-x;
         // an eventfd and a timerfd, rw------- with no kind, as Linux's anonymous inodes.
-        What::Made(_) => (fd + 1, 0o100444),
+        What::Made(..) => (fd + 1, 0o100444),
         What::Proposals(_) => (fd + 1, 0o100666),
         What::MadeFolder(_) => (fd + 1, 0o040555),
         What::Counter(_) | What::Timer(_) => (fd + 1, 0o600),
@@ -3479,7 +3521,7 @@ fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
         Some(What::Sound) => crate::sound::poll(events),
         Some(What::PtyMaster(t)) => crate::tty::poll(t, true, events),
         Some(What::PtySlave(t)) => crate::tty::poll(t, false, events),
-        Some(What::Made(_) | What::MadeFolder(_) | What::Random | What::Proposals(_)) => events & 5,
+        Some(What::Made(..) | What::MadeFolder(_) | What::Random | What::Proposals(_)) => events & 5,
         Some(What::Raw(_)) => events & 5, // I1: as a file
         Some(What::Counter(c)) => c.borrow().events(events),
         Some(What::Timer(t)) => t.borrow_mut().events(events),
@@ -3889,7 +3931,7 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
                 }
                 What::Login | What::Passwd => 1, // O_WRONLY
                 What::Netlink(_) => 2,
-                What::Event(_) | What::Timer(_) | What::Made(_) | What::MadeFolder(_) | What::Epoll(_) => 0,
+                What::Event(_) | What::Timer(_) | What::Made(..) | What::MadeFolder(_) | What::Epoll(_) => 0,
                 What::Output(_) | What::Writes(_) => 1,
                 What::Raw(r) => 0o100000 | if r.writable { 2 } else { 0 }, // I1
             };

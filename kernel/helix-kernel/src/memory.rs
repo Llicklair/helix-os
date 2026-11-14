@@ -304,6 +304,41 @@ pub fn mapped_in(root: u64, start: u64, end: u64) -> Vec<u64> {
     out
 }
 
+/// How many pages are mapped in [start, end) of `root`, and how many of those are not the
+/// process's own (`BORROWED` or `SHARED`: a file's pages, memory shared with others): what
+/// /proc/<pid>/statm says is resident and shared (hito N13). Walks the tables as `mapped_in`,
+/// without a list: a process of the desktop has some hundred thousand pages.
+pub fn resident_in(root: u64, start: u64, end: u64) -> (u64, u64) {
+    let mut counts = (0, 0);
+    if start < end {
+        without_interrupts(|| resident_below(root, 3, 0, start, end, &mut counts));
+    }
+    counts
+}
+
+fn resident_below(table: u64, level: u32, base: u64, start: u64, end: u64, counts: &mut (u64, u64)) {
+    let span = 1u64 << (12 + 9 * level);
+    let entries = unsafe { core::slice::from_raw_parts(virt(table) as *const u64, 512) };
+    let first = if start > base { ((start - base) / span) as usize } else { 0 };
+    for (i, &e) in entries.iter().enumerate().skip(first) {
+        let at = base + i as u64 * span;
+        if at >= end {
+            break;
+        }
+        if e & PRESENT == 0 {
+            continue;
+        }
+        if level == 0 {
+            counts.0 += 1;
+            if e & (BORROWED | SHARED) != 0 {
+                counts.1 += 1;
+            }
+        } else if e & HUGE == 0 {
+            resident_below(e & ADDRESS, level - 1, at, start.max(at), end, counts);
+        }
+    }
+}
+
 fn mapped_below(table: u64, level: u32, base: u64, start: u64, end: u64, out: &mut Vec<u64>) {
     let span = 1u64 << (12 + 9 * level);
     let entries = unsafe { core::slice::from_raw_parts(virt(table) as *const u64, 512) };

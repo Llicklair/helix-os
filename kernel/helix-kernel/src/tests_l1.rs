@@ -86,7 +86,8 @@ pub fn run(r: &mut Report) {
     // L1.3: ana enters.
     kprintln!("HELIX-L1: right");
     let started = sessions(&mut s, "session ana started", 1, 300);
-    let loaded = started && until(LOADS, || seen(ANA_LOG, &mut a, "HELIX-L1: ana: ", "shell loaded", 1));
+    let loaded =
+        started && until(LOADS, || seen(ANA_LOG, &mut a, "HELIX-L1: ana: ", "shell loaded: http://127.0.0.1:8090/", 1));
     let hers = runs(ANA, "python3.12") && runs(ANA, "helix-kiosk");
     let none_else =
         !processes_of(HELIX).iter().any(|(_, exe)| exe.ends_with("helix-kiosk") || exe.ends_with("python3.12"));

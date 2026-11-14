@@ -16,6 +16,6 @@ python3.12 -u /usr/share/helix/ui/serve.py --state-dir /tmp/ui > /tmp/desktop-se
 until busybox grep -q "Hélix shell:" /tmp/desktop-serve.log 2> /dev/null; do busybox sleep 0.5; done
 echo "desktop: serve.py ready"
 helix-kiosk > /tmp/desktop-kiosk.log 2>&1 &
-until busybox grep -q "shell loaded" /tmp/desktop-kiosk.log 2> /dev/null; do busybox sleep 1; done
+until busybox grep -q "shell loaded: http://127.0.0.1:8090/" /tmp/desktop-kiosk.log 2> /dev/null; do busybox sleep 1; done
 echo "desktop: loaded"
 wait

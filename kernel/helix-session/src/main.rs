@@ -281,7 +281,8 @@ impl Greeter {
             let l: Vec<u8> = self.kiosk_said.drain(..=at).collect();
             let l = String::from_utf8_lossy(&l);
             print!("{l}");
-            loaded |= l.contains("shell loaded");
+            // The kiosk says "shell loaded:" for its error page too (N13): only the page itself counts.
+            loaded |= l.contains("shell loaded: http://127.0.0.1:8090/");
         }
         let _ = std::io::stdout().flush();
         loaded

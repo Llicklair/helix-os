@@ -223,7 +223,10 @@ pub fn init() {
                 2 => 2,
                 _ => 0,
             },
-            attributes: 0x8e, // present, ring 0, interrupt gate (interrupts off on entry)
+            // Present, interrupt gate (interrupts off on entry), ring 0; but int3 may come from
+            // ring 3, as on Linux: a program's breakpoint (GLib's G_BREAKPOINT after a fatal
+            // message, WebKit's CRASH) is a #BP that ends it with SIGTRAP, not a #GP of the gate.
+            attributes: if vector == 3 { 0xee } else { 0x8e },
             offset_mid: (at >> 16) as u16,
             offset_high: (at >> 32) as u32,
             _zero: 0,
@@ -382,7 +385,7 @@ extern "sysv64" fn trap_entry(frame: *mut TrapFrame) -> *mut TrapFrame {
     let from_user = f.cs & 3 == 3;
     match f.vector {
         TIMER => {
-            TICKS.fetch_add(1, Ordering::Relaxed);
+            apic::tick(); // the ticks, as the TSC says them (hito N13)
             apic::end_of_interrupt();
             sched::tick(frame)
         }

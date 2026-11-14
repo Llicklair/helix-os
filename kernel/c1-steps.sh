@@ -100,7 +100,7 @@ case "$1" in
     launch serve "$SERVE_LOG" python3.12 -u /usr/share/helix/ui/serve.py --state-dir /tmp/ui
     wait_for "$SERVE_LOG" "Hélix shell:" 1 6000 || exit 1
     launch kiosk "$KIOSK_LOG" helix-kiosk
-    wait_for "$KIOSK_LOG" "shell loaded" 1 36000 || exit 1
+    wait_for "$KIOSK_LOG" "shell loaded: http://127.0.0.1:8090/" 1 36000 || exit 1
     wait_for "$DISPLAY_LOG" "window helix-desktop at 0,0" 1 600 || exit 1
     # The page asks serve.py what it has to ask, and tells helix-display its work area.
     sleep 15

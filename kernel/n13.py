@@ -26,6 +26,9 @@ from n12 import Qmp, keys, ppm, wait_for  # noqa: E402
 TAKEN = ["f11"]
 END = ["f12"]
 NOTE_KEYS = [["h"], ["o"], ["l"], ["a"]]
+# Seconds between the parts of E2's input (the click, the keys, the pointer to Archivos, the double
+# click, F12).
+PAUSE = 4
 
 
 def screen_size(serial, seconds):
@@ -79,13 +82,22 @@ def inject(qmp, serial, prefix, seconds=7200):
         time.sleep(1)
         if n == 2:
             at = places(size)
+            # A pause after each part (2026-11-14): without them, on Hélix and on Linux alike, the
+            # note kept "ol" and the double click opened nothing. WebKit sends the pointer's events
+            # and the keyboard's to the page in two queues, each waiting for the page to take the
+            # one before; under emulation, most likely, a key overtook the click that focuses the
+            # note, and the double click the last key. The same input, in the same order, given
+            # time to arrive in that order.
             pointer(q, size, *at["note"])
             click(q)
+            time.sleep(PAUSE)
             for k in NOTE_KEYS:
                 keys(q, k)
+            time.sleep(PAUSE)
             pointer(q, size, *at["files"])
+            time.sleep(PAUSE)
             click(q, 2)
-            time.sleep(1)
+            time.sleep(PAUSE)
             keys(q, END)
             print(f"[n13] shot 2 taken; E2's input sent: a click at {at['note']}, keys {NOTE_KEYS}, a double click at {at['files']}, F12")
         else:

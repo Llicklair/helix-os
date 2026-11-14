@@ -1,0 +1,28 @@
+# N13, 2026-11-14: las líneas del puerto serie que dijeron por qué paraba el escritorio, en los
+# arranques de desarrollo con la traza (TRACE=1 ONLY=N13 RUNS=0 N13_HELIX_ONLY=1), en el orden en
+# que salieron. Copiadas de kernel/out/n13-serial.log de cada arranque.
+
+# 1. El int3 del proceso de red: un g_error de GLib (la traza ya copia la salida de error).
+T 73 WebKitNetworkProcess inotify_init1(0x80800, 0x0, 0x28, 0x1)  = -38
+T 73 WebKitNetworkProcess inotify_init(0x80800, 0x0, 0x28, 0x1)  = -38
+T 73 WebKitNetworkProcess getpeername(0x2, 0x7ffffffee4d0, 0x7ffffffee4cc, 0xffffffff)  = -88
+T 73 WebKitNetworkProcess FAULT vector 13 error 0x1a at 0x7efff925f15e address 0x0 fs 0x7efff3026b80 gs 0x0 code [cc, 48, 83, c4, 18, 5b, 41, 5c, 41, 5d, 41, 5e, 41, 5f, 5d, c3] (true)
+HELIX-KERNEL: task `WebKitNetworkProcess` stopped: general protection (vector 13, error 0x1a) at 0x7efff925f15e
+#   0x7efff925f15e es libglib-2.0.so.0 + 0x6215e, el int3 de g_log_structured_array (G_BREAKPOINT).
+#   El arranque siguiente, con la salida de error en la traza:
+T 71 WebKitNetworkProcess stderr: (process:71): GLib-GIO-ERROR **: 10:00:48.228: Settings schema 'org.gnome.system.proxy' is not installed
+
+# 2. WebKit mata su proceso web: /proc/self/statm decía residente todo lo mapeado.
+T 104 WebKitWebProcess stderr: Unable to shrink memory footprint of process (70833 MB) below the kill thresold (8192 MB). Killed
+
+# 3. El monitor de memoria del quiosco: lseek en /proc/meminfo daba ESPIPE.
+T 66 helix-kiosk stderr: Failed to get the memory usage
+
+# 4. helix-display echaba al quiosco en la entrada de E2 (un aviso de GTK, xdg_popup, sin crear).
+N13-LOG /tmp/n13-display.log: helix-display: client 0 (a request to object 28, which is not there): helix-kiosk: 22 frames in 80201 ms; the whole screen composed and shown in 15204 us (median of 30)
+N13-LOG /tmp/n13-kiosk.log: Gdk-Message: 10:02:13.391: Error flushing display: Broken pipe
+#   Con las ventanas emergentes, el arranque siguiente:
+N13-STDERR display: helix-display: popup at -125,101, 379x54
+
+# 5. El reloj: con la traza, 5 s del ordenador eran 0,48 s del núcleo (antes de que los ticks
+#    siguieran al TSC): @84858ms a las 1794663156 y @85339ms a las 1794663161 (segundos del host).

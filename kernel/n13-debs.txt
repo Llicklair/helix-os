@@ -7,6 +7,7 @@
 40049660c194f3b8a2541fc7369efebb10e9f94bdac836a2f38fafedd10fa73a pool/main/f/fonts-dejavu/fonts-dejavu-core_2.37-8_all.deb
 8a599d6553307db7ecb795d2f0e5a301e03234afc75c7358b0ba43466454c89a pool/main/f/fonts-dejavu/fonts-dejavu-mono_2.37-8_all.deb
 25b32675dd3f8bc258cd204e9010876ed03422ab627dd7e39a5a52226e2ada98 pool/main/g/glib-networking/glib-networking_2.80.0-1build1_amd64.deb
+4d15441e9197f95b29c0d2845d8fcdbf63fa4ac0c68fb221820ccd24131e3436 pool/main/g/gsettings-desktop-schemas/gsettings-desktop-schemas_46.1-0ubuntu1_all.deb
 9000eb98868252261978ff49501c0ace3124cb369c395e9f5015ddc556fe2ba6 pool/main/h/hicolor-icon-theme/hicolor-icon-theme_0.17-2_all.deb
 22b7d47e3c0f7953a78d3cfd309d1b20771085de9220fbe610c0989b9e808c9b pool/main/a/at-spi2-core/libatk-bridge2.0-0t64_2.52.0-1build1_amd64.deb
 42c5d4b00954f17c2c3c4b866844f691eb8b6d57bf08b59203e65f12dc84a4f9 pool/main/a/at-spi2-core/libatk1.0-0t64_2.52.0-1build1_amd64.deb

@@ -476,7 +476,10 @@ pub fn inet() -> ! {
     println!("inet: socket(AF_NETLINK, SOCK_STREAM): {r}");
     wrong += (r != -94) as i32;
     let r = sys(SOCKET, 16, 2, 0);
-    println!("inet: socket(AF_NETLINK, SOCK_DGRAM, NETLINK_ROUTE): {}", if r >= 0 { "a descriptor".to_string() } else { r.to_string() });
+    println!(
+        "inet: socket(AF_NETLINK, SOCK_DGRAM, NETLINK_ROUTE): {}",
+        if r >= 0 { "a descriptor".to_string() } else { r.to_string() }
+    );
     if r < 0 {
         wrong += 1;
     } else {

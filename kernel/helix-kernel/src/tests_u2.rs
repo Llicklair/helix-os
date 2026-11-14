@@ -56,7 +56,9 @@ fn owned_0700(said: &str, name: &str) -> bool {
     // \"drwx------ 2 luis luis ...\"").
     said.lines().any(|l| {
         let f: Vec<&str> = l.split_whitespace().map(|w| w.trim_matches('"')).collect();
-        f.iter().position(|&w| w == "drwx------").is_some_and(|i| f.len() > i + 3 && f[i + 2] == name && f[i + 3] == name)
+        f.iter()
+            .position(|&w| w == "drwx------")
+            .is_some_and(|i| f.len() > i + 3 && f[i + 2] == name && f[i + 3] == name)
     })
 }
 
