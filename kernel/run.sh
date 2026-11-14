@@ -47,6 +47,7 @@
 #   ONLY=L1 RUNS=0 bash kernel/run.sh    kernel/l1.sh alone: the greeter and each person's session (ampliacion.md, L1)
 #   ONLY=U2 RUNS=0 bash kernel/run.sh    kernel/u2.sh alone: passwords and new accounts (ampliacion.md, U2)
 #   ONLY=I1 RUNS=0 bash kernel/run.sh    kernel/i1.sh alone: the installer, to an empty disk, and a boot from it (ampliacion.md, I1)
+#   ONLY=C1 RUNS=0 bash kernel/run.sh    kernel/c1.sh alone: windows of programs, on Hélix and Linux (ampliacion.md, C1)
 #   ONLY=PREVIEW RUNS=0 bash kernel/run.sh   not a test: the system in a browser, http://localhost:8080 (kernel/preview.sh),
 #                                     until the container helix-os-preview is stopped; PREVIEW_MODE=desktop: the desktop
 #   ONLY=D4 RUNS=0 bash kernel/run.sh    kernel/d4.sh alone: sound, on Hélix and Linux (ampliacion.md, D4)
@@ -201,6 +202,7 @@ e51fc98d1215569a555c03c991835c234d6f05ded01a23ae99a33b8854270e86 usr/bin/false /
 4d2db56c867e5324e0084c9e897f6360d37517de77ac96f2bd31494223d69a60 usr/bin/sha256sum /usr/bin/sha256sum
 c4174132ca23181293f4a60abd92b1b71c148566fef782a2ca3a9eda800f9c98 usr/bin/wev /usr/bin/wev
 bebef1213abf4919fda5b126cf89cc5c0faf39f31ab95ceeb7f872868e7550b1 usr/bin/weston-simple-shm /usr/bin/weston-simple-shm
+efde3b27ea7b7b7ef3861a8f9b9a79e505001aabd1ebd7c155508a20eb46a105 usr/bin/weston-simple-touch /usr/bin/weston-simple-touch
 1c22abb422953442aa12822ea51ac76d1c8be92ed143e0159e0f830776cde2b2 usr/lib/x86_64-linux-gnu/libwayland-client.so.0.22.0 /lib/x86_64-linux-gnu/libwayland-client.so.0
 3eb6c7315985803a7c72cb81aa3293b763e6cfc907b70b7b2f641c2827cd90f9 usr/lib/x86_64-linux-gnu/libxkbcommon.so.0.0.0 /lib/x86_64-linux-gnu/libxkbcommon.so.0
 00f593fe192f2851b8ce23b25cec2488d769beb5a8f63e8c9e563071e1075153 usr/lib/x86_64-linux-gnu/libffi.so.8.1.4 /lib/x86_64-linux-gnu/libffi.so.8
@@ -232,10 +234,13 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   files+=(--file /usr/bin/linux-check-wx=/out/esp/HELIX/PROGRAMS/linux-check)
   # Hito N12: the display server, and the steps of the test, the same for Linux.
   files+=(--file /usr/bin/helix-display=/out/helix-display --text /usr/share/helix/n12-steps.sh=/k/n12-steps.sh)
+  # ampliacion.md, C1: its steps, and the programs Inicio lists (their .desktop files).
+  files+=(--text /usr/share/helix/c1-steps.sh=/k/c1-steps.sh)
+  for f in /k/c1-applications/*.desktop; do files+=(--text "/usr/share/applications/$(basename "$f")=$f"); done
   files+=(--text /usr/share/X11/xkb/README.helix=/k/xkb-note.txt)
   # And the same files, where they go on the disk, for the Linux of kernel/n12.sh.
   rm -rf /out/n12-root && mkdir -p /out/n12-root
-  for f in /lib64/ld-linux-x86-64.so.2 /lib/x86_64-linux-gnu/libc.so.6 /usr/bin/wev /usr/bin/weston-simple-shm \
+  for f in /lib64/ld-linux-x86-64.so.2 /lib/x86_64-linux-gnu/libc.so.6 /usr/bin/wev /usr/bin/weston-simple-shm /usr/bin/weston-simple-touch \
     /lib/x86_64-linux-gnu/libwayland-client.so.0 /lib/x86_64-linux-gnu/libxkbcommon.so.0 /lib/x86_64-linux-gnu/libffi.so.8; do
     from=$(awk -v to="$f" "\$3 == to { print \$2 }" /out/packages/files.txt)
     mkdir -p "/out/n12-root$(dirname "$f")" && cp "/tmp/pk/$from" "/out/n12-root$f" || exit 1
@@ -320,7 +325,7 @@ status=0
 # The preview (kernel/preview.sh): its page, on this machine only, and a name to stop it by.
 PREVIEW=()
 [ "${ONLY:-}" = PREVIEW ] && PREVIEW=(--name helix-os-preview -p 127.0.0.1:8080:8080)
-MSYS_NO_PATHCONV=1 docker run --rm "${PREVIEW[@]}" -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D7_TIMEOUT="${D7_TIMEOUT:-1800}" -e D6_TIMEOUT="${D6_TIMEOUT:-1800}" -e V1_TIMEOUT="${V1_TIMEOUT:-1800}" -e U1_TIMEOUT="${U1_TIMEOUT:-1800}" -e A1_TIMEOUT="${A1_TIMEOUT:-1800}" -e R1_TIMEOUT="${R1_TIMEOUT:-1800}" -e R2_TIMEOUT="${R2_TIMEOUT:-1800}" -e S2_TIMEOUT="${S2_TIMEOUT:-1800}" -e B1_TIMEOUT="${B1_TIMEOUT:-3600}" -e L1_TIMEOUT="${L1_TIMEOUT:-7200}" -e U2_TIMEOUT="${U2_TIMEOUT:-7200}" -e I1_TIMEOUT="${I1_TIMEOUT:-3600}" -e PREVIEW_MODE="${PREVIEW_MODE:-console}" -e D5_TRACE="${D5_TRACE:-0}" -e D4_TIMEOUT="${D4_TIMEOUT:-1800}" -e H1_TIMEOUT="${H1_TIMEOUT:-1800}" -e P1_TIMEOUT="${P1_TIMEOUT:-1800}" -e PIECE="${PIECE:-}" -e RUN="${RUN:-}" -e K1_TIMEOUT="${K1_TIMEOUT:-1800}" -e E1_TIMEOUT="${E1_TIMEOUT:-1800}" -e SOUND_DEB="$SOUND_DEB" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
+MSYS_NO_PATHCONV=1 docker run --rm "${PREVIEW[@]}" -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D7_TIMEOUT="${D7_TIMEOUT:-1800}" -e D6_TIMEOUT="${D6_TIMEOUT:-1800}" -e V1_TIMEOUT="${V1_TIMEOUT:-1800}" -e U1_TIMEOUT="${U1_TIMEOUT:-1800}" -e A1_TIMEOUT="${A1_TIMEOUT:-1800}" -e R1_TIMEOUT="${R1_TIMEOUT:-1800}" -e R2_TIMEOUT="${R2_TIMEOUT:-1800}" -e S2_TIMEOUT="${S2_TIMEOUT:-1800}" -e B1_TIMEOUT="${B1_TIMEOUT:-3600}" -e L1_TIMEOUT="${L1_TIMEOUT:-7200}" -e U2_TIMEOUT="${U2_TIMEOUT:-7200}" -e I1_TIMEOUT="${I1_TIMEOUT:-3600}" -e C1_TIMEOUT="${C1_TIMEOUT:-7200}" -e C1_HELIX_ONLY="${C1_HELIX_ONLY:-0}" -e PREVIEW_MODE="${PREVIEW_MODE:-console}" -e D5_TRACE="${D5_TRACE:-0}" -e D4_TIMEOUT="${D4_TIMEOUT:-1800}" -e H1_TIMEOUT="${H1_TIMEOUT:-1800}" -e P1_TIMEOUT="${P1_TIMEOUT:-1800}" -e PIECE="${PIECE:-}" -e RUN="${RUN:-}" -e K1_TIMEOUT="${K1_TIMEOUT:-1800}" -e E1_TIMEOUT="${E1_TIMEOUT:-1800}" -e SOUND_DEB="$SOUND_DEB" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
   set -o pipefail
   pass=0
@@ -369,6 +374,7 @@ MSYS_NO_PATHCONV=1 docker run --rm "${PREVIEW[@]}" -e RUNS="$RUNS" -e BOOT_TIMEO
     [ "$ONLY" = L1 ] && bash /k/l1.sh
     [ "$ONLY" = U2 ] && bash /k/u2.sh
     [ "$ONLY" = I1 ] && bash /k/i1.sh
+    [ "$ONLY" = C1 ] && bash /k/c1.sh
     [ "$ONLY" = PREVIEW ] && bash /k/preview.sh
     [ "$ONLY" = D4 ] && bash /k/d4.sh
     [ "$ONLY" = H1 ] && bash /k/h1.sh
