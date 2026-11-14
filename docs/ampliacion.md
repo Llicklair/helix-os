@@ -1795,6 +1795,74 @@ es la imagen y el núcleo es el mismo; y sin GPT todo arranca como hoy.
   persona entra con su contraseña (`/dev/helix/login`, que necesita U2). La pantalla de entrada con
   la persona (I1.3) se juzga como la juzgue L1, cuando esté.
 
+**Lo que cambió al construirlo** (2026-11-14), sin tocar los criterios:
+- **La partición de datos acaba en un bloque entero de 4 KiB**, no justo en el último sector que se
+  puede usar: así helixfs la lee entera, y `helixfs.py --check` también. Lo que sobra son menos de
+  8 sectores sin usar.
+- Los nombres de las particiones: «Arranque (EFI)», «Hélix: sistema» y «Hélix: datos».
+- Los números nuevos de los protocolos: en `block-protocol.rs`, `PROBED` (9) y `LAYOUT` (10), y los
+  bits de arranque `PROBE` (1 << 59) y `LAYOUT` (1 << 58), apartados de los de la mejora 14
+  (`STICK`, 1 << 60, y `LOG_SAVED`, 8); en `fs-protocol.rs`, `RAW` (43).
+- `/dev/helix/disks` dice `written` de un disco en el que el instalador ya escribió: lo que tiene lo
+  dijo su driver al empezar, y el núcleo no lee formatos para saber más.
+- `helix-install` dice además `I1 image <bytes> <SHA-256>` antes de `I1 done`, y tiene
+  `--data-volume`, que hace solo el volumen de datos, para compararlo con el de `helixfs.py`.
+- **Algo de `helixfs.py`, visto al comparar con él, y sin arreglar aquí**: en `tree()`, el bucle de
+  los ficheros reutiliza el nombre `folders`, así que con `--text` o `--file` los `--folder` no se
+  hacen, y aparecen en la raíz las carpetas del último fichero. Con lo que pasa hoy `run.sh`, el disco
+  sellado no tiene `/home` (V1 lo da por hecho: el núcleo envía `/home` al volumen de datos por la
+  ruta, y por eso no se notó) y tiene una carpeta `/helix` de más. Arreglarlo cambia el disco y el
+  sello: es decisión de quien junte las ramas. La comparación de I1 hace el árbol con `--import`.
+
+**Construida en su rama, sin probar todavía en QEMU** (2026-11-14):
+- **En el núcleo**: `partitions.rs` (de `storage.rs`) arranca el disco por lo que dice su driver:
+  con las particiones de Hélix, el sistema y los datos en el mismo disco, un driver y dos `fs`, y el
+  `LAYOUT` otra vez tras cada vuelta a arrancar del driver; sin ellas, como antes, y el segundo
+  `virtio-blk` solo es `/home` si tiene helixfs y no tiene GPT. `disks.rs` hace `/dev/helix/disks`,
+  `/dev/helix/disk/N`, `/dev/helix/system` y `/dev/helix/loader`, con su hilo. `person.rs` tiene el
+  tipo `install` y la A dos veces. `linux.rs`, solo los enganches (`What::Raw`: abrir, leer,
+  escribir, `pwrite64`, `fsync`).
+- **En el anillo 3**: `kernel/gpt.rs`; `virtio-blk` con `PROBE`, `LAYOUT` y dos clientes; `fs` con
+  `RAW`.
+- **`helix-install`** (`kernel/helix-install`) y el servicio `instalar` (`kernel/services.d`).
+- **En el escritorio**: `ui/install.js`, `ui/serve_install.py`, y su registro en `apps.js` y
+  `serve.py`.
+- **La prueba**: `tests_i1.rs`, `kernel/i1.sh` e `i1.py`, escritos y sin correr; y
+  `kernel/i1-host.sh`, que sí corre en el anfitrión.
+- **Compila**: el núcleo (sin sello), el cargador, los programas del anillo 3 y `helix-install`
+  para musl, sin avisos; `cargo fmt --check` del espacio de trabajo del núcleo, bien.
+- **Lo que corrió en el anfitrión**, todo bien:
+  - las 21 pruebas de `helix-install` (GPT y CRC32, con el valor de comprobación; FAT32; el volumen
+    de datos; PBKDF2 y HMAC con los vectores de los RFC 4231 y 7914, y la clave de `ana` igual que
+    la de `hashlib`; una instalación entera en memoria y su lectura), en Windows y en Linux (musl,
+    en un contenedor);
+  - `kernel/i1-host.sh` en el contenedor `helix-os-builder`: un disco de 1 GiB hecho por
+    `helix-install --image` con un `disk.img` de `helixfs.py` y el `BOOTX64.EFI` de verdad. Lo leen
+    bien `helix-install --check` e `i1.py` (la GPT, sus CRC32 y la copia, las tres particiones por
+    su tipo, el sistema byte a byte, la casa 1002:1002 0700 y `/.helix` del usuario 0); `sgdisk
+    --verify` no encuentra problemas (solo avisa de que el sistema y los datos no acaban en un
+    múltiplo de 2048 sectores); `fsck.fat -n` da la ESP por buena, FAT32; `mtools` saca el cargador
+    byte a byte y lee `system.boot` por su nombre largo; y el volumen de datos solo es, byte a byte,
+    el que hace `helixfs.py --empty --version 3` del mismo árbol;
+  - `ui/test/install_test.py --browser`: `serve.py` con una lista de discos de prueba y un servicio
+    de mentira, y la app en Edge sin pantalla, hasta «Apaga, quita el medio y arranca desde el
+    disco»; y la prueba del hito H (`ui/test/desktop_test.py`), 8 de 8 con la app nueva.
+- **Lo que falta**:
+  - correr `ONLY=I1` (QEMU), y antes `run.sh`: compilar `helix-install`, ponerlo en el disco
+    sellado, poner la copia del cargador en `\HELIX\PROGRAMS\BOOTX64.EFI`, y llamar a `i1.sh`;
+  - con el driver y `storage.rs` cambiados para todos los arranques, volver a pasar N5 (con su
+    prueba propia y el driver parado a mitad), la cadena de la mejora 7, la de la mejora 8, M11, V1,
+    U1 y A1;
+  - de otras piezas: el fichero de arranque del sistema (`system.boot`, de B1), que el hilo de la
+    entrada lea las cuentas de `/home/.helix` (U2), y cómo se juzga la pantalla de entrada (L1);
+  - instalar en NVMe y AHCI.
+- **Riesgos que se ven ya**: el driver nuevo corre en todos los arranques (el sondeo de 34 sectores
+  antes de la prueba propia); el hilo `disks` y el arranque del sistema esperan como mucho 10 s a
+  cada driver que no contesta; y si un driver de un disco libre se para a mitad de una escritura, esa
+  llamada da `EIO` y la siguiente lo arranca otra vez.
+
+No cuenta: falta su prueba en QEMU, y su tanda.
+
 ## H1 · Sonido en un PC: Intel HD Audio
 
 D4 suena por `virtio-snd`, que solo existe en máquinas virtuales. Los PC tienen Intel HD Audio.
