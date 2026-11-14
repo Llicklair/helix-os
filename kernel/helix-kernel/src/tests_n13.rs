@@ -88,7 +88,8 @@ pub fn run(r: &mut Report) {
     r.check("N13", 4, NAMES[3], refused.none() && probe && steps_ok, format_args!(
         "while the desktop ran, the kernel refused {} writable and executable page(s) and {} executable mapping(s) not of a file of the sealed disk (none: {}); the page did not leave the machine, by its CSP and by the kiosk ({}); the steps ended well ({})",
         refused.writable_executable, refused.unsealed_code, ok(refused.none()), ok(probe), ok(steps_ok)));
-    let again = has("the web process ended") && has("kill-named WebKitWebProcess: 1 killed");
+    // linux-check says the name as comm keeps it: its first 15 bytes, as on Linux.
+    let again = has("the web process ended") && has("kill-named WebKitWebProces: 1 killed");
     r.check("N13", 5, NAMES[4], again && steps_ok, format_args!(
         "the web process killed (SIGKILL), the kiosk loaded the desktop again and it settled ({}); kernel/n13.sh compares the screenshot with E1's",
         ok(again)));

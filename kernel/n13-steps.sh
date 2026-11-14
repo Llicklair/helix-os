@@ -76,6 +76,9 @@ case "$1" in
   start)
     mkdir -p "$XDG_RUNTIME_DIR" "$HOME" /tmp/ui
     busybox chmod 700 "$XDG_RUNTIME_DIR"
+    # The first boot's assistant (hito I, ui/setup.js) came after E2's input was fixed: it covers
+    # the desktop until it is done, and the input is for the desktop. Done here, on both systems.
+    echo '{"done": true}' > /tmp/ui/setup.local.json
     launch display "$DISPLAY_LOG" helix-display
     wait_for "$DISPLAY_LOG" "ready on" 1 600 || exit 1
     launch serve "$SERVE_LOG" python3.12 -u /usr/share/helix/ui/serve.py --state-dir /tmp/ui
