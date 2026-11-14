@@ -9,6 +9,10 @@ busybox mount -t proc proc /proc
 busybox mount -t sysfs sys /sys
 busybox mkdir -p /dev/shm && busybox mount -t tmpfs -o mode=1777 shm /dev/shm
 busybox chmod 1777 /tmp
+# The loopback interface, up, as every Linux system brings it up when it starts: without it,
+# 127.0.0.1 is "Network is unreachable", and the kiosk never reaches serve.py (2026-11-14, the
+# first time this side ran). On Hélix, 127.0.0.1 is always there (sockets.rs).
+busybox ip link set lo up || busybox ifconfig lo 127.0.0.1 up
 linux-check modulo /virtio_input.ko.zst
 n=0
 while [ "$(busybox ls /dev/input 2> /dev/null | busybox grep -c event)" -lt 2 ] && [ "$n" -lt 100 ]; do
