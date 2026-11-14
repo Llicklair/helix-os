@@ -321,11 +321,23 @@ def s2_about(browser):
 
 def no_exec():
     """serve.py and what it imports run no program (hito H's rule, for the new files too)."""
+    # The calls themselves, read with ast as hito H's H2 does (desktop_test.py): T1's serve_pty.py,
+    # which runs the person's shell with --terminal, is H2's to check, and its name in serve.py's
+    # comments is not a call.
+    import ast
     bad = {}
     for name in ("serve.py", "serve_network.py", "serve_system.py"):
         with open(os.path.join(UI, name), encoding="utf-8") as f:
-            text = f.read()
-        found = re.findall(r"\b(subprocess|os\.system|os\.popen|os\.exec\w*|os\.spawn\w*|pty)\b", text)
+            tree = ast.parse(f.read())
+        found = []
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "os" and re.match(r"(exec|spawn|posix_spawn|fork|system|popen)", node.func.attr)):
+                found.append("os." + node.func.attr)
+            if isinstance(node, ast.Import):
+                found += [a.name for a in node.names if a.name in ("subprocess", "pty", "multiprocessing")]
+            if isinstance(node, ast.ImportFrom) and node.module in ("subprocess", "pty", "multiprocessing"):
+                found.append(node.module)
         if found:
             bad[name] = found
     check("R2/S2 no program run", not bad, f"found {bad}" if bad else "serve.py, serve_network.py and serve_system.py run none")
