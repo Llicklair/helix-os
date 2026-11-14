@@ -24,10 +24,42 @@ fn path_argument(nr: u64) -> Option<usize> {
     }
 }
 
+/// What a traced program writes to its standard error (write and writev on descriptor 2): its
+/// own words about why it stops (GLib's fatal messages, WebKit's), which otherwise go to a log
+/// inside the machine. Up to 400 bytes a call, a line each.
+fn stderr(id: u64, name: &str, nr: u64, f: &TrapFrame, result: i64) {
+    if f.rdi != 2 || result <= 0 {
+        return;
+    }
+    let buffers = match nr {
+        1 => alloc::vec![(f.rsi, f.rdx)],
+        20 => crate::linux::iovecs(f.rsi, f.rdx).unwrap_or_default(),
+        _ => return,
+    };
+    let mut text = alloc::vec::Vec::new();
+    for (at, len) in buffers {
+        let take = (len as usize).min(400 - text.len());
+        let start = text.len();
+        text.resize(start + take, 0);
+        if !crate::syscall::copy_from_user(at, &mut text[start..]) {
+            text.truncate(start);
+        }
+        if text.len() >= 400 {
+            break;
+        }
+    }
+    for line in text.split(|&c| c == b'\n').filter(|l| !l.is_empty()) {
+        kprintln!("T {id} {name} stderr: {}", alloc::string::String::from_utf8_lossy(line));
+    }
+}
+
 pub fn done(nr: u64, f: &TrapFrame, result: i64) {
     let (id, name) = sched::current_task();
     if !traced(name) {
         return;
+    }
+    if matches!(nr, 1 | 20) {
+        stderr(id, name, nr, f, result);
     }
     // A file mapped: where, and which file (to know whose code a fault is in).
     if nr == 9 && result >= 0 && f.r8 as i64 >= 0 {
@@ -93,4 +125,27 @@ pub fn fault(f: &TrapFrame, address: u64) {
         f.r14,
         f.r15
     );
+    // Who called it: Ubuntu 24.04 builds its packages with frame pointers, so the chain of saved
+    // rbp gives each caller's return address; the mmap lines above say whose file each is in.
+    let mut stack = [0u8; 64];
+    if crate::syscall::copy_from_user(f.rsp, &mut stack) {
+        let words: alloc::vec::Vec<u64> =
+            stack.chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap_or([0; 8]))).collect();
+        kprintln!("T {id} stack {words:x?}");
+    }
+    let mut bp = f.rbp;
+    let mut callers = alloc::vec::Vec::new();
+    for _ in 0..40 {
+        let mut pair = [0u8; 16];
+        if bp == 0 || !crate::syscall::copy_from_user(bp, &mut pair) {
+            break;
+        }
+        let next = u64::from_le_bytes(pair[..8].try_into().unwrap_or([0; 8]));
+        callers.push(u64::from_le_bytes(pair[8..].try_into().unwrap_or([0; 8])));
+        if next <= bp {
+            break;
+        }
+        bp = next;
+    }
+    kprintln!("T {id} callers {callers:x?}");
 }
