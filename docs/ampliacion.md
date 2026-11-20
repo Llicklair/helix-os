@@ -518,6 +518,164 @@ paralelo, y probarlo al final: arrancar y probar cada pieza por separado lleva d
 | I1 | Un instalador: el sistema sellado y el volumen de datos, a un disco vacío, y arrancar de él | por construir |
 | H1 | Sonido en un PC: Intel HD Audio, debajo del servidor de D4 | por construir |
 
+## La quinta tanda: los programas de los grandes (desde el 2026-11-21)
+
+El 2026-11-21 Marcos pidió seguir «a por esos 20 millones de líneas de código, para que sea lo más
+cercano a un sistema operativo de los grandes». Windows, macOS o Ubuntu no son grandes por su
+núcleo: lo son por todo lo que corre encima. Hélix tiene ya su núcleo, sus drivers, su escritorio y
+la personalidad de Linux, que corre programas de Ubuntu sin tocarlos. Lo que más lo acerca a los
+grandes es que corran encima los programas de verdad, con sus millones de líneas: los de X11, los de
+GNOME, los de Windows con ventana, un navegador, las memorias USB e instalar programas. Y que el
+escritorio no se coma la CPU, porque sin eso nada de lo demás se puede usar.
+
+**Cómo se trabaja.** Igual que en la cuarta tanda: cada pieza tiene aquí lo que es y su prueba,
+fijados antes de construirla, y quien la construye escribe su diseño detallado en su sección, en un
+commit anterior al código. Se construyen a la vez, cada una en su copia y su rama; al final se juntan
+y se pasan todas las pruebas. Una pieza está construida cuando su prueba pasa, y cumplida solo con su
+tanda. Además:
+- Los programas de Ubuntu de cada pieza van en su propia lista, `kernel/apps/<pieza>.txt` (el formato
+  de `n13-debs.txt`), y el árbol del escritorio los lleva todos.
+- Lo de cada pieza en `helix-display` va en su propio módulo (`xwm.rs`, `data.rs`...), con lo mínimo
+  en `main.rs`; las llamadas nuevas del núcleo, donde toque en `linux.rs`, con su pieza en el
+  comentario.
+- La vara de medir sigue siendo Linux 6.8 en la misma máquina emulada, con los mismos programas y la
+  misma entrada, cuando la pieza tiene con qué compararse.
+- Se deja lo de otras líneas: varias CPUs (mejora 13), el PC de Marcos (mejora 14) y D3.
+
+| Pieza | Qué es | Estado |
+|---|---|---|
+| Z1 | El escritorio, ligero: que pintarlo no se coma la CPU | por construir |
+| X1 | Programas de X11: Xwayland, y `helix-display` como gestor de ventanas X | por construir |
+| W2 | Programas de Windows con ventana: Wine en el escritorio | por construir |
+| O1 | Aplicaciones de GNOME de verdad: el editor y la calculadora, con su bus y el portapapeles | por construir |
+| J1 | El navegador de Hélix: páginas de verdad, por HTTPS | por construir |
+| D8 | Memorias USB: almacenamiento masivo, FAT32 y exFAT | por construir |
+| A3 | Instalar programas de Ubuntu, con la firma del archivo y la aprobación de la persona | por construir |
+
+### Z1 · El escritorio, ligero
+
+Bajo emulación, el proceso web de WebKit tiene el 99 % de la CPU pintando el escritorio (la nota del
+2026-11-15 en `docs/nucleo.md`, N13), en Hélix y en Linux por igual: el asistente del primer arranque
+sale minutos después de entrar, y una tecla tarda segundos en verse. Un escritorio que no hace nada
+no debe gastar nada: que pinte solo lo que cambia, sin animaciones que no paran ni efectos caros
+cuando pinta la CPU, y sin rehacer la página entera en cada consulta.
+
+**Cómo se probará:**
+- **Z1.1 En reposo.** En un contenedor de Ubuntu 24.04 a velocidad nativa, el escritorio cargado
+  (`helix-display` o el compositor de `c1-host.sh`, el quiosco con las reglas de Hélix: sin JIT,
+  Skia en la CPU), 60 s sin tocarlo: el proceso web y el quiosco gastan menos del 2 % de un núcleo
+  entre los dos (de `/proc/<pid>/stat`). Se mide y se anota antes de cambiar nada.
+- **Z1.2 Se puede usar antes.** En Hélix (QEMU sin KVM), en la sesión de L1: de «shell loaded» a la
+  petición del asistente (`GET /setup`), 60 s como mucho (en la cadena 7, 189 s).
+- **Z1.3 Responde.** En el arranque de desarrollo de `kernel/wakes.sh`, con la misma entrada, la nota
+  dice «hola» 5 s después de la ráfaga, en Hélix y en Linux (hoy, entre 10 y 60 s).
+- **Z1.4 Lo demás, igual.** `desktop_test.py`, `greeter_test.py` y `settings_test.py` pasan, y E1 de
+  N13 sigue: las fotos del escritorio de Hélix y de Linux, iguales byte a byte.
+
+### X1 · Programas de X11
+
+Muchos programas de Linux solo hablan X11. Xwayland de Ubuntu, sin tocar, sobre `helix-display`, y
+`helix-display` haciendo de gestor de ventanas X, como hace el de Weston: cada ventana X es una
+ventana del escritorio, con su marco, el foco, moverla y cerrarla. Y una idea propia: cada programa
+de X11 que se abre desde Inicio tiene su propio servidor X, así que uno no puede leer las ventanas
+ni las teclas de otro, como sí permite X11 cuando comparten servidor.
+
+**Cómo se probará** (`kernel/x1.sh`, Hélix y Linux 6.8 con el mismo `helix-display`, el mismo
+Xwayland y la misma entrada):
+- **X1.1 Se ve.** `xterm` y `xeyes` de Ubuntu, abiertos desde Inicio, salen en su ventana con marco y
+  en la barra de tareas; las fotos, iguales byte a byte en Hélix y en Linux.
+- **X1.2 La entrada.** `xev` escribe los mismos eventos en los dos (salvo los tiempos), con las
+  teclas y el ratón; en `xterm`, `echo hola > ~/x1.txt` y el fichero dice «hola».
+- **X1.3 Mover, foco y cerrar**, con el ratón de QMP, como en C1: las fotos iguales en los dos, y el
+  botón de cerrar cierra el programa (`WM_DELETE_WINDOW`).
+- **X1.4 Cada uno el suyo.** Con `xterm` y `xeyes` abiertos desde Inicio, `xwininfo -root -tree` en
+  el servidor de uno no ve la ventana del otro, y son dos Xwayland distintos.
+
+### W2 · Programas de Windows con ventana
+
+N10 corre programas de consola de Windows con Wine. Faltan los de ventana: Wine sobre `helix-display`
+(su driver de Wayland, `winewayland.drv`, o el de X11 sobre X1), con su ventana en el escritorio.
+
+**Cómo se probará** (`kernel/w2.sh`, Hélix y Linux 6.8 con el mismo Wine, el mismo prefijo y la misma
+entrada):
+- **W2.1 El Bloc de notas.** `notepad.exe` de Wine, desde Inicio, abre su ventana; se escribe «hola»,
+  se guarda como `hola.txt` en Documentos, y en la casa de la persona el fichero dice «hola».
+- **W2.2 Un programa propio de Win32** (en `windows-check`, compilado con mingw como en N10): una
+  ventana con un rectángulo de color y un texto, que dice por su salida el clic y la tecla que
+  recibe. Las líneas, iguales en Hélix y en Linux; la foto de su ventana, igual byte a byte.
+- **W2.3 Cerrar.** El botón de cerrar del marco le llega como `WM_CLOSE`, el programa termina con 0, y
+  no queda ningún proceso de Wine de esa persona salvo `wineserver`, que se va solo.
+
+### O1 · Aplicaciones de GNOME de verdad
+
+Programas de GNOME de Ubuntu, sin tocar, con GTK 4 y libadwaita: el editor de texto
+(`gnome-text-editor`) y la calculadora (`gnome-calculator`). Con lo que piden de verdad: un bus de
+sesión de D-Bus (el `dbus-daemon` de Ubuntu, de la persona), el portapapeles entre ventanas y con el
+escritorio (`wl_data_device` en `helix-display`) y guardar en la casa.
+
+**Cómo se probará** (`kernel/o1.sh`, Hélix y Linux 6.8 con los mismos programas y la misma entrada):
+- **O1.1 La calculadora.** `12*34` e Intro con el teclado: su pantalla dice 408; la foto de su ventana,
+  igual byte a byte en los dos.
+- **O1.2 El editor.** Se escribe «hola», Ctrl+S, el nombre `o1.txt` e Intro: `~/o1.txt` dice «hola».
+- **O1.3 El portapapeles.** Ctrl+C del resultado de la calculadora y Ctrl+V en el editor: el editor
+  guarda «408»; y de ahí a la nota rápida del escritorio, que lo guarda también.
+- **O1.4 El bus es de la persona.** Su socket está en `/tmp/run-<uid>`, de ella y 0700: otra cuenta no
+  puede conectarse (`EACCES`), y los dos programas sí.
+
+### J1 · El navegador de Hélix
+
+Un navegador propio, en C, con GTK 3 y la misma WebKitGTK que ya corre el escritorio: barra de
+direcciones, pestañas, atrás y adelante, descargas a `~/Descargas`, y nada que salga sin que se pida
+(R9: sin telemetría, sin servicios de terceros por defecto). Por la red de R1, con HTTPS de verdad
+(GnuTLS por glib-networking, con las autoridades de `ca-certificates`).
+
+**Cómo se probará** (`kernel/j1.sh`, con un servidor HTTPS fuera de la máquina emulada, en el
+contenedor, y su autoridad de prueba en el almacén de Hélix; Hélix y Linux 6.8):
+- **J1.1 Una página.** Abre `https://helix-prueba.lan/`: el título de la ventana es el de la página, y
+  la foto del contenido es igual byte a byte en los dos.
+- **J1.2 Navegar.** Un enlace con el ratón, Atrás y Adelante: los títulos, en orden, los mismos en los
+  dos; una descarga deja el fichero en `~/Descargas` con su SHA-256.
+- **J1.3 Un certificado malo** (de otro nombre, o caducado): la página de aviso, y nada de la página se
+  carga (el servidor no recibe la petición HTTP).
+- **J1.4 Sin red, nada.** Con la red sin aprobar (R1), «Sin conexión», y en la captura de QEMU ninguna
+  trama del navegador; nada sale al arrancarlo ni con la página en blanco, ni con la red encendida.
+
+### D8 · Memorias USB
+
+Almacenamiento masivo USB (clase 08, Bulk-Only, órdenes SCSI) en el driver de xHCI de D5, y FAT32
+(leer y escribir) y exFAT (leer) en un servidor de ficheros del anillo 3, como el de helixfs. La
+memoria sale en `/media/<etiqueta>` y en Archivos, es de la persona que está en la pantalla, y se
+expulsa.
+
+**Cómo se probará** (`kernel/d8.sh`, con `usb-storage` de QEMU y una imagen FAT32 y otra exFAT hechas
+en el anfitrión con `mkfs.vfat`, `mkfs.exfat` y mtools; Hélix y Linux 6.8 con el mismo BusyBox):
+- **D8.1 Se lee.** `ls -la` de la memoria y el `sha256sum` de sus ficheros, iguales en los dos, con
+  nombres largos y con tildes, en FAT32 y en exFAT.
+- **D8.2 Se escribe** (FAT32): copiar un fichero de 5 MiB, hacer una carpeta, renombrar y borrar; tras
+  expulsarla, en el anfitrión `fsck.fat -n` no encuentra nada, y los ficheros son los esperados.
+- **D8.3 Es de la persona.** Otra cuenta no la lee (`EACCES`).
+- **D8.4 Quitarla sin expulsar.** Los programas que la usan reciben `EIO`, el sistema sigue; puesta
+  otra vez, sale otra vez.
+- **D8.5 Medido** (sin juzgar): leer 64 MiB, en MiB/s, Hélix y Linux.
+
+### A3 · Instalar programas de Ubuntu
+
+Que la persona pueda instalar programas del archivo de Ubuntu. `helix-get instalar <paquete>` (y una
+tienda en el escritorio) baja el paquete y sus dependencias de un espejo, comprueba la firma del
+archivo (`InRelease`, con el `gpgv` de Ubuntu, y su anillo de claves), el SHA-256 de cada paquete, y
+lo deja como programa instalado de A1, fuera del disco sellado; corre cuando la persona lo aprueba
+por su canal (P1). El sello del sistema no cambia nunca.
+
+**Cómo se probará** (`kernel/a3.sh`, con un espejo de prueba en el contenedor: un archivo firmado con
+una clave de prueba, con `hello` de GNU y una biblioteca de la que depende):
+- **A3.1 Instala.** `helix-get instalar hello`, la persona lo aprueba, y `hello` dice «Hello, world!»,
+  como en Linux.
+- **A3.2 Firma mala.** Con un `InRelease` cambiado, no instala nada y dice por qué.
+- **A3.3 Paquete cambiado.** Con un `.deb` de SHA-256 distinto al del índice, no instala nada.
+- **A3.4 Sin la persona, nada.** Si rechaza la propuesta, no queda nada en el disco.
+- **A3.5 Desinstalar.** `helix-get quitar hello` quita todo lo suyo; el disco sellado, igual byte a
+  byte que antes de A3.1.
+
 ## G1 · Grupos de procesos, sesiones, y parar y reanudar
 
 Hoy cada proceso de Linux está solo: no hay grupos ni sesiones (`setpgid` da `ENOSYS`), `kill`
