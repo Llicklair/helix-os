@@ -376,6 +376,7 @@ MSYS_NO_PATHCONV=1 docker run --rm "${PREVIEW[@]}" -e RUNS="$RUNS" -e BOOT_TIMEO
     [ "$ONLY" = I1 ] && bash /k/i1.sh
     [ "$ONLY" = C1 ] && bash /k/c1.sh
     [ "$ONLY" = PREVIEW ] && bash /k/preview.sh
+    [ "$ONLY" = WAKES ] && bash /k/wakes.sh
     [ "$ONLY" = D4 ] && bash /k/d4.sh
     [ "$ONLY" = H1 ] && bash /k/h1.sh
     [ "$ONLY" = P1 ] && bash /k/p1.sh

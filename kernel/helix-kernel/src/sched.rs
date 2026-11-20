@@ -680,8 +680,38 @@ pub fn tick(frame: *mut TrapFrame) -> *mut TrapFrame {
     }
     if let Some(t) = current() {
         t.frame = frame;
+        // Development (wakes.rs): who had the CPU at each timer tick, and where.
+        if SAMPLING.load(Ordering::Relaxed) && unsafe { (*frame).vector } == crate::trap::TIMER {
+            let f = unsafe { &*frame };
+            let at = SAMPLED.fetch_add(1, Ordering::Relaxed) as usize % SAMPLES;
+            unsafe { (*SAMPLE.get())[at] = (t.id, if f.cs & 3 == 3 { f.rip } else { 0 }) };
+        }
     }
     switch()
+}
+
+/// Development (wakes.rs): the timer's samples, a ring of (thread, its rip in ring 3, or 0 in
+/// ring 0), and how many were taken.
+pub const SAMPLES: usize = 16384;
+pub static SAMPLING: AtomicBool = AtomicBool::new(false);
+pub static SAMPLED: AtomicU64 = AtomicU64::new(0);
+static SAMPLE: Global<[(u64, u64); SAMPLES]> = Global::new([(0, 0); SAMPLES]);
+
+/// The sample `n` (of SAMPLED's count), if it is still in the ring.
+pub fn sample(n: u64) -> Option<(u64, u64)> {
+    let taken = SAMPLED.load(Ordering::Relaxed);
+    (n < taken && taken - n <= SAMPLES as u64).then(|| unsafe { (*SAMPLE.get())[n as usize % SAMPLES] })
+}
+
+/// Development (wakes.rs): thread `id`'s name, and if it is a Linux one its process and its own
+/// name (prctl).
+pub fn describe(id: u64) -> (&'static str, u64, Option<(u64, Vec<u8>)>) {
+    match find(id) {
+        Some(t) => {
+            (t.name, t.syscalls, t.linux.as_deref().map(|p| (p.pid, p.thread_name.clone().unwrap_or_default())))
+        }
+        None => ("?", 0, None),
+    }
 }
 
 /// The running thread gives the CPU up (a system call).
@@ -822,6 +852,21 @@ pub fn each_linux(mut f: impl FnMut(u64, bool, &mut Task)) {
         let ended = t.ending.is_some();
         if let Some(p) = t.linux.as_deref_mut() {
             f(t.id, ended, p);
+        }
+    }
+}
+
+/// Development (wakes.rs): each Linux thread that waits in a call for its answer
+/// (`wait_for_answer`, `wait_until`): its id, its name, how many calls it has made (the same
+/// number while it waits in the same one), its frame and what it has.
+pub fn each_waiting_linux(mut f: impl FnMut(u64, &'static str, u64, &TrapFrame, &mut Task)) {
+    for t in sched().used().iter_mut().flatten() {
+        if t.ending.is_some() || t.blocked_on != Some(u16::MAX) {
+            continue;
+        }
+        let (id, name, calls, frame) = (t.id, t.name, t.syscalls, t.frame);
+        if let Some(p) = t.linux.as_deref_mut() {
+            f(id, name, calls, unsafe { &*frame }, p);
         }
     }
 }

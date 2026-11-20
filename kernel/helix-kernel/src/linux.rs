@@ -1966,6 +1966,9 @@ fn read_events(id: u64, n: usize, buffers: &[(u64, u64)], nonblocking: bool, fro
         return Step::Done(-EINVAL);
     }
     let events = if front { input::take(n, most) } else { Vec::new() };
+    if !events.is_empty() && input::LOG_KEYS.load(Ordering::Relaxed) {
+        kprintln!("WAKES {} {} took {} events of device {n}", crate::wakes::ms(), sched::current_name(), events.len() / input::EVENT);
+    }
     if events.is_empty() {
         if nonblocking {
             return Step::Done(-EAGAIN);
@@ -3570,6 +3573,108 @@ fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
     }
 }
 
+/// Development (wakes.rs): what Linux thread `p`, waiting in the call its `frame` made, waits
+/// for, as text, and whether some of it is there already: a descriptor ready for what it asked,
+/// or a futex word that is no longer the value it waited on. A thread that waits for something
+/// that is there lost its wakeup.
+#[inline(never)]
+pub fn waiting_for(p: &Task, frame: &TrapFrame) -> (alloc::string::String, bool) {
+    use core::fmt::Write;
+    let mut s = alloc::string::String::new();
+    let mut ready = false;
+    let one = |s: &mut alloc::string::String, fd: i32, events: u16| -> bool {
+        let what = p.what(fd as u64);
+        let kind = match what {
+            None => "none",
+            Some(What::Socket(sk)) => {
+                if sockets::backs_network(sk) {
+                    "net"
+                } else {
+                    "sock"
+                }
+            }
+            Some(What::Reads(_)) => "pipe-r",
+            Some(What::Writes(_)) => "pipe-w",
+            Some(What::Counter(_)) => "eventfd",
+            Some(What::Timer(_)) => "timerfd",
+            Some(What::Event(_)) => "evdev",
+            Some(What::Epoll(_)) => "epoll",
+            Some(What::PtyMaster(_) | What::PtySlave(_)) => "pty",
+            Some(What::Framebuffer) => "fb",
+            Some(What::Netlink(_)) => "netlink",
+            Some(What::Disk { .. }) => "disk",
+            Some(_) => "other",
+        };
+        // Only what can make a thread wait counts: a file of the disk is always "ready".
+        let counts = matches!(kind, "sock" | "net" | "pipe-r" | "pipe-w" | "eventfd" | "timerfd" | "evdev" | "epoll" | "pty");
+        let r = if counts { fd_revents(p, fd, events) } else { 0 };
+        let _ = write!(s, " {fd}:{kind}/{events:#x}={r:#x}");
+        r != 0
+    };
+    let peek = |at: u64, out: &mut [u8]| -> bool {
+        for (i, b) in out.iter_mut().enumerate() {
+            match memory::translate(p.root, at + i as u64) {
+                Some(phys) => *b = unsafe { *memory::virt(phys) },
+                None => return false,
+            }
+        }
+        true
+    };
+    let nr = frame.rax;
+    match nr {
+        POLL | PPOLL => {
+            let _ = write!(s, "{} n={} timeout={:#x}", if nr == POLL { "poll" } else { "ppoll" }, frame.rsi, frame.rdx);
+            for i in 0..frame.rsi.min(64) {
+                let mut pfd = [0u8; 8];
+                if !peek(frame.rdi + i * 8, &mut pfd) {
+                    s.push_str(" ?");
+                    break;
+                }
+                let fd = i32::from_le_bytes(pfd[..4].try_into().unwrap());
+                let events = u16::from_le_bytes(pfd[4..6].try_into().unwrap());
+                if fd >= 0 {
+                    ready |= one(&mut s, fd, events);
+                }
+            }
+        }
+        EPOLL_WAIT | EPOLL_PWAIT => {
+            let _ = write!(s, "epoll_wait epfd={} timeout={}", frame.rdi, frame.r10 as i32);
+            if let Some(open) = p.file(frame.rdi)
+                && let What::Epoll(e) = &open.what
+            {
+                let items: Vec<(u64, u32)> = e.borrow().interest.iter().map(|it| (it.fd, it.events)).collect();
+                for (fd, events) in items {
+                    ready |= one(&mut s, fd as i32, epoll_to_poll(events));
+                }
+            }
+        }
+        READ | READV | RECVFROM | RECVMSG | RECVMMSG | ACCEPT | ACCEPT4 => {
+            let _ = write!(s, "read-like call {nr}");
+            ready |= one(&mut s, frame.rdi as i32, 1);
+        }
+        WRITE | WRITEV | SENDTO | SENDMSG | SENDMMSG => {
+            let _ = write!(s, "write-like call {nr}");
+            ready |= one(&mut s, frame.rdi as i32, 4);
+        }
+        FUTEX => {
+            let mut w = [0u8; 4];
+            let now = if peek(frame.rdi, &mut w) { Some(u32::from_le_bytes(w)) } else { None };
+            let woken = p.futex.as_ref().map(|w| w.woken);
+            let _ = write!(
+                s,
+                "futex op={:#x} at={:#x} val={:#x} word={now:x?} woken={woken:?}",
+                frame.rsi, frame.rdi, frame.rdx as u32
+            );
+            let op = frame.rsi & !(128 | 256);
+            ready = (op == 0 || op == 9) && now.is_some_and(|v| v != frame.rdx as u32) && woken == Some(false);
+        }
+        _ => {
+            let _ = write!(s, "call {nr} ({:#x}, {:#x}, {:#x})", frame.rdi, frame.rsi, frame.rdx);
+        }
+    }
+    (s, ready)
+}
+
 // --- epoll (hito N15) ---------------------------------------------------------------------
 //
 // epoll over every descriptor poll handles (sockets of both kinds, pipes, files, eventfd and
@@ -4846,6 +4951,17 @@ fn map_file(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, f
         }
         Pages::Ready => {
             p.filling = None;
+            // Development (wakes.rs): where each program's code goes, to read its samples by.
+            if prot & PROT_EXEC != 0 && input::LOG_KEYS.load(Ordering::Relaxed) {
+                kprintln!(
+                    "WAKES map pid {} {:x}-{:x} offset {:x} {}",
+                    p.pid,
+                    fill.start,
+                    fill.start + fill.size,
+                    first * PAGE,
+                    core::str::from_utf8(&path).unwrap_or("?")
+                );
+            }
             Step::Done(map_kept(p, fill, prot, inode, first, in_file))
         }
     }

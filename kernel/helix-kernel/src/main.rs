@@ -84,6 +84,8 @@ mod tests_sys;
 mod tests_u1;
 // A boot for a person to use, not a test (kernel/preview.sh).
 mod preview;
+// A boot for development, not a test: lost wakeups (kernel/wakes.sh).
+mod wakes;
 mod tests_v1;
 mod timers;
 #[cfg(feature = "trace")]
