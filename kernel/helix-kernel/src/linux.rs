@@ -1967,7 +1967,12 @@ fn read_events(id: u64, n: usize, buffers: &[(u64, u64)], nonblocking: bool, fro
     }
     let events = if front { input::take(n, most) } else { Vec::new() };
     if !events.is_empty() && input::LOG_KEYS.load(Ordering::Relaxed) {
-        kprintln!("WAKES {} {} took {} events of device {n}", crate::wakes::ms(), sched::current_name(), events.len() / input::EVENT);
+        kprintln!(
+            "WAKES {} {} took {} events of device {n}",
+            crate::wakes::ms(),
+            sched::current_name(),
+            events.len() / input::EVENT
+        );
     }
     if events.is_empty() {
         if nonblocking {
@@ -3606,7 +3611,8 @@ pub fn waiting_for(p: &Task, frame: &TrapFrame) -> (alloc::string::String, bool)
             Some(_) => "other",
         };
         // Only what can make a thread wait counts: a file of the disk is always "ready".
-        let counts = matches!(kind, "sock" | "net" | "pipe-r" | "pipe-w" | "eventfd" | "timerfd" | "evdev" | "epoll" | "pty");
+        let counts =
+            matches!(kind, "sock" | "net" | "pipe-r" | "pipe-w" | "eventfd" | "timerfd" | "evdev" | "epoll" | "pty");
         let r = if counts { fd_revents(p, fd, events) } else { 0 };
         let _ = write!(s, " {fd}:{kind}/{events:#x}={r:#x}");
         r != 0

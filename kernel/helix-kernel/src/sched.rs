@@ -707,9 +707,7 @@ pub fn sample(n: u64) -> Option<(u64, u64)> {
 /// name (prctl).
 pub fn describe(id: u64) -> (&'static str, u64, Option<(u64, Vec<u8>)>) {
     match find(id) {
-        Some(t) => {
-            (t.name, t.syscalls, t.linux.as_deref().map(|p| (p.pid, p.thread_name.clone().unwrap_or_default())))
-        }
+        Some(t) => (t.name, t.syscalls, t.linux.as_deref().map(|p| (p.pid, p.thread_name.clone().unwrap_or_default()))),
         None => ("?", 0, None),
     }
 }

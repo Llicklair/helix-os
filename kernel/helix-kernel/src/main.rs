@@ -85,7 +85,6 @@ mod tests_u1;
 // A boot for a person to use, not a test (kernel/preview.sh).
 mod preview;
 // A boot for development, not a test: lost wakeups (kernel/wakes.sh).
-mod wakes;
 mod tests_v1;
 mod timers;
 #[cfg(feature = "trace")]
@@ -93,6 +92,7 @@ mod trace;
 mod trap;
 mod tty;
 mod users;
+mod wakes;
 // U1: entering as a user, and the SHA-256 it checks passwords with (helix-user's own, the same
 // file).
 mod login;
