@@ -622,6 +622,148 @@ escritorio (`wl_data_device` en `helix-display`) y guardar en la casa.
 - **O1.4 El bus es de la persona.** Su socket está en `/tmp/run-<uid>`, de ella y 0700: otra cuenta no
   puede conectarse (`EACCES`), y los dos programas sí.
 
+**Diseño** (fijado el 2026-11-21, antes de construirlo).
+
+*Lo que se miró antes, en un contenedor de Ubuntu 24.04* (Linux como herramienta del ordenador de
+desarrollo): `gnome-calculator` 46 y `gnome-text-editor` 46, con GTK 4.14.5 y libadwaita 1.5, sobre el
+`helix-display` de C1 sin cambios, con un `dbus-daemon --session` y `dbus-monitor`, `strace` y
+`WAYLAND_DEBUG`:
+- **Wayland.** Los dos se atan solo a `wl_compositor` 4, `wl_shm`, `wl_seat` 6,
+  `wl_data_device_manager` 3, `wl_output` 3, `xdg_wm_base` 2, `wl_subcompositor` y la decoración de KDE.
+  Lo demás que GTK 4 conoce (`wp_viewporter`, `wp_fractional_scale`, `xdg_activation`,
+  `zwp_text_input_v3`, `wp_cursor_shape`, la selección primaria) es opcional y no les hace falta:
+  dibujan su ventana, y la calculadora calcula `12×34 = 408` con el teclado. Las dos piden a la
+  decoración de KDE el modo `Client`: dibujan su propia barra (libadwaita), y `helix-display` no les
+  pone marco.
+- **Lo que falla.** (1) GTK 4 vuelve a hacer un menú sobre la misma superficie («relying on
+  remapping», porque `xdg_wm_base` 2 no tiene `reposition`) y `helix-display` echa al programa
+  (`get_popup of surface N, which has a role`): pasa con el autocompletado del diálogo de guardar. El
+  protocolo deja que una superficie vuelva a tener el papel que ya tuvo. (2) No hay portapapeles. (3)
+  Los iconos SVG simbólicos (deshacer, pestaña nueva) salen rotos: falta el cargador SVG de
+  gdk-pixbuf (`librsvg2-common`).
+- **El bus.** Lo usan los dos: `GApplication` toma su nombre (`org.gnome.Calculator`,
+  `org.gnome.TextEditor`); GTK y libadwaita preguntan al portal (`org.freedesktop.portal.Desktop`,
+  `Settings.Read`) y GTK al bus de accesibilidad (`org.a11y.Bus`). Sin esos servicios el bus contesta
+  `ServiceUnknown` al momento, y siguen.
+- **La red.** La calculadora baja al arrancar los cambios de moneda de cuatro sitios (ECB, IMF, UNT,
+  BC-TWD) y lo repite cada semana (`refresh-interval`, 604800 s). Con 0 no baja nada. También mira el
+  bus del sistema (`/run/dbus/system_bus_socket`, el vigilante de red de GLib), y sin él sigue.
+- **El núcleo.** Piden `memfd_create`, `eventfd2`, `clone3` (con alternativa), `inotify_init1`,
+  sockets `AF_UNIX` y `AF_NETLINK`, y `SCM_CREDENTIALS` con el primer byte de D-Bus (GDBus);
+  `dbus-daemon` pide `SO_PEERCRED`.
+
+*Los programas y sus paquetes.* `kernel/apps/o1.txt`, del formato de `n13-debs.txt`, lo hace
+`kernel/o1-debs.sh` como `n13-debs.sh`: en un contenedor, apt instala `gnome-text-editor`,
+`gnome-calculator`, `dbus-daemon`, `dbus-bin` (`dbus-send`, para la prueba) y `librsvg2-common`; se
+corren los pasos de la prueba con `strace`, y la lista son los dueños de lo que abren, menos los que
+ya están en `n13-debs.txt` y los de N6 y N8 (glibc, OpenSSL, coreutils, BusyBox). Lo que generan al
+instalarse (los esquemas de GSettings, la caché de los cargadores de gdk-pixbuf) lo hace
+`n13-build.sh`, que ya toma las listas de `kernel/apps/`. Los `.desktop` son los de los paquetes
+(`org.gnome.Calculator.desktop`, `org.gnome.TextEditor.desktop`): salen en Inicio tal cual, y su
+`app_id` (el de `GApplication`) es el nombre de su fichero, así que la barra de tareas los reconoce.
+
+*El bus de sesión, de cada persona.* El `dbus-daemon` de Ubuntu, sin tocar, con su `session.conf`:
+- Lo arranca la sesión (`helix-session --session`, L1) antes que `serve.py`: `dbus-daemon --session
+  --address=unix:path=/tmp/run-<uid>/bus --nofork --nopidfile --nosyslog`, con `umask` 077, así que
+  el socket es de la persona y 0700, dentro de su `XDG_RUNTIME_DIR` (de ella y 0700, de L1). La sesión
+  espera a que el socket exista (30 s como mucho), lo vigila como a `serve.py` y al quiosco (otra vez,
+  tres veces como mucho) y lo que dice va a su registro (`session.log`).
+- `DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/run-<uid>/bus` va en el entorno de todo lo que arranca la
+  sesión: `serve.py` y el quiosco, y lo que lanza `serve_windows.py`, que ya pasa su propio entorno a
+  los programas de Inicio.
+- `helix-session --bus` es lo mismo, solo: prepara `/tmp/run-<uid>` como la sesión y se convierte en
+  ese `dbus-daemon` (`execve`). Lo usan la sesión (por el mismo código) y la prueba, que arranca el
+  escritorio sin el gestor, como C1.
+- Al cerrar la sesión, el `kill(-1, ...)` de L1 lo termina con lo demás de la persona.
+- **Sin bus del sistema**: nada de O1 lo necesita de verdad (solo el vigilante de red de GLib, que
+  sigue sin él). Ni activación de servicios: no hay `.service` de sesión en el disco.
+- **El `machine-id`**: si `dbus-daemon` o GDBus lo piden, uno por arranque en `/tmp` antes que uno
+  fijo en el disco sellado, que sería el mismo en todas las máquinas (R9). Se mira al construirlo.
+
+*Lo que piden alrededor, y qué se hace* (va en el entorno de la sesión, con el bus):
+- **Accesibilidad (AT-SPI)**: `GTK_A11Y=none`. No hay lector de pantalla en Hélix, ni `at-spi2-core` en
+  el disco; un bus de accesibilidad de verdad (otro `dbus-daemon`, el de `at-spi-bus-launcher`) queda
+  para después. Sin la variable, GTK 4 avisa una vez y sigue.
+- **Portales (`xdg-desktop-portal`)**: ninguno. GTK y libadwaita leen entonces los ajustes de GSettings
+  (`org.gnome.desktop.interface`, de `gsettings-desktop-schemas`, ya en el disco), y el diálogo de
+  guardar (`GtkFileDialog`) es el propio de GTK, una ventana con padre, que C1 centra sobre él. Un
+  portal de ficheros propio de Hélix queda para después.
+- **GSettings**: `GSETTINGS_BACKEND=keyfile`, el de GLib: los ajustes de la persona en
+  `~/.config/glib-2.0/settings/keyfile`, un fichero de texto suyo. El disco tiene el módulo de dconf
+  (`dconf-gsettings-backend`, de N13), pero escribir con él pide `dconf-service` por el bus; el de
+  GLib no pide ningún servicio.
+- **La red (R9)**: un `override` de los esquemas, `kernel/apps/o1.gschema.override`, pone
+  `refresh-interval` de la calculadora a 0: nada sale sin pedirlo. `n13-build.sh` lo copia junto a los
+  esquemas antes de compilarlos (una línea), y va también al disco. Además, en Hélix la red está
+  apagada hasta que la persona la enciende (R1).
+- **GTK 4 pinta con cairo** (`GSK_RENDERER=cairo`): su renderizador de GL pediría EGL y Mesa (con JIT,
+  que niega W^X, o con `softpipe`, que interpreta), y sus búferes serían los mismos `wl_shm`.
+
+*El portapapeles: `wl_data_device_manager` 3 en `helix-display`* (en `data.rs`, nuevo, con sus pruebas
+en el anfitrión; en `main.rs`, el tipo nuevo de objeto y el reparto de las peticiones):
+- **Copiar.** Un programa hace un `wl_data_source`, le dice sus tipos (`offer`, hasta 32 de 255 bytes)
+  y lo pone de selección (`wl_data_device.set_selection`). La de antes recibe `cancelled`.
+- **Lo que se ofrece.** El programa con el teclado tiene siempre la selección de ahora: al recibir el
+  foco (antes de `wl_keyboard.enter`, como Weston y Mutter), al hacer su `wl_data_device`, y cada vez
+  que cambia. Por cada `wl_data_device` suyo, un `wl_data_offer` nuevo hecho por el servidor (sus
+  números desde 0xff000000, uno tras otro), sus tipos (`offer`) y `selection`; sin selección,
+  `selection` vacío. Lo hace con cualquier programa, también con el escritorio, que es un cliente más
+  (el quiosco, GTK 3 y WebKit): así pega en la nota rápida.
+- **Pegar.** `wl_data_offer.receive(tipo, fd)`: el descriptor va tal cual al dueño de la selección
+  (`wl_data_source.send(tipo, fd)`), que escribe en él y lo cierra; `helix-display` no lee ni guarda
+  nada de lo copiado. Si la fuente ya no está, cierra el descriptor (el que pega lee vacío).
+- **Cuando se va.** Si la fuente se destruye o su programa se va, ya no hay selección, y el programa
+  con el teclado recibe `selection` vacío.
+- **Arrastrar y soltar**: fuera de O1. `start_drag` contesta `cancelled` a su fuente, y el programa
+  deja el arrastre.
+- **`helix-display ctl selection`** (una orden más de la conexión de control): pide la selección como
+  texto (`text/plain;charset=utf-8`, si no `UTF8_STRING` o `text/plain`) por una tubería, y la
+  escribe (4 KiB como mucho, 2 s como mucho), o `none`. Es para quien es la sesión, como las demás
+  órdenes: la prueba lee así lo que copió cada programa.
+
+*Lo demás de `helix-display`*:
+- **Una superficie vuelve a tener su papel** (`get_popup` y `get_toplevel` sobre una que ya fue menú o
+  ventana y ya no lo es): lo que GTK 4 hace al mover un menú sin `reposition`.
+- **Los descriptores que van a un programa** (el mapa del teclado, y ahora los de `send`) no se
+  pierden si su socket está lleno: hoy `flush` los cierra aunque no hayan salido.
+- `xdg_wm_base` sigue en la versión 2: con GTK 4 basta rehacer el menú.
+
+*Guardar en la casa.* `gnome-text-editor` guarda con el diálogo de GTK en la carpeta que le dice
+GLib (la de documentos de `user-dirs.dirs`, y si no hay, `$HOME`): `~/o1.txt`, de la persona y con su
+`umask` (F1, U1). Nada de O1 cambia permisos.
+
+*La prueba* (`kernel/o1.sh`, `o1.py`, `o1-steps.sh`, `o1-init.sh` y `helix-kernel/src/tests_o1.rs`,
+como C1: Hélix con el fichero de arranque `o1.boot`, y el Linux 6.8 de Ubuntu con OVMF, con el árbol
+de N13 en su `initramfs` comprimido y `lo` levantado; los dos con 2 GiB, el teclado y la tableta
+virtio, QMP y el reloj a una hora fija). Los pasos, los mismos en los dos, como el usuario 1000:
+1. `helix-display`, el bus (`helix-session --bus`), `serve.py` y el quiosco en modo de prueba, como
+   C1, hasta que el escritorio se asienta; la calculadora, lanzada con `POST /launch`. El host escribe
+   `12*34` e Intro. Foto 1 (O1.1). Ctrl+C; `helix-display ctl selection` dice lo que copió: «408».
+2. El editor, con `POST /launch`. El host escribe «hola», Ctrl+S, `o1.txt` e Intro. Foto 2;
+   `~/o1.txt` dice «hola» (O1.2), y de quién es y sus permisos.
+3. El host da el foco a la calculadora con un clic, Ctrl+C, un clic en el editor, Ctrl+A, Ctrl+V y
+   Ctrl+S. Foto 3; `~/o1.txt` dice «408» (O1.3).
+4. En el editor, Ctrl+A y Ctrl+C; un clic en la nota rápida y Ctrl+V. Foto 4; la nota guardada en la
+   carpeta de estado de `serve.py` dice «408» (O1.3).
+5. El bus (O1.4): el dueño y los permisos de `/tmp/run-1000` y de su socket; `dbus-send` pregunta al
+   bus por sus nombres, y están `org.gnome.Calculator` y `org.gnome.TextEditor`, de 1000
+   (`GetConnectionUnixUser`); y `ana` (1001) intenta conectarse a ese socket: `EACCES`. En Hélix
+   entra como ana con `linux-check entra` (U1); en Linux, el `init` lo hace con `su`.
+- **Para que las fotos puedan ser iguales**: el cursor de texto de GTK no parpadea (`cursor-blink`
+  falso en los ajustes de la casa de prueba, como el modo de prueba del escritorio), y cada foto
+  espera a que la pantalla se quede quieta.
+- **Se compara**: las cuatro fotos, byte a byte, entre Hélix y Linux, y todas las líneas «O1 ...».
+- **En el anfitrión, antes**: `kernel/o1-host.sh` (como `c1-host.sh`): las pruebas de Rust de
+  `helix-display` (las de `data.rs` también), y `helix-display` con los dos programas, el bus y una
+  ventana de GTK 3 en un contenedor, con la entrada por la FIFO: copiar y pegar entre ellos en los dos
+  sentidos, guardar, el menú del autocompletado, y que nada salga a la red.
+- `ONLY=O1` en `run.sh`, con `O1_TIMEOUT`.
+
+*Fuera de O1*: arrastrar y soltar, la selección primaria (el botón del medio), los métodos de entrada
+(`text_input`), la escala fraccionaria, `xdg_activation`, el bus de accesibilidad, los portales, los
+programas en español (sus traducciones están en los paquetes de idioma, no en los suyos), y otros
+programas de GNOME.
+
 ### J1 · El navegador de Hélix
 
 Un navegador propio, en C, con GTK 3 y la misma WebKitGTK que ya corre el escritorio: barra de
