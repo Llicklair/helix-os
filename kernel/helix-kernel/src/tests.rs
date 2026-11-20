@@ -124,6 +124,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_c1::run(&mut r);
         verdict(r)
     }
+    // ampliacion.md, J1: the boot of Hélix's browser (kernel/j1.sh).
+    if crate::tests_j1::boot() {
+        arch::enable_interrupts();
+        crate::tests_j1::run(&mut r);
+        verdict(r)
+    }
     // Hito N15: the boot of the network (kernel/n15.sh).
     if crate::tests_n15::boot() {
         arch::enable_interrupts();
