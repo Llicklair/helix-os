@@ -104,6 +104,11 @@ pub fn getuid() -> u32 {
     sys(GETUID, 0, 0, 0) as u32
 }
 
+/// O1: umask(2), for the session bus's socket.
+pub fn umask(mask: u32) -> u32 {
+    sys(95, mask as u64, 0, 0) as u32
+}
+
 pub fn kill(pid: i64, sig: u64) -> i64 {
     sys(KILL, pid as u64, sig, 0)
 }

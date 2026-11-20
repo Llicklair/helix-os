@@ -6,7 +6,7 @@
 //!   with xdg_popup and xdg_positioner for menus;
 //! - wl_seat 6: a keyboard, with the XKB keymap «us» of keymap-us.xkb, and a pointer, whose
 //!   cursor a program may set;
-//! - wl_output 3, and wl_data_device_manager 3, empty (no clipboard yet);
+//! - wl_output 3, and wl_data_device_manager 3: the clipboard (O1, data.rs), without drag and drop;
 //! - zxdg_decoration_manager_v1 1 and org_kde_kwin_server_decoration_manager 1: the frame of a
 //!   window is helix-display's, unless the program says it draws its own.
 //!
@@ -23,6 +23,7 @@
 //!   helix-display ctl ORDER... an order to the running server, and its answer
 
 mod ctl;
+mod data;
 mod deco;
 mod input;
 mod paint;
@@ -85,6 +86,8 @@ enum Kind {
     DataManager,
     DataDevice,
     DataSource,
+    /// O1: made by the server (data.rs).
+    DataOffer,
     Output,
     WmBase,
     Positioner,
@@ -233,6 +236,11 @@ impl Client {
         while !self.out.is_empty() {
             let fds: Vec<RawFd> = self.out_fds.drain(..).collect();
             let n = sys::send(self.stream.as_raw_fd(), &self.out, &fds);
+            // O1: with its socket full, the descriptors wait with their bytes; sent, they are its.
+            if n == -sys::EAGAIN {
+                self.out_fds = fds;
+                return;
+            }
             for fd in fds {
                 sys::close(fd);
             }
@@ -291,6 +299,8 @@ struct Server {
     /// when its console went behind.
     log_keys: bool,
     away_focus: Option<(usize, u32)>,
+    /// O1: the clipboard (data.rs).
+    clipboard: data::Clipboard,
 }
 
 impl Server {
@@ -546,10 +556,10 @@ impl Server {
                 let (_serial, surface, hx, hy) = (a.u()?, a.u()?, a.i()?, a.i()?);
                 self.program_cursor(c, surface, (hx, hy));
             }
-            (Kind::DataManager, 0) => self.client(c).new_object(a.u()?, Kind::DataSource, version, 0)?,
-            (Kind::DataManager, 1) => self.client(c).new_object(a.u()?, Kind::DataDevice, version, 0)?,
-            (Kind::DataSource, 1) | (Kind::DataDevice, 2) => self.client(c).delete(id),
-            (Kind::DataSource, _) | (Kind::DataDevice, _) => {}
+            // O1: the clipboard (data.rs).
+            (Kind::DataManager | Kind::DataSource | Kind::DataDevice | Kind::DataOffer, _) => {
+                self.data_request(c, id, kind, version, opcode, &mut a)?
+            }
             (Kind::WmBase, 0) => self.client(c).delete(id),
             (Kind::WmBase, 1) => {
                 let p = a.u()?;
@@ -614,7 +624,9 @@ impl Server {
                 let cl = self.client(c);
                 let parent_surface = cl.objects.get(&parent).filter(|o| o.kind == Kind::XdgSurface).map(|o| o.surface);
                 let pos = *cl.positioners.get(&positioner).ok_or("get_popup without a positioner")?;
-                if cl.surface(s)?.role != Role::None {
+                // O1: a surface may be a menu again (GTK 4 makes one anew to move it).
+                let again = cl.surface(s)?.role == Role::Popup && cl.surface(s)?.popup.is_none();
+                if cl.surface(s)?.role != Role::None && !again {
                     return Err(format!("get_popup of surface {s}, which has a role"));
                 }
                 cl.new_object(p, Kind::Popup, version, s)?;
@@ -658,6 +670,8 @@ impl Server {
                 self.unmap_popup(c, object_surface);
                 if let Some(surf) = self.client(c).surfaces.get_mut(&object_surface) {
                     surf.popup = None;
+                    // O1: unmapped; a new xdg_popup on it starts again from its first commit.
+                    (surf.configure_sent, surf.acked, surf.content) = (false, 0, None);
                 }
                 self.client(c).delete(id);
             }
@@ -1204,6 +1218,7 @@ impl Server {
             self.keyboard = None;
         }
         let cl = self.clients[c].take().expect("a client that is there");
+        self.data_client_gone(c);
         self.sync_keyboard();
         self.update_pointer(None);
         let median = |v: &Vec<u64>| {
@@ -1328,7 +1343,9 @@ impl Server {
             let line: Vec<u8> = self.controls[k].input.drain(..=end).collect();
             let text = String::from_utf8_lossy(&line[..line.len() - 1]).into_owned();
             let mut watching = self.controls[k].watching;
-            let answer = self.order(&text, &mut watching);
+            // O1: `selection` is answered later, by data.rs.
+            let answer =
+                if text.trim() == "selection" { self.selection_order(k) } else { self.order(&text, &mut watching) };
             let conn = &mut self.controls[k];
             conn.watching = watching;
             conn.out.extend_from_slice(answer.as_bytes());
@@ -1356,6 +1373,7 @@ fn name_of(k: Kind) -> &'static str {
         Kind::DataManager => "wl_data_device_manager",
         Kind::DataDevice => "wl_data_device",
         Kind::DataSource => "wl_data_source",
+        Kind::DataOffer => "wl_data_offer",
         Kind::Output => "wl_output",
         Kind::WmBase => "xdg_wm_base",
         Kind::Positioner => "xdg_positioner",
@@ -1468,6 +1486,7 @@ fn main() {
         told: 0,
         log_keys: std::env::var("HELIX_DISPLAY_KEYS").as_deref() != Ok("quiet"),
         away_focus: None,
+        clipboard: data::Clipboard::default(),
     };
     server.damage.add(server.wm.screen_rect());
     server.paint();

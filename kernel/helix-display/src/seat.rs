@@ -400,8 +400,13 @@ impl Server {
                 cl.send(Ev::new(k, 2).u(serial).u(s));
             }
         }
+        let before = self.keyboard.map(|k| k.0);
         self.keyboard = to;
         if let Some((c, s)) = to {
+            // O1: a program that gets the keyboard gets the selection first (data.rs).
+            if before != Some(c) {
+                self.offer_selection(c);
+            }
             self.serial += 1;
             let (serial, mods) = (self.serial, (self.depressed, self.locked));
             let cl = self.client(c);

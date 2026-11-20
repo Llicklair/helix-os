@@ -1,0 +1,5 @@
+# ampliacion.md, O1 (R9): nothing goes out unasked. GNOME Calculator downloads the currency rates
+# of four sites when it starts, and again every week (refresh-interval, 604800 s): 0 is never.
+# kernel/n13-build.sh puts this beside the schemas before it compiles them.
+[org.gnome.calculator]
+refresh-interval=0

@@ -11,7 +11,9 @@
 //! - **the session** (`--session NAME`, the person's): leads a G1 session of its own, starts the
 //!   desktop's server (serve.py, its settings in ~/.config/helix-desktop) and the kiosk, keeps
 //!   them, and on logout (from serve.py, or SIGTERM) ends every process of the person
-//!   (kill(-1, ...), which reaches only theirs) and itself.
+//!   (kill(-1, ...), which reaches only theirs) and itself. Before the server, the person's
+//!   session bus (O1, bus.rs), whose address goes to everything the session starts;
+//! - **the bus alone** (`--bus`): that same bus, without a session, for kernel/o1-steps.sh.
 //!
 //! helix-display's socket is in a folder only the system's account reaches: the manager makes each
 //! connection and hands it to the session (descriptor 4, WAYLAND_SOCKET for the kiosk); the session
@@ -20,6 +22,7 @@
 //! `wayland\n`, `logout\n`). Each server gets a new secret (HELIX_SESSION_TOKEN), so that no other
 //! process of the machine can talk to it on 127.0.0.1.
 
+mod bus;
 mod sys;
 
 use std::io::{Read, Write};
@@ -58,6 +61,10 @@ const KIOSK_ENV: [(&str, &str); 8] = [
 ];
 /// How many times the session starts its server or its kiosk again before it ends itself.
 const RESTARTS: u32 = 3;
+/// O1: what the session's programs of GNOME get (docs/ampliacion.md): no accessibility bus yet,
+/// GLib's own settings in the home (no dconf service), and GTK 4 painting with cairo (no GL).
+const SESSION_ENV: [(&str, &str); 3] =
+    [("GTK_A11Y", "none"), ("GSETTINGS_BACKEND", "keyfile"), ("GSK_RENDERER", "cairo")];
 /// The zone of a session whose person did not choose one (S2 keeps theirs in
 /// ~/.config/helix/timezone), and the greeter's: kernel/desktop.sh's.
 const ZONE: &str = "Europe/Madrid";
@@ -522,6 +529,15 @@ fn log_out(children: &mut [&mut Option<Child>]) -> ! {
     std::process::exit(0)
 }
 
+/// The person's own place for what runs now (XDG_RUNTIME_DIR): /tmp/run-<uid>, made 0700 if it is
+/// not there; None if it is not only theirs.
+fn run_dir(uid: u32) -> Option<String> {
+    let run = format!("/tmp/run-{uid}");
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(&run);
+    let ours = std::fs::metadata(&run).is_ok_and(|m| m.uid() == uid && m.mode() & 0o077 == 0);
+    ours.then_some(run)
+}
+
 /// A new display connection from the manager, as a descriptor a program started now inherits.
 fn more_display(link: &mut UnixStream) -> Option<RawFd> {
     more(link, "wayland")
@@ -547,13 +563,7 @@ fn session_main(name: &str) -> ! {
     sys::on_sigterm();
     let uid = sys::getuid();
     let Some((_, _, full, home, shell)) = account(name) else { sys::exit(3) };
-    // Its own place for what runs now: only its own.
-    let run = format!("/tmp/run-{uid}");
-    let _ = std::fs::DirBuilder::new().mode(0o700).create(&run);
-    let ours = std::fs::metadata(&run).is_ok_and(|m| m.uid() == uid && m.mode() & 0o077 == 0);
-    if !ours {
-        sys::exit(4);
-    }
+    let Some(run) = run_dir(uid) else { sys::exit(4) };
     let log = sys::open(&format!("{run}/session.log"), sys::O_WRONLY | sys::O_CREAT | sys::O_APPEND, 0o600);
     if log >= 0 {
         sys::dup2_kept(log as RawFd, 1);
@@ -584,7 +594,7 @@ fn session_main(name: &str) -> ! {
     let (mut theirs, serve_end) = UnixStream::pair().expect("a socketpair");
     let kept_link = sys::dup(serve_end.as_raw_fd());
     drop(serve_end);
-    let env: Vec<(&str, String)> = vec![
+    let mut env: Vec<(&str, String)> = vec![
         ("HOME", home.clone()),
         ("USER", name.to_string()),
         ("LOGNAME", name.to_string()),
@@ -592,6 +602,20 @@ fn session_main(name: &str) -> ! {
         ("XDG_RUNTIME_DIR", run.clone()),
         ("TZ", zone.clone()),
     ];
+    // O1: the person's session bus, before everything that uses it; without it, the rest goes on.
+    let mut session_bus = match bus::start(&run, &env) {
+        Ok(c) => Some(c),
+        Err(why) => {
+            say(&format!("session: the session bus: {why}"));
+            None
+        }
+    };
+    if session_bus.is_some() {
+        env.push(("DBUS_SESSION_BUS_ADDRESS", bus::address(&run)));
+        say(&format!("session: the session bus at {}", bus::address(&run)));
+    }
+    env.extend(SESSION_ENV.iter().map(|&(k, v)| (k, v.to_string())));
+    let bus_env = env.clone();
     let start_server = |kept_link: RawFd| {
         // Only serve.py gets its link: closed on exec again once it started.
         sys::cloexec(kept_link, false);
@@ -627,10 +651,20 @@ fn session_main(name: &str) -> ! {
     sys::close(first);
     let _ = link.write_all(b"ready\n");
     say("session: the desktop's server and its kiosk started");
-    let (mut server_starts, mut kiosk_starts) = (1, 1);
+    let (mut server_starts, mut kiosk_starts, mut bus_starts) = (1, 1, 1);
     loop {
         if sys::TERM.load(std::sync::atomic::Ordering::SeqCst) {
-            log_out(&mut [&mut server, &mut desk]);
+            log_out(&mut [&mut server, &mut desk, &mut session_bus]);
+        }
+        // O1: the bus, again if it ended, three times at most; then the session goes on without it.
+        if let Some(Ok(Some(status))) = session_bus.as_mut().map(|c| c.try_wait()) {
+            say(&format!("session: the session bus ended ({status})"));
+            session_bus = None;
+            if bus_starts < RESTARTS {
+                bus_starts += 1;
+                session_bus =
+                    bus::start(&run, &bus_env).map_err(|why| say(&format!("session: the session bus: {why}"))).ok();
+            }
         }
         let got = sys::poll(&[(theirs.as_raw_fd(), sys::POLLIN), (link.as_raw_fd(), sys::POLLIN)], 500);
         if got[0] != 0 {
@@ -691,6 +725,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("--session") => session_main(args.get(2).map_or("", |s| s)),
+        Some("--bus") => bus::alone(),
         _ => manager(),
     }
 }
