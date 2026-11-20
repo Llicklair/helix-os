@@ -606,6 +606,139 @@ entrada):
 - **W2.3 Cerrar.** El botón de cerrar del marco le llega como `WM_CLOSE`, el programa termina con 0, y
   no queda ningún proceso de Wine de esa persona salvo `wineserver`, que se va solo.
 
+**Diseño** (fijado el 2026-11-21, antes de construirlo).
+
+*Lo que se miró antes*, en un contenedor de Ubuntu 24.04 con su Wine (9.0~repack-4build3) sobre este
+`helix-display`, pintando en un fichero, con la entrada por la FIFO de C1, y leyendo el código de Wine
+9.0 (el `wine_9.0~repack.orig.tar.xz` de Ubuntu):
+- **El driver de Wayland está en `libwine`**: `x86_64-windows/winewayland.drv` y
+  `x86_64-unix/winewayland.so`, con `libwayland-client0`, `libxkbcommon0` y `libxkbregistry0`. No se usa
+  si no se pide: la lista de drivers por defecto de Wine 9.0 es `mac,x11` (`programs/explorer/desktop.c`).
+  Se elige con la clave `HKCU\Software\Wine\Drivers`, `Graphics` = `wayland`.
+- **No arranca sin dos protocolos que `helix-display` no tiene**: `zwp_pointer_constraints_v1` y
+  `zwp_relative_pointer_manager_v1` («Wayland compositor doesn't support …», `wayland.c`, y el driver no
+  carga). `wl_subcompositor` (de C1) también lo pide. `wp_viewporter` lo usa si está, solo para escalar y
+  para la subsuperficie de OpenGL y Vulkan.
+- **Con esos dos, funciona**: `notepad.exe` sale en su ventana, recibe el teclado (escribe «hola») y
+  Ctrl+S abre «Guardar como» en otra ventana. Se conectan tres procesos de Wine (`explorer.exe`, que
+  carga el driver antes que nadie, y el programa entre ellos).
+- **Wine dibuja su propio marco**: la superficie es la ventana de Win32 entera, con su barra de título,
+  sus botones y sus bordes. No usa `xdg-decoration`, y no manda ni título ni `app_id`. Su barra de título
+  pide `xdg_toplevel.move`, sus bordes `resize`, maximizar `set_maximized`, y `xdg_toplevel.close` le llega
+  como `SC_CLOSE`, que acaba en `WM_CLOSE`. Con el marco de `helix-display` alrededor salen dos barras de
+  título, y la de `helix-display`, vacía.
+- **Sin `fonts-wine`** (en Ubuntu es solo una recomendación de `libwine`) los botones del título salen
+  como «0 1 r» (falta Marlett) y la letra es DejaVu, no la Tahoma de Wine.
+- **Sin las reglas de `xkb-data`** (`/usr/share/X11/xkb/rules/evdev.xml`) Wine no tiene teclado:
+  `libxkbregistry` las lee al empezar.
+- **Los menús y los avisos** de Wine 9.0 son ventanas de nivel superior como las demás: cada una sale como
+  otra `xdg_toplevel`, y `helix-display` la coloca donde coloca las ventanas. Wine no las pone como
+  subsuperficies hasta versiones posteriores a la de Ubuntu 24.04.
+- **«Guardar como» se abre en la carpeta actual del programa**: en `comdlg32` de Wine 9.0
+  (`filedlg.c`, paso 6) la condición va al revés, y con «Documentos» y «Escritorio» existentes acaba en
+  la carpeta actual.
+- **El nombre de la persona** lo saca Wine de la cuenta de Linux (`USERNAME`, `C:\users\NOMBRE`, y crea
+  esa carpeta), pero el registro que hizo `wineboot` dice las carpetas del usuario que lo hizo
+  (`TEMP` y las «Shell Folders», en `user.reg`, `system.reg` y `userdef.reg`).
+
+*Las decisiones:*
+- **El driver de Wayland, no el de X11.** Basta para W2.1 a W2.3 y no depende de X1, que se construye a
+  la vez. El de X11 sobre el Xwayland de X1 colocaría los menús como Wine quiere; queda para cuando
+  haga falta, sin tocar nada de esto (otra clave `Graphics`).
+- **El marco es el de Wine.** Es el de un programa de Windows, con su título, y es lo que hace su driver;
+  el de `helix-display` encima sería un segundo marco, sin título. El botón de cerrar de W2.3 es el de
+  la barra de título de Wine. `helix-display` no pone marco a las ventanas de un programa cuyo `.desktop`
+  dice que el marco es suyo (abajo).
+- **Una conexión al escritorio para cada lanzamiento.** Wine abre varias conexiones, una por proceso con
+  ventanas. En la sesión de una persona (L1) el socket de `helix-display` es de la cuenta del sistema, y
+  cada programa recibe una sola conexión (`WAYLAND_SOCKET`); con Wine no sirve: los procesos hijos heredan
+  la variable, y solo el primero se queda la conexión. Así que `serve.py` hace, para cada programa así,
+  un socket que escucha, suyo, en `$XDG_RUNTIME_DIR` (0700), y se lo da a `helix-display` por la conexión
+  de control. `helix-display` acepta ahí, y a esos clientes no les pone marco y les da el `app_id` del
+  `.desktop` si no dicen el suyo. Sirve igual dentro y fuera de una sesión.
+- **El prefijo es de la persona**, en `~/.wine`, y se hace la primera vez desde una plantilla del disco
+  sellado, de solo lectura, sin copiar los DLL.
+
+*Lo que se añade:*
+- **`helix-display`**:
+  - `constraints.rs`: `zwp_pointer_constraints_v1` (versión 1): toma los objetos y no los activa nunca
+    (el protocolo lo permite: lo diría con `locked` o `confined`, que no llegan), y el puntero sigue
+    siendo de la persona; y `zwp_relative_pointer_manager_v1` (versión 1): `relative_motion` a los
+    punteros relativos del cliente que tiene el ratón.
+  - `listen.rs`: una orden nueva de la conexión de control, **`listen MARCO APP_ID`**, con el descriptor de
+    un socket que escucha (`SCM_RIGHTS`). `MARCO` es `program` (el programa dibuja el suyo) o `helix`;
+    `APP_ID`, el de sus ventanas mientras no digan otro, o `-`. Responde `ok` o `error POR QUÉ` (sin
+    descriptor, si no escucha, o si esa conexión ya dio uno). Mientras esa conexión de control siga abierta,
+    `helix-display` acepta clientes en ese socket; al cerrarla, deja de aceptar (los que ya entraron siguen).
+  - En `main.rs`, lo mínimo: los dos globales, sus clases de objeto, el descriptor que llega con una línea
+    de control, los sockets de las conexiones de control en el `poll`, y que una `xdg_toplevel` de esos
+    clientes vaya sin marco y con ese `app_id`.
+- **`serve.py`** (`ui/serve_windows.py`): un `.desktop` con **`X-Helix-Frame=program`** se lanza así: el
+  socket `$XDG_RUNTIME_DIR/helix-app-N`, `listen program ID` por una conexión de control propia (en una
+  sesión, la que da `helix-session`, como para la barra de tareas), y el programa con
+  `WAYLAND_DISPLAY=helix-app-N` y sin `WAYLAND_SOCKET`. Cuando el programa termina, el hilo que lo recoge
+  cierra esa conexión y borra el socket. Si `helix-display` no acepta la orden, el programa se lanza como
+  hasta ahora.
+- **`helix-wine PROGRAMA [ARGUMENTOS...]`** (`/usr/bin/helix-wine`, un guion del `sh` de BusyBox,
+  `kernel/helix-wine.sh`), lo que ejecutan los `.desktop`:
+  - el prefijo es `~/.wine`. Si no está, o es de otra plantilla (`.helix-template` distinto), lo hace desde
+    `/usr/lib/helix/wine-prefix`: `dosdevices` (`c:` a `../drive_c`, `z:` a `/`), las carpetas de `drive_c`
+    de verdad y cada fichero un enlace al de la plantilla (en el disco sellado: Wine los lee y carga su
+    código desde ahí, nada de la capa escribible), y el registro copiado, con el usuario de la plantilla
+    cambiado por el de la persona. «Documentos» de Windows (`C:\users\NOMBRE\Documents`) es un enlace a
+    `~/Documentos`. Si cambia la plantilla, rehace los enlaces y deja el registro de la persona;
+  - el programa corre en `~/Documentos` (así «Guardar como» empieza ahí, lo mismo que en Windows desde la
+    carpeta de la persona), con `WINEPREFIX`, `WINEDEBUG=-all`, y su salida (la del programa y la de Wine)
+    a `$XDG_RUNTIME_DIR/helix-wine-NOMBRE.log`, con una última línea `helix-wine: NOMBRE ended with N`.
+- **La plantilla del prefijo** (`/usr/lib/helix/wine-prefix`): la hace `lab/wine/prefix.sh` con el mismo
+  `wineboot` que el prefijo de N10 (que no cambia): una copia de `/wine/pfx` con la clave `Graphics` puesta
+  por el `reg` de Wine, y `.helix-template`. En el disco, todas sus carpetas y solo los ficheros que usan
+  las pruebas de W2 (`kernel/w2-prefix.txt`), como hace N10 (`kernel/wine-prefix.txt`).
+- **Los ficheros de Wine para las ventanas**: `kernel/w2-files.txt` (SHA-256 y ruta, como
+  `wine-files.txt`), lo que abrieron las pruebas de W2 en Linux y no estaba en el árbol de N10, sacado de
+  una traza como en N10 (`lab/wine/w2.sh`, con `mintree.py`): `user32`, `gdi32`, `comctl32`, `comdlg32`,
+  el driver, las letras... `kernel/wine-tree.sh` los pone en el árbol de Wine. Los paquetes nuevos van en
+  `kernel/wine-debs.txt` (`fonts-wine`, `libxkbregistry0` y los de Wayland y `xkb-data`, en las versiones
+  de `n13-debs.txt`). La glibc, como siempre, una sola vez.
+- **Los dos programas en Inicio** (`kernel/w2-applications/`, en `/usr/share/applications`): «Bloc de
+  notas» (`helix-wine notepad.exe`) y «Prueba de Windows» (`helix-wine /w/windows-check.exe window`), los
+  dos con `X-Helix-Frame=program`.
+- **`windows-check window`**: una ventana de Win32 de 420×300 (`RegisterClassExW`, `CreateWindowExW`),
+  que pinta con GDI un rectángulo de color y un texto (Tahoma, la de Wine), y escribe por su salida, una
+  línea cada uno: dónde está su área de cliente y su botón de cerrar dentro de la ventana (este, buscado
+  con `WM_NCHITTEST`), cada `WM_LBUTTONDOWN` (con el punto), `WM_KEYDOWN` y `WM_CHAR`, y `WM_CLOSE`; con
+  `WM_CLOSE` destruye la ventana y termina con 0. `user32` y `gdi32` los carga con `LoadLibraryW` y
+  `GetProcAddress` solo en este modo: los casos de N10 siguen con los mismos DLL importados.
+- **La personalidad Linux**: lo que pidan las ventanas de Wine y no tenga, como en N10, con W2 en el
+  comentario.
+
+*La prueba de arranque* (`kernel/w2.sh`, `w2.py`, `w2-steps.sh`, `w2-init.sh`, `tests_w2.rs` y `ONLY=W2`,
+como C1: Hélix con el fichero de arranque `w2.boot` y el Linux 6.8 de Ubuntu con OVMF, los dos con 2 GiB,
+el teclado y la tableta virtio y QMP). Los pasos (`w2-steps.sh`), los mismos en los dos, como el usuario
+1000 (`helix`), con su casa de `/etc/passwd` (`/wine`):
+1. `helix-display` y `serve.py` (sin el quiosco: los criterios son de las ventanas de los programas; lo
+   que hace Inicio es `GET /apps` y `POST /launch`, las mismas llamadas); `GET /apps` lista los dos; el
+   Bloc de notas con `POST /launch`, hasta que su ventana está en la pantalla. El host escribe «hola» y
+   Ctrl+S.
+2. Sale «Guardar como»: el host escribe `hola.txt` e Intro.
+3. `~/Documentos/hola.txt` dice «hola» (W2.1). El host cierra el Bloc de notas (Alt+F4).
+4. «Prueba de Windows» con `POST /launch`, hasta que pinta; la foto. El host hace clic en su área de
+   cliente y pulsa `h` (W2.2).
+5. El host hace clic en el botón de cerrar de su barra de título: `WM_CLOSE`, termina con 0, y se mira
+   que de la persona solo quede `wineserver`, y que luego se va solo (W2.3).
+
+Se comparan todas las líneas «W2 » entre Hélix y Linux, y la foto de la ventana del paso 4, recortada por
+donde `helix-display` dice que está, byte a byte. Dónde hacer clic lo calcula `w2.py` de las líneas
+«window ... at» de `helix-display` y de las del programa.
+
+*Para probar en el anfitrión*: las pruebas de Rust de `helix-display` (`ctl.rs` con `listen`), y
+`kernel/w2-host.sh`: el mismo `helix-display` con el Wine de Ubuntu en un contenedor (la imagen de
+`lab/wine/Dockerfile` con `fonts-wine`), la entrada por la FIFO y la pantalla en un fichero, `serve.py`
+lanzando los dos programas, y las mismas comprobaciones de W2.1 a W2.3.
+
+*Fuera de W2*: los menús y los avisos de Wine en su sitio (con el driver de X11 sobre X1, o un Wine más
+nuevo), el sonido (W1), OpenGL y Vulkan, programas de 32 bits, y el portapapeles con Windows.
+
 ### O1 · Aplicaciones de GNOME de verdad
 
 Programas de GNOME de Ubuntu, sin tocar, con GTK 4 y libadwaita: el editor de texto
