@@ -13,7 +13,8 @@ OUT=$1
 DEST=$2
 K=$(cd "$(dirname "$0")" && pwd)
 rm -rf "$DEST" && mkdir -p "$DEST"
-grep -v '^#' "$K/n13-debs.txt" | while read -r sha pool; do
+# And the fifth batch's programs (docs/ampliacion.md), each piece's list in kernel/apps/.
+{ cat "$K/n13-debs.txt"; cat "$K"/apps/*.txt 2> /dev/null || true; } | grep -v '^#' | grep . | while read -r sha pool; do
   file=$OUT/packages/$(basename "$pool")
   echo "$sha  $file" | sha256sum -c --quiet -
   dpkg-deb -x "$file" "$DEST"

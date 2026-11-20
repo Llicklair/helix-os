@@ -128,7 +128,9 @@ done
 # Hito N13: the desktop's packages of Ubuntu (kernel/n13-debs.txt); and, made once in a container
 # (kernel/n13-build.sh: Linux as a tool of the development machine), what those packages make when
 # they are installed, and the kiosk, kept in out/n13.
-grep -v '^#' n13-debs.txt | while read -r sha pool; do
+# The fifth batch: each piece's programs of Ubuntu, in its own list (kernel/apps/*.txt, the same
+# format), go to the same tree.
+{ cat n13-debs.txt; cat apps/*.txt 2> /dev/null || true; } | grep -v '^#' | grep . | while read -r sha pool; do
   file=out/packages/$(basename "$pool")
   [ -f "$file" ] || curl -fsSL -o "$file" "http://archive.ubuntu.com/ubuntu/$pool"
   echo "$sha  $file" | sha256sum -c --quiet -
@@ -165,7 +167,8 @@ if [ "${ONLY:-}" = H1 ]; then
   echo "$LIBASOUND_DATA_DEB_SHA256  out/sound/$LIBASOUND_DATA_DEB" | sha256sum -c --quiet -
 fi
 if [ ! -f out/n13/generated.tar ] || [ ! -f out/n13/helix-kiosk ] || [ helix-kiosk/kiosk.c -nt out/n13/helix-kiosk ] \
-  || [ n13-debs.txt -nt out/n13/generated.tar ] || [ n13-build.sh -nt out/n13/generated.tar ]; then
+  || [ n13-debs.txt -nt out/n13/generated.tar ] || [ n13-build.sh -nt out/n13/generated.tar ] \
+  || [ -n "$(find apps -name '*.txt' -newer out/n13/generated.tar 2> /dev/null)" ]; then
   MSYS_NO_PATHCONV=1 docker run --rm -v "$HERE/out:/out" -v "$HERE:/k:ro" ubuntu:24.04 bash /k/n13-build.sh
 fi
 # The shell, ui/, for the disk: the builder container sees only this folder.

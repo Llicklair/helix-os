@@ -22,7 +22,8 @@ echo "[n13] helix-kiosk: $(sha256sum /out/n13/helix-kiosk | cut -d' ' -f1)"
 
 T=/tmp/n13
 rm -rf "$T" && mkdir -p "$T"
-grep -v '^#' /k/n13-debs.txt | while read -r sha pool; do
+# The fifth batch's programs too (kernel/apps/*.txt): what they make when installed goes here.
+{ cat /k/n13-debs.txt; cat /k/apps/*.txt 2> /dev/null || true; } | grep -v '^#' | grep . | while read -r sha pool; do
   file=/out/packages/$(basename "$pool")
   echo "$sha  $file" | sha256sum -c --quiet -
   dpkg-deb -x "$file" "$T"
