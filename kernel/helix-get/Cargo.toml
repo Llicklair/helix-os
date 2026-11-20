@@ -1,0 +1,11 @@
+[package]
+name = "helix-get"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# docs/ampliacion.md, A3: installing programs of Ubuntu's archive, a program of the user space on
+# the Linux personality (x86_64-unknown-linux-musl, the standard library, nothing from outside), on
+# the sealed disk at /usr/bin/helix-get. What it reads (the archive's indexes, Debian's versions and
+# dependencies, ar, tar, zstd and gzip) is in the library, which also builds and is tested on the host.
+[dependencies]
