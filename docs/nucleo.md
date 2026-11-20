@@ -3119,6 +3119,24 @@ Las fotos y las líneas del puerto serie, en `docs/evidence/n13/2026-11-14/`. Lo
 mueven. Falta: encontrar por qué la entrada se queda parada en Hélix, que E2 salga igual en los dos,
 y la tanda medida (E3, E7 y E8 con ella), con el PC libre.
 
+**Nota del 2026-11-15: la entrada no se pierde, el escritorio es lento en los dos.** Un arranque de
+desarrollo (`ONLY=WAKES RUNS=0 bash kernel/run.sh`, `kernel/wakes.sh`, `wakes.rs`; no es una
+prueba) arranca el escritorio, escribe «hola» en la nota sin nada detrás y hace fotos; y lo mismo en
+Linux, con la misma entrada:
+- **En los dos igual:** a los 10 s la nota dice «h»; a los 60 s, «hola». El escritorio tardó en
+  terminar de arrancar (su `GET /apps`) 258 s en Hélix y 305 s en Linux.
+- **Ningún despertar perdido.** Cada medio segundo el núcleo mira cada hilo de Linux que espera en
+  una llamada (`poll`, `epoll_wait`, lecturas, escrituras, `futex`) y si lo que espera ya está. En
+  toda la ejecución no salió ninguno.
+- **Quién tiene la CPU.** El núcleo anota en cada tic del reloj qué hilo corría y dónde. Con el
+  escritorio en marcha, el proceso web de WebKit tiene el 99 % (9387 de 9496 tics), casi todo en el
+  código de `libwebkit2gtk` (no en JavaScriptCore): pintar la página en la CPU, con Skia, bajo
+  emulación sin KVM.
+
+Así que lo de «ho» hasta mover el ratón era la página atrasada, no un evento parado: en Linux pasa
+igual. Lo que hay que arreglar es lo que cuesta pintar el escritorio en la CPU (va a la quinta tanda,
+docs/ampliacion.md).
+
 ## Hito N15 · la red: un driver y una pila propios, fuera del núcleo (fijado el 2026-11-06, antes de construirlo)
 
 El 2026-11-06 Marcos pidió avanzar con lo que más le falta al núcleo para ser un sistema operativo

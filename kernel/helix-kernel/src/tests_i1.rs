@@ -241,8 +241,12 @@ fn installed(r: &mut Report) {
         ok(theirs), ok(account), ok(enters)));
 
     // The system, for the login screen (I1.3), judged as L1.1 judges it: the greeter's line of
-    // the people it shows, in the sessions' log. Then kernel/i1.py takes its picture.
-    let started = match system::start() {
+    // the people it shows, in the sessions' log. Then kernel/i1.py takes its picture. It starts
+    // as the system boot starts it (startup.rs): the accounts, the consoles of the system's
+    // account, and the manager with its desktop (chain 7: with `system::start` alone, no greeter).
+    crate::accounts::start();
+    crate::consoles::enable(crate::startup::SYSTEM_ACCOUNT);
+    let started = match system::start_desktop() {
         Ok(_) => true,
         Err(why) => {
             kprintln!("HELIX-I1: the system did not start: {why}");
