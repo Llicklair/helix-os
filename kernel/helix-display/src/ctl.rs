@@ -23,6 +23,12 @@ pub enum Order {
     Area(Rect),
     Top(Vec<Rect>),
     Watch,
+    /// W2 (listen.rs): a display socket of the session's, its descriptor beside the line: whether
+    /// its programs draw their own frame, and the app_id of their windows ("" for none).
+    Listen {
+        program_frame: bool,
+        app_id: String,
+    },
 }
 
 fn number<T: std::str::FromStr>(word: Option<&str>) -> Result<T, String> {
@@ -61,6 +67,19 @@ pub fn parse(line: &str) -> Result<Order, String> {
                 ));
             }
             Order::Top(rects)
+        }
+        "listen" => {
+            let program_frame = match words.next() {
+                Some("program") => true,
+                Some("helix") => false,
+                _ => return Err("listen takes the frame, program or helix, and an app_id or -".into()),
+            };
+            let app = words.next().ok_or("listen takes an app_id, or -")?;
+            let fine = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+            if app.len() > 255 || !app.chars().all(fine) {
+                return Err(format!("not an app_id: {}", encode(app)));
+            }
+            Order::Listen { program_frame, app_id: if app == "-" { String::new() } else { app.to_string() } }
         }
         other => return Err(format!("unknown order: {}", encode(other))),
     };
@@ -170,6 +189,17 @@ mod tests {
         assert!(parse("focus 1 2").is_err());
         assert!(parse("").is_err());
         assert!(parse("rm -rf").unwrap_err().starts_with("unknown order"));
+        // W2: a display socket handed over.
+        assert_eq!(
+            parse("listen program helix-notepad"),
+            Ok(Order::Listen { program_frame: true, app_id: "helix-notepad".into() })
+        );
+        assert_eq!(parse("listen helix -"), Ok(Order::Listen { program_frame: false, app_id: String::new() }));
+        assert!(parse("listen").is_err());
+        assert!(parse("listen own x").is_err());
+        assert!(parse("listen program").is_err());
+        assert!(parse("listen program a/b").is_err());
+        assert!(parse("listen program a b").is_err());
     }
 
     #[test]

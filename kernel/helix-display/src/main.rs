@@ -22,9 +22,11 @@
 //!   helix-display              the server
 //!   helix-display ctl ORDER... an order to the running server, and its answer
 
+mod constraints;
 mod ctl;
 mod deco;
 mod input;
+mod listen;
 mod paint;
 mod screen;
 mod seat;
@@ -33,7 +35,7 @@ mod sys;
 mod wm;
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{Read, Write as _};
+use std::io::Write as _;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::rc::Rc;
@@ -47,7 +49,7 @@ use wm::{Effect, Mode, Rect};
 const KEYMAP: &str = include_str!("../keymap-us.xkb");
 
 /// The globals, as (name, interface, version): a name is its place here, plus one.
-const GLOBALS: [(&str, u32); 9] = [
+const GLOBALS: [(&str, u32); 11] = [
     ("wl_compositor", 4),
     ("wl_shm", 1),
     ("wl_seat", 6),
@@ -57,6 +59,9 @@ const GLOBALS: [(&str, u32); 9] = [
     ("wl_subcompositor", 1),
     ("zxdg_decoration_manager_v1", 1),
     ("org_kde_kwin_server_decoration_manager", 1),
+    // W2: what Wine's Wayland driver will not start without (constraints.rs).
+    ("zwp_pointer_constraints_v1", 1),
+    ("zwp_relative_pointer_manager_v1", 1),
 ];
 
 const POLLIN: i16 = 1;
@@ -95,6 +100,12 @@ enum Kind {
     Decoration,
     KdeManager,
     KdeDecoration,
+    // W2 (constraints.rs).
+    ConstraintsManager,
+    LockedPointer,
+    ConfinedPointer,
+    RelativeManager,
+    RelativePointer,
 }
 
 struct Object {
@@ -121,6 +132,10 @@ struct Client {
     surfaces: HashMap<u32, Surface>,
     positioners: HashMap<u32, wm::Positioner>,
     gone: bool,
+    /// W2 (listen.rs): it came by a socket the session handed over, whose programs draw their own
+    /// frame, and the app_id its windows get while they say none.
+    program_frame: bool,
+    app_hint: String,
 }
 
 /// An event being written: the object, the opcode, then its arguments.
@@ -196,6 +211,24 @@ impl Args<'_> {
 }
 
 impl Client {
+    fn new(stream: UnixStream) -> Client {
+        Client {
+            stream,
+            input: Vec::new(),
+            fds: VecDeque::new(),
+            out: Vec::new(),
+            out_fds: Vec::new(),
+            objects: HashMap::from([(1, Object { kind: Kind::Display, version: 1, surface: 0 })]),
+            pools: HashMap::new(),
+            buffers: HashMap::new(),
+            surfaces: HashMap::new(),
+            positioners: HashMap::new(),
+            gone: false,
+            program_frame: false,
+            app_hint: String::new(),
+        }
+    }
+
     fn send(&mut self, ev: Ev) {
         self.out.extend_from_slice(&ev.done());
     }
@@ -254,6 +287,9 @@ struct Control {
     out: Vec<u8>,
     watching: bool,
     gone: bool,
+    /// W2: the descriptors that came beside its lines, and the display socket it handed over.
+    fds: VecDeque<RawFd>,
+    handed: Option<listen::Handed>,
 }
 
 struct Server {
@@ -600,13 +636,19 @@ impl Server {
                 }
                 cl.new_object(t, Kind::Toplevel, version, s)?;
                 let win = self.wm.add();
+                let (program_frame, hint) = (self.client(c).program_frame, self.client(c).app_hint.clone());
                 let surf = self.client(c).surface(s)?;
                 surf.role = Role::Toplevel;
                 surf.toplevel = Some(t);
                 surf.win = Some(win);
-                let decorated = surf.deco != Deco::Client;
+                let decorated = surf.deco != Deco::Client && !program_frame;
                 self.windows.insert(win, (c, s));
                 self.wm.set_decorated(win, decorated);
+                if !hint.is_empty() {
+                    self.client(c).surface(s)?.app_id = hint.clone();
+                    let fx = self.wm.set_app_id(win, &hint);
+                    self.apply(fx);
+                }
             }
             (Kind::XdgSurface, 2) => {
                 let (p, parent, positioner) = (a.u()?, a.u()?, a.u()?);
@@ -707,7 +749,9 @@ impl Server {
                 self.client(c).send(Ev::new(id, 0).u(mode));
             }
             (k, op) => {
-                return Err(format!("request {op} to a {}, not known", name_of(k)));
+                if !self.constraints_request(c, id, k, op, args)? {
+                    return Err(format!("request {op} to a {}, not known", name_of(k)));
+                }
             }
         }
         Ok(())
@@ -779,7 +823,8 @@ impl Server {
             cl.send(Ev::new(d, 0).u(if deco == Deco::Client { 1 } else { 2 }));
         }
         if let Some(w) = win {
-            let fx = self.wm.set_decorated(w, deco != Deco::Client);
+            let program_frame = self.client(c).program_frame;
+            let fx = self.wm.set_decorated(w, deco != Deco::Client && !program_frame);
             self.apply(fx);
             if object.is_some() {
                 self.send_configure(w);
@@ -821,6 +866,8 @@ impl Server {
                 // Server (2): helix-display draws the frames.
                 cl.send(Ev::new(new, 0).u(2));
             }
+            "zwp_pointer_constraints_v1" => cl.new_object(new, Kind::ConstraintsManager, v, 0)?,
+            "zwp_relative_pointer_manager_v1" => cl.new_object(new, Kind::RelativeManager, v, 0)?,
             _ => cl.new_object(new, Kind::WmBase, v, 0)?,
         }
         Ok(())
@@ -1288,6 +1335,7 @@ impl Server {
                 Ok(self.wm.set_area(r))
             }
             ctl::Order::Top(rects) => Ok(self.wm.set_top(rects)),
+            ctl::Order::Listen { .. } => Err("listen comes with a socket's descriptor"),
         };
         match result {
             Ok(fx) => {
@@ -1301,22 +1349,17 @@ impl Server {
 
     /// Reads and answers what control connection `k` sent.
     fn control(&mut self, k: usize) {
-        let mut buf = [0u8; 4096];
-        let n = match self.controls[k].stream.read(&mut buf) {
-            Ok(0) => {
-                self.controls[k].gone = true;
-                return;
-            }
-            Ok(n) => n,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::Interrupted => {
-                return;
-            }
-            Err(_) => {
-                self.controls[k].gone = true;
-                return;
-            }
-        };
-        self.controls[k].input.extend_from_slice(&buf[..n]);
+        // W2: with recvmsg, for the descriptor `listen` brings.
+        let fd = self.controls[k].stream.as_raw_fd();
+        let conn = &mut self.controls[k];
+        let n = sys::recv(fd, &mut conn.input, &mut conn.fds);
+        if n == 0 || (n < 0 && n != -sys::EAGAIN && n != -sys::EINTR) {
+            conn.gone = true;
+            return;
+        }
+        if n < 0 {
+            return;
+        }
         loop {
             let Some(end) = self.controls[k].input.iter().position(|&b| b == b'\n') else {
                 if self.controls[k].input.len() > ctl::MAX_LINE {
@@ -1328,7 +1371,10 @@ impl Server {
             let line: Vec<u8> = self.controls[k].input.drain(..=end).collect();
             let text = String::from_utf8_lossy(&line[..line.len() - 1]).into_owned();
             let mut watching = self.controls[k].watching;
-            let answer = self.order(&text, &mut watching);
+            let answer = match ctl::parse(&text) {
+                Ok(ctl::Order::Listen { program_frame, app_id }) => self.listen(k, program_frame, app_id),
+                _ => self.order(&text, &mut watching),
+            };
             let conn = &mut self.controls[k];
             conn.watching = watching;
             conn.out.extend_from_slice(answer.as_bytes());
@@ -1366,6 +1412,11 @@ fn name_of(k: Kind) -> &'static str {
         Kind::Decoration => "zxdg_toplevel_decoration_v1",
         Kind::KdeManager => "org_kde_kwin_server_decoration_manager",
         Kind::KdeDecoration => "org_kde_kwin_server_decoration",
+        Kind::ConstraintsManager => "zwp_pointer_constraints_v1",
+        Kind::LockedPointer => "zwp_locked_pointer_v1",
+        Kind::ConfinedPointer => "zwp_confined_pointer_v1",
+        Kind::RelativeManager => "zwp_relative_pointer_manager_v1",
+        Kind::RelativePointer => "zwp_relative_pointer_v1",
     }
 }
 
@@ -1510,6 +1561,9 @@ fn main() {
         let live: Vec<usize> = (0..server.clients.len()).filter(|&c| server.clients[c].is_some()).collect();
         fds.extend(live.iter().map(|&c| (server.clients[c].as_ref().unwrap().stream.as_raw_fd(), POLLIN)));
         fds.extend(server.controls.iter().map(|k| (k.stream.as_raw_fd(), POLLIN)));
+        let polled = server.controls.len();
+        let handed = server.handed_fds();
+        fds.extend(handed.iter().map(|&(_, fd)| (fd, POLLIN)));
         // B1: the kernel says (POLLPRI) when its console comes to the front or goes behind.
         if consoles {
             fds.push((server.screen.fd(), POLLPRI));
@@ -1533,19 +1587,7 @@ fn main() {
         if got[0] != 0 {
             while let Ok((stream, _)) = listener.accept() {
                 let _ = stream.set_nonblocking(true);
-                server.clients.push(Some(Client {
-                    stream,
-                    input: Vec::new(),
-                    fds: VecDeque::new(),
-                    out: Vec::new(),
-                    out_fds: Vec::new(),
-                    objects: HashMap::from([(1, Object { kind: Kind::Display, version: 1, surface: 0 })]),
-                    pools: HashMap::new(),
-                    buffers: HashMap::new(),
-                    surfaces: HashMap::new(),
-                    positioners: HashMap::new(),
-                    gone: false,
-                }));
+                server.clients.push(Some(Client::new(stream)));
             }
         }
         if got[1] != 0 {
@@ -1560,6 +1602,8 @@ fn main() {
                     out: Vec::new(),
                     watching: false,
                     gone: false,
+                    fds: VecDeque::new(),
+                    handed: None,
                 });
             }
         }
@@ -1590,6 +1634,7 @@ fn main() {
                             p.1 = (p.1 + pending[i].3).clamp(0, h as i32 - 1);
                             pending[i] = (None, None, 0, 0);
                             if p != server.pointer {
+                                server.relative_motion(server.pointer, p);
                                 server.moved(p);
                             }
                         }
@@ -1608,9 +1653,14 @@ fn main() {
             }
         }
         let base = base + live.len();
-        for k in 0..server.controls.len() {
+        for k in 0..polled {
             if got.get(base + k).is_some_and(|&g| g != 0) {
                 server.control(k);
+            }
+        }
+        for (j, &(k, _)) in handed.iter().enumerate() {
+            if got.get(base + polled + j).is_some_and(|&g| g != 0) {
+                server.accept_handed(k);
             }
         }
         if in_front && server.wants_paint() && sys::now_us().saturating_sub(server.last_paint) >= paint::FRAME_US {
