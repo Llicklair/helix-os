@@ -31,9 +31,13 @@ mod seat;
 mod surface;
 mod sys;
 mod wm;
+// X1: X11 programs (Xwayland), and helix-display as their window manager.
+mod x11proto;
+mod x11run;
+mod xwm;
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{Read, Write as _};
+use std::io::Write as _;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::rc::Rc;
@@ -47,7 +51,7 @@ use wm::{Effect, Mode, Rect};
 const KEYMAP: &str = include_str!("../keymap-us.xkb");
 
 /// The globals, as (name, interface, version): a name is its place here, plus one.
-const GLOBALS: [(&str, u32); 9] = [
+const GLOBALS: [(&str, u32); 10] = [
     ("wl_compositor", 4),
     ("wl_shm", 1),
     ("wl_seat", 6),
@@ -57,6 +61,8 @@ const GLOBALS: [(&str, u32); 9] = [
     ("wl_subcompositor", 1),
     ("zxdg_decoration_manager_v1", 1),
     ("org_kde_kwin_server_decoration_manager", 1),
+    // X1: only for the Wayland connections of an Xwayland (xwm.rs).
+    ("xwayland_shell_v1", 1),
 ];
 
 const POLLIN: i16 = 1;
@@ -95,6 +101,8 @@ enum Kind {
     Decoration,
     KdeManager,
     KdeDecoration,
+    XwaylandShell,
+    XwaylandSurface,
 }
 
 struct Object {
@@ -251,9 +259,28 @@ impl Client {
 struct Control {
     stream: UnixStream,
     input: Vec<u8>,
+    /// X1: the descriptors that came with its bytes (`xwayland` brings two).
+    fds: VecDeque<RawFd>,
     out: Vec<u8>,
     watching: bool,
     gone: bool,
+}
+
+/// A Wayland client on `stream` (X1: an Xwayland's, handed over on the control socket).
+fn new_client(stream: UnixStream) -> Client {
+    Client {
+        stream,
+        input: Vec::new(),
+        fds: VecDeque::new(),
+        out: Vec::new(),
+        out_fds: Vec::new(),
+        objects: HashMap::from([(1, Object { kind: Kind::Display, version: 1, surface: 0 })]),
+        pools: HashMap::new(),
+        buffers: HashMap::new(),
+        surfaces: HashMap::new(),
+        positioners: HashMap::new(),
+        gone: false,
+    }
 }
 
 struct Server {
@@ -291,6 +318,8 @@ struct Server {
     /// when its console went behind.
     log_keys: bool,
     away_focus: Option<(usize, u32)>,
+    /// X1: the window manager's connection to each Xwayland (xwm.rs).
+    x11: Vec<Option<xwm::Xconn>>,
 }
 
 impl Server {
@@ -327,6 +356,9 @@ impl Server {
     fn apply(&mut self, fx: Vec<Effect>) {
         for e in fx {
             match e {
+                // X1: an X window is told by X11 (xwm.rs).
+                Effect::Configure(id) if self.x11_configure(id) => {}
+                Effect::Close(id) if self.x11_close(id) => {}
                 Effect::Configure(id) => self.send_configure(id),
                 Effect::Close(id) => {
                     if let Some(&(c, s)) = self.windows.get(&id)
@@ -385,9 +417,13 @@ impl Server {
             }
             (Kind::Display, 1) => {
                 let reg = a.u()?;
+                let xwayland = self.x11_client(c);
                 let cl = self.client(c);
                 cl.new_object(reg, Kind::Registry, 1, 0)?;
                 for (i, (name, v)) in GLOBALS.iter().enumerate() {
+                    if *name == "xwayland_shell_v1" && !xwayland {
+                        continue;
+                    }
                     cl.send(Ev::new(reg, 0).u(i as u32 + 1).s(name).u(*v));
                 }
             }
@@ -706,6 +742,21 @@ impl Server {
                 self.decorate(c, object_surface, if mode == 2 { Deco::Server } else { Deco::Client }, None);
                 self.client(c).send(Ev::new(id, 0).u(mode));
             }
+            // X1: xwayland_shell_v1 (destroy, get_xwayland_surface) and xwayland_surface_v1
+            // (set_serial, destroy): the serial joins a surface to its X window (xwm.rs).
+            (Kind::XwaylandShell, 0) | (Kind::XwaylandSurface, 1) => self.client(c).delete(id),
+            (Kind::XwaylandShell, 1) => {
+                let (x, s) = (a.u()?, a.u()?);
+                let cl = self.client(c);
+                if cl.kind_of(s) != Some(Kind::Surface) {
+                    return Err(format!("get_xwayland_surface of {s}, not a surface"));
+                }
+                cl.new_object(x, Kind::XwaylandSurface, version, s)?;
+            }
+            (Kind::XwaylandSurface, 0) => {
+                let (lo, hi) = (a.u()?, a.u()?);
+                self.x11_serial(c, object_surface, lo as u64 | (hi as u64) << 32);
+            }
             (k, op) => {
                 return Err(format!("request {op} to a {}, not known", name_of(k)));
             }
@@ -820,6 +871,12 @@ impl Server {
                 cl.new_object(new, Kind::KdeManager, v, 0)?;
                 // Server (2): helix-display draws the frames.
                 cl.send(Ev::new(new, 0).u(2));
+            }
+            "xwayland_shell_v1" => {
+                if !self.x11_client(c) {
+                    return Err("xwayland_shell_v1 is only for an Xwayland".into());
+                }
+                self.client(c).new_object(new, Kind::XwaylandShell, v, 0)?;
             }
             _ => cl.new_object(new, Kind::WmBase, v, 0)?,
         }
@@ -1011,8 +1068,11 @@ impl Server {
                         Server::root_of(cl, parent)
                     }) || self.client(c).surfaces.get(&parent).is_some_and(|x| x.mapped);
                     if !parent_shown {
-                        // Its parent is not on the screen: it closes.
-                        self.client(c).send(Ev::new(object, 1));
+                        // Its parent is not on the screen: it closes (X1: an X menu has no
+                        // xdg_popup, object 0, to tell).
+                        if object != 0 {
+                            self.client(c).send(Ev::new(object, 1));
+                        }
                         return Ok(());
                     }
                     self.client(c).surface(id)?.mapped = true;
@@ -1079,7 +1139,7 @@ impl Server {
         for child in children {
             let obj = self.client(c).surfaces.get(&child).and_then(|x| x.popup.as_ref()).map(|p| p.object);
             self.unmap_popup(c, child);
-            if let Some(o) = obj {
+            if let Some(o) = obj.filter(|&o| o != 0) {
                 self.client(c).send(Ev::new(o, 1));
             }
         }
@@ -1301,22 +1361,13 @@ impl Server {
 
     /// Reads and answers what control connection `k` sent.
     fn control(&mut self, k: usize) {
-        let mut buf = [0u8; 4096];
-        let n = match self.controls[k].stream.read(&mut buf) {
-            Ok(0) => {
-                self.controls[k].gone = true;
-                return;
-            }
-            Ok(n) => n,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::Interrupted => {
-                return;
-            }
-            Err(_) => {
-                self.controls[k].gone = true;
-                return;
-            }
-        };
-        self.controls[k].input.extend_from_slice(&buf[..n]);
+        // X1: with the descriptors that come along (SCM_RIGHTS).
+        let conn = &mut self.controls[k];
+        let n = sys::recv(conn.stream.as_raw_fd(), &mut conn.input, &mut conn.fds);
+        if n == 0 || (n < 0 && n != -sys::EAGAIN && n != -sys::EINTR) {
+            conn.gone = true;
+            return;
+        }
         loop {
             let Some(end) = self.controls[k].input.iter().position(|&b| b == b'\n') else {
                 if self.controls[k].input.len() > ctl::MAX_LINE {
@@ -1328,7 +1379,17 @@ impl Server {
             let line: Vec<u8> = self.controls[k].input.drain(..=end).collect();
             let text = String::from_utf8_lossy(&line[..line.len() - 1]).into_owned();
             let mut watching = self.controls[k].watching;
-            let answer = self.order(&text, &mut watching);
+            let answer = match text.strip_prefix("xwayland ") {
+                // X1: an Xwayland's two connections (xwm.rs).
+                Some(display) => {
+                    let fds: Vec<RawFd> = self.controls[k].fds.drain(..).collect();
+                    match self.x11_adopt(display.trim(), fds) {
+                        Ok(()) => "ok\n".to_string(),
+                        Err(e) => format!("error {e}\n"),
+                    }
+                }
+                None => self.order(&text, &mut watching),
+            };
             let conn = &mut self.controls[k];
             conn.watching = watching;
             conn.out.extend_from_slice(answer.as_bytes());
@@ -1366,6 +1427,8 @@ fn name_of(k: Kind) -> &'static str {
         Kind::Decoration => "zxdg_toplevel_decoration_v1",
         Kind::KdeManager => "org_kde_kwin_server_decoration_manager",
         Kind::KdeDecoration => "org_kde_kwin_server_decoration",
+        Kind::XwaylandShell => "xwayland_shell_v1",
+        Kind::XwaylandSurface => "xwayland_surface_v1",
     }
 }
 
@@ -1402,6 +1465,10 @@ fn main() {
     let words: Vec<String> = std::env::args().skip(1).collect();
     if words.first().is_some_and(|w| w == "ctl") {
         std::process::exit(ctl::client(&words[1..]));
+    }
+    // X1: a program of X11 with its own Xwayland (x11run.rs).
+    if words.first().is_some_and(|w| w == "x11") {
+        std::process::exit(x11run::main(&words[1..]));
     }
     let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
     let name = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());
@@ -1468,6 +1535,7 @@ fn main() {
         told: 0,
         log_keys: std::env::var("HELIX_DISPLAY_KEYS").as_deref() != Ok("quiet"),
         away_focus: None,
+        x11: Vec::new(),
     };
     server.damage.add(server.wm.screen_rect());
     server.paint();
@@ -1510,6 +1578,10 @@ fn main() {
         let live: Vec<usize> = (0..server.clients.len()).filter(|&c| server.clients[c].is_some()).collect();
         fds.extend(live.iter().map(|&c| (server.clients[c].as_ref().unwrap().stream.as_raw_fd(), POLLIN)));
         fds.extend(server.controls.iter().map(|k| (k.stream.as_raw_fd(), POLLIN)));
+        // X1: the window manager's connection to each Xwayland.
+        let xpolled = server.x11_poll();
+        let xbase = fds.len();
+        fds.extend(xpolled.iter().map(|&(_, fd)| (fd, POLLIN)));
         // B1: the kernel says (POLLPRI) when its console comes to the front or goes behind.
         if consoles {
             fds.push((server.screen.fd(), POLLPRI));
@@ -1557,6 +1629,7 @@ fn main() {
                 server.controls.push(Control {
                     stream,
                     input: Vec::new(),
+                    fds: VecDeque::new(),
                     out: Vec::new(),
                     watching: false,
                     gone: false,
@@ -1613,6 +1686,8 @@ fn main() {
                 server.control(k);
             }
         }
+        // X1: what the Xwaylands said, and what wm.rs wants told to them.
+        server.x11_step(&xpolled, got.get(xbase..xbase + xpolled.len()).unwrap_or(&[]));
         if in_front && server.wants_paint() && sys::now_us().saturating_sub(server.last_paint) >= paint::FRAME_US {
             server.paint();
         }
@@ -1650,6 +1725,10 @@ fn main() {
                     }
                 }
             }
+        }
+        // X1: descriptors a closing connection brought and no order took, closed.
+        for k in server.controls.iter().filter(|k| k.gone) {
+            k.fds.iter().for_each(|&fd| sys::close(fd));
         }
         server.controls.retain(|k| !k.gone);
         let _ = std::io::stdout().flush();
