@@ -87,6 +87,8 @@ static CONTROLLERS: Global<Vec<(u16, u64)>> = Global::new(Vec::new());
 /// The drivers' channels, a bit each (there are 64 channels at most, ipc.rs).
 static CHANNELS: AtomicU64 = AtomicU64::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
+/// Development (wakes.rs): each key on the serial port as it comes and as it is read.
+pub static LOG_KEYS: AtomicBool = AtomicBool::new(false);
 /// D7: the i8042 driver's task.
 static PS2: AtomicU64 = AtomicU64::new(0);
 
@@ -305,6 +307,10 @@ pub fn deliver(channel: u16, m: &Message) {
                     #[cfg(feature = "trace")]
                     if kind == EV_KEY {
                         kprintln!("T input {number} key {code} {value} @{}ms", ticks * NS_PER_TICK / 1_000_000);
+                    }
+                    // Development (wakes.rs): the same, in that boot.
+                    if kind == EV_KEY && LOG_KEYS.load(Ordering::Relaxed) {
+                        kprintln!("WAKES {} key {code} {value} reached the kernel", ticks * NS_PER_TICK / 1_000_000);
                     }
                     let mut record = [0u8; EVENT];
                     record[0..8].copy_from_slice(&sec.to_le_bytes());

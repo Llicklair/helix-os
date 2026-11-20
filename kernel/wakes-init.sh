@@ -1,0 +1,55 @@
+#!/bin/sh
+# Not a test: the init of kernel/wakes.sh's Linux (development, lost wakeups), Ubuntu's 6.8 booted
+# with OVMF as N13's Linux is. It starts the same desktop as Hélix's boot of wakes.sh
+# (/usr/share/helix/desktop.sh), as the user helix, and says on the serial port the desktop's logs
+# as they grow and, every 5 s, what has the CPU, each line with the uptime in milliseconds.
+export PATH=/usr/bin:/bin
+busybox mount -t devtmpfs dev /dev
+busybox mount -t proc proc /proc
+busybox mount -t sysfs sys /sys
+busybox mkdir -p /dev/shm && busybox mount -t tmpfs -o mode=1777 shm /dev/shm
+busybox chmod 1777 /tmp
+busybox ip link set lo up || busybox ifconfig lo 127.0.0.1 up
+linux-check modulo /virtio_input.ko.zst
+n=0
+while [ "$(busybox ls /dev/input 2> /dev/null | busybox grep -c event)" -lt 2 ] && [ "$n" -lt 100 ]; do
+  busybox sleep 0.1
+  n=$((n + 1))
+done
+busybox chmod 666 /dev/fb0 /dev/input/event* /dev/tty0 2> /dev/null
+echo "WAKES ready: Linux"
+# The first boot's assistant done, as N13's steps do: the keys are for the quick note.
+busybox su -s /bin/sh -c "busybox mkdir -p /tmp/ui && echo '{\"done\": true}' > /tmp/ui/setup.local.json" helix
+busybox su -s /bin/sh -c "sh /usr/share/helix/desktop.sh > /tmp/desktop.out 2>&1" helix &
+ms() { busybox awk '{ printf "%d", $1 * 1000 }' /proc/uptime; }
+said_desktop=0
+said_serve=0
+said_kiosk=0
+said_display=0
+relay() {
+  eval said=\$said_$2
+  total=$(busybox wc -l < "$1" 2> /dev/null || echo 0)
+  if [ "$total" -gt "$said" ]; then
+    at=$(ms)
+    busybox tail -n +$((said + 1)) "$1" | busybox head -n $((total - said)) | while IFS= read -r line; do
+      echo "WAKES $at $2: $line"
+    done
+    eval said_$2=$total
+  fi
+}
+k=0
+while true; do
+  busybox sleep 1
+  relay /tmp/desktop.out desktop
+  relay /tmp/desktop-serve.log serve
+  relay /tmp/desktop-kiosk.log kiosk
+  relay /tmp/desktop-display.log display
+  k=$((k + 1))
+  if [ $((k % 5)) = 0 ]; then
+    at=$(ms)
+    # Each thread that has had the CPU for more than a second so far: its time in user and in
+    # the kernel, in ticks of 1/100 s (proc(5)), from /proc/PID/task/TID/stat.
+    busybox cat /proc/[0-9]*/task/[0-9]*/stat 2> /dev/null | busybox awk -v at="$at" \
+      '{ t = $14 + $15; if (t > 100) printf "WAKES %s cpu: thread %s %s user %s kernel %s\n", at, $1, $2, $14, $15 }'
+  fi
+done

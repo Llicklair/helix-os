@@ -182,6 +182,11 @@ pub fn run(info: &BootInfo) -> ! {
         arch::enable_interrupts();
         crate::startup::run();
     }
+    // Not a test: lost wakeups, for development (kernel/wakes.sh).
+    if crate::wakes::boot() {
+        arch::enable_interrupts();
+        crate::wakes::run();
+    }
     // Not a test: the system, for a person to look at and use (kernel/preview.sh).
     if crate::preview::boot() {
         arch::enable_interrupts();
