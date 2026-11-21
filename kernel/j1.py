@@ -597,9 +597,13 @@ def judge(hs, he, hp, hx, ls, le, lp, lx):
                     f"{first_page in ll}; the window's title, from helix-display: Hélix {t1h!r}, Linux {t1l!r}; screenshot 4 "
                     f"cut to the page the same: {page[4]} (the whole screen: {whole[4]})")
 
-    # J1.2
+    # J1.2: the page each of the steps page, link, back and forward ended on (screenshots 4 to 7).
     def titles(s):
-        return [t for (u, t) in s.loaded() if u.startswith(BASE) and t in (TITLE1, TITLE2)]
+        out = []
+        for step in s.steps()[3:7]:
+            pages = [l.split(" | ", 1)[1] for l in step if "helix-web: loaded: " in l and " | " in l]
+            out.append(pages[-1] if pages else None)
+        return out
     want = [TITLE1, TITLE2, TITLE1, TITLE2]
     th, tl = titles(h), titles(l)
 

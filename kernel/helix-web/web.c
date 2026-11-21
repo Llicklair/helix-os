@@ -489,11 +489,12 @@ static gboolean on_tls_errors(WebKitWebView *view, char *uri, GTlsCertificate *c
 static gboolean on_failed(WebKitWebView *view, WebKitLoadEvent event, char *uri, GError *error, gpointer data) {
     (void)event, (void)data;
     Tab *t = tab_of(view);
+    // Whatever the failure, no page was loaded (a download, a load stopped or replaced).
+    t->failing = TRUE;
     if (g_error_matches(error, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED)
         || g_error_matches(error, WEBKIT_POLICY_ERROR, WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE)
         || g_error_matches(error, WEBKIT_PLUGIN_ERROR, WEBKIT_PLUGIN_ERROR_WILL_HANDLE_LOAD))
         return FALSE;
-    t->failing = TRUE;
     if (outside(uri) && !network_here()) {
         show_offline(t, uri);
         return TRUE;
