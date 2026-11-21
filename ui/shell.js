@@ -834,20 +834,28 @@ async function main() {
   });
   $("dialog").addEventListener("click", (e) => { if (e.target.id === "dialog") $("dialog").hidden = true; });
   // The keyboard (H6): Super opens the start menu, Super+L locks, Alt+Tab goes to the next
-  // window, Ctrl+Alt+T opens the Terminal, Ctrl+K the search.
+  // window, Ctrl+Alt+T opens the Terminal, Ctrl+K the search. WebKitGTK under Wayland does not
+  // set metaKey while Super is held (only for GDK's Meta), and may name the key «Super» (seen in
+  // L1's boots on Hélix, docs/ampliacion.md): the page keeps whether it is down itself.
+  const isSuper = (e) => ["Meta", "OS", "Super"].includes(e.key) || ["MetaLeft", "MetaRight", "OSLeft", "OSRight"].includes(e.code);
   let superAlone = false;
+  let superHeld = false;
+  window.addEventListener("blur", () => { superAlone = superHeld = false; });
   document.addEventListener("keydown", (e) => {
     const key = e.key.toLowerCase();
-    if (e.key === "Meta" || e.key === "OS") { superAlone = true; return; }
+    if (isSuper(e)) { superAlone = superHeld = true; return; }
     superAlone = false;
-    if (e.metaKey && key === "l") { e.preventDefault(); lock(); return; }
+    const meta = e.metaKey || superHeld;
+    if (meta && key === "l") { e.preventDefault(); lock(); return; }
     if (e.altKey && e.key === "Tab") { e.preventDefault(); closeSearch(); cycleWindows(e.shiftKey); return; }
     if (e.ctrlKey && e.altKey && key === "t") { e.preventDefault(); closeStart(); closeSearch(); openApp("terminal"); return; }
-    if ((e.ctrlKey || e.metaKey) && key === "k") { e.preventDefault(); closeStart(); $("search-input").focus(); }
+    if ((e.ctrlKey || meta) && key === "k") { e.preventDefault(); closeStart(); $("search-input").focus(); }
     if (e.key === "Escape") { closeStart(); closeSearch(); $("dialog").hidden = true; $("center").hidden = true; $("menu").hidden = true; }
   });
   document.addEventListener("keyup", (e) => {
-    if ((e.key === "Meta" || e.key === "OS") && superAlone) { superAlone = false; closeSearch(); $("start").hidden ? openStart() : closeStart(); }
+    if (!isSuper(e)) return;
+    superHeld = false;
+    if (superAlone) { superAlone = false; closeSearch(); $("start").hidden ? openStart() : closeStart(); }
   });
   renderTray();
   setInterval(renderTray, 15000);

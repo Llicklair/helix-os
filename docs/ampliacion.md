@@ -2905,6 +2905,15 @@ no es la tanda):
   `serve.py` de una persona arranque en el núcleo propio (lo de N13); y el reparto de `ask` con los
   sockets de S2, cuyo formato (`HVOL`, `helix-time`) no he visto.
 
+- **Nota** (2026-11-21, después de los arranques de Z1 y antes de la tanda; no cambia ningún
+  criterio): con el escritorio ya ligero, L1.3 a L1.5 seguían fallando por dos fallos que no son de
+  la pieza que se prueba. L1.3 decía «hers (FAILED)» porque `tests_l1.rs` leía la salida de
+  `linux-check entra`, que la escribe como cadena de Rust, con `\n` de dos caracteres, como una sola
+  línea; ahora la parte por ellos. L1.4 y L1.5 fallaban porque Super no llegaba a la página como
+  `Meta`: WebKitGTK con Wayland no pone `metaKey` mientras Super está pulsada, y el nombre de la
+  tecla puede ser `Super`. `ui/shell.js` lleva ahora la cuenta de Super él mismo (por `key` y por
+  `code`), y Super+L y Super sola valen igual en Chromium que en WebKitGTK.
+
 ## U2 · Contraseñas y cuentas nuevas
 
 Las cuentas de U1 están en el disco sellado, que no se escribe. Un sistema de verdad deja cambiar
