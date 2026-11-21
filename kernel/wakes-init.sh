@@ -18,6 +18,11 @@ while [ "$(busybox ls /dev/input 2> /dev/null | busybox grep -c event)" -lt 2 ] 
   n=$((n + 1))
 done
 busybox chmod 666 /dev/fb0 /dev/input/event* /dev/tty0 2> /dev/null
+# The text console stops drawing on the framebuffer (KDSETMODE, KD_GRAPHICS), as kernel/j1-init.sh
+# does: as the user, helix-display's own request gets EPERM, and the console would echo the keys of
+# the burst over the screen. Hélix has no console under helix-display.
+python3.12 -c 'import fcntl, os; fcntl.ioctl(os.open("/dev/tty1", os.O_RDWR), 0x4B3A, 1)' \
+  || echo "WAKES the console still draws"
 echo "WAKES ready: Linux"
 # The first boot's assistant done, as N13's steps do: the keys are for the quick note.
 busybox su -s /bin/sh -c "busybox mkdir -p /tmp/ui && echo '{\"done\": true}' > /tmp/ui/setup.local.json" helix
