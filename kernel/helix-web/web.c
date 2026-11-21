@@ -41,6 +41,10 @@ typedef struct {
     gboolean failing;  // the load in progress failed: its end is not a page loaded
     char *tried;       // "HOST SHA256" allowed for this tab last: never twice in a row
     char *finished;    // a page loaded whose title has not come yet: it is said with it
+    char *again;       // a load cut short from under it (see on_failed), asked once more
+    int retries;       // how many times in a row
+    gboolean quiet;    // the next load is that one again: not said
+    gboolean stopped;  // the person stopped the load (the reload button, while loading)
 } Tab;
 
 static GtkWidget *window, *notebook, *entry, *back, *forward, *reload, *security, *status;
@@ -304,6 +308,8 @@ static gboolean offline_later(gpointer data) {
 static void open_uri(Tab *t, const char *uri) {
     g_free(t->failed);
     t->failed = NULL;
+    t->retries = 0;
+    t->stopped = FALSE;
     say("open: %s", uri);
     if (outside(uri) && !network_here()) {
         show_offline(t, uri);
@@ -486,11 +492,35 @@ static gboolean on_tls_errors(WebKitWebView *view, char *uri, GTlsCertificate *c
     return TRUE;
 }
 
+static gboolean load_again(gpointer data) {
+    WebKitWebView *view = data;
+    Tab *t = tab_of(view);
+    if (gtk_notebook_page_num(GTK_NOTEBOOK(notebook), GTK_WIDGET(view)) >= 0 && t && t->again) {
+        t->quiet = TRUE;
+        webkit_web_view_load_uri(view, t->again);
+    }
+    g_object_unref(view);
+    return G_SOURCE_REMOVE;
+}
+
 static gboolean on_failed(WebKitWebView *view, WebKitLoadEvent event, char *uri, GError *error, gpointer data) {
     (void)event, (void)data;
     Tab *t = tab_of(view);
     // Whatever the failure, no page was loaded (a download, a load stopped or replaced).
     t->failing = TRUE;
+    // GIO's own "cancelled", not WebKit's: nobody here stopped it. WebKit opens a connection ahead
+    // while it decides on a navigation, and when that one's certificate is refused (the TLS
+    // handshake already cut, no HTTP sent), the load that was waiting for it may be cancelled
+    // instead of being told why (seen once, on Linux, for the certificate of another name). The
+    // load is asked again, at most twice, so that its own connection says it.
+    if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) && !t->stopped && t->retries < 2 && outside(uri)) {
+        t->retries++;
+        g_free(t->again);
+        t->again = g_strdup(uri);
+        fprintf(stderr, "helix-web: %s was cut short (%s): once more\n", uri, error->message);
+        g_timeout_add(500, load_again, g_object_ref(view));
+        return TRUE;
+    }
     if (g_error_matches(error, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED)
         || g_error_matches(error, WEBKIT_POLICY_ERROR, WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE)
         || g_error_matches(error, WEBKIT_PLUGIN_ERROR, WEBKIT_PLUGIN_ERROR_WILL_HANDLE_LOAD))
@@ -530,7 +560,9 @@ static void on_load(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
     if (event == WEBKIT_LOAD_STARTED) {
         say_loaded(t);
         t->failing = FALSE;
-        say("loading: %s", webkit_web_view_get_uri(view));
+        if (!t->quiet)
+            say("loading: %s", webkit_web_view_get_uri(view));
+        t->quiet = FALSE;
     } else if (event == WEBKIT_LOAD_COMMITTED) {
         const char *uri = webkit_web_view_get_uri(view);
         if (!t->failed || g_strcmp0(uri, t->failed) != 0) {
@@ -551,6 +583,8 @@ static void on_load(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
             g_free(t->tried);
             t->tried = NULL;
         }
+        if (!t->failing)
+            t->retries = 0;
         if (!g_object_get_data(G_OBJECT(window), "helix-ready")) {
             g_object_set_data(G_OBJECT(window), "helix-ready", GINT_TO_POINTER(1));
             say("ready");
@@ -789,6 +823,7 @@ static void free_tab(gpointer data) {
     g_free(t->failed);
     g_free(t->tried);
     g_free(t->finished);
+    g_free(t->again);
     g_free(t);
 }
 
@@ -889,6 +924,7 @@ static void do_reload(void) {
     if (!t)
         return;
     if (webkit_web_view_is_loading(t->view)) {
+        t->stopped = TRUE;
         webkit_web_view_stop_loading(t->view);
     } else if (t->failed) {
         char *uri = g_strdup(t->failed);

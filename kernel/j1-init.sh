@@ -25,6 +25,11 @@ while [ "$(busybox ls /dev/input 2> /dev/null | busybox grep -c event)" -lt 2 ] 
 done
 # The screen and the input, for the user the steps run as: on Hélix they are the program's.
 busybox chmod 666 /dev/fb0 /dev/input/event* /dev/tty0 2> /dev/null
+# The text console must not echo what is typed: helix-display keeps it open, its KD_GRAPHICS needs
+# root (EPERM as the user), and the first run's screenshots had "^L" and the address drawn over the
+# ground by the console (Hélix has no console under helix-display). Linux keeps a VT's termios
+# between opens.
+busybox stty -F /dev/tty1 -echo -icanon 2> /dev/null || echo "HELIX-J1-LINUX: stty: the console still echoes"
 echo "HELIX-J1-LINUX: input devices $(busybox ls /dev/input | busybox tr '\n' ' ')"
 busybox cat > /tmp/udhcpc.sh << 'EOF'
 #!/bin/sh
