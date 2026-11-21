@@ -10,6 +10,9 @@
         after shot 4 (the test program), a click at (50, 50) of its client area, and the key h;
         after shot 5, a click on the close button of its title bar (Wine's).
       F11 after each but the last, F12 after the last: the steps wait for them.
+  w2.py rehearse <fifo> <screen file> <steps log> <screenshots prefix> [seconds]
+      The same input without QEMU (the steps run in a container, not booted): to helix-display's
+      HELIX_DISPLAY_INPUT FIFO, and the screenshots from its HELIX_DISPLAY_FB_FILE (1280x800).
   w2.py compare <hélix serial> <linux serial> <hélix prefix> <linux prefix>
       W2.1 to W2.3: every line starting with "W2 " the same on both; the test program's window in
       screenshot 4, cut where helix-display says it is, the same byte for byte on both; and, on
@@ -21,6 +24,7 @@ WxH", and the program's own "client: WxH at DX,DY" and "close: DX,DY" (inside it
 """
 import os
 import re
+import struct
 import sys
 import time
 
@@ -90,8 +94,41 @@ def program_places(lines):
     return {"content": (x + cx + 50, y + cy + 50), "close": (x + bx, y + by)}
 
 
+class Fifo:
+    """What inject() asks of QMP, done on helix-display's test FIFO and screen file instead."""
+
+    CODES = {"h": 35, "o": 24, "l": 38, "a": 30, "s": 31, "t": 20, "x": 45, "dot": 52, "ret": 28,
+             "ctrl": 29, "alt": 56, "f4": 62, "f11": 87, "f12": 88}
+
+    def __init__(self, fifo, fb, size=(1280, 800)):
+        self.out = open(fifo, "wb", buffering=0)
+        self.fb, self.size = fb, size
+
+    def ev(self, kind, code, value):
+        self.out.write(struct.pack("<qqHHi", 0, 0, kind, code, value))
+
+    def events(self, device, events):
+        for e in events:
+            d = e["data"]
+            if e["type"] == "key":
+                self.ev(1, self.CODES[d["key"]["data"]], 1 if d["down"] else 0)
+            elif e["type"] == "btn":
+                self.ev(1, 0x110, 1 if d["down"] else 0)
+            elif e["type"] == "abs":
+                self.ev(3, 0 if d["axis"] == "x" else 1, d["value"])
+        self.ev(0, 0, 0)
+
+    def call(self, command, filename=None):
+        w, h = self.size
+        raw = open(self.fb, "rb").read()
+        rgb = bytearray(w * h * 3)
+        rgb[0::3], rgb[1::3], rgb[2::3] = raw[2:w * h * 4:4], raw[1:w * h * 4:4], raw[0:w * h * 4:4]
+        with open(filename, "wb") as f:
+            f.write(b"P6\n%d %d\n255\n" % (w, h) + bytes(rgb))
+
+
 def inject(qmp, serial, prefix, seconds=7200):
-    q = Qmp(qmp)
+    q = qmp if isinstance(qmp, Fifo) else Qmp(qmp)
     end = time.time() + seconds
     size = None
     for n in (1, 2, 3, 4, 5, 6):
@@ -206,6 +243,8 @@ def compare(helix_log, linux_log, helix_prefix, linux_prefix):
 def main():
     if len(sys.argv) >= 5 and sys.argv[1] == "inject":
         return inject(sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]) if len(sys.argv) > 5 else 7200)
+    if len(sys.argv) >= 6 and sys.argv[1] == "rehearse":
+        return inject(Fifo(sys.argv[2], sys.argv[3]), sys.argv[4], sys.argv[5], int(sys.argv[6]) if len(sys.argv) > 6 else 7200)
     if len(sys.argv) == 6 and sys.argv[1] == "compare":
         return compare(*sys.argv[2:])
     print(__doc__)
