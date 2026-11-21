@@ -176,7 +176,7 @@ def main():
     # The test's own setting, as kernel/o1-steps.sh's: a text cursor that does not blink.
     os.makedirs(f"{HOME}/.config/glib-2.0/settings", exist_ok=True)
     with open(f"{HOME}/.config/glib-2.0/settings/keyfile", "w", encoding="utf-8") as f:
-        f.write("[org/gnome/desktop/interface]\ncursor-blink=false\n")
+        f.write("[org/gnome/desktop/interface]\ncursor-blink=false\nenable-animations=false\n")
     d = Display(binary)
     # kernel/o1-debs.sh: every file O1's programs open, traced (O1_PROBE, a folder), for its list.
     probe = os.environ.get("O1_PROBE")

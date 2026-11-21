@@ -139,10 +139,11 @@ case "$1" in
   start)
     mkdir -p "$XDG_RUNTIME_DIR" "$HOME/.config/glib-2.0/settings" /tmp/ui
     busybox chmod 700 "$XDG_RUNTIME_DIR"
-    # The first boot's assistant, done (as in C1); and, the test's own, a text cursor in GTK that
-    # does not blink, so that the screenshots can be the same.
+    # The first boot's assistant, done (as in C1); and, the test's own, GTK without animations and
+    # with a text cursor that does not blink, as the desktop's test mode, so that the screenshots
+    # can be the same (the editor's saving bar went away in its fade on Hélix and not on Linux).
     echo '{"done": true}' > /tmp/ui/setup.local.json
-    printf '[org/gnome/desktop/interface]\ncursor-blink=false\n' > "$HOME/.config/glib-2.0/settings/keyfile"
+    printf '[org/gnome/desktop/interface]\ncursor-blink=false\nenable-animations=false\n' > "$HOME/.config/glib-2.0/settings/keyfile"
     launch display "$DISPLAY_LOG" helix-display
     wait_for "$DISPLAY_LOG" "ready on" 1 600 || exit 1
     launch bus "$BUS_LOG" helix-session --bus
