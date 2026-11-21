@@ -20,13 +20,14 @@ from n12 import Qmp  # noqa: E402
 from n13 import click, places, pointer  # noqa: E402
 
 
-def find(path, text, seconds):
+def find(path, text, seconds, also=None):
+    """The first line of the log at `path` with `text` (or `also`), waiting `seconds` at most."""
     end = time.time() + seconds
     while time.time() < end:
         try:
             with open(path, "rb") as f:
                 for line in f.read().split(b"\n"):
-                    if text.encode() in line:
+                    if text.encode() in line or also and also.encode() in line:
                         return line.decode("latin-1").strip()
         except OSError:
             pass
@@ -60,10 +61,13 @@ def main(qmp, serial, prefix, seconds=3600):
         return 1
     q = Qmp(qmp)
     t0 = time.time()
-    say(t0, "the shell loaded; waiting for its start to end (its GET /apps), then 30 s")
-    if not find(serial, "GET /apps ", seconds):
-        print("[wakes] the shell never asked for /apps")
-    say(t0, "the shell asked for /apps; 30 s to settle")
+    say(t0, "the shell loaded; waiting for its start to end (its GET /setup or GET /apps), then 30 s")
+    # Z1: the start ends with the assistant's GET /setup (ui/shell.js); GET /apps comes only where
+    # the page sees helix-display's control. Whichever first, and 10 minutes at most.
+    end = find(serial, "GET /setup ", min(seconds, 600), also="GET /apps ")
+    if not end:
+        print("[wakes] the shell never asked for /setup or /apps")
+    say(t0, f"the shell's start ended ({'GET /apps' if end and 'GET /apps ' in end else 'GET /setup'}); 30 s to settle")
     time.sleep(30)
     q.call("screendump", filename=f"{prefix}-0.ppm")
     at = places(size)
