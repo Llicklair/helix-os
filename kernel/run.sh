@@ -51,6 +51,7 @@
 #   ONLY=I1 RUNS=0 bash kernel/run.sh    kernel/i1.sh alone: the installer, to an empty disk, and a boot from it (ampliacion.md, I1)
 #   ONLY=C1 RUNS=0 bash kernel/run.sh    kernel/c1.sh alone: windows of programs, on Hélix and Linux (ampliacion.md, C1)
 #   ONLY=W2 RUNS=0 bash kernel/run.sh    kernel/w2.sh alone: programs of Windows with windows, Wine on helix-display, on Hélix and Linux (ampliacion.md, W2)
+#   ONLY=J1 RUNS=0 bash kernel/run.sh    kernel/j1.sh alone: Hélix's browser, HTTPS from outside, Hélix and Linux (ampliacion.md, J1)
 #   ONLY=PREVIEW RUNS=0 bash kernel/run.sh   not a test: the system in a browser, http://localhost:8080 (kernel/preview.sh),
 #                                     until the container helix-os-preview is stopped; PREVIEW_MODE=system (default: the greeter), console or desktop
 #   ONLY=D4 RUNS=0 bash kernel/run.sh    kernel/d4.sh alone: sound, on Hélix and Linux (ampliacion.md, D4)
@@ -174,7 +175,8 @@ if [ "${ONLY:-}" = H1 ]; then
 fi
 if [ ! -f out/n13/generated.tar ] || [ ! -f out/n13/helix-kiosk ] || [ helix-kiosk/kiosk.c -nt out/n13/helix-kiosk ] \
   || [ n13-debs.txt -nt out/n13/generated.tar ] || [ n13-build.sh -nt out/n13/generated.tar ] \
-  || [ -n "$(find apps -name '*.txt' -newer out/n13/generated.tar 2> /dev/null)" ]; then
+  || [ -n "$(find apps -name '*.txt' -newer out/n13/generated.tar 2> /dev/null)" ] \
+  || [ ! -f out/n13/helix-web ] || [ helix-web/web.c -nt out/n13/helix-web ]; then
   MSYS_NO_PATHCONV=1 docker run --rm -v "$HERE/out:/out" -v "$HERE:/k:ro" ubuntu:24.04 bash /k/n13-build.sh
 fi
 # ampliacion.md, A3: the test archive of kernel/a3.sh, made once in a container (kernel/a3-archive.sh).
@@ -257,6 +259,10 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   # template of the prefixes are in Wine s tree).
   files+=(--text /usr/share/helix/w2-steps.sh=/k/w2-steps.sh)
   for f in /k/w2-applications/*.desktop; do files+=(--text "/usr/share/applications/$(basename "$f")=$f"); done
+  # ampliacion.md, J1: its steps, and the test authority (kernel/j1-pki.sh, once), which nothing of
+  # the system trusts: the test person puts it in her own anchors.
+  bash /k/j1-pki.sh /out/j1/pki || exit 1
+  files+=(--text /usr/share/helix/j1-steps.sh=/k/j1-steps.sh --text /usr/share/helix/j1/ca.pem=/out/j1/pki/ca.pem)
   files+=(--text /usr/share/X11/xkb/README.helix=/k/xkb-note.txt)
   # And the same files, where they go on the disk, for the Linux of kernel/n12.sh.
   rm -rf /out/n12-root && mkdir -p /out/n12-root
@@ -348,7 +354,7 @@ status=0
 # The preview (kernel/preview.sh): its page, on this machine only, and a name to stop it by.
 PREVIEW=()
 [ "${ONLY:-}" = PREVIEW ] && PREVIEW=(--name helix-os-preview -p 127.0.0.1:8080:8080)
-MSYS_NO_PATHCONV=1 docker run --rm "${PREVIEW[@]}" -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D7_TIMEOUT="${D7_TIMEOUT:-1800}" -e D6_TIMEOUT="${D6_TIMEOUT:-1800}" -e D8_TIMEOUT="${D8_TIMEOUT:-1800}" -e V1_TIMEOUT="${V1_TIMEOUT:-1800}" -e U1_TIMEOUT="${U1_TIMEOUT:-1800}" -e A1_TIMEOUT="${A1_TIMEOUT:-1800}" -e A3_TIMEOUT="${A3_TIMEOUT:-3600}" -e R1_TIMEOUT="${R1_TIMEOUT:-1800}" -e R2_TIMEOUT="${R2_TIMEOUT:-1800}" -e S2_TIMEOUT="${S2_TIMEOUT:-1800}" -e B1_TIMEOUT="${B1_TIMEOUT:-3600}" -e L1_TIMEOUT="${L1_TIMEOUT:-7200}" -e U2_TIMEOUT="${U2_TIMEOUT:-7200}" -e I1_TIMEOUT="${I1_TIMEOUT:-3600}" -e C1_TIMEOUT="${C1_TIMEOUT:-7200}" -e C1_HELIX_ONLY="${C1_HELIX_ONLY:-0}" -e PREVIEW_MODE="${PREVIEW_MODE:-system}" -e D5_TRACE="${D5_TRACE:-0}" -e D4_TIMEOUT="${D4_TIMEOUT:-1800}" -e H1_TIMEOUT="${H1_TIMEOUT:-1800}" -e P1_TIMEOUT="${P1_TIMEOUT:-1800}" -e PIECE="${PIECE:-}" -e RUN="${RUN:-}" -e K1_TIMEOUT="${K1_TIMEOUT:-1800}" -e E1_TIMEOUT="${E1_TIMEOUT:-1800}" -e W2_TIMEOUT="${W2_TIMEOUT:-7200}" -e W2_HELIX_ONLY="${W2_HELIX_ONLY:-0}" -e SOUND_DEB="$SOUND_DEB" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
+MSYS_NO_PATHCONV=1 docker run --rm "${PREVIEW[@]}" -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D7_TIMEOUT="${D7_TIMEOUT:-1800}" -e D6_TIMEOUT="${D6_TIMEOUT:-1800}" -e D8_TIMEOUT="${D8_TIMEOUT:-1800}" -e V1_TIMEOUT="${V1_TIMEOUT:-1800}" -e U1_TIMEOUT="${U1_TIMEOUT:-1800}" -e A1_TIMEOUT="${A1_TIMEOUT:-1800}" -e A3_TIMEOUT="${A3_TIMEOUT:-3600}" -e R1_TIMEOUT="${R1_TIMEOUT:-1800}" -e R2_TIMEOUT="${R2_TIMEOUT:-1800}" -e S2_TIMEOUT="${S2_TIMEOUT:-1800}" -e B1_TIMEOUT="${B1_TIMEOUT:-3600}" -e L1_TIMEOUT="${L1_TIMEOUT:-7200}" -e U2_TIMEOUT="${U2_TIMEOUT:-7200}" -e I1_TIMEOUT="${I1_TIMEOUT:-3600}" -e C1_TIMEOUT="${C1_TIMEOUT:-7200}" -e C1_HELIX_ONLY="${C1_HELIX_ONLY:-0}" -e PREVIEW_MODE="${PREVIEW_MODE:-system}" -e D5_TRACE="${D5_TRACE:-0}" -e D4_TIMEOUT="${D4_TIMEOUT:-1800}" -e H1_TIMEOUT="${H1_TIMEOUT:-1800}" -e P1_TIMEOUT="${P1_TIMEOUT:-1800}" -e PIECE="${PIECE:-}" -e RUN="${RUN:-}" -e K1_TIMEOUT="${K1_TIMEOUT:-1800}" -e E1_TIMEOUT="${E1_TIMEOUT:-1800}" -e W2_TIMEOUT="${W2_TIMEOUT:-7200}" -e W2_HELIX_ONLY="${W2_HELIX_ONLY:-0}" -e J1_TIMEOUT="${J1_TIMEOUT:-7200}" -e J1_HELIX_ONLY="${J1_HELIX_ONLY:-0}" -e SOUND_DEB="$SOUND_DEB" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
   set -o pipefail
   pass=0
@@ -401,6 +407,7 @@ MSYS_NO_PATHCONV=1 docker run --rm "${PREVIEW[@]}" -e RUNS="$RUNS" -e BOOT_TIMEO
     [ "$ONLY" = I1 ] && bash /k/i1.sh
     [ "$ONLY" = C1 ] && bash /k/c1.sh
     [ "$ONLY" = W2 ] && bash /k/w2.sh
+    [ "$ONLY" = J1 ] && bash /k/j1.sh
     [ "$ONLY" = PREVIEW ] && bash /k/preview.sh
     [ "$ONLY" = WAKES ] && bash /k/wakes.sh
     [ "$ONLY" = D4 ] && bash /k/d4.sh

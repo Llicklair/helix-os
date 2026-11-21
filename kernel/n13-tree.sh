@@ -41,6 +41,10 @@ rm -rf "$DEST/etc/init.d" "$DEST/etc/cron.daily" "$DEST/etc/logrotate.d" "$DEST/
   "$DEST/usr/share/man" "$DEST/usr/share/lintian" "$DEST/usr/share/bug"
 tar -xf "$OUT/n13/generated.tar" -C "$DEST"
 install -D -m 0755 "$OUT/n13/helix-kiosk" "$DEST/usr/bin/helix-kiosk"
+# ampliacion.md, J1: Hélix's browser, its entry in Inicio and its icon.
+install -D -m 0755 "$OUT/n13/helix-web" "$DEST/usr/bin/helix-web"
+install -D -m 0644 "$K/helix-web/helix-web.desktop" "$DEST/usr/share/applications/helix-web.desktop"
+install -D -m 0644 "$K/helix-web/helix-web.svg" "$DEST/usr/share/icons/hicolor/scalable/apps/helix-web.svg"
 mkdir -p "$DEST/usr/share/helix/ui"
 # Every file of the shell (its pages, styles, modules and their server, which imports the modules
 # of each area), but not the state a person keeps on the development machine (*.local.json).

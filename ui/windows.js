@@ -42,7 +42,26 @@ function regions() {
   return { area, rects: rects.filter((r) => r[2] > 0 && r[3] > 0).slice(0, 16) };
 }
 
+// J1 (docs/ampliacion.md): the programs serve.py can open here, from GET /apps. A page app that has
+// one of its own on this machine (the globe, «Navegador»: helix-web) opens that instead.
+const launchable = new Set();
+let tell = null;
+
+/** Opens program `id` of this machine if serve.py can; false if not here (the page's app then). */
+export function launchNative(id, name) {
+  if (!launchable.has(id)) return false;
+  post("/launch", { id }).then(async (r) => {
+    if (r?.ok) return;
+    const why = r ? await r.json().catch(() => ({})) : {};
+    tell?.({ title: name, text: why.approval
+      ? "Este programa no es del sistema: apruébalo en tu consola (Ctrl+Alt+H) y ábrelo otra vez."
+      : "No he podido abrirlo." });
+  });
+  return true;
+}
+
 export function initWindows({ el, icon, notify, closeStart }) {
+  tell = notify;
   let windows = [];
   // The window of a program that had the keyboard last. A press on the taskbar gives the keyboard
   // to this page before the click arrives: that window is still the one in front.
@@ -158,6 +177,7 @@ export function initWindows({ el, icon, notify, closeStart }) {
       return;
     }
     if (!list.can_launch || !list.apps?.length) return;
+    for (const a of list.apps) launchable.add(a.id);
     const tiles = el("div", { id: "start-native", class: "tiles" }, list.apps.map((a) => el("button", {
       class: "tile", type: "button", "data-app": a.id,
       on: { click: async () => {

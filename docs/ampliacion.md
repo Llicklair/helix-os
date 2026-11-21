@@ -548,7 +548,7 @@ tanda. Además:
 | X1 | Programas de X11: Xwayland, y `helix-display` como gestor de ventanas X | por construir |
 | W2 | Programas de Windows con ventana: Wine en el escritorio | construida (falta su tanda) |
 | O1 | Aplicaciones de GNOME de verdad: el editor y la calculadora, con su bus y el portapapeles | por construir |
-| J1 | El navegador de Hélix: páginas de verdad, por HTTPS | por construir |
+| J1 | El navegador de Hélix: páginas de verdad, por HTTPS | construida (falta su tanda) |
 | D8 | Memorias USB: almacenamiento masivo, FAT32 y exFAT | construida (falta su tanda) |
 | A3 | Instalar programas de Ubuntu, con la firma del archivo y la aprobación de la persona | construida (falta su tanda) |
 
@@ -823,6 +823,283 @@ contenedor, y su autoridad de prueba en el almacén de Hélix; Hélix y Linux 6.
   carga (el servidor no recibe la petición HTTP).
 - **J1.4 Sin red, nada.** Con la red sin aprobar (R1), «Sin conexión», y en la captura de QEMU ninguna
   trama del navegador; nada sale al arrancarlo ni con la página en blanco, ni con la red encendida.
+
+**Diseño** (fijado el 2026-11-21, antes de construirlo):
+
+*El programa.* `helix-web`, en C, en `kernel/helix-web/web.c`, con GTK 3 y la WebKitGTK 4.1 de Ubuntu
+(la 2.52.6 de `n13-debs.txt`, la misma del quiosco): lo que N13 probó que corre en Hélix. Ni GTK 4 ni
+Epiphany. Se compila donde el quiosco, en `kernel/n13-build.sh` (`gcc -Wall -Wextra -Werror` en un
+contenedor de Ubuntu), y `n13-tree.sh` lo pone en `/usr/bin/helix-web`, con su
+`/usr/share/applications/helix-web.desktop` («Navegador», `Exec=helix-web %U`, `TryExec`) y su icono
+(un globo en SVG, el mismo dibujo que el de `ui/icons.js`). Su `app_id` es `helix-web`
+(`g_set_prgname` antes de `gtk_init`), así que `serve_windows.py` lo reconoce por su `.desktop`.
+`helix-web [URL...]` abre cada dirección en una pestaña; sin ninguna, la página de inicio.
+
+*La ventana*, de arriba abajo:
+- una barra con Atrás, Adelante y Recargar (texto: «←», «→» y «↻», de la DejaVu del disco: no hay
+  `librsvg`, y los iconos simbólicos de Adwaita son SVG), una etiqueta del cifrado («Cifrada», «Sin
+  cifrar» o nada) y la barra de direcciones;
+- las pestañas (`GtkNotebook`, siempre a la vista), cada una con su título cortado y su «×», y un
+  «+» para abrir otra;
+- la página;
+- una línea de estado, siempre de la misma altura (para que la página no cambie de tamaño): el
+  destino del enlace bajo el ratón, las descargas y lo que se negó.
+
+El título de la ventana es el de la página de la pestaña de delante («Navegador» si no tiene). Teclas:
+Ctrl+L (la barra), Ctrl+T y Ctrl+W (abrir y cerrar pestaña; cerrar la última cierra la ventana),
+Ctrl+R y F5 (recargar), Alt+← y Alt+→, Ctrl+Tab y Ctrl+Mayús+Tab, y Esc en la barra (vuelve a la
+dirección de la página). F11 y F12 no hacen nada (las pruebas las usan de marca).
+
+*La barra de direcciones.* Lo escrito es una dirección si empieza por `http://` o `https://`, o si no
+tiene espacios y tiene un punto o es `localhost` (entonces va delante `https://`: HTTPS por defecto).
+Si no, es una búsqueda **solo si la persona eligió un buscador**: una línea en
+`~/.config/helix-web/search`, una dirección con `%s` (R9: ninguno por defecto). Sin buscador, la
+línea de estado dice «No hay buscador: escribe una dirección» y no sale nada. Al abrir, el teclado
+pasa a la página.
+
+*Qué se abre.* Solo `http`, `https`, `about`, `data` y `blob` (`decide-policy`); `file:`, `mailto:` y
+los demás se niegan y la línea de estado lo dice. Las ventanas nuevas que pide una página
+(`target=_blank`, `window.open` tras un clic) son pestañas nuevas (`create`, con la vista
+relacionada); `window.close()` cierra su pestaña.
+
+*Nada sale sin pedirlo* (R9, y la regla de N13 de no dar páginas escribibles y ejecutables):
+- **JavaScript sí, JIT no**: `helix-web` pone `JSC_useJIT=0` en su entorno antes de crear su contexto
+  (los procesos de WebKit lo heredan), siempre, venga de donde venga; y la pintura en la CPU
+  (`hardware-acceleration-policy` NEVER, `WEBKIT_DISABLE_DMABUF_RENDERER=1`,
+  `WEBKIT_SKIA_ENABLE_CPU_RENDERING=1`, `GALLIUM_DRIVER=softpipe` y `DRAW_USE_LLVM=0`), como el quiosco.
+- **Los datos de las webs no se guardan**: el contexto lleva un `WebKitWebsiteDataManager` efímero
+  (cookies, almacenamiento, caché e IndexedDB en la memoria, y se van al cerrar). Solo si la persona
+  lo elige (existe `~/.config/helix-web/keep`) se guardan, en `~/.local/share/helix-web` y
+  `~/.cache/helix-web`. Cookies de terceros, nunca (`NO_THIRD_PARTY`).
+- **Sin proxy automático**: `WEBKIT_NETWORK_PROXY_MODE_NO_PROXY`. Así ni GNOME ni libproxy buscan un
+  WPAD (que serían preguntas al DNS que nadie pidió).
+- **Sin nada especulativo**: fuera `LinkDNSPrefetch`, `LinkPreconnect`, `LinkPreconnectEarlyHints`,
+  `SpeculationRulesPrefetch` y `LinkPrefetch` (las *features* de WebKit), `enable-dns-prefetching` y
+  la auditoría de enlaces (`<a ping>`, `enable-hyperlink-auditing`), y `PrivateClickMeasurement` (que
+  manda informes de anuncios). Ni base de iconos de las webs (no se llama a
+  `set_favicon_database_directory`), ni corrector, ni herramientas de desarrollo. WebKitGTK no trae
+  «navegación segura» ni ningún otro servicio de fuera: no hay nada que apagar ahí, y no se añade.
+- **Lo que pide una página** (cámara y micrófono, ubicación, avisos, el portapapeles, el puntero,
+  instalar códecs...): no, siempre (`permission-request` niega), y la línea de estado dice qué pidió y
+  qué web. WebRTC, `getUserMedia`, el audio y el vídeo (`enable-media`, `enable-mediasource`,
+  `enable-webaudio`, `enable-encrypted-media`) y WebGL, apagados: Hélix no tiene GStreamer con
+  plugins ni GPU, y así nada los arranca.
+- **Al arrancar no sale nada**: la página de inicio es un HTML del propio programa
+  (`load_html`, sin nada de fuera), y no se pide nada hasta que la persona abre una dirección.
+
+*HTTPS.* WebKit habla TLS con GnuTLS por glib-networking (`libgiognutls.so`, ya en el disco), y
+GnuTLS se fía de `/etc/ssl/certs/ca-certificates.crt`. Ese fichero no está en ningún paquete: lo hace
+el `postinst` de `ca-certificates` (`update-ca-certificates`). `kernel/apps/j1.txt` trae
+`ca-certificates` (20260816ubuntu0.24.04.2, el único paquete nuevo), y `n13-build.sh` hace el fichero
+como lo haría él: las autoridades de `/usr/share/ca-certificates` en el orden de
+`/etc/ca-certificates.conf` (que también hace), y lo deja en `generated.tar` como lo demás que hacen
+los paquetes al instalarse.
+
+*Un certificado malo.* La política de WebKit es la de por defecto, fallar (`WEBKIT_TLS_ERRORS_POLICY_FAIL`).
+Con `load-failed-with-tls-errors`, `helix-web` enseña su página de aviso con
+`load_alternate_html` (título «Conexión no segura»): el nombre, qué pasa con el certificado en
+palabras («es de otro nombre», «caducó el ...», «aún no vale», «no lo firma ninguna autoridad que
+conozcas», «revocado», «inseguro»), para quién es y quién lo firma, sus fechas y su huella SHA-256. La
+conexión ya se cortó en el saludo de TLS: no se manda ni un byte de HTTP. **No hay botón de
+«continuar de todos modos».** Seguir solo lo decide la persona, fuera de la página (una web no puede
+pulsar por ella ni escribir en su casa), con dos ficheros suyos:
+- `~/.config/helix-web/anchors.pem`: autoridades de las que se fía ella, además de las del sistema.
+  Con un fallo, `helix-web` verifica la cadena otra vez contra ellas (`g_tls_database_verify_chain` de
+  un `GTlsFileDatabase`, el mismo GnuTLS, con el nombre y las fechas). Si con ellas no queda ningún
+  error, permite ese certificado para ese nombre (`webkit_web_context_allow_tls_certificate_for_host`)
+  y carga otra vez; si queda alguno (de otro nombre, caducado), la página de aviso dice ese. La
+  etiqueta del cifrado dice entonces «Cifrada (tu autoridad)».
+- `~/.config/helix-web/exceptions`: líneas `NOMBRE HUELLA`: ese certificado exacto para ese nombre,
+  tenga los errores que tenga. Es la decisión explícita de seguir: la página de aviso dice la línea
+  exacta que habría que añadir, y cómo. Etiqueta: «Excepción tuya».
+
+El almacén del sistema no cambia nunca (está en el disco sellado). Un certificado permitido lo es
+para esa sesión del programa, y solo ese (WebKit compara el certificado entero), y nunca dos veces
+seguidas el mismo intento (si vuelve a fallar, la página de aviso).
+
+*Sin conexión.* Antes de abrir una dirección de fuera (que no sea `localhost` ni 127.0.0.0/8),
+`helix-web` mira si hay red, como cualquier programa la ve (R1): una ruta por defecto en
+`/proc/net/route`. Si no hay, enseña «Sin conexión» (su página, con `load_alternate_html`): «La red
+está apagada. Enciéndela en Ajustes › Red; lo apruebas tú con Ctrl+Alt+H.», y no pide nada, ni al
+DNS. Si la carga falla después por la red (el nombre no se encuentra, no hay ruta, se rechaza), otra
+página dice qué pasó. No se pregunta a nadie si hay red de verdad (ninguna «comprobación de portal
+cautivo»).
+
+*Descargas.* Una respuesta que es un adjunto (`Content-Disposition: attachment`) o de un tipo que
+WebKit no enseña pasa a descarga (`decide-policy`). Va a `~/Descargas` (se crea, 0700), con el
+nombre que sugiere la web limpio de rutas (sin `/`, sin empezar por `.`), y si ya existe, «nombre
+(2).ext». La línea de estado dice el progreso y «Descargado en Descargas: nombre».
+
+*Lo que escribe*, una línea `helix-web: ...` por cosa, en su salida y, si existe la variable
+`HELIX_WEB_LOG`, también en ese fichero (porque `serve.py` lanza los programas sin salida): `ready`,
+`loading`, `loaded: URI | TÍTULO`, `title`, `offline`, `failed`, `tls error: URI: ...`, `tls: allowed
+...`, `download started|finished|failed`, `denied`, `refused`. En **modo de prueba**
+(`HELIX_WEB_TEST=1`, como `HELIX_DESKTOP_TEST` del quiosco): Skia en un hilo
+(`WEBKIT_SKIA_CPU_PAINTING_THREADS=0`), el cursor de texto sin parpadear y sin animaciones de GTK;
+dice dónde están sus botones, su barra y la página dentro de su ventana (`geometry: ...`); y con
+`SIGUSR1`, tras dos `requestAnimationFrame` de la página de delante, dice `settled: TÍTULO`, para que
+dos fotos puedan ser iguales.
+
+*El escritorio.* El globo de la barra de tareas (la app «Navegador» de `ui/apps.js`, que hoy solo dice
+que aún no existe) abre `helix-web` por `POST /launch` cuando `GET /apps` lo lista y se puede lanzar
+(`ui/windows.js` lo sabe); si no, lo de siempre. En Inicio sale además en «Programas de este equipo»
+por su `.desktop`, como cualquier programa (C1).
+
+*Fuera de J1*: aislar cada web en su propio perfil del núcleo (mejora 10) y el `bubblewrap` de WebKit
+(no hay), extensiones, marcadores e historial guardado, imprimir, pantalla completa de vídeo, WebRTC,
+contraseñas, varias ventanas (cada `helix-web` es una), y que el escritorio le pase direcciones.
+
+**Cómo se prueba, en detalle** (`kernel/j1.sh`, `j1.py`, `j1-steps.sh`, `j1-init.sh` y
+`helix-kernel/src/tests_j1.rs`, con el fichero de arranque `j1.boot`; `ONLY=J1 RUNS=0 bash kernel/run.sh`):
+- **La máquina de fuera**, en el contenedor (`j1.py serve`), por la red de usuario de QEMU con
+  `virtio-net` (la misma MAC que N15), y todo lo del cable grabado (`filter-dump`):
+  - HTTPS en 10.0.2.2 (el contenedor): el puerto 443 con un certificado bueno para
+    `helix-prueba.lan`; el 8443 con uno de otro nombre (`otro-nombre.lan`); el 9443 con uno de
+    `helix-prueba.lan` caducado (2024-2025). Los tres de ECDSA P-256 y firmados por una autoridad de
+    prueba. Dice cada saludo de TLS (bien o cortado, y cómo) y cada petición HTTP, por puerto;
+  - el DNS: la red de R1 da el de QEMU (10.0.2.3), que QEMU pasa al DNS del contenedor. `j1.sh` hace
+    que el del contenedor sea el suyo (su `/etc/resolv.conf`, `nameserver 127.0.0.1`, solo durante la
+    prueba) y `j1.py` contesta en 127.0.0.1:53 como el de N15 (`helix-prueba.lan` es 10.0.2.2; lo demás,
+    NXDOMAIN), y apunta cada pregunta;
+  - las páginas: `/` («Hélix: página de prueba»), con un enlace «Siguiente» a `/segunda` en un sitio
+    fijo (y con `ping`, que no debe llegar nunca), y `/segunda` («Hélix: segunda página») con el enlace
+    a `/descarga`, 256 KiB fijos (`helix-prueba.bin`, adjunto, su SHA-256 conocido).
+- **La autoridad de prueba**: `kernel/j1-pki.sh` la hace con `openssl` en el contenedor que hace el
+  disco, una vez (caché en `kernel/out/j1/pki`), con los tres certificados. Solo la autoridad va al
+  disco, en `/usr/share/helix/j1/ca.pem`, y no la usa nadie: el sistema no se fía de ella. En la
+  prueba, la persona (los pasos) la pone en su `~/.config/helix-web/anchors.pem`: así es
+  «su autoridad de prueba en el almacén de Hélix», el suyo, sin tocar el disco sellado.
+- **Los pasos** (`j1-steps.sh`, los mismos en los dos, como el usuario 1000, como `c1-steps.sh`, con la
+  hora de QEMU fija): `helix-display` y `serve.py` (sin el quiosco: la página del escritorio tarda
+  minutos en pintarse bajo emulación, y no es lo que se mide), y `helix-web` lanzado por
+  `POST /launch {"id": "helix-web"}`, como Inicio. El anfitrión (`j1.py inject`) hace la foto
+  N cuando el arranque dice «J1 shot N» y manda la entrada siguiente con el teclado y la tableta de
+  QMP, y F11 (F12 la última) para decir que acabó; dónde hacer clic lo saca de la línea «window
+  helix-web at» de `helix-display` y de las líneas `geometry` de `helix-web`:
+  1. `start`: la página de inicio, con la red sin aprobar (foto 1). Entrada: Ctrl+L,
+     `https://helix-prueba.lan/` e Intro.
+  2. `offline`: «Sin conexión» (foto 2). Entonces, en Hélix, el arranque propone `network on` y la
+     persona (QMP) lo aprueba con Ctrl+Alt+H, A y Esc; en Linux, el `init` levanta `eth0` con el
+     `udhcpc` de BusyBox. Los dos, hasta tener dirección.
+  3. `blank`: se cierra `helix-web` (`helix-display ctl close`) y se abre otra vez, con la red
+     encendida: 15 s con la página de inicio, entre dos marcas (foto 3). Entrada: Ctrl+L, la
+     dirección e Intro.
+  4. `page`: la página cargada; el título de la ventana, de `helix-display ctl list` y de
+     `GET /windows` (foto 4: J1.1). Entrada: un clic en «Siguiente».
+  5. `link`, foto 5; entrada: un clic en Atrás. 6. `back`, foto 6; un clic en Adelante.
+  7. `forward`, foto 7; un clic en el enlace de la descarga.
+  8. `download`: el fichero de `~/Descargas` y su `sha256sum` (foto 8). Entrada: Ctrl+L,
+     `https://helix-prueba.lan:8443/` e Intro.
+  9. `wrongname`: el aviso (foto 9). Entrada: Ctrl+L, `https://helix-prueba.lan:9443/` e Intro.
+  10. `expired`: el aviso (foto 10). 11. `end`: se cierra todo.
+
+  Después de cada clic, el ratón va a un sitio neutro, para que nada quede iluminado bajo él.
+- **Linux**: el 6.8 de Ubuntu con OVMF (`j1-init.sh`), con el árbol de N13 (que ya lleva `helix-web`) y
+  los ficheros de J1, `virtio_input`, `lo` levantado y el `initramfs` comprimido con `gzip`; la misma
+  red, la misma captura, la misma hora, la misma entrada.
+- **Lo que se juzga** (`j1.py judge`), una línea «J1 J1.n ...: PASS|FAIL» cada uno:
+  - J1.1: el título que dice `helix-web` y la ventana de `helix-display` es «Hélix: página de prueba»
+    en los dos, y la foto 4, recortada a la página (las líneas `geometry`), igual byte a byte; se dice
+    también si la pantalla entera es igual;
+  - J1.2: los títulos de los pasos 4 a 7, en orden (página de prueba, segunda, página de prueba,
+    segunda), los mismos en los dos; la descarga en `~/Descargas/helix-prueba.bin` con el SHA-256 de lo
+    servido, en los dos;
+  - J1.3: los pasos 9 y 10 dicen el aviso (de otro nombre; caducado), el título de la ventana es
+    «Conexión no segura», y los puertos 8443 y 9443 recibieron un saludo de TLS cortado y **ninguna**
+    petición HTTP; las fotos 9 y 10, recortadas, iguales en los dos;
+  - J1.4, en la captura de Hélix: desde que corre su núcleo hasta que la persona aprueba la red, ni una
+    trama (y el núcleo lo confirma: la tarjeta no mandó nada); entre las dos marcas del paso 3, solo
+    DHCP y ARP de la pila, nada del navegador; y en toda la prueba, del navegador solo el DNS de
+    `helix-prueba.lan` y TCP a 10.0.2.2:443, 8443 y 9443. Además el DNS de fuera no oyó ningún otro
+    nombre, y el servidor nunca recibió el `ping` del enlace. La de Linux se dice, sin juzgar.
+  - Las líneas «J1 ...» de los pasos, iguales en los dos (salvo lo que no se compara, `J1-…`).
+- **En el anfitrión, antes**: `helix-web` en un contenedor de Ubuntu contra los mismos servidores y
+  `helix-display` (como `c1-host.sh`), en `kernel/j1-host.sh`.
+
+**Nota** (2026-11-21, al construirlo, antes de la prueba de arranque): en WebKitGTK 2.52
+`enable-hyperlink-auditing` está obsoleto y **no hace nada** («is deprecated and does nothing», dice
+al ponerlo): en `kernel/j1-host.sh`, el clic en «Siguiente» mandó `POST /ping` al servidor. Así que
+los `ping` no se apagan con ese ajuste, sino con una regla de contenido de WebKit
+(`WebKitUserContentFilter`, `{"trigger": {"url-filter": ".*", "resource-type": ["ping"]},
+"action": {"type": "block"}}`), que para también los *beacons* (`navigator.sendBeacon`, del mismo
+tipo). Se compila al arrancar en la carpeta de la sesión (`$XDG_RUNTIME_DIR/helix-web`) y, si no se
+puede, `helix-web` no arranca: sin ella saldría lo que nadie pidió. Con la regla, el servidor ya no
+recibió ningún `ping`. El criterio no cambia.
+
+**Construida en su rama** (2026-11-21):
+- `kernel/helix-web/web.c` (unas 1300 líneas de C), con su `helix-web.desktop` y su icono; lo compila
+  `n13-build.sh` y lo instala `n13-tree.sh`. `kernel/apps/j1.txt` trae `ca-certificates`, y
+  `n13-build.sh` hace con él `/etc/ssl/certs/ca-certificates.crt` (120 autoridades).
+- La prueba: `kernel/j1.sh`, `j1.py`, `j1-steps.sh`, `j1-init.sh`, `j1-pki.sh`, `tests_j1.rs` y
+  `ONLY=J1` en `run.sh`. En el anfitrión, `kernel/j1-host.sh` y `j1-host.py`.
+- En `ui/`, el globo abre `helix-web` (`windows.js`, `launchNative`; en `apps.js`, `native`; en
+  `shell.js`, dos líneas de `openApp`).
+
+Lo que cambió al construirlo, además de la nota de arriba:
+- **«loaded» lleva el título cuando llega**: WebKit da el título de la página después de acabar la
+  carga, así que `helix-web` dice la línea `loaded: URI | TÍTULO` cuando tiene las dos cosas. Una
+  carga que falla de cualquier forma (también la que se convierte en descarga) no es una página
+  cargada.
+- **El servidor de fuera guardaba su registro desde dos hilos a la vez** y perdía el fichero; el hilo
+  que lo perdía cortaba su conexión, y en el anfitrión eso rompió la carga de `/segunda`. Ahora
+  guarda uno a la vez.
+- **Lo que comparan los pasos**: de `GET /apps`, solo la entrada de `helix-web` (el disco lleva otros
+  `.desktop` de otras piezas que el árbol de Linux no tiene); de `helix-display`, ni las teclas (en
+  Hélix, el Ctrl+Alt+H de la persona le llega a medias) ni el número de dispositivos de entrada.
+- **`setxattr`** lo pide el proceso de red de WebKit al guardar una descarga (el origen, en
+  `user.xdg.origin.url`) y Hélix da `ENOSYS`; WebKit sigue sin él y la descarga queda igual.
+- **El `initramfs` de Linux no se abría** («Initramfs unpacking failed: malformed archive»): `n13.py
+  cpio` daba el tamaño del nombre en letras, no en bytes, y `ca-certificates` trae nombres con tildes
+  (`NetLock_Arany_=Class_Gold=_Főtanúsítvány.crt`). Ahora en bytes. (`n12.py`, `n15.py` y `d5.py`
+  tienen la misma cuenta; con sus árboles no se nota.)
+- **La lectura del registro serie podía fallar** (`ENODATA`, en la carpeta compartida de Docker
+  Desktop mientras QEMU escribe) y el hilo de `j1.py serve` que lo vigilaba moría: sin sus marcas, J1.4
+  no tenía fases. Ahora reintenta, y los registros van al `/tmp` del contenedor (y se copian a `out/`).
+- **Un certificado de otro nombre llegó una vez como «Operation was cancelled»** (en Linux): WebKit abre
+  una conexión por adelantado mientras decide una navegación, y si el certificado de esa conexión se
+  rechaza (el saludo de TLS cortado, sin HTTP), la carga que la esperaba puede recibir que se canceló en
+  vez del porqué. `helix-web` pide otra vez, como mucho dos, una carga que GIO cancela sin que nadie la
+  parara; la segunda abre su propia conexión y da el aviso. El servidor ve un saludo cortado más y
+  ninguna petición.
+- **La consola de texto de Linux pintaba lo que se tecleaba** («^L», la dirección, el `^[[23~` de F11)
+  encima del fondo y, con el tiempo, encima de la ventana: `helix-display` la abre (su disciplina de
+  línea repite lo tecleado) y su `KDSETMODE` a `KD_GRAPHICS` da `EPERM` sin root. `stty -echo` no basta
+  (Linux reinicia el termios de un VT en cada `open`): `j1-init.sh` pone la consola en `KD_GRAPHICS`
+  como root antes de los pasos (con el Python del árbol), y el modo se queda. En Hélix no hay consola
+  debajo de `helix-display`. (Las pruebas de N13 y C1 escriben menos, pero les puede pasar lo mismo.)
+- **`GET /apps` justo tras la línea «Hélix shell:»** se rechazó una vez en Linux: los pasos lo piden hasta
+  que contesta.
+
+**Primer arranque con los dos** (2026-11-21, de desarrollo, `j1.sh` sobre el disco ya hecho): Hélix,
+`HELIX-KERNEL: PASS` con J1.1 a J1.4. El juez: **J1.1 PASS** (el título en los dos, y la foto 4 de la
+página igual byte a byte), **J1.2 PASS** (los cuatro títulos en orden en los dos, y
+`~/Descargas/helix-prueba.bin` con el SHA-256 de lo servido en los dos), **J1.4 PASS** (en la captura de
+Hélix, ninguna trama suya hasta que la persona aprueba la red, y el núcleo dice que la tarjeta mandó 0;
+luego solo DHCP; con la página en blanco y la red encendida, ninguna; con las páginas, ARP, DNS y HTTPS a
+10.0.2.2; el DNS de fuera solo oyó `helix-prueba.lan`, y ningún `ping` llegó). **J1.3 FAIL** solo en
+Linux, por la cancelación de arriba (en Hélix, los dos avisos, y los puertos 8443 y 9443 con un saludo
+cortado y ninguna petición). Las fotos 1 a 8 de la página, iguales en los dos.
+
+**La prueba pasa** (2026-11-21, `ONLY=J1 RUNS=0 bash kernel/run.sh` con el código de esta rama, el disco
+hecho por `run.sh`; un arranque de desarrollo, no la tanda). `HELIX-KERNEL: PASS` en Hélix (J1.1 a J1.4,
+QEMU sale con 33), Linux acaba sus pasos, y el juez:
+- **J1.1 PASS**: «Hélix: página de prueba» en `helix-web` y en la ventana de `helix-display`, en los dos;
+  la foto 4 de la página, igual byte a byte (y la pantalla entera también).
+- **J1.2 PASS**: los títulos de los pasos 4 a 7 (prueba, segunda, prueba, segunda), iguales en los dos;
+  `~/Descargas/helix-prueba.bin`, 262144 bytes, con el SHA-256 de lo servido (`14244758…2db2`), en una
+  carpeta 0700, en los dos.
+- **J1.3 PASS**: los dos avisos («Es de otro nombre», «Caducó el 2025-01-01») en los dos; los puertos
+  8443 y 9443, solo saludos de TLS cortados (en Linux, el de otro nombre, tres: la carga se pidió otra
+  vez dos veces) y **ninguna** petición HTTP; las fotos 9 y 10, iguales.
+- **J1.4 PASS**: en la captura de Hélix, desde su núcleo hasta la aprobación, ninguna trama (el núcleo:
+  «the card sent 0 frames»), y «Sin conexión»; luego, 2 de DHCP; con `helix-web` abierto otra vez y su
+  página en blanco con la red encendida, ninguna; con las páginas, ARP, DNS a 10.0.2.3 y HTTPS a
+  10.0.2.2; el DNS de fuera solo oyó `helix-prueba.lan`, y el `ping` del enlace no llegó nunca.
+- Las 131 líneas «J1 …» de los pasos, iguales en Hélix y en Linux, y las diez fotos, iguales byte a byte
+  (la página y la pantalla entera).
+
+En `docs/evidence/j1/2026-11-21/`: el juez, las líneas de los dos y cuatro fotos de Hélix. En el
+anfitrión (`kernel/j1-host.sh`), 13 de 13 y «Sin conexión» sin red. No cuenta: falta su tanda.
 
 ### D8 · Memorias USB
 
