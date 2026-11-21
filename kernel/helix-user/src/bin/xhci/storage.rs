@@ -145,6 +145,16 @@ enum Fail {
     Transport(u8),
 }
 
+impl Fail {
+    fn said(&self) -> alloc::string::String {
+        match *self {
+            Fail::Gone => alloc::string::String::from("the stick is not there"),
+            Fail::Check(key, asc, ascq) => format!("sense key {key:#x}, ASC {asc:#04x}, ASCQ {ascq:#04x}"),
+            Fail::Transport(code) => format!("transport, code {code}"),
+        }
+    }
+}
+
 /// Where a command's data goes.
 enum Data {
     None,
@@ -552,12 +562,17 @@ impl Xhci {
             return true;
         }
         let Some((kind, tag, sector, sectors)) = block::read_io(m) else { return true };
-        let ok = self.stick.as_ref().is_some_and(|s| !s.ejected)
-            && match kind {
-                block::kind::READ | block::kind::WRITE => self.io(kind == block::kind::READ, sector, sectors).is_ok(),
-                _ => self.scsi(&[0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0], Data::None).is_ok(),
-            };
-        send(ANSWERS, &block::done(tag, if ok { 0 } else { 1 }));
+        let result = match kind {
+            _ if !self.stick.as_ref().is_some_and(|s| !s.ejected) => Err(Fail::Gone),
+            block::kind::READ | block::kind::WRITE => self.io(kind == block::kind::READ, sector, sectors),
+            _ => self.scsi(&[0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0], Data::None).map(|_| ()),
+        };
+        if let Err(e) = &result
+            && !matches!(e, Fail::Gone)
+        {
+            say(&format!("stick: request {kind} of {sectors} sectors at {sector}: {}", e.said()));
+        }
+        send(ANSWERS, &block::done(tag, if result.is_ok() { 0 } else { 1 }));
         true
     }
 

@@ -17,16 +17,18 @@ export LC_ALL=C.UTF-8
 said() {
   if [ "$2" = 0 ]; then echo "D8 write $1: ok"; else echo "D8 write $1: failed ($2)"; fi
 }
-# ls -la(R) lines: those of the root's .. and total (and . on exFAT) apart; with "nodates", without
-# the dates and the folders' sizes (what is made now has the time of each system).
+# ls -la(R) lines: those of the root's .. and total (and on exFAT its ., which is also the .. of
+# the folders right under it) apart; with "nodates", without the dates and the folders' sizes
+# (what is made now has the time of each system).
 show() {
   awk -v k="$1" -v w="$2" '
-    /^\.:$/ || /^\.\/?:$/ { root = 1; print "D8 " k " ls " $0; next }
-    /:$/ { root = 0; print "D8 " k " ls " $0; next }
+    /^\.:$/ || /^\.\/?:$/ { root = 1; top = 0; print "D8 " k " ls " $0; next }
+    /:$/ { root = 0; top = (k == "exfat" && split($0, parts, "/") == 2); print "D8 " k " ls " $0; next }
     /^$/ { next }
     {
       if (w == "nodates" && NF >= 9) { if ($1 ~ /^d/) $5 = "-"; $6 = $7 = $8 = "-" }
       if (root && ($1 == "total" || $NF == ".." || (k == "exfat" && $NF == "."))) print "D8 root " k " " $0
+      else if (top && $NF == "..") print "D8 root " k " " $0
       else print "D8 " k " ls " $0
     }'
 }

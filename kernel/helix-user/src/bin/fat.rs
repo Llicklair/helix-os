@@ -18,14 +18,20 @@
 
 extern crate alloc;
 
+// Pure logic shared with the host tests (fat/tests.rs): not all of it is used here.
+#[allow(dead_code)]
 #[path = "fat/disk.rs"]
 mod disk;
+#[allow(dead_code)]
 #[path = "fat/exfat.rs"]
 mod exfat;
+#[allow(dead_code)]
 #[path = "fat/fat32.rs"]
 mod fat32;
+#[allow(dead_code)]
 #[path = "fat/names.rs"]
 mod names;
+#[allow(dead_code)]
 #[path = "fat/volume.rs"]
 mod volume;
 
@@ -176,6 +182,9 @@ struct Server {
     cred: u16,
     uid: u32,
     gid: u32,
+    /// When it was mounted: an exFAT root's date, which the volume does not keep (Linux's
+    /// exfat_read_root gives it the time of the mount).
+    mounted_at: i64,
 }
 
 /// The parts of a path from the volume's root ("/" is none).
@@ -266,6 +275,8 @@ impl Server {
 
     fn attributes(&mut self, e: &Entry) -> Result<Attributes, i64> {
         let (uid, gid) = (self.uid, self.gid);
+        let root_date =
+            (e.at.is_none() && self.volume.as_ref().is_some_and(|v| v.kind() == "exFAT")).then_some(self.mounted_at);
         let v = self.volume()?;
         let size = v.size_of(e)?;
         let cb = v.cluster_bytes();
@@ -276,7 +287,7 @@ impl Server {
             gid,
             links: v.links_of(e)?,
             size,
-            mtime: e.mtime,
+            mtime: root_date.unwrap_or(e.mtime),
             mtime_ns: e.mtime_ns,
             blocks: (size.div_ceil(cb) * cb / 512).min(u32::MAX as u64) as u32,
         })
@@ -866,6 +877,7 @@ pub extern "C" fn _start(_arg: u64) -> ! {
         cred: 0,
         uid: params(param::UID) as u32,
         gid: params(param::GID) as u32,
+        mounted_at: (params(param::NOW_NS) / 1_000_000_000) as i64,
     };
     match attach(number) {
         None => say(&alloc::format!("stick {number} is not there")),

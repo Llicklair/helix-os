@@ -780,6 +780,12 @@ sellado; en Linux, su *initramfs*), y `total`, que suma los bloques de `..` tamb
 `.`, la raíz: exFAT no guarda su fecha, y Linux le da la hora en que se montó (`exfat_read_root`).
 Todo lo demás de la raíz, y todo `ls -la` de cada carpeta de dentro (con sus `.` y `..`), sí.
 
+**Nota** (2026-11-21, tras el segundo arranque de desarrollo): por lo mismo, en exFAT tampoco se
+compara el `..` de las carpetas que están justo debajo de la raíz: es la raíz, con la hora del
+montaje de cada sistema. En ese arranque fueron las dos únicas líneas distintas de 109
+(`Carpeta/..` y `Fotos del verano/..`). `fat` da ahora a la raíz de exFAT la hora en que se montó,
+como Linux.
+
 ### A3 · Instalar programas de Ubuntu
 
 Que la persona pueda instalar programas del archivo de Ubuntu. `helix-get instalar <paquete>` (y una

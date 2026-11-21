@@ -146,7 +146,7 @@ pub fn run_d8(r: &mut Report) {
         });
     r.check("D8", 4, "pulled out without ejecting", eio && goes_on && back && same, format_args!(
         "the program reading it got EIO ({}); /media/Memoria said {:?} after; the system went on ({}); plugged in again, it is mounted again and reads the same ({})",
-        ok(eio), after.lines().next().unwrap_or(""), ok(goes_on), ok(back && same)));
+        ok(eio), after.lines().find(|l| l.contains("Memoria")).unwrap_or(""), ok(goes_on), ok(back && same)));
 
     // D8.5: measured, not judged.
     let line = dd.lines().find(|l| l.starts_with("D8 helix read ")).unwrap_or("");
