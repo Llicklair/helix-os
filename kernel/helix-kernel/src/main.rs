@@ -115,6 +115,8 @@ mod tests_u2;
 // I1: the disks, and one of them whole for the installer the person approved; and its boot test.
 mod disks;
 mod tests_i1;
+// ampliacion.md, X1: the boot test of the programs of X11.
+mod tests_x1;
 
 use helix_bootinfo::{BootInfo, MAGIC};
 

@@ -124,6 +124,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_c1::run(&mut r);
         verdict(r)
     }
+    // ampliacion.md, X1: the boot of the programs of X11 (kernel/x1.sh).
+    if crate::tests_x1::boot() {
+        arch::enable_interrupts();
+        crate::tests_x1::run(&mut r);
+        verdict(r)
+    }
     // Hito N15: the boot of the network (kernel/n15.sh).
     if crate::tests_n15::boot() {
         arch::enable_interrupts();
