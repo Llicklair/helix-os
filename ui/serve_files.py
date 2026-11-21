@@ -12,6 +12,11 @@ Writes go in one go (a temporary file in the same folder, fsync, rename over it,
 folder); the trash is freedesktop.org's (Trash 1.0, ~/.local/share/Trash, files/ and info/ with
 .trashinfo files); and the usual folders are the XDG user dirs (~/.config/user-dirs.dirs), in
 Spanish when there is no such file. Only Python's standard library, as serve.py.
+
+D8 (docs/ampliacion.md): the USB sticks too, at /media/<name>. Their paths are absolute and only
+those, "/media/<name>/...", with the same checks against their stick's folder; GET /files/media
+says which there are, and POST /files/eject ejects one (umount2, through ctypes: no program runs).
+There is no trash on a stick.
 """
 
 import errno
@@ -27,6 +32,7 @@ import urllib.parse
 import serve_guard
 
 HOME = None          # the home, resolved (realpath); None: no real files (the prototype)
+MEDIA = "/media"     # D8: where the USB sticks are
 TRASH = None         # HOME/.local/share/Trash
 USER = None
 MAX_TEXT = 8 * 1024 * 1024
@@ -82,8 +88,30 @@ def configure(home):
 
 # --- Paths ------------------------------------------------------------------------------------
 def inside(real):
-    """Whether a resolved path is the home or under it."""
+    """Whether a resolved path is the home or under it (D8: or a stick's, under /media)."""
+    if real.startswith(os.path.realpath(MEDIA) + os.sep):
+        return True
     return real == HOME or real.startswith(HOME.rstrip(os.sep) + os.sep)
+
+
+def stick_of(path):
+    """D8: for a path of a stick, "/media/<name>[/...]", (its stick's folder, its parts below it);
+    None for any other path."""
+    if not isinstance(path, str) or not path.startswith(MEDIA + "/") or len(path) > 4096:
+        return None
+    parts = path[len(MEDIA) + 1:].split("/")
+    if not all(valid_name(p) for p in parts):
+        raise Refused(400, "bad path")
+    stick = os.path.join(MEDIA, parts[0])
+    if os.path.realpath(stick) != stick or not os.path.isdir(stick):
+        raise Refused(404, "ENOENT")
+    return stick, parts[1:]
+
+
+def below(path):
+    """The parts of a path below its root: the home's, or (D8) its stick's."""
+    s = stick_of(path)
+    return s[1] if s else parts_of(path)
 
 
 def valid_name(name):
@@ -108,22 +136,26 @@ def resolve(path, follow=True):
     """The absolute path of `path` in the home. With `follow`, every link resolved (what is read
     or written); without, its last part as it is (what is renamed, moved or trashed), and only
     its folder resolved. Anything that ends outside the home is refused."""
-    parts = parts_of(path)
+    s = stick_of(path)
+    root, parts = s if s else (HOME, parts_of(path))
+    within = lambda real: real == root or real.startswith(root.rstrip(os.sep) + os.sep)
     if not parts:
-        return HOME
+        return root
     if follow:
-        real = os.path.realpath(os.path.join(HOME, *parts))
-        if not inside(real):
+        real = os.path.realpath(os.path.join(root, *parts))
+        if not within(real):
             raise Refused(403, "outside")
         return real
-    folder = os.path.realpath(os.path.join(HOME, *parts[:-1]))
-    if not inside(folder):
+    folder = os.path.realpath(os.path.join(root, *parts[:-1]))
+    if not within(folder):
         raise Refused(403, "outside")
     return os.path.join(folder, parts[-1])
 
 
 def relative(full):
-    """A path under the home, as the page names it."""
+    """A path under the home, as the page names it (D8: a stick's, absolute)."""
+    if full.startswith(MEDIA + os.sep):
+        return full.replace(os.sep, "/")
     rel = os.path.relpath(full, HOME)
     return "" if rel == "." else rel.replace(os.sep, "/")
 
@@ -285,7 +317,7 @@ def write(path, text, mode, expect):
         raise Refused(400, "bad text") from None
     if len(data) > MAX_TEXT:
         raise Refused(413, "EFBIG")
-    parts = parts_of(path)
+    parts = below(path)
     if not parts:
         raise Refused(400, "EISDIR")
     full = resolve(path, follow=(mode == "replace"))
@@ -374,7 +406,7 @@ def image_type(name, head):
 
 def raw(h, path):
     """An image's bytes, with its type and a CSP of its own: a SVG opened as a page runs nothing."""
-    parts = parts_of(path)
+    parts = below(path)
     fd, st = open_file(path, MAX_IMAGE)
     try:
         head = os.read(fd, 4096)
@@ -413,10 +445,15 @@ def listing(path):
 
 
 def folders(path, depth=3, most=500):
-    """The folders under `path`, for Mover and Copiar: not the hidden ones, nor through links."""
+    """The folders under `path`, for Mover and Copiar: not the hidden ones, nor through links. D8:
+    from the home, each stick and its folders too."""
     start = resolve(path)
     out = []
     level = [start]
+    if path == "":
+        for s in sticks():
+            out.append(s["path"])
+            level.append(s["path"])
     for _ in range(depth):
         below = []
         for folder in level:
@@ -482,7 +519,7 @@ def find(query, content):
 
 # --- Folders: make, rename, move, copy ---------------------------------------------------------------
 def make_folder(path, free):
-    parts = parts_of(path)
+    parts = below(path)
     if not parts:
         raise Refused(409, "EEXIST")
     full = resolve(path, follow=False)
@@ -506,7 +543,7 @@ def rename(path, name):
     if not valid_name(name):
         raise Refused(400, "bad name")
     full = resolve(path, follow=False)
-    if not parts_of(path):
+    if not below(path):
         raise Refused(409, "place")
     os.lstat(full)
     check_movable(full)
@@ -537,7 +574,7 @@ def destination(to):
 
 
 def move(path, to, name):
-    if not parts_of(path):
+    if not below(path):
         raise Refused(409, "place")
     full = resolve(path, follow=False)
     os.lstat(full)
@@ -586,7 +623,7 @@ def copy_entry(src, dst):
 
 
 def copy(path, to, name):
-    if not parts_of(path):
+    if not below(path):
         raise Refused(400, "place")
     full = resolve(path, follow=False)
     os.lstat(full)
@@ -625,7 +662,9 @@ def trash_dirs():
 
 def trash(path):
     """Into the trash: info/N.trashinfo first, made with O_EXCL (it keeps the name N), then the
-    entry renamed to files/N."""
+    entry renamed to files/N. D8: nothing of a stick (its trash would be another disk's)."""
+    if stick_of(path):
+        raise Refused(409, "stick trash")
     if not parts_of(path):
         raise Refused(409, "place")
     full = resolve(path, follow=False)
@@ -765,6 +804,32 @@ def empty():
     return {"ok": True, "removed": removed}
 
 
+def sticks():
+    """D8: the USB sticks there are: their folders in /media that answer (one pulled out does not)."""
+    try:
+        names = sorted(os.listdir(MEDIA))
+    except OSError:
+        return []
+    return [{"name": n, "path": f"{MEDIA}/{n}"} for n in names if os.path.isdir(os.path.join(MEDIA, n))]
+
+
+def eject(name):
+    """D8: a stick ejected (umount2 of its folder, as `umount` does): what was written is on it, and
+    it can be taken out. Only its owner may (the kernel says EPERM to anyone else)."""
+    if not valid_name(name) or not os.path.isdir(os.path.join(MEDIA, name)):
+        raise Refused(404, "ENOENT")
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        umount2 = libc.umount2
+    except (ImportError, OSError, AttributeError):
+        raise Refused(501, "no eject")
+    if umount2(os.fsencode(os.path.join(MEDIA, name)), 0) != 0:
+        e = ctypes.get_errno()
+        raise OSError(e, os.strerror(e))
+    return {"ok": True}
+
+
 def info():
     places = ensure_places()
     trash_dirs()
@@ -804,6 +869,7 @@ def handle(h, method, path, query):
                 "/files/trash": lambda: trash_list(),
                 "/files/folders": lambda: folders(q.get("path", "")),
                 "/files/find": lambda: find(q.get("q", ""), q.get("content") == "1"),
+                "/files/media": lambda: {"sticks": sticks()},
             }
             if path == "/files/raw":
                 return raw(h, q.get("path", ""))
@@ -819,6 +885,7 @@ def handle(h, method, path, query):
                 "/files/restore": lambda: restore(d.get("name")),
                 "/files/delete": lambda: delete(d.get("name")),
                 "/files/empty": lambda: empty(),
+                "/files/eject": lambda: eject(d.get("name")),
             }
         else:
             what = {}

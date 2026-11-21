@@ -21,6 +21,14 @@ rm -rf "$DEST" && mkdir -p "$DEST"
 done
 dpkg-deb -x "$OUT/packages/$LIBC_DEB" "$DEST"
 dpkg-deb -x "$OUT/packages/$LIBSSL_DEB" "$DEST"
+# ampliacion.md, A3: the packages this tree has whole, for helix-get's dependencies, in the format of
+# /var/lib/dpkg/status.
+mkdir -p "$DEST/var/lib/helix-get"
+{ cat "$K/n13-debs.txt"; cat "$K"/apps/*.txt 2> /dev/null || true; } | grep -v '^#' | grep . | while read -r sha pool; do
+  echo "$OUT/packages/$(basename "$pool")"
+done | { cat; echo "$OUT/packages/$LIBC_DEB"; echo "$OUT/packages/$LIBSSL_DEB"; } | while read -r deb; do
+  dpkg-deb -f "$deb" Package Version Architecture Multi-Arch Provides && echo
+done > "$DEST/var/lib/helix-get/system"
 # glibc's loader and libc once, those of N6 (/lib64, /lib/x86_64-linux-gnu): a rule of the law on
 # a path names the only copy (AGENTS.md). Found in N15's normal boots (R7): with N6.4's law
 # against /lib/x86_64-linux-gnu/libc.so.6, the loader went on to this tree's copy in /usr/lib.
@@ -36,6 +44,10 @@ rm -rf "$DEST/etc/init.d" "$DEST/etc/cron.daily" "$DEST/etc/logrotate.d" "$DEST/
 rm -f "$DEST/usr/share/applications/debian-uxterm.desktop"
 tar -xf "$OUT/n13/generated.tar" -C "$DEST"
 install -D -m 0755 "$OUT/n13/helix-kiosk" "$DEST/usr/bin/helix-kiosk"
+# ampliacion.md, J1: Hélix's browser, its entry in Inicio and its icon.
+install -D -m 0755 "$OUT/n13/helix-web" "$DEST/usr/bin/helix-web"
+install -D -m 0644 "$K/helix-web/helix-web.desktop" "$DEST/usr/share/applications/helix-web.desktop"
+install -D -m 0644 "$K/helix-web/helix-web.svg" "$DEST/usr/share/icons/hicolor/scalable/apps/helix-web.svg"
 mkdir -p "$DEST/usr/share/helix/ui"
 # Every file of the shell (its pages, styles, modules and their server, which imports the modules
 # of each area), but not the state a person keeps on the development machine (*.local.json).

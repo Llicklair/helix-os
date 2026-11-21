@@ -22,9 +22,11 @@
 //!   helix-display              the server
 //!   helix-display ctl ORDER... an order to the running server, and its answer
 
+mod constraints;
 mod ctl;
 mod deco;
 mod input;
+mod listen;
 mod paint;
 mod screen;
 mod seat;
@@ -51,7 +53,7 @@ use wm::{Effect, Mode, Rect};
 const KEYMAP: &str = include_str!("../keymap-us.xkb");
 
 /// The globals, as (name, interface, version): a name is its place here, plus one.
-const GLOBALS: [(&str, u32); 10] = [
+const GLOBALS: [(&str, u32); 12] = [
     ("wl_compositor", 4),
     ("wl_shm", 1),
     ("wl_seat", 6),
@@ -61,6 +63,9 @@ const GLOBALS: [(&str, u32); 10] = [
     ("wl_subcompositor", 1),
     ("zxdg_decoration_manager_v1", 1),
     ("org_kde_kwin_server_decoration_manager", 1),
+    // W2: what Wine's Wayland driver will not start without (constraints.rs).
+    ("zwp_pointer_constraints_v1", 1),
+    ("zwp_relative_pointer_manager_v1", 1),
     // X1: only for the Wayland connections of an Xwayland (xwm.rs).
     ("xwayland_shell_v1", 1),
 ];
@@ -101,6 +106,12 @@ enum Kind {
     Decoration,
     KdeManager,
     KdeDecoration,
+    // W2 (constraints.rs).
+    ConstraintsManager,
+    LockedPointer,
+    ConfinedPointer,
+    RelativeManager,
+    RelativePointer,
     XwaylandShell,
     XwaylandSurface,
 }
@@ -129,6 +140,10 @@ struct Client {
     surfaces: HashMap<u32, Surface>,
     positioners: HashMap<u32, wm::Positioner>,
     gone: bool,
+    /// W2 (listen.rs): it came by a socket the session handed over, whose programs draw their own
+    /// frame, and the app_id its windows get while they say none.
+    program_frame: bool,
+    app_hint: String,
 }
 
 /// An event being written: the object, the opcode, then its arguments.
@@ -204,6 +219,24 @@ impl Args<'_> {
 }
 
 impl Client {
+    fn new(stream: UnixStream) -> Client {
+        Client {
+            stream,
+            input: Vec::new(),
+            fds: VecDeque::new(),
+            out: Vec::new(),
+            out_fds: Vec::new(),
+            objects: HashMap::from([(1, Object { kind: Kind::Display, version: 1, surface: 0 })]),
+            pools: HashMap::new(),
+            buffers: HashMap::new(),
+            surfaces: HashMap::new(),
+            positioners: HashMap::new(),
+            gone: false,
+            program_frame: false,
+            app_hint: String::new(),
+        }
+    }
+
     fn send(&mut self, ev: Ev) {
         self.out.extend_from_slice(&ev.done());
     }
@@ -259,28 +292,13 @@ impl Client {
 struct Control {
     stream: UnixStream,
     input: Vec<u8>,
-    /// X1: the descriptors that came with its bytes (`xwayland` brings two).
-    fds: VecDeque<RawFd>,
     out: Vec<u8>,
     watching: bool,
     gone: bool,
-}
-
-/// A Wayland client on `stream` (X1: an Xwayland's, handed over on the control socket).
-fn new_client(stream: UnixStream) -> Client {
-    Client {
-        stream,
-        input: Vec::new(),
-        fds: VecDeque::new(),
-        out: Vec::new(),
-        out_fds: Vec::new(),
-        objects: HashMap::from([(1, Object { kind: Kind::Display, version: 1, surface: 0 })]),
-        pools: HashMap::new(),
-        buffers: HashMap::new(),
-        surfaces: HashMap::new(),
-        positioners: HashMap::new(),
-        gone: false,
-    }
+    /// W2: the descriptors that came beside its lines (X1: `xwayland` brings two), and the display
+    /// socket it handed over.
+    fds: VecDeque<RawFd>,
+    handed: Option<listen::Handed>,
 }
 
 struct Server {
@@ -422,6 +440,13 @@ impl Server {
                 cl.new_object(reg, Kind::Registry, 1, 0)?;
                 for (i, (name, v)) in GLOBALS.iter().enumerate() {
                     if *name == "xwayland_shell_v1" && !xwayland {
+                        continue;
+                    }
+                    // X1: with W2's relative pointer, an X program lost its Ctrl+click after the
+                    // pointer had left its window and come back (xterm's menu, in x1-host.sh;
+                    // the relative motion of a move goes to the client the pointer leaves). The
+                    // pointer is never locked here (constraints.rs): Xwayland goes without both.
+                    if xwayland && matches!(*name, "zwp_relative_pointer_manager_v1" | "zwp_pointer_constraints_v1") {
                         continue;
                     }
                     cl.send(Ev::new(reg, 0).u(i as u32 + 1).s(name).u(*v));
@@ -636,13 +661,19 @@ impl Server {
                 }
                 cl.new_object(t, Kind::Toplevel, version, s)?;
                 let win = self.wm.add();
+                let (program_frame, hint) = (self.client(c).program_frame, self.client(c).app_hint.clone());
                 let surf = self.client(c).surface(s)?;
                 surf.role = Role::Toplevel;
                 surf.toplevel = Some(t);
                 surf.win = Some(win);
-                let decorated = surf.deco != Deco::Client;
+                let decorated = surf.deco != Deco::Client && !program_frame;
                 self.windows.insert(win, (c, s));
                 self.wm.set_decorated(win, decorated);
+                if !hint.is_empty() {
+                    self.client(c).surface(s)?.app_id = hint.clone();
+                    let fx = self.wm.set_app_id(win, &hint);
+                    self.apply(fx);
+                }
             }
             (Kind::XdgSurface, 2) => {
                 let (p, parent, positioner) = (a.u()?, a.u()?, a.u()?);
@@ -758,7 +789,9 @@ impl Server {
                 self.x11_serial(c, object_surface, lo as u64 | (hi as u64) << 32);
             }
             (k, op) => {
-                return Err(format!("request {op} to a {}, not known", name_of(k)));
+                if !self.constraints_request(c, id, k, op, args)? {
+                    return Err(format!("request {op} to a {}, not known", name_of(k)));
+                }
             }
         }
         Ok(())
@@ -830,7 +863,8 @@ impl Server {
             cl.send(Ev::new(d, 0).u(if deco == Deco::Client { 1 } else { 2 }));
         }
         if let Some(w) = win {
-            let fx = self.wm.set_decorated(w, deco != Deco::Client);
+            let program_frame = self.client(c).program_frame;
+            let fx = self.wm.set_decorated(w, deco != Deco::Client && !program_frame);
             self.apply(fx);
             if object.is_some() {
                 self.send_configure(w);
@@ -872,6 +906,8 @@ impl Server {
                 // Server (2): helix-display draws the frames.
                 cl.send(Ev::new(new, 0).u(2));
             }
+            "zwp_pointer_constraints_v1" => cl.new_object(new, Kind::ConstraintsManager, v, 0)?,
+            "zwp_relative_pointer_manager_v1" => cl.new_object(new, Kind::RelativeManager, v, 0)?,
             "xwayland_shell_v1" => {
                 if !self.x11_client(c) {
                     return Err("xwayland_shell_v1 is only for an Xwayland".into());
@@ -1348,6 +1384,7 @@ impl Server {
                 Ok(self.wm.set_area(r))
             }
             ctl::Order::Top(rects) => Ok(self.wm.set_top(rects)),
+            ctl::Order::Listen { .. } => Err("listen comes with a socket's descriptor"),
         };
         match result {
             Ok(fx) => {
@@ -1361,11 +1398,15 @@ impl Server {
 
     /// Reads and answers what control connection `k` sent.
     fn control(&mut self, k: usize) {
-        // X1: with the descriptors that come along (SCM_RIGHTS).
+        // W2: with recvmsg, for the descriptor `listen` brings.
+        let fd = self.controls[k].stream.as_raw_fd();
         let conn = &mut self.controls[k];
-        let n = sys::recv(conn.stream.as_raw_fd(), &mut conn.input, &mut conn.fds);
+        let n = sys::recv(fd, &mut conn.input, &mut conn.fds);
         if n == 0 || (n < 0 && n != -sys::EAGAIN && n != -sys::EINTR) {
             conn.gone = true;
+            return;
+        }
+        if n < 0 {
             return;
         }
         loop {
@@ -1379,16 +1420,18 @@ impl Server {
             let line: Vec<u8> = self.controls[k].input.drain(..=end).collect();
             let text = String::from_utf8_lossy(&line[..line.len() - 1]).into_owned();
             let mut watching = self.controls[k].watching;
-            let answer = match text.strip_prefix("xwayland ") {
+            let answer = if let Some(display) = text.strip_prefix("xwayland ") {
                 // X1: an Xwayland's two connections (xwm.rs).
-                Some(display) => {
-                    let fds: Vec<RawFd> = self.controls[k].fds.drain(..).collect();
-                    match self.x11_adopt(display.trim(), fds) {
-                        Ok(()) => "ok\n".to_string(),
-                        Err(e) => format!("error {e}\n"),
-                    }
+                let fds: Vec<RawFd> = self.controls[k].fds.drain(..).collect();
+                match self.x11_adopt(display.trim(), fds) {
+                    Ok(()) => "ok\n".to_string(),
+                    Err(e) => format!("error {e}\n"),
                 }
-                None => self.order(&text, &mut watching),
+            } else {
+                match ctl::parse(&text) {
+                    Ok(ctl::Order::Listen { program_frame, app_id }) => self.listen(k, program_frame, app_id),
+                    _ => self.order(&text, &mut watching),
+                }
             };
             let conn = &mut self.controls[k];
             conn.watching = watching;
@@ -1429,6 +1472,11 @@ fn name_of(k: Kind) -> &'static str {
         Kind::KdeDecoration => "org_kde_kwin_server_decoration",
         Kind::XwaylandShell => "xwayland_shell_v1",
         Kind::XwaylandSurface => "xwayland_surface_v1",
+        Kind::ConstraintsManager => "zwp_pointer_constraints_v1",
+        Kind::LockedPointer => "zwp_locked_pointer_v1",
+        Kind::ConfinedPointer => "zwp_confined_pointer_v1",
+        Kind::RelativeManager => "zwp_relative_pointer_manager_v1",
+        Kind::RelativePointer => "zwp_relative_pointer_v1",
     }
 }
 
@@ -1578,6 +1626,9 @@ fn main() {
         let live: Vec<usize> = (0..server.clients.len()).filter(|&c| server.clients[c].is_some()).collect();
         fds.extend(live.iter().map(|&c| (server.clients[c].as_ref().unwrap().stream.as_raw_fd(), POLLIN)));
         fds.extend(server.controls.iter().map(|k| (k.stream.as_raw_fd(), POLLIN)));
+        let polled = server.controls.len();
+        let handed = server.handed_fds();
+        fds.extend(handed.iter().map(|&(_, fd)| (fd, POLLIN)));
         // X1: the window manager's connection to each Xwayland.
         let xpolled = server.x11_poll();
         let xbase = fds.len();
@@ -1605,19 +1656,7 @@ fn main() {
         if got[0] != 0 {
             while let Ok((stream, _)) = listener.accept() {
                 let _ = stream.set_nonblocking(true);
-                server.clients.push(Some(Client {
-                    stream,
-                    input: Vec::new(),
-                    fds: VecDeque::new(),
-                    out: Vec::new(),
-                    out_fds: Vec::new(),
-                    objects: HashMap::from([(1, Object { kind: Kind::Display, version: 1, surface: 0 })]),
-                    pools: HashMap::new(),
-                    buffers: HashMap::new(),
-                    surfaces: HashMap::new(),
-                    positioners: HashMap::new(),
-                    gone: false,
-                }));
+                server.clients.push(Some(Client::new(stream)));
             }
         }
         if got[1] != 0 {
@@ -1629,10 +1668,11 @@ fn main() {
                 server.controls.push(Control {
                     stream,
                     input: Vec::new(),
-                    fds: VecDeque::new(),
                     out: Vec::new(),
                     watching: false,
                     gone: false,
+                    fds: VecDeque::new(),
+                    handed: None,
                 });
             }
         }
@@ -1663,6 +1703,7 @@ fn main() {
                             p.1 = (p.1 + pending[i].3).clamp(0, h as i32 - 1);
                             pending[i] = (None, None, 0, 0);
                             if p != server.pointer {
+                                server.relative_motion(server.pointer, p);
                                 server.moved(p);
                             }
                         }
@@ -1681,9 +1722,14 @@ fn main() {
             }
         }
         let base = base + live.len();
-        for k in 0..server.controls.len() {
+        for k in 0..polled {
             if got.get(base + k).is_some_and(|&g| g != 0) {
                 server.control(k);
+            }
+        }
+        for (j, &(k, _)) in handed.iter().enumerate() {
+            if got.get(base + polled + j).is_some_and(|&g| g != 0) {
+                server.accept_handed(k);
             }
         }
         // X1: what the Xwaylands said, and what wm.rs wants told to them.

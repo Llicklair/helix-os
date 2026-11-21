@@ -507,15 +507,15 @@ paralelo, y probarlo al final: arrancar y probar cada pieza por separado lleva d
 | Pieza | Qué es | Estado |
 |---|---|---|
 | N13 | El escritorio carga sobre el núcleo propio (`docs/nucleo.md`, criterios E1 a E8, sin cambios) | en construcción |
-| B1 | Arrancar en el escritorio: el sistema arranca en la pantalla de entrada, y la consola queda detrás | por construir |
+| B1 | Arrancar en el escritorio: el sistema arranca en la pantalla de entrada, y la consola queda detrás | construida (falta su tanda) |
 | L1 | Entrar desde el escritorio: la pantalla de entrada con las personas de U1, y la sesión de cada una | por construir |
-| U2 | Cambiar la contraseña, y cuentas nuevas con la aprobación de la persona | por construir |
+| U2 | Cambiar la contraseña, y cuentas nuevas con la aprobación de la persona | construida (falta su tanda) |
 | R2 | El escritorio con la red: su indicador y su panel | por construir |
 | S2 | Los ajustes del sistema, de verdad: sonido, fecha y hora, energía, «Acerca de» y el Monitor | por construir |
 | F1 | Archivos y Notas sobre los ficheros de verdad, los de la casa de cada persona | por construir |
 | T1 | Una terminal de verdad en el escritorio: el intérprete de la persona, por un pseudoterminal | por construir |
-| C1 | Ventanas de programas: `helix-display` compone varias, y el escritorio las ve | por construir |
-| I1 | Un instalador: el sistema sellado y el volumen de datos, a un disco vacío, y arrancar de él | por construir |
+| C1 | Ventanas de programas: `helix-display` compone varias, y el escritorio las ve | construida (falta su tanda) |
+| I1 | Un instalador: el sistema sellado y el volumen de datos, a un disco vacío, y arrancar de él | construida (falta su tanda) |
 | H1 | Sonido en un PC: Intel HD Audio, debajo del servidor de D4 | por construir |
 
 ## La quinta tanda: los programas de los grandes (desde el 2026-11-21)
@@ -546,11 +546,11 @@ tanda. Además:
 |---|---|---|
 | Z1 | El escritorio, ligero: que pintarlo no se coma la CPU | por construir |
 | X1 | Programas de X11: Xwayland, y `helix-display` como gestor de ventanas X | construida: su prueba pasa en su rama |
-| W2 | Programas de Windows con ventana: Wine en el escritorio | por construir |
+| W2 | Programas de Windows con ventana: Wine en el escritorio | construida (falta su tanda) |
 | O1 | Aplicaciones de GNOME de verdad: el editor y la calculadora, con su bus y el portapapeles | por construir |
-| J1 | El navegador de Hélix: páginas de verdad, por HTTPS | por construir |
-| D8 | Memorias USB: almacenamiento masivo, FAT32 y exFAT | por construir |
-| A3 | Instalar programas de Ubuntu, con la firma del archivo y la aprobación de la persona | por construir |
+| J1 | El navegador de Hélix: páginas de verdad, por HTTPS | construida (falta su tanda) |
+| D8 | Memorias USB: almacenamiento masivo, FAT32 y exFAT | construida (falta su tanda) |
+| A3 | Instalar programas de Ubuntu, con la firma del archivo y la aprobación de la persona | construida (falta su tanda) |
 
 ### Z1 · El escritorio, ligero
 
@@ -800,6 +800,10 @@ Lo que cambió al construirlo, y por qué:
   bit de ejecución de BusyBox antes del `cpio` (por la carpeta de Windows llegaba 0644, y Linux no
   encontraba `init`).
 - **`xev` se compara sin `serial` ni el primer número de `keys:`** (la nota de arriba).
+- **Al juntar `tanda5` (con W2)**: a un Xwayland no se le ofrecen `zwp_relative_pointer_manager_v1` ni
+  `zwp_pointer_constraints_v1`. Con el puntero relativo, `xterm` perdía su Ctrl+clic después de que el
+  ratón saliera de su ventana y volviera (el menú de `x1-host.sh`): el movimiento relativo de cada paso
+  va al cliente que el ratón deja. `helix-display` nunca bloquea el puntero, y X11 tiene el absoluto.
 
 Lo que se probó, en el anfitrión:
 - **Las pruebas de Rust de `helix-display`**: 33, las de `x11proto.rs` (6) entre ellas, compiladas para
@@ -856,6 +860,190 @@ entrada):
 - **W2.3 Cerrar.** El botón de cerrar del marco le llega como `WM_CLOSE`, el programa termina con 0, y
   no queda ningún proceso de Wine de esa persona salvo `wineserver`, que se va solo.
 
+**Diseño** (fijado el 2026-11-21, antes de construirlo).
+
+*Lo que se miró antes*, en un contenedor de Ubuntu 24.04 con su Wine (9.0~repack-4build3) sobre este
+`helix-display`, pintando en un fichero, con la entrada por la FIFO de C1, y leyendo el código de Wine
+9.0 (el `wine_9.0~repack.orig.tar.xz` de Ubuntu):
+- **El driver de Wayland está en `libwine`**: `x86_64-windows/winewayland.drv` y
+  `x86_64-unix/winewayland.so`, con `libwayland-client0`, `libxkbcommon0` y `libxkbregistry0`. No se usa
+  si no se pide: la lista de drivers por defecto de Wine 9.0 es `mac,x11` (`programs/explorer/desktop.c`).
+  Se elige con la clave `HKCU\Software\Wine\Drivers`, `Graphics` = `wayland`.
+- **No arranca sin dos protocolos que `helix-display` no tiene**: `zwp_pointer_constraints_v1` y
+  `zwp_relative_pointer_manager_v1` («Wayland compositor doesn't support …», `wayland.c`, y el driver no
+  carga). `wl_subcompositor` (de C1) también lo pide. `wp_viewporter` lo usa si está, solo para escalar y
+  para la subsuperficie de OpenGL y Vulkan.
+- **Con esos dos, funciona**: `notepad.exe` sale en su ventana, recibe el teclado (escribe «hola») y
+  Ctrl+S abre «Guardar como» en otra ventana. Se conectan tres procesos de Wine (`explorer.exe`, que
+  carga el driver antes que nadie, y el programa entre ellos).
+- **Wine dibuja su propio marco**: la superficie es la ventana de Win32 entera, con su barra de título,
+  sus botones y sus bordes. No usa `xdg-decoration`, y no manda ni título ni `app_id`. Su barra de título
+  pide `xdg_toplevel.move`, sus bordes `resize`, maximizar `set_maximized`, y `xdg_toplevel.close` le llega
+  como `SC_CLOSE`, que acaba en `WM_CLOSE`. Con el marco de `helix-display` alrededor salen dos barras de
+  título, y la de `helix-display`, vacía.
+- **Sin `fonts-wine`** (en Ubuntu es solo una recomendación de `libwine`) los botones del título salen
+  como «0 1 r» (falta Marlett) y la letra es DejaVu, no la Tahoma de Wine.
+- **Sin las reglas de `xkb-data`** (`/usr/share/X11/xkb/rules/evdev.xml`) Wine no tiene teclado:
+  `libxkbregistry` las lee al empezar.
+- **Los menús y los avisos** de Wine 9.0 son ventanas de nivel superior como las demás: cada una sale como
+  otra `xdg_toplevel`, y `helix-display` la coloca donde coloca las ventanas. Wine no las pone como
+  subsuperficies hasta versiones posteriores a la de Ubuntu 24.04.
+- **«Guardar como» se abre en la carpeta actual del programa**: en `comdlg32` de Wine 9.0
+  (`filedlg.c`, paso 6) la condición va al revés, y con «Documentos» y «Escritorio» existentes acaba en
+  la carpeta actual.
+- **El nombre de la persona** lo saca Wine de la cuenta de Linux (`USERNAME`, `C:\users\NOMBRE`, y crea
+  esa carpeta), pero el registro que hizo `wineboot` dice las carpetas del usuario que lo hizo
+  (`TEMP` y las «Shell Folders», en `user.reg`, `system.reg` y `userdef.reg`).
+
+*Las decisiones:*
+- **El driver de Wayland, no el de X11.** Basta para W2.1 a W2.3 y no depende de X1, que se construye a
+  la vez. El de X11 sobre el Xwayland de X1 colocaría los menús como Wine quiere; queda para cuando
+  haga falta, sin tocar nada de esto (otra clave `Graphics`).
+- **El marco es el de Wine.** Es el de un programa de Windows, con su título, y es lo que hace su driver;
+  el de `helix-display` encima sería un segundo marco, sin título. El botón de cerrar de W2.3 es el de
+  la barra de título de Wine. `helix-display` no pone marco a las ventanas de un programa cuyo `.desktop`
+  dice que el marco es suyo (abajo).
+- **Una conexión al escritorio para cada lanzamiento.** Wine abre varias conexiones, una por proceso con
+  ventanas. En la sesión de una persona (L1) el socket de `helix-display` es de la cuenta del sistema, y
+  cada programa recibe una sola conexión (`WAYLAND_SOCKET`); con Wine no sirve: los procesos hijos heredan
+  la variable, y solo el primero se queda la conexión. Así que `serve.py` hace, para cada programa así,
+  un socket que escucha, suyo, en `$XDG_RUNTIME_DIR` (0700), y se lo da a `helix-display` por la conexión
+  de control. `helix-display` acepta ahí, y a esos clientes no les pone marco y les da el `app_id` del
+  `.desktop` si no dicen el suyo. Sirve igual dentro y fuera de una sesión.
+- **El prefijo es de la persona**, en `~/.wine`, y se hace la primera vez desde una plantilla del disco
+  sellado, de solo lectura, sin copiar los DLL.
+
+*Lo que se añade:*
+- **`helix-display`**:
+  - `constraints.rs`: `zwp_pointer_constraints_v1` (versión 1): toma los objetos y no los activa nunca
+    (el protocolo lo permite: lo diría con `locked` o `confined`, que no llegan), y el puntero sigue
+    siendo de la persona; y `zwp_relative_pointer_manager_v1` (versión 1): `relative_motion` a los
+    punteros relativos del cliente que tiene el ratón.
+  - `listen.rs`: una orden nueva de la conexión de control, **`listen MARCO APP_ID`**, con el descriptor de
+    un socket que escucha (`SCM_RIGHTS`). `MARCO` es `program` (el programa dibuja el suyo) o `helix`;
+    `APP_ID`, el de sus ventanas mientras no digan otro, o `-`. Responde `ok` o `error POR QUÉ` (sin
+    descriptor, si no escucha, o si esa conexión ya dio uno). Mientras esa conexión de control siga abierta,
+    `helix-display` acepta clientes en ese socket; al cerrarla, deja de aceptar (los que ya entraron siguen).
+  - En `main.rs`, lo mínimo: los dos globales, sus clases de objeto, el descriptor que llega con una línea
+    de control, los sockets de las conexiones de control en el `poll`, y que una `xdg_toplevel` de esos
+    clientes vaya sin marco y con ese `app_id`.
+- **`serve.py`** (`ui/serve_windows.py`): un `.desktop` con **`X-Helix-Frame=program`** se lanza así: el
+  socket `$XDG_RUNTIME_DIR/helix-app-N`, `listen program ID` por una conexión de control propia (en una
+  sesión, la que da `helix-session`, como para la barra de tareas), y el programa con
+  `WAYLAND_DISPLAY=helix-app-N` y sin `WAYLAND_SOCKET`. Cuando el programa termina, el hilo que lo recoge
+  cierra esa conexión y borra el socket. Si `helix-display` no acepta la orden, el programa se lanza como
+  hasta ahora.
+- **`helix-wine PROGRAMA [ARGUMENTOS...]`** (`/usr/bin/helix-wine`, un guion del `sh` de BusyBox,
+  `kernel/helix-wine.sh`), lo que ejecutan los `.desktop`:
+  - el prefijo es `~/.wine`. Si no está, o es de otra plantilla (`.helix-template` distinto), lo hace desde
+    `/usr/lib/helix/wine-prefix`: `dosdevices` (`c:` a `../drive_c`, `z:` a `/`), las carpetas de `drive_c`
+    de verdad y cada fichero un enlace al de la plantilla (en el disco sellado: Wine los lee y carga su
+    código desde ahí, nada de la capa escribible), y el registro copiado, con el usuario de la plantilla
+    cambiado por el de la persona. «Documentos» de Windows (`C:\users\NOMBRE\Documents`) es un enlace a
+    `~/Documentos`. Si cambia la plantilla, rehace los enlaces y deja el registro de la persona;
+  - el programa corre en `~/Documentos` (así «Guardar como» empieza ahí, lo mismo que en Windows desde la
+    carpeta de la persona), con `WINEPREFIX`, `WINEDEBUG=-all`, y su salida (la del programa y la de Wine)
+    a `$XDG_RUNTIME_DIR/helix-wine-NOMBRE.log`, con una última línea `helix-wine: NOMBRE ended with N`.
+- **La plantilla del prefijo** (`/usr/lib/helix/wine-prefix`): la hace `lab/wine/prefix.sh` con el mismo
+  `wineboot` que el prefijo de N10 (que no cambia): una copia de `/wine/pfx` con la clave `Graphics` puesta
+  por el `reg` de Wine, y `.helix-template`. En el disco, todas sus carpetas y solo los ficheros que usan
+  las pruebas de W2 (`kernel/w2-prefix.txt`), como hace N10 (`kernel/wine-prefix.txt`).
+- **Los ficheros de Wine para las ventanas**: `kernel/w2-files.txt` (SHA-256 y ruta, como
+  `wine-files.txt`), lo que abrieron las pruebas de W2 en Linux y no estaba en el árbol de N10, sacado de
+  una traza como en N10 (`lab/wine/w2.sh`, con `mintree.py`): `user32`, `gdi32`, `comctl32`, `comdlg32`,
+  el driver, las letras... `kernel/wine-tree.sh` los pone en el árbol de Wine. Los paquetes nuevos van en
+  `kernel/wine-debs.txt` (`fonts-wine`, `libxkbregistry0` y los de Wayland y `xkb-data`, en las versiones
+  de `n13-debs.txt`). La glibc, como siempre, una sola vez.
+- **Los dos programas en Inicio** (`kernel/w2-applications/`, en `/usr/share/applications`): «Bloc de
+  notas» (`helix-wine notepad.exe`) y «Prueba de Windows» (`helix-wine /w/windows-check.exe window`), los
+  dos con `X-Helix-Frame=program`.
+- **`windows-check window`**: una ventana de Win32 de 420×300 (`RegisterClassExW`, `CreateWindowExW`),
+  que pinta con GDI un rectángulo de color y un texto (Tahoma, la de Wine), y escribe por su salida, una
+  línea cada uno: dónde está su área de cliente y su botón de cerrar dentro de la ventana (este, buscado
+  con `WM_NCHITTEST`), cada `WM_LBUTTONDOWN` (con el punto), `WM_KEYDOWN` y `WM_CHAR`, y `WM_CLOSE`; con
+  `WM_CLOSE` destruye la ventana y termina con 0. `user32` y `gdi32` los carga con `LoadLibraryW` y
+  `GetProcAddress` solo en este modo: los casos de N10 siguen con los mismos DLL importados.
+- **La personalidad Linux**: lo que pidan las ventanas de Wine y no tenga, como en N10, con W2 en el
+  comentario.
+
+*La prueba de arranque* (`kernel/w2.sh`, `w2.py`, `w2-steps.sh`, `w2-init.sh`, `tests_w2.rs` y `ONLY=W2`,
+como C1: Hélix con el fichero de arranque `w2.boot` y el Linux 6.8 de Ubuntu con OVMF, los dos con 2 GiB,
+el teclado y la tableta virtio y QMP). Los pasos (`w2-steps.sh`), los mismos en los dos, como el usuario
+1000 (`helix`), con su casa de `/etc/passwd` (`/wine`):
+1. `helix-display` y `serve.py` (sin el quiosco: los criterios son de las ventanas de los programas; lo
+   que hace Inicio es `GET /apps` y `POST /launch`, las mismas llamadas); `GET /apps` lista los dos; el
+   Bloc de notas con `POST /launch`, hasta que su ventana está en la pantalla. El host escribe «hola» y
+   Ctrl+S.
+2. Sale «Guardar como»: el host escribe `hola.txt` e Intro.
+3. `~/Documentos/hola.txt` dice «hola» (W2.1). El host cierra el Bloc de notas (Alt+F4).
+4. «Prueba de Windows» con `POST /launch`, hasta que pinta; la foto. El host hace clic en su área de
+   cliente y pulsa `h` (W2.2).
+5. El host hace clic en el botón de cerrar de su barra de título: `WM_CLOSE`, termina con 0, y se mira
+   que de la persona solo quede `wineserver`, y que luego se va solo (W2.3).
+
+Se comparan todas las líneas «W2 » entre Hélix y Linux, y la foto de la ventana del paso 4, recortada por
+donde `helix-display` dice que está, byte a byte. Dónde hacer clic lo calcula `w2.py` de las líneas
+«window ... at» de `helix-display` y de las del programa.
+
+*Para probar en el anfitrión*: las pruebas de Rust de `helix-display` (`ctl.rs` con `listen`), y
+`kernel/w2-host.sh`: el mismo `helix-display` con el Wine de Ubuntu en un contenedor (la imagen de
+`lab/wine/Dockerfile` con `fonts-wine`), la entrada por la FIFO y la pantalla en un fichero, `serve.py`
+lanzando los dos programas, y las mismas comprobaciones de W2.1 a W2.3.
+
+*Fuera de W2*: los menús y los avisos de Wine en su sitio (con el driver de X11 sobre X1, o un Wine más
+nuevo), el sonido (W1), OpenGL y Vulkan, programas de 32 bits, y el portapapeles con Windows.
+
+**Construida (2026-11-21): `ONLY=W2 RUNS=0 bash kernel/run.sh` pasa.** En su rama, un arranque de Hélix
+y uno de Linux 6.8, en la misma máquina emulada:
+- **Hélix**: `HELIX-KERNEL: PASS`, con W2.1, W2.2 y W2.3 en PASS (`tests_w2.rs`).
+- **`w2.py compare`**: las 47 líneas «W2 ...» de Hélix y las 47 de Linux, iguales; la ventana de la
+  prueba (420×300 en 128,128) en la foto 4, igual byte a byte en los dos, con su rectángulo azul y, encima,
+  el fondo de `helix-display` (sin marco suyo: el marco es el de Wine). W2.1: «hola» en
+  `~/Documentos/hola.txt` (4 bytes). W2.2: `WM_LBUTTONDOWN 50,50`, `WM_KEYDOWN 0x48`, `WM_CHAR 'h'`.
+  W2.3: `WM_CLOSE`, `ended with 0`, y de Wine solo quedó `wineserver`, que se fue solo.
+- Las fotos y las líneas, en [`evidence/w2/2026-11-21/`](evidence/w2/2026-11-21/). Del lanzamiento del Bloc
+  de notas a su ventana en la pantalla (con el prefijo de la persona hecho por primera vez, el servidor de
+  Wine y sus servicios), unos 50 s en Hélix y unos 70 s en Linux (no es un criterio; de las horas que dice
+  `serve.py`).
+
+Lo que se probó antes, en el anfitrión:
+- `bash kernel/w2-host.sh`: las 27 pruebas de Rust de `helix-display` (con `listen`) y 13 de 13
+  comprobaciones con el Wine de Ubuntu en un contenedor: Inicio lista los dos, el Bloc de notas sin el
+  marco de `helix-display`, su nombre en la barra de tareas («Bloc de notas», por el `app_id` que da el
+  socket), «Guardar como», `hola.txt`, Alt+F4, la ventana de la prueba pintada, el clic y la tecla,
+  `WM_CLOSE`, nada de Wine después y los sockets borrados.
+- `bash kernel/w2-rehearse.sh` (nuevo): los pasos de la prueba de arranque tal cual, sin QEMU, en el árbol
+  que lleva el Linux de `w2.sh` (el de N13 y el de Wine que tiene el disco), con la FIFO y el fichero de la
+  pantalla (`w2.py rehearse`). Así se vio que el árbol mínimo basta antes del primer arranque.
+
+Lo que cambió al construirlo, y por qué:
+- **`select` y `pselect6` sin descriptores duermen** (`linux.rs`). `NtDelayExecution` de Wine duerme así,
+  `select(0, NULL, NULL, NULL, &tv)`, una y otra vez hasta su hora; con `ENOSYS` daba vueltas sin dormir.
+  En el primer arranque de desarrollo pasaba todo, pero el Bloc de notas salía de 729×546 en Hélix y de
+  760×570 en Linux: con la CPU ocupada en esas vueltas, el Bloc de notas preguntaba el tamaño de la
+  pantalla antes de que `explorer.exe` lo dijera, y tomaba el de Wine por defecto (1024×768). Con la
+  llamada, 760×570 en los dos. Con descriptores sigue dando `ENOSYS` (los programas usan `poll`).
+- **El F11 con el que el host dice que mandó la entrada le llega también al programa** (tiene el
+  teclado): el paso espera su `WM_KEYDOWN 0x7A`, y así las líneas no dependen de cuándo llega.
+- **El registro de la plantilla se copia, no se enlaza**: Wine lo reescribe en su sitio, y con un enlace
+  duro la clave `Graphics` pasaba también al prefijo de N10 (`lab/wine/prefix.sh`).
+- **La traza de la investigación** (`lab/wine/w2.sh`) no cuenta lo que hacen `serve.py`, los intérpretes y
+  BusyBox (el `cp -Rs` de `helix-wine` mira cada fichero de la plantilla): un proceso deja de contar mientras
+  su programa es uno de ellos. Lo que Wine alcanza por `dosdevices` y por los enlaces de `~/.wine` se
+  traduce a la plantilla. Salieron 83 ficheros y 8 enlaces nuevos para el árbol de Wine (las letras de
+  `fonts-wine`, el driver, `comctl32`, `comdlg32`, el Bloc de notas, `libxkbregistry`, `libxml2`, ICU,
+  `libstdc++`, `evdev.xml` y la zona `UTC`) y 64 ficheros de la plantilla. El árbol de Wine del disco
+  tiene ahora 397 ficheros y 79 enlaces, 292 MiB.
+- **El Linux de `w2.sh`** lleva el árbol de N13 sin WebKit ni Mesa (no hay quiosco), para dejarle
+  memoria en sus 2 GiB al archivo, a sus ficheros y a Wine (511 MiB sin comprimir); no se probó sin
+  quitarlos.
+
+Lo que no se ha probado: la sesión de una persona (L1). Fuera de ella (`w2.sh`, `w2-host.sh`) `serve.py`
+habla con `helix-display` por su socket de control; en una sesión, por la conexión que da `helix-session`
+(`CTL_FD`), que es directa al mismo socket, así que la orden `listen` llega igual, pero ningún arranque lo
+ha recorrido. Tampoco una persona distinta de la de la plantilla (`helix`): `helix-wine` cambia el usuario
+del registro (probado en el anfitrión con otra cuenta, no en Hélix).
+
 ### O1 · Aplicaciones de GNOME de verdad
 
 Programas de GNOME de Ubuntu, sin tocar, con GTK 4 y libadwaita: el editor de texto
@@ -890,6 +1078,283 @@ contenedor, y su autoridad de prueba en el almacén de Hélix; Hélix y Linux 6.
 - **J1.4 Sin red, nada.** Con la red sin aprobar (R1), «Sin conexión», y en la captura de QEMU ninguna
   trama del navegador; nada sale al arrancarlo ni con la página en blanco, ni con la red encendida.
 
+**Diseño** (fijado el 2026-11-21, antes de construirlo):
+
+*El programa.* `helix-web`, en C, en `kernel/helix-web/web.c`, con GTK 3 y la WebKitGTK 4.1 de Ubuntu
+(la 2.52.6 de `n13-debs.txt`, la misma del quiosco): lo que N13 probó que corre en Hélix. Ni GTK 4 ni
+Epiphany. Se compila donde el quiosco, en `kernel/n13-build.sh` (`gcc -Wall -Wextra -Werror` en un
+contenedor de Ubuntu), y `n13-tree.sh` lo pone en `/usr/bin/helix-web`, con su
+`/usr/share/applications/helix-web.desktop` («Navegador», `Exec=helix-web %U`, `TryExec`) y su icono
+(un globo en SVG, el mismo dibujo que el de `ui/icons.js`). Su `app_id` es `helix-web`
+(`g_set_prgname` antes de `gtk_init`), así que `serve_windows.py` lo reconoce por su `.desktop`.
+`helix-web [URL...]` abre cada dirección en una pestaña; sin ninguna, la página de inicio.
+
+*La ventana*, de arriba abajo:
+- una barra con Atrás, Adelante y Recargar (texto: «←», «→» y «↻», de la DejaVu del disco: no hay
+  `librsvg`, y los iconos simbólicos de Adwaita son SVG), una etiqueta del cifrado («Cifrada», «Sin
+  cifrar» o nada) y la barra de direcciones;
+- las pestañas (`GtkNotebook`, siempre a la vista), cada una con su título cortado y su «×», y un
+  «+» para abrir otra;
+- la página;
+- una línea de estado, siempre de la misma altura (para que la página no cambie de tamaño): el
+  destino del enlace bajo el ratón, las descargas y lo que se negó.
+
+El título de la ventana es el de la página de la pestaña de delante («Navegador» si no tiene). Teclas:
+Ctrl+L (la barra), Ctrl+T y Ctrl+W (abrir y cerrar pestaña; cerrar la última cierra la ventana),
+Ctrl+R y F5 (recargar), Alt+← y Alt+→, Ctrl+Tab y Ctrl+Mayús+Tab, y Esc en la barra (vuelve a la
+dirección de la página). F11 y F12 no hacen nada (las pruebas las usan de marca).
+
+*La barra de direcciones.* Lo escrito es una dirección si empieza por `http://` o `https://`, o si no
+tiene espacios y tiene un punto o es `localhost` (entonces va delante `https://`: HTTPS por defecto).
+Si no, es una búsqueda **solo si la persona eligió un buscador**: una línea en
+`~/.config/helix-web/search`, una dirección con `%s` (R9: ninguno por defecto). Sin buscador, la
+línea de estado dice «No hay buscador: escribe una dirección» y no sale nada. Al abrir, el teclado
+pasa a la página.
+
+*Qué se abre.* Solo `http`, `https`, `about`, `data` y `blob` (`decide-policy`); `file:`, `mailto:` y
+los demás se niegan y la línea de estado lo dice. Las ventanas nuevas que pide una página
+(`target=_blank`, `window.open` tras un clic) son pestañas nuevas (`create`, con la vista
+relacionada); `window.close()` cierra su pestaña.
+
+*Nada sale sin pedirlo* (R9, y la regla de N13 de no dar páginas escribibles y ejecutables):
+- **JavaScript sí, JIT no**: `helix-web` pone `JSC_useJIT=0` en su entorno antes de crear su contexto
+  (los procesos de WebKit lo heredan), siempre, venga de donde venga; y la pintura en la CPU
+  (`hardware-acceleration-policy` NEVER, `WEBKIT_DISABLE_DMABUF_RENDERER=1`,
+  `WEBKIT_SKIA_ENABLE_CPU_RENDERING=1`, `GALLIUM_DRIVER=softpipe` y `DRAW_USE_LLVM=0`), como el quiosco.
+- **Los datos de las webs no se guardan**: el contexto lleva un `WebKitWebsiteDataManager` efímero
+  (cookies, almacenamiento, caché e IndexedDB en la memoria, y se van al cerrar). Solo si la persona
+  lo elige (existe `~/.config/helix-web/keep`) se guardan, en `~/.local/share/helix-web` y
+  `~/.cache/helix-web`. Cookies de terceros, nunca (`NO_THIRD_PARTY`).
+- **Sin proxy automático**: `WEBKIT_NETWORK_PROXY_MODE_NO_PROXY`. Así ni GNOME ni libproxy buscan un
+  WPAD (que serían preguntas al DNS que nadie pidió).
+- **Sin nada especulativo**: fuera `LinkDNSPrefetch`, `LinkPreconnect`, `LinkPreconnectEarlyHints`,
+  `SpeculationRulesPrefetch` y `LinkPrefetch` (las *features* de WebKit), `enable-dns-prefetching` y
+  la auditoría de enlaces (`<a ping>`, `enable-hyperlink-auditing`), y `PrivateClickMeasurement` (que
+  manda informes de anuncios). Ni base de iconos de las webs (no se llama a
+  `set_favicon_database_directory`), ni corrector, ni herramientas de desarrollo. WebKitGTK no trae
+  «navegación segura» ni ningún otro servicio de fuera: no hay nada que apagar ahí, y no se añade.
+- **Lo que pide una página** (cámara y micrófono, ubicación, avisos, el portapapeles, el puntero,
+  instalar códecs...): no, siempre (`permission-request` niega), y la línea de estado dice qué pidió y
+  qué web. WebRTC, `getUserMedia`, el audio y el vídeo (`enable-media`, `enable-mediasource`,
+  `enable-webaudio`, `enable-encrypted-media`) y WebGL, apagados: Hélix no tiene GStreamer con
+  plugins ni GPU, y así nada los arranca.
+- **Al arrancar no sale nada**: la página de inicio es un HTML del propio programa
+  (`load_html`, sin nada de fuera), y no se pide nada hasta que la persona abre una dirección.
+
+*HTTPS.* WebKit habla TLS con GnuTLS por glib-networking (`libgiognutls.so`, ya en el disco), y
+GnuTLS se fía de `/etc/ssl/certs/ca-certificates.crt`. Ese fichero no está en ningún paquete: lo hace
+el `postinst` de `ca-certificates` (`update-ca-certificates`). `kernel/apps/j1.txt` trae
+`ca-certificates` (20260816ubuntu0.24.04.2, el único paquete nuevo), y `n13-build.sh` hace el fichero
+como lo haría él: las autoridades de `/usr/share/ca-certificates` en el orden de
+`/etc/ca-certificates.conf` (que también hace), y lo deja en `generated.tar` como lo demás que hacen
+los paquetes al instalarse.
+
+*Un certificado malo.* La política de WebKit es la de por defecto, fallar (`WEBKIT_TLS_ERRORS_POLICY_FAIL`).
+Con `load-failed-with-tls-errors`, `helix-web` enseña su página de aviso con
+`load_alternate_html` (título «Conexión no segura»): el nombre, qué pasa con el certificado en
+palabras («es de otro nombre», «caducó el ...», «aún no vale», «no lo firma ninguna autoridad que
+conozcas», «revocado», «inseguro»), para quién es y quién lo firma, sus fechas y su huella SHA-256. La
+conexión ya se cortó en el saludo de TLS: no se manda ni un byte de HTTP. **No hay botón de
+«continuar de todos modos».** Seguir solo lo decide la persona, fuera de la página (una web no puede
+pulsar por ella ni escribir en su casa), con dos ficheros suyos:
+- `~/.config/helix-web/anchors.pem`: autoridades de las que se fía ella, además de las del sistema.
+  Con un fallo, `helix-web` verifica la cadena otra vez contra ellas (`g_tls_database_verify_chain` de
+  un `GTlsFileDatabase`, el mismo GnuTLS, con el nombre y las fechas). Si con ellas no queda ningún
+  error, permite ese certificado para ese nombre (`webkit_web_context_allow_tls_certificate_for_host`)
+  y carga otra vez; si queda alguno (de otro nombre, caducado), la página de aviso dice ese. La
+  etiqueta del cifrado dice entonces «Cifrada (tu autoridad)».
+- `~/.config/helix-web/exceptions`: líneas `NOMBRE HUELLA`: ese certificado exacto para ese nombre,
+  tenga los errores que tenga. Es la decisión explícita de seguir: la página de aviso dice la línea
+  exacta que habría que añadir, y cómo. Etiqueta: «Excepción tuya».
+
+El almacén del sistema no cambia nunca (está en el disco sellado). Un certificado permitido lo es
+para esa sesión del programa, y solo ese (WebKit compara el certificado entero), y nunca dos veces
+seguidas el mismo intento (si vuelve a fallar, la página de aviso).
+
+*Sin conexión.* Antes de abrir una dirección de fuera (que no sea `localhost` ni 127.0.0.0/8),
+`helix-web` mira si hay red, como cualquier programa la ve (R1): una ruta por defecto en
+`/proc/net/route`. Si no hay, enseña «Sin conexión» (su página, con `load_alternate_html`): «La red
+está apagada. Enciéndela en Ajustes › Red; lo apruebas tú con Ctrl+Alt+H.», y no pide nada, ni al
+DNS. Si la carga falla después por la red (el nombre no se encuentra, no hay ruta, se rechaza), otra
+página dice qué pasó. No se pregunta a nadie si hay red de verdad (ninguna «comprobación de portal
+cautivo»).
+
+*Descargas.* Una respuesta que es un adjunto (`Content-Disposition: attachment`) o de un tipo que
+WebKit no enseña pasa a descarga (`decide-policy`). Va a `~/Descargas` (se crea, 0700), con el
+nombre que sugiere la web limpio de rutas (sin `/`, sin empezar por `.`), y si ya existe, «nombre
+(2).ext». La línea de estado dice el progreso y «Descargado en Descargas: nombre».
+
+*Lo que escribe*, una línea `helix-web: ...` por cosa, en su salida y, si existe la variable
+`HELIX_WEB_LOG`, también en ese fichero (porque `serve.py` lanza los programas sin salida): `ready`,
+`loading`, `loaded: URI | TÍTULO`, `title`, `offline`, `failed`, `tls error: URI: ...`, `tls: allowed
+...`, `download started|finished|failed`, `denied`, `refused`. En **modo de prueba**
+(`HELIX_WEB_TEST=1`, como `HELIX_DESKTOP_TEST` del quiosco): Skia en un hilo
+(`WEBKIT_SKIA_CPU_PAINTING_THREADS=0`), el cursor de texto sin parpadear y sin animaciones de GTK;
+dice dónde están sus botones, su barra y la página dentro de su ventana (`geometry: ...`); y con
+`SIGUSR1`, tras dos `requestAnimationFrame` de la página de delante, dice `settled: TÍTULO`, para que
+dos fotos puedan ser iguales.
+
+*El escritorio.* El globo de la barra de tareas (la app «Navegador» de `ui/apps.js`, que hoy solo dice
+que aún no existe) abre `helix-web` por `POST /launch` cuando `GET /apps` lo lista y se puede lanzar
+(`ui/windows.js` lo sabe); si no, lo de siempre. En Inicio sale además en «Programas de este equipo»
+por su `.desktop`, como cualquier programa (C1).
+
+*Fuera de J1*: aislar cada web en su propio perfil del núcleo (mejora 10) y el `bubblewrap` de WebKit
+(no hay), extensiones, marcadores e historial guardado, imprimir, pantalla completa de vídeo, WebRTC,
+contraseñas, varias ventanas (cada `helix-web` es una), y que el escritorio le pase direcciones.
+
+**Cómo se prueba, en detalle** (`kernel/j1.sh`, `j1.py`, `j1-steps.sh`, `j1-init.sh` y
+`helix-kernel/src/tests_j1.rs`, con el fichero de arranque `j1.boot`; `ONLY=J1 RUNS=0 bash kernel/run.sh`):
+- **La máquina de fuera**, en el contenedor (`j1.py serve`), por la red de usuario de QEMU con
+  `virtio-net` (la misma MAC que N15), y todo lo del cable grabado (`filter-dump`):
+  - HTTPS en 10.0.2.2 (el contenedor): el puerto 443 con un certificado bueno para
+    `helix-prueba.lan`; el 8443 con uno de otro nombre (`otro-nombre.lan`); el 9443 con uno de
+    `helix-prueba.lan` caducado (2024-2025). Los tres de ECDSA P-256 y firmados por una autoridad de
+    prueba. Dice cada saludo de TLS (bien o cortado, y cómo) y cada petición HTTP, por puerto;
+  - el DNS: la red de R1 da el de QEMU (10.0.2.3), que QEMU pasa al DNS del contenedor. `j1.sh` hace
+    que el del contenedor sea el suyo (su `/etc/resolv.conf`, `nameserver 127.0.0.1`, solo durante la
+    prueba) y `j1.py` contesta en 127.0.0.1:53 como el de N15 (`helix-prueba.lan` es 10.0.2.2; lo demás,
+    NXDOMAIN), y apunta cada pregunta;
+  - las páginas: `/` («Hélix: página de prueba»), con un enlace «Siguiente» a `/segunda` en un sitio
+    fijo (y con `ping`, que no debe llegar nunca), y `/segunda` («Hélix: segunda página») con el enlace
+    a `/descarga`, 256 KiB fijos (`helix-prueba.bin`, adjunto, su SHA-256 conocido).
+- **La autoridad de prueba**: `kernel/j1-pki.sh` la hace con `openssl` en el contenedor que hace el
+  disco, una vez (caché en `kernel/out/j1/pki`), con los tres certificados. Solo la autoridad va al
+  disco, en `/usr/share/helix/j1/ca.pem`, y no la usa nadie: el sistema no se fía de ella. En la
+  prueba, la persona (los pasos) la pone en su `~/.config/helix-web/anchors.pem`: así es
+  «su autoridad de prueba en el almacén de Hélix», el suyo, sin tocar el disco sellado.
+- **Los pasos** (`j1-steps.sh`, los mismos en los dos, como el usuario 1000, como `c1-steps.sh`, con la
+  hora de QEMU fija): `helix-display` y `serve.py` (sin el quiosco: la página del escritorio tarda
+  minutos en pintarse bajo emulación, y no es lo que se mide), y `helix-web` lanzado por
+  `POST /launch {"id": "helix-web"}`, como Inicio. El anfitrión (`j1.py inject`) hace la foto
+  N cuando el arranque dice «J1 shot N» y manda la entrada siguiente con el teclado y la tableta de
+  QMP, y F11 (F12 la última) para decir que acabó; dónde hacer clic lo saca de la línea «window
+  helix-web at» de `helix-display` y de las líneas `geometry` de `helix-web`:
+  1. `start`: la página de inicio, con la red sin aprobar (foto 1). Entrada: Ctrl+L,
+     `https://helix-prueba.lan/` e Intro.
+  2. `offline`: «Sin conexión» (foto 2). Entonces, en Hélix, el arranque propone `network on` y la
+     persona (QMP) lo aprueba con Ctrl+Alt+H, A y Esc; en Linux, el `init` levanta `eth0` con el
+     `udhcpc` de BusyBox. Los dos, hasta tener dirección.
+  3. `blank`: se cierra `helix-web` (`helix-display ctl close`) y se abre otra vez, con la red
+     encendida: 15 s con la página de inicio, entre dos marcas (foto 3). Entrada: Ctrl+L, la
+     dirección e Intro.
+  4. `page`: la página cargada; el título de la ventana, de `helix-display ctl list` y de
+     `GET /windows` (foto 4: J1.1). Entrada: un clic en «Siguiente».
+  5. `link`, foto 5; entrada: un clic en Atrás. 6. `back`, foto 6; un clic en Adelante.
+  7. `forward`, foto 7; un clic en el enlace de la descarga.
+  8. `download`: el fichero de `~/Descargas` y su `sha256sum` (foto 8). Entrada: Ctrl+L,
+     `https://helix-prueba.lan:8443/` e Intro.
+  9. `wrongname`: el aviso (foto 9). Entrada: Ctrl+L, `https://helix-prueba.lan:9443/` e Intro.
+  10. `expired`: el aviso (foto 10). 11. `end`: se cierra todo.
+
+  Después de cada clic, el ratón va a un sitio neutro, para que nada quede iluminado bajo él.
+- **Linux**: el 6.8 de Ubuntu con OVMF (`j1-init.sh`), con el árbol de N13 (que ya lleva `helix-web`) y
+  los ficheros de J1, `virtio_input`, `lo` levantado y el `initramfs` comprimido con `gzip`; la misma
+  red, la misma captura, la misma hora, la misma entrada.
+- **Lo que se juzga** (`j1.py judge`), una línea «J1 J1.n ...: PASS|FAIL» cada uno:
+  - J1.1: el título que dice `helix-web` y la ventana de `helix-display` es «Hélix: página de prueba»
+    en los dos, y la foto 4, recortada a la página (las líneas `geometry`), igual byte a byte; se dice
+    también si la pantalla entera es igual;
+  - J1.2: los títulos de los pasos 4 a 7, en orden (página de prueba, segunda, página de prueba,
+    segunda), los mismos en los dos; la descarga en `~/Descargas/helix-prueba.bin` con el SHA-256 de lo
+    servido, en los dos;
+  - J1.3: los pasos 9 y 10 dicen el aviso (de otro nombre; caducado), el título de la ventana es
+    «Conexión no segura», y los puertos 8443 y 9443 recibieron un saludo de TLS cortado y **ninguna**
+    petición HTTP; las fotos 9 y 10, recortadas, iguales en los dos;
+  - J1.4, en la captura de Hélix: desde que corre su núcleo hasta que la persona aprueba la red, ni una
+    trama (y el núcleo lo confirma: la tarjeta no mandó nada); entre las dos marcas del paso 3, solo
+    DHCP y ARP de la pila, nada del navegador; y en toda la prueba, del navegador solo el DNS de
+    `helix-prueba.lan` y TCP a 10.0.2.2:443, 8443 y 9443. Además el DNS de fuera no oyó ningún otro
+    nombre, y el servidor nunca recibió el `ping` del enlace. La de Linux se dice, sin juzgar.
+  - Las líneas «J1 ...» de los pasos, iguales en los dos (salvo lo que no se compara, `J1-…`).
+- **En el anfitrión, antes**: `helix-web` en un contenedor de Ubuntu contra los mismos servidores y
+  `helix-display` (como `c1-host.sh`), en `kernel/j1-host.sh`.
+
+**Nota** (2026-11-21, al construirlo, antes de la prueba de arranque): en WebKitGTK 2.52
+`enable-hyperlink-auditing` está obsoleto y **no hace nada** («is deprecated and does nothing», dice
+al ponerlo): en `kernel/j1-host.sh`, el clic en «Siguiente» mandó `POST /ping` al servidor. Así que
+los `ping` no se apagan con ese ajuste, sino con una regla de contenido de WebKit
+(`WebKitUserContentFilter`, `{"trigger": {"url-filter": ".*", "resource-type": ["ping"]},
+"action": {"type": "block"}}`), que para también los *beacons* (`navigator.sendBeacon`, del mismo
+tipo). Se compila al arrancar en la carpeta de la sesión (`$XDG_RUNTIME_DIR/helix-web`) y, si no se
+puede, `helix-web` no arranca: sin ella saldría lo que nadie pidió. Con la regla, el servidor ya no
+recibió ningún `ping`. El criterio no cambia.
+
+**Construida en su rama** (2026-11-21):
+- `kernel/helix-web/web.c` (unas 1300 líneas de C), con su `helix-web.desktop` y su icono; lo compila
+  `n13-build.sh` y lo instala `n13-tree.sh`. `kernel/apps/j1.txt` trae `ca-certificates`, y
+  `n13-build.sh` hace con él `/etc/ssl/certs/ca-certificates.crt` (120 autoridades).
+- La prueba: `kernel/j1.sh`, `j1.py`, `j1-steps.sh`, `j1-init.sh`, `j1-pki.sh`, `tests_j1.rs` y
+  `ONLY=J1` en `run.sh`. En el anfitrión, `kernel/j1-host.sh` y `j1-host.py`.
+- En `ui/`, el globo abre `helix-web` (`windows.js`, `launchNative`; en `apps.js`, `native`; en
+  `shell.js`, dos líneas de `openApp`).
+
+Lo que cambió al construirlo, además de la nota de arriba:
+- **«loaded» lleva el título cuando llega**: WebKit da el título de la página después de acabar la
+  carga, así que `helix-web` dice la línea `loaded: URI | TÍTULO` cuando tiene las dos cosas. Una
+  carga que falla de cualquier forma (también la que se convierte en descarga) no es una página
+  cargada.
+- **El servidor de fuera guardaba su registro desde dos hilos a la vez** y perdía el fichero; el hilo
+  que lo perdía cortaba su conexión, y en el anfitrión eso rompió la carga de `/segunda`. Ahora
+  guarda uno a la vez.
+- **Lo que comparan los pasos**: de `GET /apps`, solo la entrada de `helix-web` (el disco lleva otros
+  `.desktop` de otras piezas que el árbol de Linux no tiene); de `helix-display`, ni las teclas (en
+  Hélix, el Ctrl+Alt+H de la persona le llega a medias) ni el número de dispositivos de entrada.
+- **`setxattr`** lo pide el proceso de red de WebKit al guardar una descarga (el origen, en
+  `user.xdg.origin.url`) y Hélix da `ENOSYS`; WebKit sigue sin él y la descarga queda igual.
+- **El `initramfs` de Linux no se abría** («Initramfs unpacking failed: malformed archive»): `n13.py
+  cpio` daba el tamaño del nombre en letras, no en bytes, y `ca-certificates` trae nombres con tildes
+  (`NetLock_Arany_=Class_Gold=_Főtanúsítvány.crt`). Ahora en bytes. (`n12.py`, `n15.py` y `d5.py`
+  tienen la misma cuenta; con sus árboles no se nota.)
+- **La lectura del registro serie podía fallar** (`ENODATA`, en la carpeta compartida de Docker
+  Desktop mientras QEMU escribe) y el hilo de `j1.py serve` que lo vigilaba moría: sin sus marcas, J1.4
+  no tenía fases. Ahora reintenta, y los registros van al `/tmp` del contenedor (y se copian a `out/`).
+- **Un certificado de otro nombre llegó una vez como «Operation was cancelled»** (en Linux): WebKit abre
+  una conexión por adelantado mientras decide una navegación, y si el certificado de esa conexión se
+  rechaza (el saludo de TLS cortado, sin HTTP), la carga que la esperaba puede recibir que se canceló en
+  vez del porqué. `helix-web` pide otra vez, como mucho dos, una carga que GIO cancela sin que nadie la
+  parara; la segunda abre su propia conexión y da el aviso. El servidor ve un saludo cortado más y
+  ninguna petición.
+- **La consola de texto de Linux pintaba lo que se tecleaba** («^L», la dirección, el `^[[23~` de F11)
+  encima del fondo y, con el tiempo, encima de la ventana: `helix-display` la abre (su disciplina de
+  línea repite lo tecleado) y su `KDSETMODE` a `KD_GRAPHICS` da `EPERM` sin root. `stty -echo` no basta
+  (Linux reinicia el termios de un VT en cada `open`): `j1-init.sh` pone la consola en `KD_GRAPHICS`
+  como root antes de los pasos (con el Python del árbol), y el modo se queda. En Hélix no hay consola
+  debajo de `helix-display`. (Las pruebas de N13 y C1 escriben menos, pero les puede pasar lo mismo.)
+- **`GET /apps` justo tras la línea «Hélix shell:»** se rechazó una vez en Linux: los pasos lo piden hasta
+  que contesta.
+
+**Primer arranque con los dos** (2026-11-21, de desarrollo, `j1.sh` sobre el disco ya hecho): Hélix,
+`HELIX-KERNEL: PASS` con J1.1 a J1.4. El juez: **J1.1 PASS** (el título en los dos, y la foto 4 de la
+página igual byte a byte), **J1.2 PASS** (los cuatro títulos en orden en los dos, y
+`~/Descargas/helix-prueba.bin` con el SHA-256 de lo servido en los dos), **J1.4 PASS** (en la captura de
+Hélix, ninguna trama suya hasta que la persona aprueba la red, y el núcleo dice que la tarjeta mandó 0;
+luego solo DHCP; con la página en blanco y la red encendida, ninguna; con las páginas, ARP, DNS y HTTPS a
+10.0.2.2; el DNS de fuera solo oyó `helix-prueba.lan`, y ningún `ping` llegó). **J1.3 FAIL** solo en
+Linux, por la cancelación de arriba (en Hélix, los dos avisos, y los puertos 8443 y 9443 con un saludo
+cortado y ninguna petición). Las fotos 1 a 8 de la página, iguales en los dos.
+
+**La prueba pasa** (2026-11-21, `ONLY=J1 RUNS=0 bash kernel/run.sh` con el código de esta rama, el disco
+hecho por `run.sh`; un arranque de desarrollo, no la tanda). `HELIX-KERNEL: PASS` en Hélix (J1.1 a J1.4,
+QEMU sale con 33), Linux acaba sus pasos, y el juez:
+- **J1.1 PASS**: «Hélix: página de prueba» en `helix-web` y en la ventana de `helix-display`, en los dos;
+  la foto 4 de la página, igual byte a byte (y la pantalla entera también).
+- **J1.2 PASS**: los títulos de los pasos 4 a 7 (prueba, segunda, prueba, segunda), iguales en los dos;
+  `~/Descargas/helix-prueba.bin`, 262144 bytes, con el SHA-256 de lo servido (`14244758…2db2`), en una
+  carpeta 0700, en los dos.
+- **J1.3 PASS**: los dos avisos («Es de otro nombre», «Caducó el 2025-01-01») en los dos; los puertos
+  8443 y 9443, solo saludos de TLS cortados (en Linux, el de otro nombre, tres: la carga se pidió otra
+  vez dos veces) y **ninguna** petición HTTP; las fotos 9 y 10, iguales.
+- **J1.4 PASS**: en la captura de Hélix, desde su núcleo hasta la aprobación, ninguna trama (el núcleo:
+  «the card sent 0 frames»), y «Sin conexión»; luego, 2 de DHCP; con `helix-web` abierto otra vez y su
+  página en blanco con la red encendida, ninguna; con las páginas, ARP, DNS a 10.0.2.3 y HTTPS a
+  10.0.2.2; el DNS de fuera solo oyó `helix-prueba.lan`, y el `ping` del enlace no llegó nunca.
+- Las 131 líneas «J1 …» de los pasos, iguales en Hélix y en Linux, y las diez fotos, iguales byte a byte
+  (la página y la pantalla entera).
+
+En `docs/evidence/j1/2026-11-21/`: el juez, las líneas de los dos y cuatro fotos de Hélix. En el
+anfitrión (`kernel/j1-host.sh`), 13 de 13 y «Sin conexión» sin red. No cuenta: falta su tanda.
+
 ### D8 · Memorias USB
 
 Almacenamiento masivo USB (clase 08, Bulk-Only, órdenes SCSI) en el driver de xHCI de D5, y FAT32
@@ -908,6 +1373,197 @@ en el anfitrión con `mkfs.vfat`, `mkfs.exfat` y mtools; Hélix y Linux 6.8 con 
   otra vez, sale otra vez.
 - **D8.5 Medido** (sin juzgar): leer 64 MiB, en MiB/s, Hélix y Linux.
 
+**Diseño** (fijado el 2026-11-21, antes de construirlo). Tres partes, cada una en el anillo 3 o
+fuera del núcleo salvo el reparto de peticiones, como el disco de N5: el driver, un servidor de
+ficheros nuevo y lo que el núcleo pasa entre ellos y la personalidad Linux.
+- **El driver es el de D5.** `xhci` aprende la clase 08 (almacenamiento masivo), subclase 06 (SCSI
+  transparente), protocolo 50 (*Bulk-Only Transport*, BOT 1.0), en su módulo `xhci/storage.rs`:
+  - configura los dos *endpoints* bulk (con su compañero de SuperSpeed si lo hay: QEMU pone su
+    `usb-storage` en un puerto USB 3), pide *Get Max LUN* (un STALL es LUN 0) y sirve el LUN 0;
+  - las órdenes SCSI de SPC-4 y SBC-3: INQUIRY, TEST UNIT READY (con REQUEST SENSE y reintentos,
+    por el *UNIT ATTENTION* del arranque), READ CAPACITY(10), y (16) si no cabe en 32 bits, MODE
+    SENSE(6) para saber si está protegida contra escritura, READ y WRITE (10), o (16) pasados los 2³²
+    bloques, SYNCHRONIZE CACHE(10) y, al expulsar, START STOP UNIT;
+  - cada orden es su CBW, su dato y su CSW, de uno en uno, y a lo sumo 120 KiB por orden (los
+    `max_sectors` 240 de `usb-storage` de Linux, que algunas memorias necesitan). El dato va en una
+    ventana de 32 páginas de DMA, una TRB por página;
+  - si un *endpoint* se para (STALL), *Reset Endpoint*, *Set TR Dequeue* y CLEAR_FEATURE(HALT) en la
+    memoria; si un CSW no vale o no llega, la recuperación de BOT (5.3.4): *Bulk-Only Mass Storage
+    Reset* y CLEAR_FEATURE(HALT) en los dos, y la orden se repite una vez;
+  - una memoria a la vez por controlador: una segunda se deja, y lo dice;
+  - con el núcleo habla por un canal de avisos (`kernel/media-protocol.rs`): ATTACHED (su número,
+    sus bloques, su tamaño de bloque, si se puede escribir, sus números de USB y lo que dice
+    INQUIRY), DETACHED y EJECTED;
+  - al servidor de ficheros lo sirve con el protocolo de bloques de siempre (`block-protocol.rs`:
+    READY con su ventana, READ, WRITE, FLUSH y DONE, en sectores de 512). Lo nuevo va en
+    `media-protocol.rs`: ATTACH (el servidor pide su READY, con el número de la memoria que monta:
+    si ya no está, DONE con error) y EJECT (del núcleo al driver);
+  - si la memoria se va a mitad de una orden, esa orden da error, y todas las que vengan.
+- **Un servidor de ficheros nuevo, `fat`** (`helix-user/src/bin/fat.rs`, sus módulos en `fat/`), como
+  `fs` para helixfs: habla `fs-protocol.rs` con el núcleo y el protocolo de bloques con el driver, y
+  no sabe nada de Linux ni de USB. Escrito aquí, desde la especificación de FAT32 de Microsoft (FAT:
+  General Overview of On-Disk Format, 1.03) y la de exFAT (exFAT File System Specification), sin nada
+  de fuera. Lo que es lógica pura (`fat/fat32.rs`, `fat/exfat.rs`, `fat/names.rs`) trabaja sobre un
+  disco de sectores y se prueba en el anfitrión con imágenes hechas por `mkfs.vfat` y `mkfs.exfat`.
+  - Busca el sistema de ficheros en el sector 0 (una memoria formateada entera) o en la primera
+    partición de su MBR, o de su GPT (`gpt.rs`).
+  - FAT32 como lo elige Linux: por el BPB (FATSz16 a 0), no por el número de clústeres.
+  - Nombres largos (VFAT) en UTF-16, con tildes y lo que no es latino, con su suma de comprobación;
+    los nombres cortos como los hace `vfat` (en mayúsculas, lo que no vale por `_`, y `~N`); al
+    leer, los bits de minúsculas de NT (`shortname=mixed`, el de Linux por defecto); buscar no
+    distingue mayúsculas.
+  - FAT32 se escribe: hacer ficheros y carpetas (con `.` y `..`), escribir, truncar y alargar (con
+    ceros), renombrar (también a otra carpeta, y entonces su `..`; encima de otro, como `rename`) y
+    borrar. Se cambian todas las FAT a la vez; el FSInfo lleva los clústeres libres exactos (contados
+    en la FAT el primer cambio) y el siguiente libre; y el bit de sucio del sector de arranque (el
+    byte 0x41, el de `fat_set_state` de Linux) se pone con el primer cambio y se quita al expulsar.
+    Todo se escribe en el momento (*write-through*): una memoria quitada sin expulsar queda bien, como
+    mucho con el bit de sucio puesto.
+  - exFAT se lee: el sector de arranque, la FAT, el mapa de bits, la tabla de mayúsculas (*up-case*,
+    también comprimida) para buscar, los conjuntos de entradas (0x85, 0xC0 y 0xC1) con su suma, los
+    ficheros seguidos (*NoFatChain*) y los partidos, *ValidDataLength* (lo de detrás son ceros) y las
+    fechas con sus centésimas y su zona. Escribir da `EROFS`.
+  - Lo que ven los programas es lo de Linux montado con `uid=<persona>,gid=<su grupo>,fmask=0177,
+    dmask=0077`: todo es de la persona; carpetas 0700 y ficheros 0600 (0400 con el atributo de solo
+    lectura), así que otra cuenta recibe `EACCES`; los enlaces de una carpeta, 2 más sus
+    subcarpetas; su tamaño, el de sus clústeres; los bloques, el tamaño redondeado al clúster (un
+    campo nuevo, `blocks`, en `Attributes`: 0 es lo de antes); las fechas en UTC (Linux sin `tz=`, con
+    `sys_tz` a 0); la raíz de FAT32, sin fecha en el disco, del 1 de enero de 1970, como en Linux;
+    `chmod` o `chown` que cambian algo, `EPERM`, y un enlace simbólico, `EPERM`, como `vfat`.
+  - Los permisos, con las credenciales de cada petición (U1, CREDENTIALS), como `fs`. Una petición de
+    un proceso confinado (mejora 10) da CONFINED: los perfiles no nombran las memorias.
+  - Dos operaciones nuevas en `fs-protocol.rs`: MEDIUM (qué sistema de ficheros es, su etiqueta, su
+    número de serie y si solo se lee) y UNMOUNT (todo escrito, el bit de sucio quitado, y desde
+    entonces nada más; BUSY si queda algo abierto, salvo si se fuerza).
+- **El núcleo** (`media.rs`, nuevo, y un tercer volumen, MEDIA, en `storage.rs`):
+  - `input.rs` da al primer controlador xHCI tres canales más (peticiones de bloques, sus respuestas y
+    los avisos), y un hilo del núcleo, `media`, mira los avisos cada 100 ms.
+  - Con ATTACHED arranca `fat` sobre los canales de la memoria, con una página de solo lectura con el
+    dueño, el número de la memoria y la hora (la de `CLOCK_REALTIME`, que el núcleo pone al día antes
+    de cada petición: FAT guarda fechas), y le pregunta MEDIUM. El nombre es la etiqueta, con `/` y lo
+    que no se escribe cambiados por `_`, o, sin etiqueta, el número de serie (`ABCD-1234`), como
+    udisks. Hace `/media/<nombre>` en la capa del sistema, como el núcleo (credenciales 0): `/media`
+    está en el disco sellado, de nadie (0:0) y 0755, y es un sitio de datos (`DATA_PLACES` de
+    `helixfs.py`), así que solo el núcleo hace algo ahí.
+  - El dueño es la persona que está delante. En el arranque del sistema (B1), quien entró por
+    `/dev/helix/login` desde la consola que está delante y sigue dentro (el último, si son varios);
+    fuera de él, el último que entró y sigue dentro; si no hay nadie, `helix` (1000), la cuenta de lo
+    que arranca el núcleo.
+  - Lo que va a `/media/<nombre>` y debajo va a `fat`, con la ruta desde su raíz, como `/home` a su
+    volumen (V1). Sus *handles* llevan la marca de MEDIA y el número del montaje: uno de una memoria
+    anterior da `EIO`. Sus inodos llevan la marca de MEDIA (otro `st_dev`) y nunca se guardan sus
+    páginas (mejora 6): la memoria cambia.
+  - DETACHED, quitada sin expulsar: `fat` se para; lo que esperaba su respuesta recibe `EIO`, y toda
+    petición nueva a `/media/<nombre>`, o por un *handle* suyo, también. El nombre sigue en `/media`,
+    como en Linux sin udisks (el montaje sigue y todo da `EIO`), hasta que se expulsa o vuelve: al
+    volver, se monta otra vez.
+  - Expulsar es `umount2("/media/<nombre>")` (el `umount` de BusyBox), solo de su dueño (si no,
+    `EPERM`): UNMOUNT a `fat` (`EBUSY` si algo sigue abierto, salvo con MNT_DETACH), `fat` se para,
+    EJECT al driver (SYNCHRONIZE CACHE y START STOP UNIT), y `/media/<nombre>` se quita. Lo hace el
+    hilo `media`, y la llamada espera, como `/dev/helix/login`.
+  - En `linux.rs`: `stat` da otro `st_dev` en las memorias y los bloques de `blocks`, y `umount2`.
+    `rename` de un volumen a otro ya da `EXDEV`.
+- **En Archivos (F1)**: `serve_files.py` acepta, además de las rutas de la casa, las de
+  `/media/<nombre>/...` (absolutas, solo esas, con las mismas comprobaciones), y tiene `GET
+  /files/media` (las memorias) y `POST /files/eject`, que llama a `umount2` con `ctypes` (no ejecuta
+  ningún programa). `files.js` pone en el lado un apartado «Memorias», cada una por su nombre, con un
+  botón «Expulsar». La papelera no va a las memorias (como F1: la de otros discos queda fuera).
+- Fuera de D8: los *hubs*, UAS, varias memorias a la vez, otros LUN, escribir exFAT, FAT12 y FAT16,
+  `mmap` compartido de un fichero de la memoria, formatear, y la papelera de una memoria.
+
+**Cómo se probará, en detalle**:
+- En el anfitrión, primero: `kernel/d8-images.sh`, en un contenedor (privilegiado, para montar el
+  exFAT con FUSE sobre un *loop*), hace las dos imágenes con los paquetes de Ubuntu de `dosfstools`,
+  `mtools`, `exfatprogs` y `exfat-fuse` (con su SHA-256): `d8-fat32.img`, de 96 MiB (`mkfs.vfat -F 32
+  -n HELIXFAT`, con mtools: nombres largos y con tildes, carpetas dentro de carpetas, un fichero de 5
+  MiB y otro de 64 MiB), y `d8-exfat.img`, de 64 MiB (`mkfs.exfat -L Memoria`, lo mismo en pequeño y
+  un fichero partido, que va por la FAT). `kernel/helix-user/src/bin/fat/tests.rs` (`rustc --test`)
+  lee las dos y escribe en una copia de la de FAT32; luego `fsck.fat -n`, mtools y el `vfat` del Linux
+  del contenedor (por un *loop*) miran lo escrito.
+- `ONLY=D8 RUNS=0 bash kernel/run.sh`: `kernel/d8.sh`, `d8.py` (la persona por QMP: quita y pone
+  las memorias con `device_del` y `device_add`), `d8-init.sh` (el init del Linux 6.8, con sus
+  `usb-storage`, `exfat` y `nls_iso8859-1`; `vfat` está dentro) y `tests_d8.rs` (`d8.boot`). Hélix y
+  Linux corren las mismas órdenes de BusyBox (`kernel/d8-steps.sh`), y `d8.py` compara las líneas
+  «D8 ...». Hélix: el driver en el anillo 3, la memoria FAT32 montada en `/media/HELIXFAT` (D8.1),
+  leer 64 MiB con `dd` (D8.5), escribir y expulsar (D8.2); luego la memoria exFAT (D8.1), `ana`
+  (D8.3) y quitarla mientras `linux-check memoria` la lee (D8.4). Al acabar, el anfitrión pasa
+  `fsck.fat -n` a la imagen FAT32 y mira con mtools lo que tiene.
+
+**Nota** (2026-11-21, antes de construir D8.1): de `ls -la` de la raíz de la memoria no se comparan
+dos líneas, porque no son de la memoria: `..`, que es `/media` de cada sistema (en Hélix, el disco
+sellado; en Linux, su *initramfs*), y `total`, que suma los bloques de `..` también. En exFAT tampoco
+`.`, la raíz: exFAT no guarda su fecha, y Linux le da la hora en que se montó (`exfat_read_root`).
+Todo lo demás de la raíz, y todo `ls -la` de cada carpeta de dentro (con sus `.` y `..`), sí.
+
+**Nota** (2026-11-21, tras el segundo arranque de desarrollo): por lo mismo, en exFAT tampoco se
+compara el `..` de las carpetas que están justo debajo de la raíz: es la raíz, con la hora del
+montaje de cada sistema. En ese arranque fueron las dos únicas líneas distintas de 109
+(`Carpeta/..` y `Fotos del verano/..`). `fat` da ahora a la raíz de exFAT la hora en que se montó,
+como Linux.
+
+**Construida (2026-11-21)**:
+- El driver: `helix-user/src/bin/xhci/storage.rs`, dentro del `xhci` de D5 (que ahora, si recibe
+  los canales de la memoria, sirve también una memoria a la vez).
+- El servidor de ficheros: `helix-user/src/bin/fat.rs` y `fat/` (`disk.rs`, `names.rs`, `fat32.rs`,
+  `exfat.rs`, `volume.rs`; sus pruebas en el anfitrión, `fat/tests.rs`).
+- El núcleo: `media.rs` (el hilo `media`), el volumen MEDIA en `storage.rs`, tres canales más para
+  el primer xHCI en `input.rs`, y en `linux.rs` `umount2`, el `st_dev` y los `st_blocks` de una
+  memoria y el aviso de quién entra. Los protocolos: `kernel/media-protocol.rs` (nuevo) y, en
+  `fs-protocol.rs`, MEDIUM, UNMOUNT y `Attributes::blocks`.
+- El disco sellado lleva `/media` (0:0, 0755), y es un sitio de datos (`helixfs.py`).
+- Archivos: `ui/serve_files.py` (`/files/media`, `/files/eject` y las rutas de `/media/<nombre>`),
+  `ui/files.js` y `ui/files.css` («Memorias» en el lado, con «Expulsar»).
+- La prueba: `tests_d8.rs`, `kernel/d8.sh`, `d8.py`, `d8-init.sh`, `d8-steps.sh`, `d8-images.sh`,
+  `d8-check.sh`, `d8-tools.txt` (exfatprogs), `linux-check memoria` y `lee`, y `ONLY=D8` en `run.sh`.
+
+En el anfitrión, antes de arrancar nada:
+- `fat/tests.rs`, 4 de 4: lo que `fat` muestra de cada fichero y carpeta de la memoria FAT32 (modo,
+  enlaces, tamaño, bloques, fecha y SHA-256) es lo que da el `vfat` de Linux montándola en un
+  contenedor; la exFAT, lo que se le puso; y una copia de la FAT32 escrita con lo de D8.2 y más
+  (truncar y alargar, 40 nombres largos que hacen crecer la carpeta, una carpeta a otro padre,
+  cambiar solo mayúsculas, un fichero encima de otro) se lee otra vez bien;
+- esa copia, con `kernel/d8-check.sh`: `fsck.fat -n` no dice nada, y mtools saca los 53 ficheros
+  y carpetas esperados.
+
+Tres arranques de desarrollo (`ONLY=D8 RUNS=0`):
+- en el primero, la memoria FAT32 se montó, se leyó, se escribió (7 de 7 pasos) y se expulsó
+  limpia; pero `d8.py` no la cambió por la exFAT: espera líneas que empiecen por la marca, y la
+  marca iba detrás de `HELIX-D8: `. Además, el `ls` de BusyBox escribía `?` por cada byte de un
+  nombre con tildes (sin un *locale* UTF-8) y su `dd` no dice el tiempo: los pasos van ahora con
+  `LC_ALL=C.UTF-8`, y D8.5 lo mide `linux-check lee`;
+- en el segundo, D8.1 a D8.5 pasaron en Hélix, el anfitrión encontró bien la FAT32 que escribió, y
+  107 de las 109 líneas fueron las de Linux (las otras dos, en la nota de arriba);
+- en el tercero, todo: `HELIX-KERNEL: D8.1` a `D8.5` PASS y `HELIX-KERNEL: PASS` (QEMU 33); en el
+  anfitrión, `fsck.fat -n` sin nada que decir y los 14 ficheros y carpetas esperados; y las 107
+  líneas «D8 ...» de Hélix, las mismas que las de Linux 6.8 (`usb-storage`, `vfat`, `exfat`).
+  - D8.3: `ana` recibe «Permission denied» al listar la memoria y al leer un fichero de ella.
+  - D8.4: `linux-check memoria` recibió `errno 5` al quitarla, `ls /media/Memoria` dio
+    «Input/output error», el sistema siguió, y puesta otra vez se montó como la memoria 3 y su
+    `grande.bin` dio el mismo SHA-256.
+  - D8.5, sin juzgar: 64 MiB en 1,196 s (53,5 MiB/s) en Hélix, y en 0,344 s (186,3 MiB/s) en Linux
+    (en el segundo arranque, 20,2 y 206,7: la máquina estaba más cargada). `fat` pide 64 KiB por
+    petición (la ranura) y `xhci` sondea; Linux va por su caché de páginas con interrupciones.
+
+No probado todavía:
+- Archivos con memorias, en un navegador y en la sesión de L1: `serve_files_test.py` pasa en
+  Windows (27, 5 sin hacer allí, entre ellas la nueva de las memorias, que es de POSIX); en el
+  contenedor de Linux no se pudo pasar (ver abajo). Tampoco se ha probado que el Python del disco
+  tenga `ctypes`, que «Expulsar» necesita.
+- Quién está delante con las consolas de B1 (en la prueba nadie entra y la memoria es de `helix`).
+- Memorias con MBR o GPT (las de la prueba están formateadas enteras), con sectores de 4096 bytes,
+  y memorias de verdad.
+- Lo que queda fuera por diseño: *hubs*, varias memorias a la vez, escribir exFAT, `mmap`
+  compartido de un fichero de la memoria.
+
+Por el camino, en el anfitrión: un contenedor privilegiado que llenaba la imagen exFAT con FUSE
+murió a mitad y dejó un montaje FUSE sin demonio en la VM de WSL2. Desde entonces todo `sync()` de
+la máquina se queda colgado (también un `os.sync()` de `serve_files.py` en la prueba de Linux), y
+`docker rm -f` no puede con esos contenedores. Por eso `d8.py exfat-fill` llena la exFAT sin
+montarla. Arreglarlo (abortar esa conexión FUSE, o reiniciar WSL) es cosa de la persona
+(`papercuts.md`).
+
+No cuenta: falta su tanda.
+
 ### A3 · Instalar programas de Ubuntu
 
 Que la persona pueda instalar programas del archivo de Ubuntu. `helix-get instalar <paquete>` (y una
@@ -925,6 +1581,216 @@ una clave de prueba, con `hello` de GNU y una biblioteca de la que depende):
 - **A3.4 Sin la persona, nada.** Si rechaza la propuesta, no queda nada en el disco.
 - **A3.5 Desinstalar.** `helix-get quitar hello` quita todo lo suyo; el disco sellado, igual byte a
   byte que antes de A3.1.
+
+**Diseño** (fijado el 2026-11-21, antes de construirlo). Es lo que hace `apt` en Ubuntu, con dos
+diferencias que vienen de Hélix: no hay root que instale en `/usr` (N3), y lo que corre lo aprueba la
+persona por su contenido (A1, R3).
+- **`helix-get` es Rust**, en el espacio de trabajo del núcleo (`kernel/helix-get`, musl, solo la
+  biblioteca estándar), en el disco sellado en `/usr/bin/helix-get`, como `helix-install` y
+  `helix-session`. No Python, por tres razones: los `.deb` de Ubuntu 24.04 van en zstd, y el Python
+  3.12 del disco no tiene zstd en su biblioteca estándar; bajo QEMU sin KVM, descomprimir y calcular
+  SHA-256 en Python puro iría decenas de veces más lento; y así la lógica (índices, versiones,
+  dependencias, formatos) se prueba en el anfitrión con `cargo test`, como la de `helix-install`. La
+  biblioteca (`lib.rs`) solo hace bytes; el programa (`main.rs`) habla con Hélix.
+- **Las órdenes**: `helix-get instalar <paquete>`, `quitar <paquete>`, `buscar <texto>`, `lista` (lo
+  instalado) y `fuentes`. Las palabras de la orden van en español, como las fija A3; lo que escribe,
+  en inglés, como toda la salida de Hélix. `--fuentes FICHERO` usa solo las fuentes de ese fichero
+  (la prueba lo usa para su espejo).
+- **Las fuentes** son líneas de `sources.list` de apt, con su anillo de claves:
+  `deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu noble main universe`.
+  Las del sistema están en el disco sellado, `/etc/helix/get/sources`: noble, noble-updates y
+  noble-security de Ubuntu, con su anillo (`ubuntu-keyring`). Una persona puede tener las suyas en
+  `~/.config/helix-get/sources`. La propuesta dice siempre de qué fuente viene cada paquete y si es
+  una del sistema o no: quien decide es la persona, y lo ve.
+- **La firma.** Para cada fuente, `InRelease` por HTTP, y el `gpgv` de Ubuntu, sin tocar, sobre él:
+  `gpgv --homedir <vacía> --keyring <su anillo> --status-fd 1 --ignore-time-conflict --output <fichero> InRelease`.
+  Si `gpgv` no sale con 0 y un `VALIDSIG`, no se instala nada y se dice lo que dijo `gpgv`. Lo que se
+  lee después (`Release`) es lo que `gpgv` escribió con `--output`, lo que comprobó, nunca otra
+  lectura del mismo fichero (así no cuela un texto fuera de la firma). `gpgv`, `libassuan0`,
+  `libnpth0t64` y `ubuntu-keyring` van en la lista de la pieza, `kernel/apps/a3.txt` (las demás
+  bibliotecas de `gpgv` ya están en el disco por N13). HTTPS no: como apt, la seguridad del archivo
+  es la firma, no el canal.
+- **Los índices.** De `Release`, el SHA-256 y el tamaño de `<componente>/binary-amd64/Packages.gz`;
+  se baja, se comprueba, se descomprime y se comprueba también el SHA-256 del `Packages` sin
+  comprimir si `Release` lo dice. Se guardan en `/tmp/helix-get-<uid>/` (la capa en memoria, que no
+  es ningún disco): si el `InRelease` nuevo es igual al guardado, el índice no se baja otra vez.
+- **Las dependencias**, con las reglas de dpkg: `Depends` y `Pre-Depends`, las alternativas (`a |
+  b`), las versiones (`<<`, `<=`, `=`, `>=`, `>>`, con la comparación de versiones de Debian:
+  época, `~`), `Provides` (también con versión) y los calificadores de arquitectura (`:any`). Se
+  cumplen con:
+  - lo que tiene el disco sellado: `/var/lib/helix-get/system`, que hace `n13-tree.sh` con los campos
+    de cada paquete que pone entero en el árbol (los de N13, los de `kernel/apps/*.txt`, glibc y
+    OpenSSL), en el formato de `/var/lib/dpkg/status`;
+  - lo que la persona ya instaló;
+  - y lo que solo piden los guiones del mantenedor, que aquí no corren (`debconf`, `dpkg`,
+    `init-system-helpers`, `adduser`, `ucf`, `install-info`...): se dan por cumplidos, y se dice.
+
+  Lo que falta se toma del índice (la versión más alta que cumple). `Recommends`, `Suggests`,
+  `Conflicts` y `Breaks` no se miran.
+- **Bajar y comprobar.** Cada `.deb` a `/tmp/helix-get-<uid>/`, y su tamaño y su SHA-256 contra los
+  del índice firmado. Si uno no cuadra, no se desempaqueta ninguno, y se dice cuál.
+- **Desempaquetar** con código propio: `ar`, `tar` (ustar, los nombres largos de GNU y pax), zstd
+  (RFC 8878) y gzip (RFC 1951/1952), lo que usan los paquetes de Ubuntu 24.04 y sus índices. Un
+  miembro en xz o bzip2 se rechaza diciendo por qué. Del `tar`: carpetas, ficheros, enlaces simbólicos
+  y duros; ninguna ruta absoluta ni con `..`; sin setuid ni setgid (como U1). `dpkg-deb` no hace
+  falta en el disco.
+- **Dónde va, por persona** (lo de siempre):
+  - cada paquete en su carpeta, `~/.local/share/helix-get/apps/<paquete>/`, con su árbol (`usr/bin`,
+    `usr/lib/x86_64-linux-gnu`, `usr/share`...); lo que se sabe de él (su control, sus ficheros y si
+    vino como dependencia) en `~/.local/share/helix-get/installed/<paquete>`;
+  - cada programa de `usr/bin`, `bin`, `usr/sbin`, `sbin` y `usr/games`, con un guion en
+    `~/.local/bin/<programa>` que pone en `LD_LIBRARY_PATH` las carpetas de bibliotecas del paquete y
+    de sus dependencias instaladas, y ejecuta el programa. Un guion de los datos corre ya (N11: su
+    intérprete es el `sh` del disco), y el programa y sus bibliotecas corren porque están aprobados;
+  - los guiones del mantenedor (`preinst`, `postinst`...) no corren, ni los disparadores. Queda fuera
+    lo que hacen: alternativas, cachés (`ldconfig`, esquemas de GLib, iconos, MIME), cuentas y
+    servicios. Y un programa que busca sus datos por una ruta fija (`/usr/share/<paquete>`) no los
+    encuentra: `hello` sí funciona, en inglés (sus traducciones están en su carpeta, no en
+    `/usr/share/locale`).
+- **Aprobar un paquete entero** (A1 dejó fuera aprobar una carpeta de una vez). Una propuesta de tipo
+  nuevo en `/dev/helix/proposals`:
+  ```
+  package <nombre> <versión>
+  <por qué>
+  from <de dónde, con qué firma: lo dice helix-get>
+  with <dependencia> <versión>
+  file <paquete> <ruta>
+  ```
+  - una línea `file` por cada fichero ELF (programas y bibliotecas, también los `.so` sin permiso de
+    ejecución) de los paquetes que se instalan juntos: el paquete y las dependencias que trae;
+  - el núcleo lee cada uno con las credenciales de quien propone (U1), como en A1, en su hilo, y anota
+    su tamaño y su SHA-256 (`file <paquete> <tamaño> <sha256> <ruta>`). Si uno no se puede leer, no hay
+    propuesta;
+  - la consola de la persona dice el paquete y su versión, lo que trae, de dónde dice `helix-get` que
+    viene, y cada fichero con su tamaño y el principio de su SHA-256;
+  - con A, todos esos SHA-256 pasan a la lista de A1 a la vez, cada uno con su etiqueta: el usuario que
+    lo pidió y su paquete. En `/home/.helix/programs`, una línea `<sha256> <uid> <paquete>` (las de A1
+    siguen siendo solo el SHA-256). Un mismo contenido puede estar por varias razones: se aprueba si
+    hay una.
+  - Mientras espera, `helix-get` dice el número de la propuesta y que se aprueba con Ctrl+Alt+H, y lee
+    `/dev/helix/proposals` cada segundo. Los ficheros esperan en `apps/.<paquete>.new/`: aprobada, la
+    carpeta pasa a su nombre (el contenido no cambia, y la aprobación es del contenido) y se hacen los
+    guiones de `~/.local/bin`.
+- **Rechazar** (A3.4): `helix-get` borra lo que desempaquetó, y las carpetas que hizo él y quedaron
+  vacías. No queda nada en el disco de datos, y en el sellado nunca hubo nada. Si se corta a medias,
+  la siguiente vez borra las carpetas `.new` que queden.
+- **Quitar** (A3.5): los guiones, la carpeta del paquete, lo que se sabía de él, y sus aprobaciones:
+  `forget <paquete>` en `/dev/helix/proposals`. El núcleo quita de la lista las etiquetas de ese
+  paquete y de ese usuario, en el acto, sin la persona: quitar nunca relaja nada (R3 pide a la persona
+  solo para relajar). Queda anotado como las propuestas, «decided by the kernel». Las dependencias que
+  vinieron solas y que ya nadie usa se quitan también, como `apt autoremove`.
+- **Para todos.** No hay root (N3): nadie puede escribir en `/usr`, y lo de una persona no lo puede
+  cambiar otra. Instalar para todos es una propuesta `package <nombre> <versión> everyone`: además
+  de aprobar los SHA-256 (etiqueta del usuario 0), el núcleo copia el árbol, con su propio hilo y como
+  usuario 0, a `/home/apps/<paquete>/`, y los guiones a `/home/apps/bin/`, de nadie y de solo
+  lectura para todos. Quitarlo para todos también lo decide la persona (afecta a otros). Se construye
+  después de lo de una persona, si da tiempo; si no, se dice.
+- **La red** es la de R1: si está apagada, `helix-get` no puede conectar, lo dice (y cómo encenderla:
+  `helix-launchctl network on`, que aprueba la persona), y no sale nada (R9). Nada más que lo pedido:
+  ni estadísticas, ni «popularity-contest»; el `User-Agent` es solo `helix-get`.
+- Fuera de A3: actualizar lo instalado, `Conflicts`/`Breaks`, `Recommends`, xz y bzip2, los guiones
+  del mantenedor, HTTPS, la fecha de caducidad de `Release` (`Valid-Until`), dos `helix-get` a la vez
+  de la misma persona, y la tienda del escritorio (después de la orden, si da tiempo).
+
+**La prueba en detalle** (`kernel/a3.sh`, `a3.py`, `a3-archive.sh`, `tests_a3.rs`; `ONLY=A3 RUNS=0
+bash kernel/run.sh`):
+- El espejo lo hace una vez un contenedor de Ubuntu 24.04 (`kernel/a3-archive.sh`, desde `run.sh`,
+  caché en `kernel/out/a3/`), con su propia clave de prueba (`gpg`): el `hello` de Ubuntu
+  (2.10-3build1, con su SHA-256 fijado) vuelto a empaquetar con una dependencia, `libsaludo1`, una
+  biblioteca pequeña hecha allí con `gcc`, que `patchelf` añade a `hello` (`DT_NEEDED`), así que
+  `hello` no arranca sin ella. `hello` va en zstd y `libsaludo1` en gzip. Tres copias del archivo:
+  `bueno`, `firma-mala` (un byte del texto firmado de `InRelease` cambiado) y `deb-malo` (un byte del
+  `.deb` de `hello` cambiado, con el índice bueno). Allí mismo, en Linux, `hello` con su biblioteca
+  dice lo que tiene que decir: eso es lo que se compara.
+- `a3.sh` sirve el espejo desde el contenedor (`10.0.2.2:8080` para la máquina), hace `home.img` (V1)
+  y arranca Hélix con el disco sellado, el de datos, el teclado virtio y la red de usuario de QEMU;
+  `a3.py` hace de persona por QMP cuando el arranque dice `HELIX-A3: person <n> approve|reject`.
+- El arranque (`tests_a3.rs`), con `ana` (`linux-check entra`):
+  - con la red apagada, `helix-get instalar hello` no puede conectar y lo dice, y la tarjeta no ha
+    mandado ni una trama; la persona enciende la red (R1);
+  - A3.2 con `firma-mala` y A3.3 con `deb-malo`: falla, dice por qué, no hay propuesta, y la lista de
+    la casa de `ana` es la de antes;
+  - A3.4: con `bueno`, la propuesta, la persona la rechaza: falla, y la casa es la de antes;
+  - A3.1: otra vez, la persona aprueba: `hello` dice lo mismo que en Linux; la propuesta tenía el
+    SHA-256 de `hello` y de `libsaludo.so.1` que calculó el anfitrión;
+  - A3.5: `helix-get quitar hello`: la casa es la de antes de A3.1, una copia de `hello` hecha antes ya
+    no corre (sus aprobaciones se olvidaron), y la lista guardada no tiene ninguno de sus SHA-256.
+- Después, el anfitrión lee `home.img` con su propio código (`helixfs.py --check --tree`) y el disco
+  sellado es igual byte a byte que antes de arrancar.
+
+**Nota** (2026-11-21, al construirlo). Tres cosas cambian respecto del diseño, ninguna de los
+criterios:
+- **xz sí.** Al desempaquetar con `helix-get` los 170 paquetes que el disco ya tiene, uno
+  (`hicolor-icon-theme`, de 2017) era `control.tar.xz`: hay paquetes de Ubuntu 24.04 que no se
+  rehicieron desde la 21.10. `helix-get` lee también xz con LZMA2 (`xz.rs`, del formato de Tukaani y
+  del LZMA SDK, que es de dominio público), con sus tres comprobaciones (CRC32, CRC64 y SHA-256). Un
+  bloque con otros filtros (BCJ, delta) sigue rechazándose, y bzip2 también.
+- **Sin carpetas `.new`.** Los ficheros esperan a la persona ya en `apps/<paquete>/`; lo que dice que
+  un paquete está instalado es su fichero en `installed/`, que solo se escribe al aprobar. Una
+  carpeta de `apps/` sin ese fichero es de una vez que se cortó, y la siguiente la borra. Así la
+  consola enseña las rutas que se quedan.
+- **`fsync` al acabar.** En el segundo arranque de desarrollo, dentro de Hélix la casa de `ana` era la
+  de antes tras quitar `hello`, pero el anfitrión encontró `/ana/.local` en `home.img`: el volumen de
+  datos solo se escribe cuando un programa lo pide (V1, mejora 7), y nadie lo pedía después de borrar.
+  `helix-get` hace ahora `fsync` de la casa al terminar cada orden, como dpkg guarda su base de datos.
+
+**Construida (2026-11-21)**:
+- `kernel/helix-get`: la biblioteca (`version`, `control`, `resolve`, `ar`, `tar`, `inflate`, `zstd`,
+  `xz`, `sources`, `proposals`), con 20 pruebas y los vectores de `tests/` (zstd, gzip y xz hechos
+  con las herramientas de referencia por `tests/make-vectors.sh`), y el programa (`main.rs` y
+  `src/get/`: HTTP, `gpgv`, el canal de la persona, instalar y quitar). `--features dev` y
+  `dev/kernel.py` solo sirven para probarlo en Linux (`dev/try.sh`); el del disco no los lleva.
+- En el núcleo:
+  - `approvals.rs`: cada SHA-256 aprobado lleva su porqué (el programa de A1, o el paquete de A3 y su
+    usuario), los trabajos del hilo son de varios ficheros, y `forget` quita lo de un paquete;
+  - `person.rs`: los tipos `package` y `forget`, y lo que la consola dice de un paquete;
+  - `linux.rs`: `/dev/helix/proposals` los recibe (hasta 66 KiB por escritura);
+  - `tests_a3.rs`.
+- En el disco: `/usr/bin/helix-get`, `/etc/helix/get/sources` (`kernel/helix-get/sources`),
+  `kernel/apps/a3.txt` (`gpgv`, `libassuan0`, `libnpth0t64` y `ubuntu-keyring`) y
+  `/var/lib/helix-get/system` (`n13-tree.sh`).
+- La prueba: `kernel/a3-archive.sh`, `a3.sh`, `a3.py` y `ONLY=A3` en `run.sh`.
+
+En Linux (`dev/try.sh`, en el contenedor del constructor, con el `gpgv` de Ubuntu y `kernel.py` como
+núcleo), A3.1 a A3.5 a la primera; y 174 paquetes de Ubuntu (los del disco, en zstd, gzip y xz)
+desempaquetados por `helix-get` igual que por `dpkg-deb -x`: los mismos ficheros, enlaces y
+ejecutables.
+
+En Hélix, cuatro arranques de desarrollo (`ONLY=A3 RUNS=0`):
+- el primero lo cortó la prueba: un `echo` iba al fichero de salida y no a la lista de fuentes. Aun así,
+  el `gpgv` de Ubuntu, sin tocar, rechazó el `InRelease` cambiado (A3.2 y A3.3 pasaron);
+- el segundo pasó todo dentro de Hélix, y el anfitrión encontró `/ana/.local` (la nota de arriba);
+- en el tercero, el anfitrión leyó el volumen limpio, pero A3.3 se quedó 900 s leyendo `Packages.gz`:
+  una lectura de TCP que no acababa nunca. `helix-get` ponía un plazo con `SO_RCVTIMEO`, y Hélix lo
+  acepta y no hace nada con él (`sockets.rs`). Ahora `helix-get` lee sin bloquear, con su propio
+  reloj, acaba donde dicen las cabeceras (`Content-Length`) y no cuando el otro lado cierra, y pide
+  otra vez un GET que se para (un GET no cambia nada, y lo que llega se comprueba por su SHA-256). Por
+  qué se paró esa conexión no se sabe: los demás GET de ese arranque y los de los otros arranques
+  acabaron bien. Es de la pila de red o de sus sockets (N15, R1), no de A3;
+- el cuarto pasó todo: A3.1 a A3.5, y A3.6, la de R9 (con la red apagada, `helix-get` dice que no
+  llega y la tarjeta no mandó ni una trama); el anfitrión leyó `home.img` (la casa de `ana` vacía, y
+  `/home/.helix/programs` sin ningún SHA-256 de `hello`), y el disco sellado, igual byte a byte.
+  Ningún GET se paró.
+
+Como la lista de A1 cambió por dentro (cada SHA-256 con su porqué, y sus líneas en el disco), se volvió
+a pasar `ONLY=A1`: A1.1 a A1.5 en sus dos arranques, la copia de `ana` corrió en el segundo sin
+aprobarla otra vez, y el disco sellado, igual tras los dos.
+
+Lo que pidieron los programas y Hélix no tiene: `rseq` (todos los de la glibc, como siempre),
+`getrusage` (`gpgv`) y `sendfile` (el `cp` de BusyBox, que sigue sin él): `ENOSYS`, y siguen bien.
+
+No construido:
+- **para todos** (`package ... everyone`, que el núcleo copie el árbol a `/home/apps` como usuario 0):
+  diseñado arriba, pero no hecho. Hoy cada persona instala para sí; lo aprobado es por contenido, así
+  que la misma copia correría para cualquiera, pero nadie más tiene los ficheros;
+- la tienda del escritorio: `serve.py` solo ejecuta programas en dos sitios (H2 lo mira), y una tienda
+  necesita otro camino para lanzar `helix-get`;
+- `buscar` mira el nombre y la primera línea de la descripción, no la descripción entera.
+
+No probado: las fuentes de Ubuntu de verdad desde Hélix (la prueba usa su propio espejo; el universo
+de noble son unos 18 MB de índice comprimido), y un paquete con varios programas o con enlaces duros.
+
+No cuenta: falta su tanda.
 
 ## G1 · Grupos de procesos, sesiones, y parar y reanudar
 
@@ -1905,6 +2771,21 @@ verdad arranca en su pantalla gráfica, y la consola queda para cuando hace falt
   cambio de páginas del `mmap` con más de una CPU (la mejora 13 tendría que avisar a las demás), y
   que el aviso de `POLLPRI` llegue a tiempo.
 
+**Probada en QEMU** (2026-11-14, `ONLY=B1 RUNS=0`, en la copia de pruebas con `tanda4` en `4bf813b`;
+no es la tanda):
+- B1.1: el núcleo pasa (el sistema arriba, las consolas 0 → 1 → 2 → 1 → 2, la pantalla de entrada
+  con el escritorio delante), y en las fotos, la pantalla de arranque y luego la de entrada
+  (`['other', 'ground', 'boot', 'ground', 'other', 'greeter']`: lo de antes de `boot` es del
+  firmware, y `other` entre las dos es la pantalla de entrada a medio pintar).
+- B1.2: Ctrl+Alt+F2 trae `helix-term` con su `login:`, y Ctrl+Alt+F1 devuelve la pantalla de entrada
+  como estaba (0,000 % de píxeles distintos).
+- B1.3: con el escritorio caído tres veces, la terminal delante y `/tmp/helix/desktop.failed` lo
+  dice.
+- Cambios antes de que pasara (en las pruebas, no en los criterios): `b1.py` mira la pantalla cada
+  medio segundo hasta ver la de arranque, vuelve a mirar la última hasta que es la de entrada, y
+  juzga el orden desde `boot`; el núcleo calcula sus SHA-256 en Rust, sin las instrucciones SHA (el `#NM` del hilo
+  de entrada); 512 hilos y 512 pilas del núcleo (eran 64).
+
 ## L1 · Entrar desde el escritorio
 
 **Diseño** (fijado el 2026-11-14, antes de construirlo):
@@ -2182,6 +3063,14 @@ la contraseña y hacer cuentas nuevas.
   los formatos de U1.
 - Sin probar: todo lo del núcleo, también que el *commit* de `/home/.helix` vuelva en el segundo
   arranque, y *Ajustes › Personas* en un navegador (solo compila y carga).
+
+**Probada en QEMU** (2026-11-14, `ONLY=U2 RUNS=0`, `tanda4` en `4bf813b`; no es la tanda): pasa
+entera, en los dos arranques. U2.1: ana cambia la suya, entra la nueva y no la vieja; U2.2: con la
+actual mal, `EACCES` a los 2784 ms y la vieja sigue entrando; U2.3: `account luis` aprobada con su
+contraseña, uid 1002, su casa suya y 0700, sale en la pantalla de entrada y entra; U2.4: `account
+eva` rechazada y nada cambia en `/home/.helix`. En el segundo arranque, ana entra con la nueva y no
+con la vieja, y luis entra. Antes, en la prueba: el segundo arranque lee `ls` dentro de la línea de
+`linux-check`.
 
 ## R2 · El escritorio con la red
 
@@ -3142,6 +4031,21 @@ Lo que falta: correr `kernel/c1.sh` (necesita N13: el escritorio sobre el núcle
 `windows.js` y `serve_windows.py` en la lista de `n13-tree.sh`, y `ONLY=C1`. Y que `AGENTS.md` diga
 que `serve.py` ya abre programas (C1), y H2 lo mire también en `serve_windows.py`.
 
+**Probada en QEMU** (2026-11-21, `ONLY=C1 RUNS=0`, `tanda4` en `61b8c37`; no es la tanda): pasa
+entera, en Hélix y en Linux 6.8. Las 55 líneas «C1 ...» iguales en los dos; las cuatro fotos (las
+dos ventanas, la de abajo movida por su título, el foco en la otra, y cerrada) iguales byte a byte;
+C1.1 con los colores del marco y la barra de cada ventana con y sin foco, y el escritorio alrededor;
+C1.2 movida, enfocada y cerrada, el foco de vuelta en `wev`; C1.3 `GET /windows` y la barra de tareas
+con las dos, luego con una. Lo que hubo que cambiar antes (2026-11-15):
+- **El área de trabajo.** Los pasos abrían los programas a los 15 s de cargar la página, y en Hélix
+  la página aún no había dicho su área: `wev` salía en 32,32, con su título debajo de la barra de
+  arriba del escritorio, y el arrastre iba al escritorio. `helix-display` dice ahora el área que le
+  da la página (`the work area ...`), los pasos esperan esa línea, y un área nueva mete dentro las
+  ventanas normales que dejaba debajo de una barra (como al moverlas; con su prueba en `wm.rs`).
+- **El Linux de la prueba**: el archivo del `initramfs` va comprimido (sin comprimir, «Initramfs
+  unpacking failed»), y su `init` levanta `lo` (sin él, el quiosco nunca llegaba a `serve.py`), como
+  ya hacía el de N13.
+
 ## I1 · Un instalador
 
 **Diseño** (fijado el 2026-11-14, antes de construirlo):
@@ -3440,6 +4344,22 @@ es la imagen y el núcleo es el mismo; y sin GPT todo arranca como hoy.
   antes de la prueba propia); el hilo `disks` y el arranque del sistema esperan como mucho 10 s a
   cada driver que no contesta; y si un driver de un disco libre se para a mitad de una escritura, esa
   llamada da `EIO` y la siguiente lo arranca otra vez.
+
+**Probada en QEMU** (2026-11-21, `ONLY=I1 RUNS=0`, `tanda4` en `61b8c37`; no es la tanda): pasa
+entera. I1.1: sin la persona, el disco libre sigue igual (su SHA-256 antes y después) y otro proceso
+no lo abre; I1.2: aprobada, `helix-install` escribe la tabla, el ESP, el sistema y el volumen de
+datos, y en el anfitrión la partición del sistema es `disk.img` byte a byte, `sgdisk --verify` y
+`fsck.fat -n` no ven nada, el cargador es el del medio y el volumen de datos tiene la casa de marcos
+(1002, 0700) y sus cuentas; I1.3: del disco instalado solo, las particiones por su tipo, el sello
+vale (VERIFY entero), y la pantalla de entrada enseña a marcos («greeter: people helix (Hélix), ana
+(Ana), marcos (Marcos)»); I1.4: `marcos` entra con la contraseña dada al instalador. El disco
+sellado, igual tras los dos arranques. Lo que hubo que cambiar antes:
+- **Cómo se juzga la pantalla de entrada.** `i1.sh` llamaba a `l1.py persons`, que L1 nunca tuvo. Se
+  juzga en el arranque como L1.1: la línea de la pantalla de entrada con sus personas, en el registro
+  de las sesiones (la foto queda para verla).
+- **El segundo arranque arranca el sistema con su escritorio**, como el arranque del sistema (las
+  cuentas, las consolas de la cuenta del sistema y el gestor con su escritorio): con
+  `system::start` solo no había pantalla de entrada. Y con 2 GiB, como B1 y L1 (es WebKit).
 
 No cuenta: falta su prueba en QEMU, y su tanda.
 

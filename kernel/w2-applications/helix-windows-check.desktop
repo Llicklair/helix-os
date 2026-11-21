@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Windows test
+Name[es]=Prueba de Windows
+Comment=A window of Win32 that says the clicks and the keys it gets (windows-check, docs/ampliacion.md, W2)
+Comment[es]=Una ventana de Win32 que dice los clics y las teclas que recibe (windows-check, docs/ampliacion.md, W2)
+Exec=helix-wine /w/windows-check.exe window
+TryExec=helix-wine
+Categories=Development;
+X-Helix-Frame=program

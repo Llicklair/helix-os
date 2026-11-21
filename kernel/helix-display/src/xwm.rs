@@ -386,7 +386,7 @@ impl Server {
         let wm = unsafe { UnixStream::from_raw_fd(fds[1]) };
         let _ = wayland.set_nonblocking(true);
         let _ = wm.set_nonblocking(true);
-        self.clients.push(Some(crate::new_client(wayland)));
+        self.clients.push(Some(crate::Client::new(wayland)));
         let c = self.clients.len() - 1;
         let mut conn = Xconn {
             display: display.to_string(),

@@ -1,0 +1,47 @@
+W2 apps: {"apps": [{"id": "helix-notepad", "name": "Bloc de notas", "icon": false, "user": false}, {"id": "helix-wev", "name": "Eventos de Wayland", "icon": false, "user": false}, {"id": "helix-simple-touch", "name": "Prueba de toque", "icon": false, "user": false}, {"id": "helix-windows-check", "name": "Prueba de Windows", "icon": false, "user": false}], "can_launch": true}
+W2 launch helix-notepad: {"ok": true, "pid": -}
+W2 helix-display: ready on /tmp/run/wayland-0, the screen 1280x800
+W2 helix-display: a display socket handed over: frame program, app helix-notepad
+W2 helix-display: window helix-notepad at 32,32, 760x570
+W2 helix-display: wm: 1 has the keyboard
+W2 list: window 1 normal focused helix-notepad -
+W2 list: end 2
+W2 windows: {"available": true, "version": 2, "windows": [{"id": 1, "state": "normal", "focused": true, "app_id": "helix-notepad", "title": "", "app": "helix-notepad", "name": "Bloc de notas", "icon": false}]}
+W2 shot 1
+W2 helix-display: window helix-notepad at 80,80, 565x418
+W2 helix-display: wm: 2 has the keyboard
+W2 list: window 2 normal focused helix-notepad -
+W2 list: window 1 normal - helix-notepad -
+W2 list: end 4
+W2 windows: {"available": true, "version": 4, "windows": [{"id": 2, "state": "normal", "focused": true, "app_id": "helix-notepad", "title": "", "app": "helix-notepad", "name": "Bloc de notas", "icon": false}, {"id": 1, "state": "normal", "focused": false, "app_id": "helix-notepad", "title": "", "app": "helix-notepad", "name": "Bloc de notas", "icon": false}]}
+W2 shot 2
+W2 hola.txt: 4 bytes: hola
+W2 helix-display: wm: 1 has the keyboard
+W2 list: window 1 normal focused helix-notepad -
+W2 list: end 6
+W2 windows: {"available": true, "version": 6, "windows": [{"id": 1, "state": "normal", "focused": true, "app_id": "helix-notepad", "title": "", "app": "helix-notepad", "name": "Bloc de notas", "icon": false}]}
+W2 shot 3
+W2 helix-wine: notepad ended with 0
+W2 launch helix-windows-check: {"ok": true, "pid": -}
+W2 program: window: 420x300
+W2 program: client: 412x266 at 4,30
+W2 program: close: 403,16
+W2 helix-display: wm: 1 asked to close
+W2 helix-display: a display socket handed over: frame program, app helix-windows-check
+W2 helix-display: window helix-windows-check at 128,128, 420x300
+W2 helix-display: wm: 3 has the keyboard
+W2 list: window 3 normal focused helix-windows-check -
+W2 list: end 9
+W2 windows: {"available": true, "version": 9, "windows": [{"id": 3, "state": "normal", "focused": true, "app_id": "helix-windows-check", "title": "", "app": "helix-windows-check", "name": "Prueba de Windows", "icon": false}]}
+W2 shot 4
+W2 program: WM_LBUTTONDOWN 50,50
+W2 program: WM_KEYDOWN 0x48
+W2 program: WM_CHAR 'h' U+0068
+W2 program: WM_KEYDOWN 0x7A
+W2 shot 5
+W2 program: WM_CLOSE
+W2 program: helix-wine: windows-check ended with 0
+W2 W2.3: only wineserver was left, and it went by itself
+W2 list: end 10
+W2 windows: {"available": true, "version": 10, "windows": []}
+W2 shot 6

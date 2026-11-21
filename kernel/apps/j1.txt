@@ -1,0 +1,4 @@
+# ampliacion.md, J1: what Hélix's browser needs that the desktop's tree had not: the authorities
+# GnuTLS trusts (n13-build.sh makes their bundle, /etc/ssl/certs/ca-certificates.crt, as the
+# package's postinst would). SHA-256 and where it is in Ubuntu noble's archive (noble-updates).
+f9fbacd417b515450b831032cc39d18059e9874e67525679a43c16071dabf9a0 pool/main/c/ca-certificates/ca-certificates_20260816ubuntu0.24.04.2_all.deb

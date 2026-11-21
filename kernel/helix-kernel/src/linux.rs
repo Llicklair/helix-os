@@ -616,6 +616,8 @@ const GETEGID: u64 = 108;
 const GETPPID: u64 = 110;
 // E1: powering off and rebooting.
 const REBOOT: u64 = 169;
+// ampliacion.md, D8: ejecting a USB stick.
+const UMOUNT2: u64 = 166;
 // G1: process groups and sessions.
 const SETPGID: u64 = 109;
 const GETPGRP: u64 = 111;
@@ -733,10 +735,11 @@ const EPOLL_CTL: u64 = 233;
 const EPOLL_PWAIT: u64 = 281;
 const EPOLL_CREATE1: u64 = 291;
 const RECVMMSG: u64 = 299;
-// ampliacion.md, X1: select and pselect6 (xterm's loop; glibc's select is pselect6).
+const SENDMMSG: u64 = 307;
+// W2 (docs/ampliacion.md): select and pselect6 with nothing to wait on, the way Wine sleeps; X1:
+// with descriptors (xterm's loop; glibc's select is pselect6).
 const SELECT: u64 = 23;
 const PSELECT6: u64 = 270;
-const SENDMMSG: u64 = 307;
 
 /// Every call the personality answers (published with hito N4.3; hito N7's at the end).
 pub const IMPLEMENTED: &[u64] = &[
@@ -834,9 +837,6 @@ pub const IMPLEMENTED: &[u64] = &[
     SETSOCKOPT,
     GETSOCKOPT,
     PPOLL,
-    // ampliacion.md, X1.
-    SELECT,
-    PSELECT6,
     ACCEPT4,
     PWRITE64,
     FSYNC,
@@ -920,6 +920,9 @@ pub const IMPLEMENTED: &[u64] = &[
     SETSID,
     GETPGID,
     GETSID,
+    // W2: select and pselect6, to sleep; X1: on descriptors, too.
+    SELECT,
+    PSELECT6,
 ];
 
 // Linux's error numbers, returned negated.
@@ -1082,7 +1085,10 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
     let (a, b, c, d) = (f.rdi, f.rsi, f.rdx, f.r10);
     let result = match nr {
         POLL | PPOLL => return poll_wait(p, frame, nr),
-        SELECT | PSELECT6 => return select_wait(p, frame, nr),
+        // X1: with descriptors to wait on (W2's select_sleep has the rest).
+        SELECT | PSELECT6 if f.rdi != 0 && [f.rsi, f.rdx, f.r10].iter().any(|&set| set != 0) => {
+            return select_wait(p, frame, nr);
+        }
         PWRITE64 | CREAT | TRUNCATE | FTRUNCATE | FSYNC | FDATASYNC | RENAME | MKDIR | RMDIR | UNLINK | SYMLINK
         | CHMOD | FCHMOD | MKDIRAT | UNLINKAT | RENAMEAT | SYMLINKAT | FCHMODAT | UTIMENSAT | RENAMEAT2 | SYNC
         | SYNCFS | MEMFD_CREATE | FALLOCATE | STATX | STATFS | CHOWN | FCHOWN | LCHOWN | FCHOWNAT => {
@@ -1241,6 +1247,11 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         RT_SIGRETURN => return signals::sigreturn(frame),
         KILL => return signals::kill(frame, id, a, b),
         REBOOT => reboot(p, a, b, c),
+        // ampliacion.md, D8: ejecting a USB stick (media.rs); the call waits for it.
+        UMOUNT2 => {
+            let step = umount(p, id, a, b);
+            return finish(p, frame, step);
+        }
         // ampliacion.md, S2: only helix-time, once the person allowed it (clock.rs).
         crate::clock::CLOCK_SETTIME => crate::clock::settime(p, a, b),
         crate::clock::SETTIMEOFDAY => crate::clock::settimeofday(p, a, b),
@@ -1301,6 +1312,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
             if a != 0 && !copy_to_user(a, &seconds.to_le_bytes()) { -EFAULT } else { seconds as i64 }
         }
         NANOSLEEP | CLOCK_NANOSLEEP => return nanosleep(p, frame),
+        SELECT | PSELECT6 => return select_sleep(p, frame),
         SCHED_YIELD => {
             f.rax = 0;
             return sched::yield_now(frame);
@@ -1394,6 +1406,24 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
     signals::done(frame, result)
 }
 
+/// ampliacion.md, D8: umount2 of /media/<name>, by its owner: the media thread ejects the stick,
+/// and the call waits for it (EINVAL for anything else: nothing else is mounted).
+#[inline(never)]
+fn umount(p: &mut Task, id: u64, at: u64, flags: u64) -> Step {
+    let name = match path(at) {
+        Ok(name) => name,
+        Err(e) => return Step::Done(e),
+    };
+    let full = match absolute(p, AT_FDCWD as u64, &name) {
+        Ok((full, _)) => full,
+        Err(e) => return Step::Done(e),
+    };
+    match crate::media::umount(id, &full, p.creds.euid, flags) {
+        Some(result) => Step::Done(result),
+        None => Step::Block,
+    }
+}
+
 /// A step of a call of `other` that may wait, done as `dispatch` does those of `files`.
 #[inline(never)]
 fn finish(p: &mut Task, frame: *mut TrapFrame, step: Step) -> *mut TrapFrame {
@@ -1453,6 +1483,56 @@ fn reboot(p: &Task, magic1: u64, magic2: u64, cmd: u64) -> i64 {
 /// nanosleep and clock_nanosleep: until the time asked for, or a signal (EINTR, and what was
 /// left, for a relative one).
 #[inline(never)]
+/// W2 (docs/ampliacion.md): select(2) and pselect6 with no descriptor to wait on: Wine's
+/// NtDelayExecution sleeps with `select(0, NULL, NULL, NULL, &tv)`, again and again until its time
+/// is up, and with ENOSYS it went round without sleeping, the CPU all its own. A sleep a signal cuts
+/// short (EINTR), as nanosleep's; without a timeout, until a signal comes. The time left, written
+/// back as Linux does, is none. With descriptors to wait on it is still ENOSYS (programs use poll).
+fn select_sleep(p: &mut Task, frame: *mut TrapFrame) -> *mut TrapFrame {
+    let f = unsafe { &mut *frame };
+    let (nfds, sets, timeout) = (f.rdi, [f.rsi, f.rdx, f.r10], f.r8);
+    if nfds != 0 && sets.iter().any(|&set| set != 0) {
+        return signals::done(frame, not_here_now(f.rax));
+    }
+    let now = TICKS.load(Ordering::Relaxed);
+    let until = match p.sleep_until {
+        Some(until) => until,
+        None => {
+            let until = if timeout == 0 {
+                now + (1 << 50)
+            } else {
+                let mut t = [0u8; 16];
+                if !copy_from_user(timeout, &mut t) {
+                    return signals::done(frame, -EFAULT);
+                }
+                let (s, part) =
+                    (u64::from_le_bytes(t[..8].try_into().unwrap()), u64::from_le_bytes(t[8..].try_into().unwrap()));
+                // select's is a struct timeval (microseconds), pselect6's a struct timespec.
+                let n = if f.rax == SELECT { part.saturating_mul(1000) } else { part };
+                if n >= 1_000_000_000 || (s as i64) < 0 {
+                    return signals::done(frame, -EINVAL);
+                }
+                now + s.saturating_mul(1_000_000_000).saturating_add(n).div_ceil(NS_PER_TICK)
+            };
+            p.sleep_until = Some(until);
+            until
+        }
+    };
+    if now >= until {
+        p.sleep_until = None;
+        if timeout != 0 {
+            copy_to_user(timeout, &[0u8; 16]);
+        }
+        return signals::done(frame, 0);
+    }
+    if signals::cut_short() {
+        p.sleep_until = None;
+        f.rax = (-EINTR) as u64;
+        return signals::deliver(frame);
+    }
+    sched::sleep_restart(until, frame)
+}
+
 fn nanosleep(p: &mut Task, frame: *mut TrapFrame) -> *mut TrapFrame {
     let f = unsafe { &mut *frame };
     let (request, absolute, left) =
@@ -2138,6 +2218,8 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
                 return match answer {
                     Ok(creds) => {
                         p.creds = creds;
+                        // ampliacion.md, D8: who is in front, for the USB sticks that come.
+                        crate::media::entered(id, p.creds.uid, p.creds.gid);
                         Step::Done(total as i64)
                     }
                     Err(e) => Step::Done(e),
@@ -2193,7 +2275,8 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
         // gives what the kernel kept of it. Who made it is the kernel's to say.
         What::Proposals(made) => {
             let total: u64 = buffers.iter().map(|b| b.1).sum();
-            if total > 8192 {
+            // A3: a package's proposal lists its files: up to 64 KiB (person.rs checks the rest).
+            if total > 66 * 1024 {
                 return Step::Done(-EINVAL);
             }
             let mut bytes = alloc::vec![0u8; total as usize];
@@ -2205,6 +2288,42 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
                 at += len as usize;
             }
             let by = alloc::string::String::from_utf8_lossy(&crate::procfs::comm_of(p)).into_owned();
+            // A3: a whole package, each file read by the kernel's thread as this process may read
+            // it; it waits. And forgetting one, at once.
+            if let Some(paths) = crate::person::package_paths(&bytes) {
+                let hashed = match crate::approvals::answers(id, &paths) {
+                    Some(h) => h,
+                    None if paths.is_empty() => alloc::vec::Vec::new(),
+                    None if crate::approvals::waiting(id) => return Step::Block,
+                    None if paths.len() > 512 || paths.iter().any(|p| p.first() != Some(&b'/')) => {
+                        return Step::Done(-EINVAL);
+                    }
+                    None => {
+                        let cred = crate::users::id_of(&p.creds);
+                        return if crate::approvals::ask_many(id, paths, cred) {
+                            Step::Block
+                        } else {
+                            Step::Done(-EAGAIN)
+                        };
+                    }
+                };
+                return match crate::person::propose_package(&bytes, &hashed, p.pid, p.creds.uid, &by) {
+                    Ok(kept) => {
+                        *made.borrow_mut() = (kept, 0);
+                        Step::Done(total as i64)
+                    }
+                    Err(e) => Step::Done(e),
+                };
+            }
+            if let Some(done) = crate::person::forget(&bytes, p.pid, p.creds.uid, &by) {
+                return match done {
+                    Ok(kept) => {
+                        *made.borrow_mut() = (kept, 0);
+                        Step::Done(total as i64)
+                    }
+                    Err(e) => Step::Done(e),
+                };
+            }
             // A1: a program, read by the kernel's thread as this process may read it; it waits.
             if let Some(path) = crate::person::program_path(&bytes) {
                 let path = path.to_vec();
@@ -2884,14 +3003,17 @@ fn entries(p: &mut Task, id: u64, fd: u64, at: u64, count: u64) -> Step {
 fn stat_of(a: &Attributes) -> [u8; 144] {
     let mut st = [0u8; 144];
     let mut put = |at: usize, v: u64| st[at..at + 8].copy_from_slice(&v.to_le_bytes());
-    // V1: the data volume, /home, is another device, as another file system is on Linux.
-    put(0, DISK_DEVICE + (a.inode & VOLUME_INODES != 0) as u64); // st_dev
-    put(8, a.inode & !VOLUME_INODES);
+    // V1: the data volume, /home, is another device, as another file system is on Linux; and
+    // (D8) a USB stick, another.
+    let media = a.inode & crate::storage::MEDIA_INODES != 0;
+    put(0, DISK_DEVICE + if media { 2 } else { (a.inode & VOLUME_INODES != 0) as u64 }); // st_dev
+    put(8, a.inode & !(VOLUME_INODES | crate::storage::MEDIA_INODES));
     put(16, a.links as u64);
     put(40, 0); // st_rdev
     put(48, a.size);
     put(56, PAGE); // st_blksize
-    put(64, a.size.div_ceil(PAGE) * (PAGE / 512)); // st_blocks
+    // D8: the blocks the server says it takes (FAT: whole clusters), else its pages.
+    put(64, if a.blocks != 0 { a.blocks as u64 } else { a.size.div_ceil(PAGE) * (PAGE / 512) }); // st_blocks
     for at in [72, 88, 104] {
         put(at, a.mtime as u64); // access, change and change of status: the same date
         put(at + 8, a.mtime_ns as u64);
