@@ -124,8 +124,14 @@ case "$1" in
     wait_for "$DISPLAY_LOG" "ready on" 1 600 || exit 1
     launch serve "$SERVE_LOG" python3.12 -u /usr/share/helix/ui/serve.py --state-dir /tmp/ui
     wait_for "$SERVE_LOG" "Hélix shell:" 1 6000 || exit 1
-    # Inicio's entry (only this one: the disk's other programs are not all in Linux's tree).
-    echo "J1 apps: $(wget -q -O - "$SHELL_URL/apps" | grep -o '"id": "helix-web", "name": "[^"]*", "icon": [a-z]*')"
+    # Inicio's entry (only this one: the disk's other programs are not all in Linux's tree). Its line
+    # comes a moment before it answers (on Linux, the first ask was refused once).
+    n=0
+    while ! wget -q -O /tmp/j1-apps.json "$SHELL_URL/apps" && [ "$n" -lt 20 ]; do
+      sleep 0.5
+      n=$((n + 1))
+    done
+    echo "J1 apps: $(grep -o '"id": "helix-web", "name": "[^"]*", "icon": [a-z]*' /tmp/j1-apps.json)"
     open_web
     wait_for "$DISPLAY_LOG" "window helix-web at" 1 3000 || exit 1
     wait_for "$WEB_LOG" "helix-web: ready" 1 6000 || exit 1
