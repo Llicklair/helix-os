@@ -37,6 +37,9 @@ DONE = ["scroll_lock"]
 END = ["pause"]
 # Seconds between the parts of an input (a click, then keys): under emulation, as n13.py's.
 PAUSE = 4
+# A screenshot waits for two the same, this many seconds apart, at most this many times.
+STILL_S = 10
+STILL_TRIES = 12
 
 
 def o1_lines(path):
@@ -63,6 +66,25 @@ def where(lines):
             w, h = map(int, wh.split("x"))
             wins.setdefault(name, (x, y, w, h))
     return size, wins
+
+
+def still(q, path, every=STILL_S, most=STILL_TRIES):
+    """The screenshot at `path`, once the screen stays still: two screenshots `every` seconds
+    apart, the same byte for byte (GTK 4 and WebKit paint on the CPU, under emulation: what they
+    animate, such as the editor's bar while it saves, ends later or sooner). At most `most` times;
+    then the last one, as it is."""
+    q.call("screendump", filename=path)
+    time.sleep(1)
+    for _ in range(most):
+        time.sleep(every)
+        q.call("screendump", filename=path + ".next")
+        time.sleep(1)
+        same = open(path, "rb").read() == open(path + ".next", "rb").read()
+        os.replace(path + ".next", path)
+        if same:
+            return True
+    print(f"[o1] the screen did not stay still for {every} s in {most} tries: {path} as it was last")
+    return False
 
 
 def panicked(serial):
@@ -96,8 +118,7 @@ def inject(qmp, serial, prefix, seconds=7200):
             print(f"[o1] the boot never said \"O1 {kind} {n}\" ({said or 'it did not end either'})")
             return 1
         if kind == "shot":
-            q.call("screendump", filename=f"{prefix}-{n}.ppm")
-            time.sleep(1)
+            still(q, f"{prefix}-{n}.ppm")
         size, wins = where(o1_lines(serial))
         if (kind, n) == ("ready", 1):
             typed(q, "12*34")

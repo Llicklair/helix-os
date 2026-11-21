@@ -187,6 +187,12 @@ case "$1" in
   saved)
     input_came 4 || exit 1
     wait_file "$HOME/o1.txt" hola 1200 || exit 1
+    # The editor shows a bar under its header while it saves, and takes it away after: under
+    # emulation, a while after the file is there (on Linux it was still there 15 s after).
+    sleep 30
+    # The editor shows a bar under its header while it saves, and takes it away after: under
+    # emulation, a while after the file is there (on Linux it was still there 15 s after).
+    sleep 30
     about "$HOME/o1.txt" "~/o1.txt"
     settle 2 || exit 1
     said "$(since)"
@@ -195,6 +201,7 @@ case "$1" in
   pasted)
     input_came 5 || exit 1
     wait_file "$HOME/o1.txt" 408 1200 || exit 1
+    sleep 30
     about "$HOME/o1.txt" "~/o1.txt"
     helix-display ctl selection | sed "s/^/O1 the selection: /"
     settle 3 || exit 1
