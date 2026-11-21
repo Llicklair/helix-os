@@ -764,6 +764,35 @@ virtio, QMP y el reloj a una hora fija). Los pasos, los mismos en los dos, como 
 programas en español (sus traducciones están en los paquetes de idioma, no en los suyos), y otros
 programas de GNOME.
 
+**Nota** (2026-11-21, al construirlo en el anfitrión y antes de arrancarlo en QEMU; los criterios no
+cambian). Lo que salió distinto del diseño:
+- **El socket del bus**: `dbus-daemon` lo deja en 0777 aunque el `umask` sea 077 (libdbus lo abre a
+  todos a propósito). La carpeta, de la persona y 0700, ya deja fuera a todos; además la sesión lo
+  cierra a 0700 en cuanto contesta (`bus.rs`).
+- **Si el bus se cae tres veces**, la sesión sigue sin él: el escritorio no lo necesita, y cerrar la
+  sesión por eso sería peor.
+- **`NO_AT_BRIDGE=1`** también, para GTK 3: con el bus, el quiosco buscaba el de accesibilidad.
+- **La calculadora no toma nombre en el bus** (`GApplication` con `NON_UNIQUE`); el editor sí. La prueba
+  mira las conexiones: de cada una, su proceso y su usuario, como los sabe el bus
+  (`GetConnectionUnixProcessID` y `GetConnectionUnixUser`, de `SO_PEERCRED`).
+- **Las teclas con que el host dice que acabó**: Bloq Despl y Pausa, no F11 y F12 como C1: F11 pone el
+  editor a pantalla completa.
+- **La lista de paquetes**: sin las carpetas abiertas (`dbus-daemon` abre `/usr/share/dbus-1/services`
+  y GTK `/usr/share/icons`, que son de todos los paquetes con algo dentro), sin los ficheros de
+  activación de lo que el contenedor tenía instalado (los de systemd o dconf, que `dbus-daemon` lee
+  todos), con los dueños de los esquemas (`libgtk-4-common`: el diálogo de guardar pide
+  `org.gtk.gtk4.Settings.FileChooser`, y GLib para el programa si no está; lo mismo que le pasó a N13),
+  y sin el corrector (aspell y hunspell: no hay diccionarios en el disco, y el editor sigue sin él).
+- **`n13-build.sh` pregunta por los cargadores de gdk-pixbuf con las bibliotecas del árbol**
+  (`LD_LIBRARY_PATH`): el de SVG necesita librsvg, que solo está en el árbol. Con los paquetes de N13,
+  la caché sale igual que antes.
+- **En el anfitrión** (`kernel/o1-host.sh`): 33 pruebas de Rust de `helix-display` (6 de `data.rs`), y
+  10 de 10 comprobaciones con los programas de verdad: el bus de `helix-session --bus` (la carpeta y
+  el socket, de 1000 y 0700), la calculadora (12×34, y su copia dice 408), el editor guarda `~/o1.txt`
+  con el diálogo y su autocompletado, de la calculadora al editor, del editor a una ventana de GTK 3 y
+  de vuelta, los dos programas en el bus, nada sale a la red (`strace` de la calculadora, sin un solo
+  `connect` de `AF_INET`), y ningún cliente echado.
+
 ### J1 · El navegador de Hélix
 
 Un navegador propio, en C, con GTK 3 y la misma WebKitGTK que ya corre el escritorio: barra de

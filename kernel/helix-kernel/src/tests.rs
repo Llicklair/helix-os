@@ -124,6 +124,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_c1::run(&mut r);
         verdict(r)
     }
+    // ampliacion.md, O1: the boot of GNOME's applications (kernel/o1.sh).
+    if crate::tests_o1::boot() {
+        arch::enable_interrupts();
+        crate::tests_o1::run(&mut r);
+        verdict(r)
+    }
     // Hito N15: the boot of the network (kernel/n15.sh).
     if crate::tests_n15::boot() {
         arch::enable_interrupts();

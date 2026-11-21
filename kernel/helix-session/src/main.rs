@@ -61,10 +61,11 @@ const KIOSK_ENV: [(&str, &str); 8] = [
 ];
 /// How many times the session starts its server or its kiosk again before it ends itself.
 const RESTARTS: u32 = 3;
-/// O1: what the session's programs of GNOME get (docs/ampliacion.md): no accessibility bus yet,
-/// GLib's own settings in the home (no dconf service), and GTK 4 painting with cairo (no GL).
-const SESSION_ENV: [(&str, &str); 3] =
-    [("GTK_A11Y", "none"), ("GSETTINGS_BACKEND", "keyfile"), ("GSK_RENDERER", "cairo")];
+/// O1: what the session's programs of GNOME get (docs/ampliacion.md): no accessibility bus yet
+/// (GTK 4's GTK_A11Y, GTK 3's NO_AT_BRIDGE), GLib's own settings in the home (no dconf service),
+/// and GTK 4 painting with cairo (no GL).
+const SESSION_ENV: [(&str, &str); 4] =
+    [("GTK_A11Y", "none"), ("NO_AT_BRIDGE", "1"), ("GSETTINGS_BACKEND", "keyfile"), ("GSK_RENDERER", "cairo")];
 /// The zone of a session whose person did not choose one (S2 keeps theirs in
 /// ~/.config/helix/timezone), and the greeter's: kernel/desktop.sh's.
 const ZONE: &str = "Europe/Madrid";

@@ -178,10 +178,17 @@ def main():
     with open(f"{HOME}/.config/glib-2.0/settings/keyfile", "w", encoding="utf-8") as f:
         f.write("[org/gnome/desktop/interface]\ncursor-blink=false\n")
     d = Display(binary)
+    # kernel/o1-debs.sh: every file O1's programs open, traced (O1_PROBE, a folder), for its list.
+    probe = os.environ.get("O1_PROBE")
+
+    def traced(argv, name, calls="openat,execve"):
+        if not probe:
+            return argv
+        return ["strace", "-f", "-qq", "-e", f"trace={calls}", "-o", f"{probe}/{name}.trace"] + argv
 
     # The bus, as the session starts it (helix-session's bus.rs).
-    bus = subprocess.Popen([session, "--bus"], stdout=open("/tmp/o1bus.log", "w"), stderr=subprocess.STDOUT,
-                           env=dict(d.env, HOME=HOME))
+    bus = subprocess.Popen(traced([session, "--bus"], "bus"), stdout=open("/tmp/o1bus.log", "w"),
+                           stderr=subprocess.STDOUT, env=dict(d.env, HOME=HOME))
     up = wait_for("/tmp/o1bus.log", "the session bus at", seconds=30)
     st = os.stat(BUS) if os.path.exists(BUS) else None
     folder = os.stat(RUN)
@@ -193,13 +200,19 @@ def main():
                GSETTINGS_BACKEND="keyfile")
 
     def start(argv, name, trace=False):
-        if trace:
+        if trace and not probe:
             argv = ["strace", "-f", "-qq", "-e", "trace=connect", "-o", f"/tmp/{name}.trace"] + argv
+        elif probe and name != "gtk3":
+            # (The GTK 3 window stands for the desktop, whose files are N13's.)
+            argv = traced(argv, name, "openat,execve,connect")
         return subprocess.Popen(argv, stdout=open(f"/tmp/{name}.out", "w"), stderr=open(f"/tmp/{name}.err", "w"),
                                 env=env, cwd=HOME)
 
     # 1. The calculator: 12*34 and Enter, and its copy of what it shows.
     calc = start(["gnome-calculator"], "calc", trace=True)
+    if probe:
+        # Its trace is the probe's; its connects are in it.
+        os.symlink(f"{probe}/calc.trace", "/tmp/calc.trace")
     ok = wait_for(LOG, "window org.gnome.Calculator at", seconds=30)
     time.sleep(3)
     d.type("12*34")
@@ -274,9 +287,9 @@ def main():
     # 5. The bus: both programs are on it (the calculator is GApplication's NON_UNIQUE: no name of
     #    its own, but its connection), each connection the process it is.
     def ask_bus(method, *args):
-        r = subprocess.run(["dbus-send", "--session", "--print-reply", "--dest=org.freedesktop.DBus",
-                            "/org/freedesktop/DBus", f"org.freedesktop.DBus.{method}", *args], env=env,
-                           capture_output=True, text=True, timeout=10)
+        argv = traced(["dbus-send", "--session", "--print-reply", "--dest=org.freedesktop.DBus",
+                       "/org/freedesktop/DBus", f"org.freedesktop.DBus.{method}", *args], f"dbus-send-{method}")
+        r = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=10)
         return [w.strip('"') for line in r.stdout.splitlines()[1:] for w in line.split()[1:2]]
 
     on_bus = {}

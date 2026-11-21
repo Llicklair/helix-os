@@ -31,9 +31,14 @@ done
 find "$T" -exec touch -h -d "@$MTIME" {} +
 find "$T" | sort > /tmp/before
 LIB=$T/usr/lib/x86_64-linux-gnu
+# The fifth batch's own defaults (O1: the calculator downloads nothing, R9), beside the schemas.
+for f in /k/apps/*.gschema.override; do
+  [ -f "$f" ] && cp "$f" "$T/usr/share/glib-2.0/schemas/90_helix-$(basename "$f")"
+done
 glib-compile-schemas "$T/usr/share/glib-2.0/schemas"
 /usr/lib/x86_64-linux-gnu/glib-2.0/gio-querymodules "$LIB/gio/modules"
-GDK_PIXBUF_MODULEDIR=$LIB/gdk-pixbuf-2.0/2.10.0/loaders /usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders \
+# (Against the tree's own libraries: O1's SVG loader needs librsvg, which only the tree has.)
+GDK_PIXBUF_MODULEDIR=$LIB/gdk-pixbuf-2.0/2.10.0/loaders LD_LIBRARY_PATH=$LIB /usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders \
   | sed "s#$T##g" > "$LIB/gdk-pixbuf-2.0/2.10.0/loaders.cache"
 /usr/lib/x86_64-linux-gnu/libgtk-3-0t64/gtk-query-immodules-3.0 "$LIB"/gtk-3.0/3.0.0/immodules/*.so \
   | sed "s#$T##g" > "$LIB/gtk-3.0/3.0.0/immodules.cache"

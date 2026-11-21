@@ -1,0 +1,33 @@
+# ampliacion.md, O1: the packages of Ubuntu 24.04 whose files GNOME's editor and calculator, the
+# session bus and dbus-send open, as kernel/o1-debs.sh found them (2026-11-21), but N13's: SHA-256
+# and where each is in the archive.
+0d2c7e425967039594ea099f6128231769e1ed2cc2f6fd7d895fea135c9e1964 pool/main/d/dbus/dbus-bin_1.14.10-4ubuntu4.1_amd64.deb
+785ad36aafc8912300e44a1cea438e28ea36fb94c631f5849408aea85d2ab2bf pool/main/d/dbus/dbus-daemon_1.14.10-4ubuntu4.1_amd64.deb
+aa88bf2f2107e7d948d0e01001b447fc6cae81b285a6e7daf33dcb62737de62f pool/main/d/dbus/dbus-session-bus-common_1.14.10-4ubuntu4.1_all.deb
+0d2acc48095472a7b829d52cef79106260098db0f6f47f0c9fb739936479dd5e pool/main/g/gnome-calculator/gnome-calculator_46.3-0ubuntu0.1_amd64.deb
+d5bf3a357f4e3d2944c228164951008e897a9487d33f07dc9293344504f98af4 pool/main/g/gnome-text-editor/gnome-text-editor_46.3-0ubuntu2_amd64.deb
+be012cd1ba28e3a7af04ee857e60a8eda7c2b247024a99ef16ce913ad4b34730 pool/main/liba/libadwaita-1/libadwaita-1-0_1.5.0-1ubuntu2_amd64.deb
+75b570d7517e24c3693c4503b4691ac1fd82934d93faa91460309f22104c5617 pool/main/a/apparmor/libapparmor1_4.0.1really4.0.1-0ubuntu0.24.04.9_amd64.deb
+2c5d097a0ec6e918f986028844fc840d773bcf84a5a685a901f438dd48dcfe17 pool/main/a/appstream/libappstream5_1.0.2-1build6_amd64.deb
+326a55fce45a620f12b98baf581fb037eb0fcea1ab3969c54cf177f51be8abfe pool/main/a/audit/libaudit1_3.1.2-2.1ubuntu0.1_amd64.deb
+e104466e7d816672a711db42746af528d210197231f12e3c712c06ac9a79b214 pool/main/c/cairo/libcairo-script-interpreter2_1.18.0-3build1_amd64.deb
+cf1e9437ac7ddf6539dbe87b68858cbdef84d78c6aac243ab3b6e564a52ed930 pool/main/libc/libcap-ng/libcap-ng0_0.8.4-2build2_amd64.deb
+8e7dfa9e63a9b5058071b84da48bb2e30dea07de169e80fbc759fe0e68639269 pool/main/libd/libdeflate/libdeflate0_1.19-1build1.1_amd64.deb
+1d5de9829498b93233fb4ebc6ed09b5218fa81ff8094fabcc1f667ce0bf9eb03 pool/main/e/editorconfig-core/libeditorconfig0_0.12.7-0.1ubuntu0.1_amd64.deb
+5276c4173bff30bd2a368cce30639227089512aad85fc4af87c284456bafe8ff pool/main/g/graphene/libgraphene-1.0-0_1.10.8-3build2_amd64.deb
+2361861e33d34a26f3d6c4906935fd9e6241eb44ff30564cb493b5671111a24f pool/main/g/gtk4/libgtk-4-1_4.14.5+ds-0ubuntu0.10_amd64.deb
+c4a62cbed476b05663f0ed03145234dad431d25ce329863c56cc80074c0bb2ed pool/main/g/gtk4/libgtk-4-common_4.14.5+ds-0ubuntu0.10_all.deb
+3e56bb1dc3d9cc81a31b0b1f35413935f182540de26a767355d467b20c88b42b pool/main/g/gtksourceview5/libgtksourceview-5-0_5.12.0-1build1_amd64.deb
+2824fc9faabe2b90792c723de7cdc5afdde3c5dbcf08baae87e11149b686ebf7 pool/main/g/gtksourceview5/libgtksourceview-5-common_5.12.0-1build1_all.deb
+074a760a86213a1286ad60f56394c90885cf45af070626a88c480d90b78c175a pool/main/j/jbigkit/libjbig0_2.1-6.1ubuntu2_amd64.deb
+f1b9dbfa28c56564f6b544f3757f5f3f4d549ce9962f39e897812c23b0a5d0e7 pool/main/l/lerc/liblerc4_4.0.0+ds-4ubuntu2_amd64.deb
+e0d13be155013138b8db4cfe68212b866080af661c78302c2eab0d2f9d0d454e pool/main/l/lzo2/liblzo2-2_2.10-2build4_amd64.deb
+cebe6098bb3d66fdacac9dc6fe406a651216d9c00f27c3f9c159d15d96cdf864 pool/main/m/mpclib3/libmpc3_1.3.1-1build1.1_amd64.deb
+aebc1c8b69a1f98bb43dfc268daecd181116dbf40b13ee4e822eb4bdd52b493a pool/main/m/mpfr4/libmpfr6_4.2.1-1build1.1_amd64.deb
+47aa51a12ecc102b6dc867fe34319fcf6fa590c44bd8a3e22a2c473f3b8dd875 pool/main/libr/librsvg/librsvg2-2_2.58.0+dfsg-1ubuntu0.1_amd64.deb
+e9d3f20d5113d4b4cbeb2834d15d2bdc4b5bacb0767b743380e7afcd91ec7415 pool/main/libr/librsvg/librsvg2-common_2.58.0+dfsg-1ubuntu0.1_amd64.deb
+131d145e9b110df4b4b953b5ab7b95a6531fab86e6d4b461728a63860fe00d53 pool/main/s/snowball/libstemmer0d_2.2.0-4build1_amd64.deb
+564cdf59dda5e1a826c51b5868ee2785fffa26ee5a7bad95bc5e8c8224c931b8 pool/main/t/tiff/libtiff6_4.5.1+git230720-4ubuntu2.5_amd64.deb
+ccf4fe8f4461442f27ea2494c7ae650b60bd396fec2688b0c44a27d66a222f74 pool/main/v/vulkan-loader/libvulkan1_1.3.275.0-1build1_amd64.deb
+69916d794b0aad84ae3d4a7d08caa06e595bcd99c80af32c9b3eaa2eba342d4c pool/main/libx/libxmlb/libxmlb2_0.3.24-1~ubuntu0.24.04.1_amd64.deb
+f5271b120d936dcc7ddf17b9e718df41d55386a6075555d0c634925eaef0b2ac pool/main/liby/libyaml/libyaml-0-2_0.2.5-1build1_amd64.deb
