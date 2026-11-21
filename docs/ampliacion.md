@@ -812,6 +812,76 @@ bash kernel/run.sh`):
 - Después, el anfitrión lee `home.img` con su propio código (`helixfs.py --check --tree`) y el disco
   sellado es igual byte a byte que antes de arrancar.
 
+**Nota** (2026-11-21, al construirlo). Tres cosas cambian respecto del diseño, ninguna de los
+criterios:
+- **xz sí.** Al desempaquetar con `helix-get` los 170 paquetes que el disco ya tiene, uno
+  (`hicolor-icon-theme`, de 2017) era `control.tar.xz`: hay paquetes de Ubuntu 24.04 que no se
+  rehicieron desde la 21.10. `helix-get` lee también xz con LZMA2 (`xz.rs`, del formato de Tukaani y
+  del LZMA SDK, que es de dominio público), con sus tres comprobaciones (CRC32, CRC64 y SHA-256). Un
+  bloque con otros filtros (BCJ, delta) sigue rechazándose, y bzip2 también.
+- **Sin carpetas `.new`.** Los ficheros esperan a la persona ya en `apps/<paquete>/`; lo que dice que
+  un paquete está instalado es su fichero en `installed/`, que solo se escribe al aprobar. Una
+  carpeta de `apps/` sin ese fichero es de una vez que se cortó, y la siguiente la borra. Así la
+  consola enseña las rutas que se quedan.
+- **`fsync` al acabar.** En el segundo arranque de desarrollo, dentro de Hélix la casa de `ana` era la
+  de antes tras quitar `hello`, pero el anfitrión encontró `/ana/.local` en `home.img`: el volumen de
+  datos solo se escribe cuando un programa lo pide (V1, mejora 7), y nadie lo pedía después de borrar.
+  `helix-get` hace ahora `fsync` de la casa al terminar cada orden, como dpkg guarda su base de datos.
+
+**Construida (2026-11-21)**:
+- `kernel/helix-get`: la biblioteca (`version`, `control`, `resolve`, `ar`, `tar`, `inflate`, `zstd`,
+  `xz`, `sources`, `proposals`), con 20 pruebas y los vectores de `tests/` (zstd, gzip y xz hechos
+  con las herramientas de referencia por `tests/make-vectors.sh`), y el programa (`main.rs` y
+  `src/get/`: HTTP, `gpgv`, el canal de la persona, instalar y quitar). `--features dev` y
+  `dev/kernel.py` solo sirven para probarlo en Linux (`dev/try.sh`); el del disco no los lleva.
+- En el núcleo:
+  - `approvals.rs`: cada SHA-256 aprobado lleva su porqué (el programa de A1, o el paquete de A3 y su
+    usuario), los trabajos del hilo son de varios ficheros, y `forget` quita lo de un paquete;
+  - `person.rs`: los tipos `package` y `forget`, y lo que la consola dice de un paquete;
+  - `linux.rs`: `/dev/helix/proposals` los recibe (hasta 66 KiB por escritura);
+  - `tests_a3.rs`.
+- En el disco: `/usr/bin/helix-get`, `/etc/helix/get/sources` (`kernel/helix-get/sources`),
+  `kernel/apps/a3.txt` (`gpgv`, `libassuan0`, `libnpth0t64` y `ubuntu-keyring`) y
+  `/var/lib/helix-get/system` (`n13-tree.sh`).
+- La prueba: `kernel/a3-archive.sh`, `a3.sh`, `a3.py` y `ONLY=A3` en `run.sh`.
+
+En Linux (`dev/try.sh`, en el contenedor del constructor, con el `gpgv` de Ubuntu y `kernel.py` como
+núcleo), A3.1 a A3.5 a la primera; y 174 paquetes de Ubuntu (los del disco, en zstd, gzip y xz)
+desempaquetados por `helix-get` igual que por `dpkg-deb -x`: los mismos ficheros, enlaces y
+ejecutables.
+
+En Hélix, cuatro arranques de desarrollo (`ONLY=A3 RUNS=0`):
+- el primero lo cortó la prueba: un `echo` iba al fichero de salida y no a la lista de fuentes. Aun así,
+  el `gpgv` de Ubuntu, sin tocar, rechazó el `InRelease` cambiado (A3.2 y A3.3 pasaron);
+- el segundo pasó todo dentro de Hélix, y el anfitrión encontró `/ana/.local` (la nota de arriba);
+- en el tercero, el anfitrión leyó el volumen limpio, pero A3.3 se quedó 900 s leyendo `Packages.gz`:
+  una lectura de TCP que no acababa nunca. `helix-get` ponía un plazo con `SO_RCVTIMEO`, y Hélix lo
+  acepta y no hace nada con él (`sockets.rs`). Ahora `helix-get` lee sin bloquear, con su propio
+  reloj, acaba donde dicen las cabeceras (`Content-Length`) y no cuando el otro lado cierra, y pide
+  otra vez un GET que se para (un GET no cambia nada, y lo que llega se comprueba por su SHA-256). Por
+  qué se paró esa conexión no se sabe: los demás GET de ese arranque y los de los otros arranques
+  acabaron bien. Es de la pila de red o de sus sockets (N15, R1), no de A3;
+- el cuarto pasó todo: A3.1 a A3.5, y A3.6, la de R9 (con la red apagada, `helix-get` dice que no
+  llega y la tarjeta no mandó ni una trama); el anfitrión leyó `home.img` (la casa de `ana` vacía, y
+  `/home/.helix/programs` sin ningún SHA-256 de `hello`), y el disco sellado, igual byte a byte.
+  Ningún GET se paró.
+
+Lo que pidieron los programas y Hélix no tiene: `rseq` (todos los de la glibc, como siempre),
+`getrusage` (`gpgv`) y `sendfile` (el `cp` de BusyBox, que sigue sin él): `ENOSYS`, y siguen bien.
+
+No construido:
+- **para todos** (`package ... everyone`, que el núcleo copie el árbol a `/home/apps` como usuario 0):
+  diseñado arriba, pero no hecho. Hoy cada persona instala para sí; lo aprobado es por contenido, así
+  que la misma copia correría para cualquiera, pero nadie más tiene los ficheros;
+- la tienda del escritorio: `serve.py` solo ejecuta programas en dos sitios (H2 lo mira), y una tienda
+  necesita otro camino para lanzar `helix-get`;
+- `buscar` mira el nombre y la primera línea de la descripción, no la descripción entera.
+
+No probado: las fuentes de Ubuntu de verdad desde Hélix (la prueba usa su propio espejo; el universo
+de noble son unos 18 MB de índice comprimido), y un paquete con varios programas o con enlaces duros.
+
+No cuenta: falta su tanda.
+
 ## G1 · Grupos de procesos, sesiones, y parar y reanudar
 
 Hoy cada proceso de Linux está solo: no hay grupos ni sesiones (`setpgid` da `ENOSYS`), `kill`
