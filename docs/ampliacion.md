@@ -741,6 +741,16 @@ comentario), que se busca con arranques de desarrollo.
 `_NET_WM_SYNC_REQUEST`, los iconos de `_NET_WM_ICON` en la barra de tareas, y los programas de X11 que
 necesitan compartir servidor con otros abiertos aparte.
 
+**Nota** (2026-11-21, al construirlo, sobre cómo se compara X1.2): `xev` escribe de cada evento su
+`serial`, cuántas peticiones de `xev` había hecho ya el servidor cuando llegó. Mientras `xev` arranca,
+sus peticiones y las del gestor de ventanas (el sitio, el estado, el foco) se cruzan según lo que tarde
+cada sistema: en un arranque de desarrollo, los mismos eventos salieron con `serial 22` en Hélix y
+`serial 23` en Linux. Es un tiempo, como `time`. Y el primer número de la línea `keys:` de un
+`KeymapNotify` no es ninguna tecla (el evento de X11 empieza en la tecla 8): Xlib no lo rellena, y `xev`
+escribe lo que quedaba en su cola (0, 70 o 239). Por eso los eventos de `xev` se comparan sin sus
+tiempos, sin su `serial` y sin ese primer número; todo lo demás (qué eventos, en qué orden, en qué
+ventana, dónde y con qué teclas) tiene que ser igual, y lo fue.
+
 ### W2 · Programas de Windows con ventana
 
 N10 corre programas de consola de Windows con Wine. Faltan los de ventana: Wine sobre `helix-display`

@@ -79,11 +79,17 @@ settle() {
 }
 
 # Settles until the page's taskbar shows $1 (the page hears of the windows when it can: under
-# emulation, WebKit takes seconds for each request), at most 8 times.
+# emulation, WebKit takes seconds for each request), at most 8 times; and then once more, 10 s
+# later: what came meanwhile (a button's icon) painted only a part of the page, and the corners
+# next to it come out ±1 (docs/nucleo.md, N13), on one system and not on the other.
 settle_until() {
   k=0
   while settle || return 1; k=$((k + 1)); [ "$k" -lt 8 ]; do
-    grep "helix-desktop: settled" "$KIOSK_LOG" | busybox tail -n 1 | grep -q "$1" && return 0
+    if grep "helix-desktop: settled" "$KIOSK_LOG" | busybox tail -n 1 | grep -q "$1"; then
+      sleep 10
+      settle
+      return
+    fi
     sleep 10
   done
   # Not seen: the comparison says what it showed.
@@ -220,8 +226,12 @@ case "$1" in
     wait_for "$DISPLAY_LOG" "key 88 up" 1 18000 || exit 1
     sleep 3
     said "$(since)" "$(settled_since)" "settled" | grep -v "^X1 helix-desktop:"
-    # What xev wrote, its times out (X1.2).
-    sed "s/time [0-9]*/time -/" /tmp/x1-xev.out | grep . | sed "s/^/X1 xev: /"
+    # What xev wrote (X1.2), without its times, its serials (how many of xev's requests the server
+    # had done when the event came: while xev starts, that races with the window manager's
+    # requests) and the first number of a KeymapNotify, which is no key: Xlib leaves that byte as it
+    # was in its queue (docs/ampliacion.md, X1, the note of 2026-11-21).
+    sed "s/time [0-9]*/time -/; s/serial [0-9]*/serial -/; s/keys:  [0-9]* */keys:  -   /" /tmp/x1-xev.out | grep . \
+      | sed "s/^/X1 xev: /"
     ;;
   end)
     kill -TERM "$(busybox pidof xev)" 2> /dev/null

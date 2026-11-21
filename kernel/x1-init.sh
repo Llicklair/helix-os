@@ -7,6 +7,9 @@ busybox mount -t devtmpfs dev /dev
 busybox mount -t proc proc /proc
 busybox mount -t sysfs sys /sys
 busybox mkdir -p /dev/shm && busybox mount -t tmpfs -o mode=1777 shm /dev/shm
+# The pseudoterminals, as every Linux mounts them: xterm opens one for its shell (without them it
+# ends at once). On Hélix they are the personality's (Y1).
+busybox mkdir -p /dev/pts && busybox mount -t devpts -o mode=620,ptmxmode=666 devpts /dev/pts
 busybox chmod 1777 /tmp
 # The loopback interface, up, as n13-init.sh and c1-init.sh do: without it 127.0.0.1 is "Network
 # is unreachable" and the kiosk never reaches serve.py.
