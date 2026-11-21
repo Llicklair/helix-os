@@ -1,0 +1,67 @@
+O1 helix-session: the session bus at unix:path=/tmp/run-1000/bus
+O1 launch org.gnome.Calculator: {"ok": true, "pid": -}
+O1 helix-display: ready on /tmp/run-1000/wayland-0, the screen 1280x800
+O1 helix-display: window helix-desktop at 0,0, 1280x800
+O1 helix-display: wm: 1 has the keyboard
+O1 helix-display: the work area 0,44, 1280x670
+O1 helix-display: window org.gnome.Calculator at 32,76, 360x490
+O1 helix-display: wm: 2 has the keyboard
+O1 list: window 2 normal focused org.gnome.Calculator Calculator
+O1 list: end 4
+O1 ready 1
+O1 helix-desktop: settled; windows: Seguridad; taskbar: Calculator
+O1 list: window 2 normal focused org.gnome.Calculator Calculator
+O1 list: end 4
+O1 shot 1
+O1 the calculator copied: selection 408
+O1 the calculator copied: ok
+O1 launch org.gnome.TextEditor: {"ok": true, "pid": -}
+O1 helix-display: the selection is client 1's (text/plain;charset=utf-8 text/plain)
+O1 helix-display: window org.gnome.TextEditor at 80,124, 700x520
+O1 helix-display: wm: 3 has the keyboard
+O1 list: window 3 normal focused org.gnome.TextEditor New%20Document%20(Draft)%20-%20Text%20Editor
+O1 list: window 2 normal - org.gnome.Calculator Calculator
+O1 list: end 6
+O1 ready 2
+O1 helix-display: window gnome-text-editor at 0,198, 1280x372
+O1 helix-display: wm: 4 has the keyboard
+O1 list: window 4 normal focused gnome-text-editor Save%20As
+O1 list: window 3 normal - org.gnome.TextEditor hola%20(Draft)%20-%20Text%20Editor
+O1 list: window 2 normal - org.gnome.Calculator Calculator
+O1 list: end 12
+O1 ready 3
+O1 ~/o1.txt: helix 644, it says "hola"
+O1 helix-desktop: settled; windows: Seguridad; taskbar: o1.txt (~/) - Text Editor, Calculator
+O1 helix-display: wm: 3 has the keyboard
+O1 list: window 3 normal focused org.gnome.TextEditor o1.txt%20(~/)%20-%20Text%20Editor
+O1 list: window 2 normal - org.gnome.Calculator Calculator
+O1 list: end 15
+O1 shot 2
+O1 ~/o1.txt: helix 644, it says "408"
+O1 the selection: selection 408
+O1 the selection: ok
+O1 helix-desktop: settled; windows: Seguridad; taskbar: o1.txt (~/) - Text Editor, Calculator
+O1 helix-display: wm: 2 has the keyboard
+O1 helix-display: no selection
+O1 helix-display: the selection is client 1's (text/plain;charset=utf-8 text/plain)
+O1 helix-display: wm: 3 has the keyboard
+O1 list: window 3 normal focused org.gnome.TextEditor o1.txt%20(~/)%20-%20Text%20Editor
+O1 list: window 2 normal - org.gnome.Calculator Calculator
+O1 list: end 19
+O1 shot 3
+O1 note: 408
+O1 the selection: selection 408
+O1 the selection: ok
+O1 helix-desktop: settled; windows: Seguridad; taskbar: o1.txt (~/) - Text Editor, Calculator
+O1 helix-display: the selection is client 2's (text/plain;charset=utf-8)
+O1 helix-display: wm: 1 has the keyboard
+O1 list: window 3 normal - org.gnome.TextEditor o1.txt%20(~/)%20-%20Text%20Editor
+O1 list: window 2 normal - org.gnome.Calculator Calculator
+O1 list: end 20
+O1 shot 4
+O1 bus folder: helix 700 directory
+O1 bus socket: helix 700 socket
+O1 on the bus: gnome-calculator, user 1000, (a connection)
+O1 on the bus: gnome-text-editor, user 1000, (a connection)
+O1 on the bus: gnome-text-editor, user 1000, org.gnome.TextEditor
+O1 another account connects to the bus: no, EACCES

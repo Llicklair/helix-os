@@ -547,7 +547,7 @@ tanda. Además:
 | Z1 | El escritorio, ligero: que pintarlo no se coma la CPU | construida (falta su tanda) |
 | X1 | Programas de X11: Xwayland, y `helix-display` como gestor de ventanas X | construida (falta su tanda) |
 | W2 | Programas de Windows con ventana: Wine en el escritorio | construida (falta su tanda) |
-| O1 | Aplicaciones de GNOME de verdad: el editor y la calculadora, con su bus y el portapapeles | por construir |
+| O1 | Aplicaciones de GNOME de verdad: el editor y la calculadora, con su bus y el portapapeles | construida (falta su tanda) |
 | J1 | El navegador de Hélix: páginas de verdad, por HTTPS | construida (falta su tanda) |
 | D8 | Memorias USB: almacenamiento masivo, FAT32 y exFAT | construida (falta su tanda) |
 | A3 | Instalar programas de Ubuntu, con la firma del archivo y la aprobación de la persona | construida (falta su tanda) |
@@ -1497,6 +1497,22 @@ byte, y si difieren, `o1.py` mira si todo lo distinto cae en la barra del editor
 cabecera, de lado a lado de su ventana); si es así, cuentan como iguales y se dice cuántos píxeles
 de la barra eran distintos. Con lo guardado de la segunda y la tercera pasada, así sale todo igual
 fuera de la barra.
+
+**La prueba pasa** (2026-11-21, `ONLY=O1 RUNS=0 bash kernel/run.sh`, con `tanda5` en 9bbd426 junta:
+Z1, X1, W2, J1, A3 y D8). Lo que dijo:
+- Hélix: `HELIX-KERNEL: O1.1` a `O1.4` PASS, `HELIX-KERNEL: PASS`, QEMU salió con 33.
+- La comparación: las 67 líneas «O1 ...» de Hélix y las 67 de Linux, iguales; **las cuatro fotos,
+  iguales byte a byte** (esta vez sin la barra del editor en ninguna), y O1.1, O1.2, O1.3 y O1.4, sí.
+- Las fotos (de Hélix; las de Linux son los mismos bytes), sus SHA-256, las líneas de los dos y lo
+  que dijo `run.sh`, en [`evidence/o1/2026-11-21/`](evidence/o1/2026-11-21/). Lo que los programas
+  pidieron al núcleo y no hay, en `helix-enosys.txt`: `rseq`, `clone3`, `inotify_init1` e
+  `inotify_init`, `mremap`, `sendfile`, `pidfd_open` y `capget`; todas con alternativa.
+
+Lo que queda: su tanda (las tres pasadas seguidas que la cumplen); un bus de accesibilidad y portales
+de verdad; arrastrar y soltar, y la selección primaria; inotify en el núcleo (para que `dbus-daemon` y
+GLib vean los cambios de ficheros); y los programas en español (sus traducciones, de los paquetes de
+idioma). El cambio de `helix-session` (el bus en cada sesión) no lo prueba O1, que arranca el
+escritorio sin el gestor: lo usa `--bus`, con el mismo código, y la sesión entera la prueba L1.
 
 ### J1 · El navegador de Hélix
 

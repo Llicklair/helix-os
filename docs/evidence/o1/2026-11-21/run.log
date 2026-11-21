@@ -1,0 +1,284 @@
+[kernel] build
+[n13] helix-kiosk: dcbe3c7b2a7a18a6ea9bdc6a754846903daddab96f031b99e45dc4384ff2bf5b
+[n13] helix-web: ef46f1fc58cd1800947db80cfefe7a66f4197234c205d472dd83a6cc1e213b87
+
+Note that '/tmp/n13/usr/share' is not in the search path
+set by the XDG_DATA_HOME and XDG_DATA_DIRS
+environment variables, so applications may not
+be able to find it until you set them. The
+directories currently searched are:
+
+- /root/.local/share
+- /usr/local/share/
+- /usr/share/
+
+[n13] the authorities' bundle: 120 of them
+[n13] generated: 1558 files and folders, 14780 KiB
+  etc/ca-certificates.conf
+  etc/ssl/certs/ca-certificates.crt
+  usr/lib/python3.12/__phello__/__pycache__
+  usr/lib/python3.12/__pycache__
+  usr/lib/python3.12/asyncio/__pycache__
+  usr/lib/python3.12/collections/__pycache__
+  usr/lib/python3.12/concurrent/__pycache__
+  usr/lib/python3.12/concurrent/futures/__pycache__
+  usr/lib/python3.12/ctypes/__pycache__
+  usr/lib/python3.12/curses/__pycache__
+  usr/lib/python3.12/dbm/__pycache__
+  usr/lib/python3.12/email/__pycache__
+  usr/lib/python3.12/encodings/__pycache__
+  usr/lib/python3.12/html/__pycache__
+  usr/lib/python3.12/http/__pycache__
+  usr/lib/python3.12/importlib/__pycache__
+  usr/lib/python3.12/importlib/metadata/__pycache__
+  usr/lib/python3.12/importlib/resources/__pycache__
+  usr/lib/python3.12/json/__pycache__
+  usr/lib/python3.12/logging/__pycache__
+  usr/lib/python3.12/multiprocessing/__pycache__
+  usr/lib/python3.12/multiprocessing/dummy/__pycache__
+  usr/lib/python3.12/pydoc_data/__pycache__
+  usr/lib/python3.12/re/__pycache__
+  usr/lib/python3.12/sqlite3/__pycache__
+  usr/lib/python3.12/test/__pycache__
+  usr/lib/python3.12/test/libregrtest/__pycache__
+  usr/lib/python3.12/test/support/__pycache__
+  usr/lib/python3.12/test/support/_hypothesis_stubs/__pycache__
+  usr/lib/python3.12/test/typinganndata/__pycache__
+  usr/lib/python3.12/tomllib/__pycache__
+  usr/lib/python3.12/unittest/__pycache__
+  usr/lib/python3.12/urllib/__pycache__
+  usr/lib/python3.12/venv/__pycache__
+  usr/lib/python3.12/wsgiref/__pycache__
+  usr/lib/python3.12/xml/__pycache__
+  usr/lib/python3.12/xml/dom/__pycache__
+  usr/lib/python3.12/xml/etree/__pycache__
+  usr/lib/python3.12/xml/parsers/__pycache__
+  usr/lib/python3.12/xml/sax/__pycache__
+[kernel] Wine's tree: 397 files, 79 links, 292 MiB
+[kernel] the desktop's tree: 5350 files, 1537 links, 538 MiB
+[n15] /tmp/n15/usr/share/helix/www: file1m (1048576 bytes, SHA-256 74d6cff33d4a22c1ac896db3d62820e87a58476f0d57d632830a72bdcce1678b) and small (55 bytes)
+[kernel] the network test's tree: 922 files, 8 links, 46 MiB
+helixfs: /out/disk.img: 178926 blocks of 4096 bytes, 8465 inodes (5709 files, 1540 links)
+  [host] disk.manifest: 5709 files, SHA-256 dc24d2bfbd3965a0ece3b5fe5cd0167f87c24832131b18412f3ee7985941e82c
+[kernel] kernel 3453432 bytes, loader with it inside 3469824 bytes, with the seal 128e320e2f66d23c907071864fc449f6110ed269421b7fde1df934feea501437
+[kernel] 0 of 0 boots passed
+[o1] ready 1; sent 12*34 and Enter, Scroll Lock
+[o1] shot 1 taken; sent Ctrl+C, Scroll Lock
+[o1] ready 2; sent hola and Ctrl+S, Scroll Lock
+[o1] ready 3; sent Ctrl+A, o1.txt and Enter, Scroll Lock
+[o1] shot 2 taken; sent a click at (152, 98), Ctrl+C; a click at (430, 384), Ctrl+A, Ctrl+V, Ctrl+S, Scroll Lock
+[o1] shot 3 taken; sent Ctrl+A, Ctrl+C; a click in the note at (1120, 420), Ctrl+V, Scroll Lock
+[o1] shot 4 taken; Pause
+  HELIX-BOOT: helix-boot: kernel of 3453432 bytes inside
+  HELIX-BOOT: helix-boot: 4 kernel segments loaded, entry 0xffffffff800c7c30
+  HELIX-BOOT: helix-boot: program disk.manifest (660273 bytes)
+  HELIX-BOOT: helix-boot: program BOOTX64.EFI (3469824 bytes)
+  HELIX-BOOT: helix-boot: program linux-check (1118240 bytes)
+  HELIX-BOOT: helix-boot: program busybox (2124608 bytes)
+  HELIX-BOOT: helix-boot: program disk.sha256 (65 bytes)
+  HELIX-BOOT: helix-boot: program o1.boot (2 bytes)
+  HELIX-BOOT: helix-boot: program disk.seal (65 bytes)
+  HELIX-BOOT: helix-boot: the ACPI tables at 0x7fb7e014
+  HELIX-BOOT: helix-boot: the firmware's clock says 1793786403 s since 1970
+  HELIX-BOOT: helix-boot: physical memory mapped up to 4 GiB; leaving the firmware
+  HELIX-KERNEL: Hélix kernel 0.1.0 starting
+  HELIX-KERNEL: AVX on: its registers are kept with XSAVE
+  HELIX-KERNEL: O1: GNOME's applications (docs/ampliacion.md, kernel/o1.sh)
+  HELIX-KERNEL: disk: virtio-blk for 1af4:1042
+  HELIX-O1: the framebuffer 1280x800; 2 virtio-input device(s)
+  HELIX-TASK i8042: i8042: ready: the keyboard reset yes, set 2 yes, scanning yes; the configuration 0x77; port 0x70 asked: NO_RIGHT
+  HELIX-TASK fs: fs: the disk matches the seal the kernel carries; data places: /tmp /w /wine /media
+  HELIX-KERNEL: profiles: 1 read from /etc/helix/profiles: /usr/bin/caja
+  HELIX-KERNEL: linux: `sh` asked for rseq (334), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `dbus-daemon` asked for rseq (334), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `dbus-daemon` asked for capget (125), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `dbus-daemon` asked for inotify_init1 (294), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `dbus-daemon` asked for inotify_init (253), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `python3.12` asked for rseq (334), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `helix-kiosk` asked for rseq (334), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `helix-kiosk` asked for clone3 (435), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `helix-kiosk` asked for inotify_init1 (294), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `helix-kiosk` asked for inotify_init (253), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `helix-kiosk` asked for mremap (25), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `helix-kiosk` asked for pidfd_open (434), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `WebKitNetworkProcess` asked for rseq (334), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `WebKitWebProcess` asked for rseq (334), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `WebKitNetworkProcess` asked for clone3 (435), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `WebKitWebProcess` asked for clone3 (435), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `WebKitNetworkProcess` asked for inotify_init1 (294), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `WebKitNetworkProcess` asked for inotify_init (253), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `python3.12` asked for clone3 (435), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `python3.12` asked for mremap (25), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `gnome-calculator` asked for rseq (334), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `gnome-calculator` asked for clone3 (435), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `gnome-calculator` asked for inotify_init1 (294), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `gnome-calculator` asked for inotify_init (253), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `gnome-calculator` asked for mremap (25), not in Hélix yet: ENOSYS
+  O1 helix-session: the session bus at unix:path=/tmp/run-1000/bus
+  O1 launch org.gnome.Calculator: {"ok": true, "pid": -}
+  O1 helix-display: ready on /tmp/run-1000/wayland-0, the screen 1280x800
+  O1 helix-display: window helix-desktop at 0,0, 1280x800
+  O1 helix-display: wm: 1 has the keyboard
+  O1 helix-display: the work area 0,44, 1280x670
+  O1 helix-display: window org.gnome.Calculator at 32,76, 360x490
+  O1 helix-display: wm: 2 has the keyboard
+  O1 list: window 2 normal focused org.gnome.Calculator Calculator
+  O1 list: end 4
+  O1 ready 1
+  HELIX-KERNEL: linux: `sh` asked for sendfile (40), not in Hélix yet: ENOSYS
+  O1 helix-desktop: settled; windows: Seguridad; taskbar: Calculator
+  O1 list: window 2 normal focused org.gnome.Calculator Calculator
+  O1 list: end 4
+  O1 shot 1
+  HELIX-KERNEL: linux: `gnome-text-editor` asked for rseq (334), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `gnome-text-editor` asked for clone3 (435), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `gnome-text-editor` asked for inotify_init1 (294), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `gnome-text-editor` asked for inotify_init (253), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `gnome-text-editor` asked for mremap (25), not in Hélix yet: ENOSYS
+  O1 the calculator copied: selection 408
+  O1 the calculator copied: ok
+  O1 launch org.gnome.TextEditor: {"ok": true, "pid": -}
+  O1 helix-display: the selection is client 1's (text/plain;charset=utf-8 text/plain)
+  O1 helix-display: window org.gnome.TextEditor at 80,124, 700x520
+  O1 helix-display: wm: 3 has the keyboard
+  O1 list: window 3 normal focused org.gnome.TextEditor New%20Document%20(Draft)%20-%20Text%20Editor
+  O1 list: window 2 normal - org.gnome.Calculator Calculator
+  O1 list: end 6
+  O1 ready 2
+  O1 helix-display: window gnome-text-editor at 0,198, 1280x372
+  O1 helix-display: wm: 4 has the keyboard
+  O1 list: window 4 normal focused gnome-text-editor Save%20As
+  O1 list: window 3 normal - org.gnome.TextEditor hola%20(Draft)%20-%20Text%20Editor
+  O1 list: window 2 normal - org.gnome.Calculator Calculator
+  O1 list: end 12
+  O1 ready 3
+  O1 ~/o1.txt: helix 644, it says "hola"
+  O1 helix-desktop: settled; windows: Seguridad; taskbar: o1.txt (~/) - Text Editor, Calculator
+  O1 helix-display: wm: 3 has the keyboard
+  O1 list: window 3 normal focused org.gnome.TextEditor o1.txt%20(~/)%20-%20Text%20Editor
+  O1 list: window 2 normal - org.gnome.Calculator Calculator
+  O1 list: end 15
+  O1 shot 2
+  O1 ~/o1.txt: helix 644, it says "408"
+  O1 the selection: selection 408
+  O1 the selection: ok
+  O1 helix-desktop: settled; windows: Seguridad; taskbar: o1.txt (~/) - Text Editor, Calculator
+  O1 helix-display: wm: 2 has the keyboard
+  O1 helix-display: no selection
+  O1 helix-display: the selection is client 1's (text/plain;charset=utf-8 text/plain)
+  O1 helix-display: wm: 3 has the keyboard
+  O1 list: window 3 normal focused org.gnome.TextEditor o1.txt%20(~/)%20-%20Text%20Editor
+  O1 list: window 2 normal - org.gnome.Calculator Calculator
+  O1 list: end 19
+  O1 shot 3
+  O1 note: 408
+  O1 the selection: selection 408
+  O1 the selection: ok
+  O1 helix-desktop: settled; windows: Seguridad; taskbar: o1.txt (~/) - Text Editor, Calculator
+  O1 helix-display: the selection is client 2's (text/plain;charset=utf-8)
+  O1 helix-display: wm: 1 has the keyboard
+  O1 list: window 3 normal - org.gnome.TextEditor o1.txt%20(~/)%20-%20Text%20Editor
+  O1 list: window 2 normal - org.gnome.Calculator Calculator
+  O1 list: end 20
+  O1 shot 4
+  HELIX-KERNEL: linux: `dbus-send` asked for rseq (334), not in Hélix yet: ENOSYS
+  O1 bus folder: helix 700 directory
+  O1 bus socket: helix 700 socket
+  O1 on the bus: gnome-calculator, user 1000, (a connection)
+  O1 on the bus: gnome-text-editor, user 1000, (a connection)
+  O1 on the bus: gnome-text-editor, user 1000, org.gnome.TextEditor
+  HELIX-O1: other: U1 entra ana: done
+  HELIX-O1: other: U1 entra ana: now (1001, 1001, 1001) (1001, 1001, 1001), groups [1001]
+  O1 another account connects to the bus: no, EACCES
+  HELIX-KERNEL: O1.1 the calculator: PASS (serve.py opened the calculator, and what it copied of its display is 408 (ok); the steps ended well (ok); kernel/o1.sh compares the screenshots)
+  HELIX-KERNEL: O1.2 the editor saves in the home: PASS (the editor saved ~/o1.txt, the person's, and it says hola (ok))
+  HELIX-KERNEL: O1.3 the clipboard: PASS (the calculator's 408, pasted in the editor and saved, and from there in the quick note, which keeps it (ok))
+  HELIX-KERNEL: O1.4 the bus is the person's: PASS (/tmp/run-1000 and its socket are helix's and 0700 (ok, ok); both programs are on the bus, as 1000 (ok); ana cannot connect: EACCES (ok))
+  HELIX-KERNEL: PASS
+[o1] Hélix's boot: QEMU exit 33
+[n13] /tmp/o1.cpio: 7865 entries, 529 MiB
+[o1] ready 1; sent 12*34 and Enter, Scroll Lock
+[o1] shot 1 taken; sent Ctrl+C, Scroll Lock
+[o1] ready 2; sent hola and Ctrl+S, Scroll Lock
+[o1] ready 3; sent Ctrl+A, o1.txt and Enter, Scroll Lock
+[o1] shot 2 taken; sent a click at (152, 98), Ctrl+C; a click at (430, 384), Ctrl+A, Ctrl+V, Ctrl+S, Scroll Lock
+[o1] shot 3 taken; sent Ctrl+A, Ctrl+C; a click in the note at (1120, 420), Ctrl+V, Scroll Lock
+[o1] shot 4 taken; Pause
+  HELIX-O1-LINUX: /dev/fb0 1, input devices event0 event1 event2 event3 mice mouse0 
+  O1 helix-session: the session bus at unix:path=/tmp/run-1000/bus
+  O1 launch org.gnome.Calculator: {"ok": true, "pid": -}
+  O1 helix-display: ready on /tmp/run-1000/wayland-0, the screen 1280x800
+  O1 helix-display: window helix-desktop at 0,0, 1280x800
+  O1 helix-display: wm: 1 has the keyboard
+  O1 helix-display: the work area 0,44, 1280x670
+  O1 helix-display: window org.gnome.Calculator at 32,76, 360x490
+  O1 helix-display: wm: 2 has the keyboard
+  O1 list: window 2 normal focused org.gnome.Calculator Calculator
+  O1 list: end 4
+  O1 ready 1
+  O1 helix-desktop: settled; windows: Seguridad; taskbar: Calculator
+  O1 list: window 2 normal focused org.gnome.Calculator Calculator
+  O1 list: end 4
+  O1 shot 1
+  O1 the calculator copied: selection 408
+  O1 the calculator copied: ok
+  O1 launch org.gnome.TextEditor: {"ok": true, "pid": -}
+  O1 helix-display: the selection is client 1's (text/plain;charset=utf-8 text/plain)
+  O1 helix-display: window org.gnome.TextEditor at 80,124, 700x520
+  O1 helix-display: wm: 3 has the keyboard
+  O1 list: window 3 normal focused org.gnome.TextEditor New%20Document%20(Draft)%20-%20Text%20Editor
+  O1 list: window 2 normal - org.gnome.Calculator Calculator
+  O1 list: end 6
+  O1 ready 2
+  O1 helix-display: window gnome-text-editor at 0,198, 1280x372
+  O1 helix-display: wm: 4 has the keyboard
+  O1 list: window 4 normal focused gnome-text-editor Save%20As
+  O1 list: window 3 normal - org.gnome.TextEditor hola%20(Draft)%20-%20Text%20Editor
+  O1 list: window 2 normal - org.gnome.Calculator Calculator
+  O1 list: end 12
+  O1 ready 3
+  O1 ~/o1.txt: helix 644, it says "hola"
+  O1 helix-desktop: settled; windows: Seguridad; taskbar: o1.txt (~/) - Text Editor, Calculator
+  O1 helix-display: wm: 3 has the keyboard
+  O1 list: window 3 normal focused org.gnome.TextEditor o1.txt%20(~/)%20-%20Text%20Editor
+  O1 list: window 2 normal - org.gnome.Calculator Calculator
+  O1 list: end 15
+  O1 shot 2
+  O1 ~/o1.txt: helix 644, it says "408"
+  O1 the selection: selection 408
+  O1 the selection: ok
+  O1 helix-desktop: settled; windows: Seguridad; taskbar: o1.txt (~/) - Text Editor, Calculator
+  O1 helix-display: wm: 2 has the keyboard
+  O1 helix-display: no selection
+  O1 helix-display: the selection is client 1's (text/plain;charset=utf-8 text/plain)
+  O1 helix-display: wm: 3 has the keyboard
+  O1 list: window 3 normal focused org.gnome.TextEditor o1.txt%20(~/)%20-%20Text%20Editor
+  O1 list: window 2 normal - org.gnome.Calculator Calculator
+  O1 list: end 19
+  O1 shot 3
+  O1 note: 408
+  O1 the selection: selection 408
+  O1 the selection: ok
+  O1 helix-desktop: settled; windows: Seguridad; taskbar: o1.txt (~/) - Text Editor, Calculator
+  O1 helix-display: the selection is client 2's (text/plain;charset=utf-8)
+  O1 helix-display: wm: 1 has the keyboard
+  O1 list: window 3 normal - org.gnome.TextEditor o1.txt%20(~/)%20-%20Text%20Editor
+  O1 list: window 2 normal - org.gnome.Calculator Calculator
+  O1 list: end 20
+  O1 shot 4
+  O1 bus folder: helix 700 directory
+  O1 bus socket: helix 700 socket
+  O1 on the bus: gnome-calculator, user 1000, (a connection)
+  O1 on the bus: gnome-text-editor, user 1000, (a connection)
+  O1 on the bus: gnome-text-editor, user 1000, org.gnome.TextEditor
+  O1 another account connects to the bus: no, EACCES
+  HELIX-O1-LINUX: done
+[o1] the 67 lines "O1 ..." of Hélix and the 67 of Linux are the same: yes
+[o1] the four screenshots, the same byte for byte: ['yes', 'yes', 'yes', 'yes']
+[o1] O1.1, the calculator: 12*34 and Enter, it shows 408 (its copy says so) and the screenshot is the same: yes
+[o1] O1.2, the editor saves ~/o1.txt, the person's, and it says hola: yes
+[o1] O1.3, the clipboard: the calculator's 408 in the editor, saved, and in the quick note: yes
+[o1] O1.4, the bus is the person's: in /tmp/run-1000, hers and 0700; ana gets EACCES; both programs on it: yes
+[kernel] lines of Rust: kernel 35302 (its boot tests 8550), boot info 99, loader 559, user programs 11559 (the disk's driver 573, its file server 3509), shared protocols 771
+[kernel] packages in the build: 19 (helix-api helix-boot helix-bootinfo helix-display helix-get helix-immune helix-install helix-kernel helix-launch helix-net helix-policy helix-session helix-sound helix-term helix-time helix-user linux-bench linux-check windows-check )
+run.sh exit 1
