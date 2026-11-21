@@ -544,7 +544,7 @@ tanda. Además:
 
 | Pieza | Qué es | Estado |
 |---|---|---|
-| Z1 | El escritorio, ligero: que pintarlo no se coma la CPU | por construir |
+| Z1 | El escritorio, ligero: que pintarlo no se coma la CPU | construida (2026-11-21) |
 | X1 | Programas de X11: Xwayland, y `helix-display` como gestor de ventanas X | por construir |
 | W2 | Programas de Windows con ventana: Wine en el escritorio | construida (falta su tanda) |
 | O1 | Aplicaciones de GNOME de verdad: el editor y la calculadora, con su bus y el portapapeles | por construir |
@@ -740,6 +740,40 @@ Lo que dicen:
     despertares perdidos no lo marca (mira cada medio segundo, dos veces seguidas);
   - el mismo trabajo de WebKit cuesta en Hélix unas dos o tres veces la CPU que en Linux.
   Sin ese retraso de las teclas, Hélix quedaría en torno a 5,4 s.
+
+**Nota** (2026-11-21, con `tanda5` juntada, 709b3c5: A3, D8, W2 y J1). Lo que se vio y se arregló:
+- **`ui/windows.js` (de J1) rompía el arranque de las ventanas**: su `let tell` del módulo lo tapaba
+  la función `tell` de `initWindows` (la que dice a `helix-display` las zonas de la página), y
+  `tell = notify` sustituía a esa. `watchRegions` acababa en una excepción: la página no decía sus
+  zonas a `helix-display`, nunca pedía `GET /apps` (Inicio sin «Programas de este equipo», y
+  `launchNative` sin nada que abrir) y los avisos de J1 no salían. Visto porque `wakes.py` esperaba
+  ese `GET /apps`; arreglado con otro nombre (`warn`). `wakes.py` espera ahora el final del
+  arranque por `GET /setup` (siempre está) o `GET /apps`, 10 minutos como mucho.
+- **El retraso de las teclas en Hélix ya no está**: con `tanda5` juntada, `helix-display` lee cada
+  tecla ~20 ms después de que llegue al núcleo (antes, 0,8–0,9 s). No he buscado qué lo cambió.
+
+**Construida** (2026-11-21): **`ONLY=Z1 RUNS=0 bash kernel/run.sh` dice `Z1.3 PASS` y `Z1.2 PASS`**
+(`run.sh exit 0`); las líneas, en [`evidence/z1/2026-11-21/`](evidence/z1/2026-11-21/):
+- **Z1.1 PASS**: `bash kernel/z1-host.sh` con la rama juntada, alternando con la página de antes:
+  parado, **0,27 y 0,22 %** de un núcleo (la de antes, 5,5 y 4,7 %), 0,24 % de media; con el sistema
+  inmune en calma, 0,32 % (la de antes, 98,8 %). Escribir «hola», 0,13 s de CPU (antes 0,75–0,92);
+  la nota con el foco, 0,04 s en 5 s (antes 0,40–0,48); arrastrar una ventana, 0,7 s (antes 1,6–1,7).
+- **Z1.2 PASS**: **16,3 s** de «shell loaded» a `GET /setup` en la sesión de Ana (eran 189 s).
+- **Z1.3 PASS**: la nota guarda «hola» **1,8 s** después de la ráfaga en Hélix y **2,1 s** en Linux
+  (eran entre 10 y 60 s); en la foto de Hélix de los 5 s ya se lee «hola». Del «shell loaded» al
+  final del arranque, 21 s en Hélix y 23 s en Linux (antes de Z1, 258 y 305 s hasta `GET /apps`).
+- **Z1.4**: `desktop_test.py` PASS entero (H1 a H6, I7 y J5; H4, la que falla a veces, pasó),
+  `greeter_test.py` PASS (11) y `settings_test.py` PASS (9), los tres con `tanda5` juntada. **E1 de
+  N13: las fotos de Hélix y de Linux, iguales byte a byte** (`[n13] E1: ... yes`), y también E2
+  (que no pasaba: la nota guarda «hola» y Archivos se abre en los dos) y E5; con la rama antes de
+  juntar `tanda5` (8a5b179). El lado de Linux de `n13.sh` no arranca en una copia nueva del
+  repositorio (`No working init found`: busybox y los demás llegan 0644 desde la carpeta de
+  Windows, la nota de papercuts del 2026-11-15); se corrió a mano como `wakes-linux.sh`, con
+  `chmod 755` en una copia del árbol. No se tocó `n13.sh`.
+- **Lo que no es de Z1 y queda dicho**: en el arranque de L1, L1.3 dice `hers (FAILED)` porque lee
+  el `ls -ln` de `linux-check entra` como una sola línea con `\n` dentro; L1.4 y L1.5 fallan porque
+  Super (Super+L, y Super solo para Inicio) no llega a la página como `Meta` (las demás teclas, sí);
+  no lo he tocado. E6 de Linux dio 5,7 s (máximo 5) en esa pasada, con el PC muy cargado.
 
 ### X1 · Programas de X11
 

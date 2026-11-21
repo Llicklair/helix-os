@@ -1,0 +1,55 @@
+[wakes] +    0.0 s the shell loaded; waiting for its start to end (its GET /setup or GET /apps), then 30 s
+[wakes] +   21.1 s the shell's start ended (GET /setup); 30 s to settle
+[wakes] +   51.8 s clicked the note at (1120, 420); 8 s
+[wakes] +   59.8 s the burst: h o l a
+[wakes] +   60.3 s the burst sent; nothing after it
+[wakes] +   62.1 s the note keeps «hola», 1.8 s after the burst
+[wakes] +   62.3 s screen 1, 2 s after the burst
+[wakes] +   65.3 s screen 2, 5 s after the burst
+[wakes] +   70.4 s screen 3, 10 s after the burst
+[wakes] +   80.3 s screen 4, 20 s after the burst
+[wakes] +  100.3 s screen 5, 40 s after the burst
+[wakes] +  120.4 s screen 6, 60 s after the burst
+[wakes] Z1.3 the note keeps «hola» 1.8 s after the burst
+[wakes] +  120.9 s the pointer moved
+[wakes] +  125.9 s screen 7, 5 s after the pointer moved; 10 s more
+[wakes] +  135.9 s quit
+[wakes] QEMU exit 0
+[wakes] +    0.0 s the shell loaded; waiting for its start to end (its GET /setup or GET /apps), then 30 s
+[wakes] +   22.7 s the shell's start ended (GET /apps); 30 s to settle
+[wakes] +   53.4 s clicked the note at (1120, 420); 8 s
+[wakes] +   61.4 s the burst: h o l a
+[wakes] +   61.8 s the burst sent; nothing after it
+[wakes] +   63.8 s screen 1, 2 s after the burst
+[wakes] +   63.8 s the note keeps «hola», 2.1 s after the burst
+[wakes] +   66.9 s screen 2, 5 s after the burst
+[wakes] +   71.9 s screen 3, 10 s after the burst
+[wakes] +   81.9 s screen 4, 20 s after the burst
+[wakes] +  101.8 s screen 5, 40 s after the burst
+[wakes] +  121.8 s screen 6, 60 s after the burst
+[wakes] Z1.3 the note keeps «hola» 2.1 s after the burst
+[wakes] +  122.3 s the pointer moved
+[wakes] +  127.4 s screen 7, 5 s after the pointer moved; 10 s more
+[wakes] +  137.4 s quit
+[wakes] Linux: QEMU exit 0
+[l1] the boot asks: wrong
+[l1] the boot asks: right
+[l1] the boot asks: desktop
+[l1] the boot asks: lock
+[l1] the boot asks: logout
+[l1] the boot asks: helix
+[l1] the person could not do their part
+  HELIX-KERNEL: L1: entering from the desktop (docs/ampliacion.md, kernel/l1.sh)
+  HELIX-KERNEL: L1.1 the people: PASS (the system up (ok), the greeter shown (ok); "greeter: people helix (Hélix), ana (Ana)": helix and ana with their names, and not the system's account (ok))
+  HELIX-KERNEL: L1.2 a wrong password: PASS ("helix-session: login ana: wrong in 2552 ms": wrong (ok), after 2552 ms (ok); no process of ana's, and no session (ok))
+  HELIX-L1: Z1.2: 16271 ms from «shell loaded» to GET /setup (at most 60000)
+  HELIX-KERNEL: L1.3 ana enters: FAIL (her session started (ok) and her desktop loaded (ok); serve.py and helix-kiosk are uid 1001 (ok), none of them helix's (ok); her settings in /home/ana/.config/helix-desktop/setup.local.json (ok), hers (FAILED))
+  HELIX-KERNEL: L1.4 locking: FAIL (locked (FAILED); helix's password refused (FAILED); hers unlocked it (FAILED); serve.py still hers (ok))
+  HELIX-KERNEL: L1.5 logging out: FAIL (her session ended (FAILED), no process of hers left (FAILED), the greeter again (FAILED); helix entered (FAILED) and his serve.py is his (FAILED); helix may not read /home/ana (ok))
+[l1] Hélix's boot: QEMU exit 35
+[l1] Hélix's boot did not pass
+Z1.3 Hélix: the note keeps «hola» 1.8 s after the burst (at most 5 s)
+Z1.3 Linux: the note keeps «hola» 2.1 s after the burst (at most 5 s)
+Z1.3 PASS
+Z1.2: HELIX-L1: Z1.2: 16271 ms from «shell loaded» to GET /setup (at most 60000)
+Z1.2 PASS
