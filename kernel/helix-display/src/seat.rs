@@ -324,7 +324,8 @@ impl Server {
         for s in mine {
             let obj = self.client(c).surfaces.get(&s).and_then(|x| x.popup.as_ref()).map(|p| p.object);
             self.unmap_popup(c, s);
-            if let Some(o) = obj {
+            // X1: an X menu has no xdg_popup (object 0).
+            if let Some(o) = obj.filter(|&o| o != 0) {
                 self.client(c).send(Ev::new(o, 1));
             }
         }

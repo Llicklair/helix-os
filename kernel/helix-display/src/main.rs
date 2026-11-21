@@ -33,6 +33,10 @@ mod seat;
 mod surface;
 mod sys;
 mod wm;
+// X1: X11 programs (Xwayland), and helix-display as their window manager.
+mod x11proto;
+mod x11run;
+mod xwm;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Write as _;
@@ -49,7 +53,7 @@ use wm::{Effect, Mode, Rect};
 const KEYMAP: &str = include_str!("../keymap-us.xkb");
 
 /// The globals, as (name, interface, version): a name is its place here, plus one.
-const GLOBALS: [(&str, u32); 11] = [
+const GLOBALS: [(&str, u32); 12] = [
     ("wl_compositor", 4),
     ("wl_shm", 1),
     ("wl_seat", 6),
@@ -62,6 +66,8 @@ const GLOBALS: [(&str, u32); 11] = [
     // W2: what Wine's Wayland driver will not start without (constraints.rs).
     ("zwp_pointer_constraints_v1", 1),
     ("zwp_relative_pointer_manager_v1", 1),
+    // X1: only for the Wayland connections of an Xwayland (xwm.rs).
+    ("xwayland_shell_v1", 1),
 ];
 
 const POLLIN: i16 = 1;
@@ -106,6 +112,8 @@ enum Kind {
     ConfinedPointer,
     RelativeManager,
     RelativePointer,
+    XwaylandShell,
+    XwaylandSurface,
 }
 
 struct Object {
@@ -287,7 +295,8 @@ struct Control {
     out: Vec<u8>,
     watching: bool,
     gone: bool,
-    /// W2: the descriptors that came beside its lines, and the display socket it handed over.
+    /// W2: the descriptors that came beside its lines (X1: `xwayland` brings two), and the display
+    /// socket it handed over.
     fds: VecDeque<RawFd>,
     handed: Option<listen::Handed>,
 }
@@ -327,6 +336,8 @@ struct Server {
     /// when its console went behind.
     log_keys: bool,
     away_focus: Option<(usize, u32)>,
+    /// X1: the window manager's connection to each Xwayland (xwm.rs).
+    x11: Vec<Option<xwm::Xconn>>,
 }
 
 impl Server {
@@ -363,6 +374,9 @@ impl Server {
     fn apply(&mut self, fx: Vec<Effect>) {
         for e in fx {
             match e {
+                // X1: an X window is told by X11 (xwm.rs).
+                Effect::Configure(id) if self.x11_configure(id) => {}
+                Effect::Close(id) if self.x11_close(id) => {}
                 Effect::Configure(id) => self.send_configure(id),
                 Effect::Close(id) => {
                     if let Some(&(c, s)) = self.windows.get(&id)
@@ -421,9 +435,20 @@ impl Server {
             }
             (Kind::Display, 1) => {
                 let reg = a.u()?;
+                let xwayland = self.x11_client(c);
                 let cl = self.client(c);
                 cl.new_object(reg, Kind::Registry, 1, 0)?;
                 for (i, (name, v)) in GLOBALS.iter().enumerate() {
+                    if *name == "xwayland_shell_v1" && !xwayland {
+                        continue;
+                    }
+                    // X1: with W2's relative pointer, an X program lost its Ctrl+click after the
+                    // pointer had left its window and come back (xterm's menu, in x1-host.sh;
+                    // the relative motion of a move goes to the client the pointer leaves). The
+                    // pointer is never locked here (constraints.rs): Xwayland goes without both.
+                    if xwayland && matches!(*name, "zwp_relative_pointer_manager_v1" | "zwp_pointer_constraints_v1") {
+                        continue;
+                    }
                     cl.send(Ev::new(reg, 0).u(i as u32 + 1).s(name).u(*v));
                 }
             }
@@ -748,6 +773,21 @@ impl Server {
                 self.decorate(c, object_surface, if mode == 2 { Deco::Server } else { Deco::Client }, None);
                 self.client(c).send(Ev::new(id, 0).u(mode));
             }
+            // X1: xwayland_shell_v1 (destroy, get_xwayland_surface) and xwayland_surface_v1
+            // (set_serial, destroy): the serial joins a surface to its X window (xwm.rs).
+            (Kind::XwaylandShell, 0) | (Kind::XwaylandSurface, 1) => self.client(c).delete(id),
+            (Kind::XwaylandShell, 1) => {
+                let (x, s) = (a.u()?, a.u()?);
+                let cl = self.client(c);
+                if cl.kind_of(s) != Some(Kind::Surface) {
+                    return Err(format!("get_xwayland_surface of {s}, not a surface"));
+                }
+                cl.new_object(x, Kind::XwaylandSurface, version, s)?;
+            }
+            (Kind::XwaylandSurface, 0) => {
+                let (lo, hi) = (a.u()?, a.u()?);
+                self.x11_serial(c, object_surface, lo as u64 | (hi as u64) << 32);
+            }
             (k, op) => {
                 if !self.constraints_request(c, id, k, op, args)? {
                     return Err(format!("request {op} to a {}, not known", name_of(k)));
@@ -868,6 +908,12 @@ impl Server {
             }
             "zwp_pointer_constraints_v1" => cl.new_object(new, Kind::ConstraintsManager, v, 0)?,
             "zwp_relative_pointer_manager_v1" => cl.new_object(new, Kind::RelativeManager, v, 0)?,
+            "xwayland_shell_v1" => {
+                if !self.x11_client(c) {
+                    return Err("xwayland_shell_v1 is only for an Xwayland".into());
+                }
+                self.client(c).new_object(new, Kind::XwaylandShell, v, 0)?;
+            }
             _ => cl.new_object(new, Kind::WmBase, v, 0)?,
         }
         Ok(())
@@ -1058,8 +1104,11 @@ impl Server {
                         Server::root_of(cl, parent)
                     }) || self.client(c).surfaces.get(&parent).is_some_and(|x| x.mapped);
                     if !parent_shown {
-                        // Its parent is not on the screen: it closes.
-                        self.client(c).send(Ev::new(object, 1));
+                        // Its parent is not on the screen: it closes (X1: an X menu has no
+                        // xdg_popup, object 0, to tell).
+                        if object != 0 {
+                            self.client(c).send(Ev::new(object, 1));
+                        }
                         return Ok(());
                     }
                     self.client(c).surface(id)?.mapped = true;
@@ -1126,7 +1175,7 @@ impl Server {
         for child in children {
             let obj = self.client(c).surfaces.get(&child).and_then(|x| x.popup.as_ref()).map(|p| p.object);
             self.unmap_popup(c, child);
-            if let Some(o) = obj {
+            if let Some(o) = obj.filter(|&o| o != 0) {
                 self.client(c).send(Ev::new(o, 1));
             }
         }
@@ -1371,9 +1420,18 @@ impl Server {
             let line: Vec<u8> = self.controls[k].input.drain(..=end).collect();
             let text = String::from_utf8_lossy(&line[..line.len() - 1]).into_owned();
             let mut watching = self.controls[k].watching;
-            let answer = match ctl::parse(&text) {
-                Ok(ctl::Order::Listen { program_frame, app_id }) => self.listen(k, program_frame, app_id),
-                _ => self.order(&text, &mut watching),
+            let answer = if let Some(display) = text.strip_prefix("xwayland ") {
+                // X1: an Xwayland's two connections (xwm.rs).
+                let fds: Vec<RawFd> = self.controls[k].fds.drain(..).collect();
+                match self.x11_adopt(display.trim(), fds) {
+                    Ok(()) => "ok\n".to_string(),
+                    Err(e) => format!("error {e}\n"),
+                }
+            } else {
+                match ctl::parse(&text) {
+                    Ok(ctl::Order::Listen { program_frame, app_id }) => self.listen(k, program_frame, app_id),
+                    _ => self.order(&text, &mut watching),
+                }
             };
             let conn = &mut self.controls[k];
             conn.watching = watching;
@@ -1412,6 +1470,8 @@ fn name_of(k: Kind) -> &'static str {
         Kind::Decoration => "zxdg_toplevel_decoration_v1",
         Kind::KdeManager => "org_kde_kwin_server_decoration_manager",
         Kind::KdeDecoration => "org_kde_kwin_server_decoration",
+        Kind::XwaylandShell => "xwayland_shell_v1",
+        Kind::XwaylandSurface => "xwayland_surface_v1",
         Kind::ConstraintsManager => "zwp_pointer_constraints_v1",
         Kind::LockedPointer => "zwp_locked_pointer_v1",
         Kind::ConfinedPointer => "zwp_confined_pointer_v1",
@@ -1453,6 +1513,10 @@ fn main() {
     let words: Vec<String> = std::env::args().skip(1).collect();
     if words.first().is_some_and(|w| w == "ctl") {
         std::process::exit(ctl::client(&words[1..]));
+    }
+    // X1: a program of X11 with its own Xwayland (x11run.rs).
+    if words.first().is_some_and(|w| w == "x11") {
+        std::process::exit(x11run::main(&words[1..]));
     }
     let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
     let name = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());
@@ -1519,6 +1583,7 @@ fn main() {
         told: 0,
         log_keys: std::env::var("HELIX_DISPLAY_KEYS").as_deref() != Ok("quiet"),
         away_focus: None,
+        x11: Vec::new(),
     };
     server.damage.add(server.wm.screen_rect());
     server.paint();
@@ -1564,6 +1629,10 @@ fn main() {
         let polled = server.controls.len();
         let handed = server.handed_fds();
         fds.extend(handed.iter().map(|&(_, fd)| (fd, POLLIN)));
+        // X1: the window manager's connection to each Xwayland.
+        let xpolled = server.x11_poll();
+        let xbase = fds.len();
+        fds.extend(xpolled.iter().map(|&(_, fd)| (fd, POLLIN)));
         // B1: the kernel says (POLLPRI) when its console comes to the front or goes behind.
         if consoles {
             fds.push((server.screen.fd(), POLLPRI));
@@ -1663,6 +1732,8 @@ fn main() {
                 server.accept_handed(k);
             }
         }
+        // X1: what the Xwaylands said, and what wm.rs wants told to them.
+        server.x11_step(&xpolled, got.get(xbase..xbase + xpolled.len()).unwrap_or(&[]));
         if in_front && server.wants_paint() && sys::now_us().saturating_sub(server.last_paint) >= paint::FRAME_US {
             server.paint();
         }
@@ -1700,6 +1771,10 @@ fn main() {
                     }
                 }
             }
+        }
+        // X1: descriptors a closing connection brought and no order took, closed.
+        for k in server.controls.iter().filter(|k| k.gone) {
+            k.fds.iter().for_each(|&fd| sys::close(fd));
         }
         server.controls.retain(|k| !k.gone);
         let _ = std::io::stdout().flush();

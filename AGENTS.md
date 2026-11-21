@@ -59,6 +59,8 @@ ONLY=H1 RUNS=0 bash kernel/run.sh               # Intel HD Audio, en Hélix y en
 python ui/test/greeter_test.py; python ui/test/settings_test.py; python ui/test/files_test.py   # la entrada, los ajustes y los ficheros, en Edge
 python ui/test/terminal_test.py; python ui/test/install_test.py --browser                       # la terminal (serve.py en un contenedor) y el instalador
 bash kernel/c1-host.sh                          # C1 en un contenedor: helix-display con wev, weston y una ventana de GTK 3
+bash kernel/x1-host.sh                          # X1 en un contenedor: helix-display, gestor de ventanas de Xwayland, con xterm, xeyes y xev
+ONLY=X1 RUNS=0 bash kernel/run.sh               # X1: programas de X11, un Xwayland cada uno, en Hélix y en Linux (X1_HELIX_ONLY=1: sin Linux)
 bash kernel/z1-host.sh                          # Z1.1: la CPU del escritorio parado, a velocidad nativa (variantes: before, calm, still...)
 ONLY=Z1 RUNS=0 bash kernel/run.sh               # Z1.3 (wakes, Hélix y Linux) y Z1.2 (L1; Z1_L1=0 lo deja fuera)
 bash kernel/w2-host.sh                          # W2 en un contenedor: el Wine de Ubuntu sobre helix-display, el Bloc de notas y windows-check window
@@ -558,6 +560,17 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     anfitrión). El escritorio es la ventana de `app_id` `helix-desktop`. Su control,
     `$XDG_RUNTIME_DIR/helix-display.ctl`, una orden por línea (`list`, `focus`, `minimize`,
     `maximize`, `close`, `area`, `top`, `watch`). `HELIX_DISPLAY_INPUT` es una FIFO solo para pruebas.
+  - X1, los programas de X11: `helix-display` es el gestor de ventanas X de cada Xwayland (`xwm.rs`; los
+    bytes de X11, nuestros, en `x11proto.rs`). Xwayland 23.2 solo da superficie a las ventanas que el
+    gestor redirige a mano con Composite (`RedirectSubwindows`), dice el serial de cada superficie con
+    un mensaje `WL_SURFACE_SERIAL` al gestor (no con una propiedad), y no acepta programas hasta que
+    el gestor coge `WM_S0`. Cada programa de X11 de Inicio pasa por `helix-display x11` (`x11run.rs`):
+    su propio Xwayland, su `:N` (el nombre abstracto atado sin escuchar, el socket en
+    `$XDG_RUNTIME_DIR/x11/XN` y el enlace en `/tmp/.X11-unix`), y la orden `xwayland :N` con dos
+    descriptores por la conexión de control. `serve_windows.py` sabe que es de X11 por `X-Helix-X11` o
+    por las bibliotecas del ELF. A un Xwayland no se le ofrecen los dos protocolos de W2 (con el puntero
+    relativo, `xterm` perdía su Ctrl+clic tras salir el ratón de su ventana). En el anfitrión,
+    `bash kernel/x1-host.sh`; el arranque, `ONLY=X1`.
   - W2, Wine con ventanas: el driver de Wayland de Wine 9.0 (`winewayland.drv`, en `libwine`) se
     elige con `HKCU\Software\Wine\Drivers`, `Graphics` = `wayland`, que lleva la plantilla del prefijo
     de las personas (`/usr/lib/helix/wine-prefix`, de `lab/wine/prefix.sh`), no el prefijo de N10. No
