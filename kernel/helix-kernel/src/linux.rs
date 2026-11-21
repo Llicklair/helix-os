@@ -1131,7 +1131,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         }
         // R1: a netlink socket's options are taken, and change nothing.
         SETSOCKOPT | GETSOCKOPT if matches!(p.what(a), Some(What::Netlink(_))) => 0,
-        SETSOCKOPT => sockets::setsockopt(p, a, b, c),
+        SETSOCKOPT => sockets::setsockopt(p, a, b, c, d, f.r8),
         GETSOCKOPT => sockets::getsockopt(p, a, b, c, d, f.r8),
         ACCEPT | ACCEPT4 | SENDTO | RECVFROM | SENDMSG | RECVMSG => {
             let step = net(p, id, nr, f);

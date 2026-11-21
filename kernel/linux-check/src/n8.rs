@@ -448,6 +448,25 @@ pub fn sockets() -> ! {
         format_args!("writing to a socket whose other end is gone: EPIPE"),
     );
 
+    // SO_RCVTIMEO (docs/nucleo.md, N8's note of 2026-11-21): a read with nothing to read waits
+    // 200 ms, then gives EAGAIN; getsockopt gives the 200 ms back.
+    let (mut a, b) = UnixStream::pair().expect("socketpair");
+    let limit = std::time::Duration::from_millis(200);
+    let set = a.set_read_timeout(Some(limit)).is_ok();
+    let back = a.read_timeout().ok().flatten();
+    let start = std::time::Instant::now();
+    let mut one = [0u8; 1];
+    let gave = a.read(&mut one).err().map(|e| e.kind());
+    let took = start.elapsed();
+    drop(b);
+    l.say(
+        set && back == Some(limit)
+            && gave == Some(std::io::ErrorKind::WouldBlock)
+            && took >= limit
+            && took < std::time::Duration::from_secs(2),
+        format_args!("SO_RCVTIMEO of 200 ms: a read with nothing to read gave EAGAIN after 0.2 s and before 2 s, and getsockopt gave the 200 ms back"),
+    );
+
     std::process::exit(l.1 as i32)
 }
 
