@@ -27,7 +27,7 @@ bad() {
 }
 python3 /k/helixfs.py "$HOME_IMG" --empty --version 3 --free-mib 64 --folder /ana --owner /ana=1001:1001:0700 || exit 1
 sealed_before=$(sha256sum < "$OUT/disk.img")
-(cd "$OUT/a3/archive" && exec python3 -m http.server 8080 --bind 127.0.0.1) > /tmp/a3-served.log 2>&1 &
+(cd "$OUT/a3/archive" && exec python3 -u -m http.server 8080 --bind 127.0.0.1) > /tmp/a3-served.log 2>&1 &
 server=$!
 rm -rf "$ESP" && cp -r "$OUT/esp" "$ESP" && rm -f "$ESP/HELIX/PROGRAMS/only"
 echo 1 > "$ESP/HELIX/PROGRAMS/a3.boot"
