@@ -163,7 +163,8 @@ case "$1" in
     ;;
   input)
     wait_for "$DISPLAY_LOG" "key 87 up" 4 36000 || exit 1
-    wait_for "$PROGRAM_LOG" "^WM_CHAR" 1 6000 || exit 1
+    # The F11 that said the input was sent comes to the program too (it has the keyboard).
+    wait_for "$PROGRAM_LOG" "^WM_KEYDOWN 0x7A" 1 6000 || exit 1
     sleep 2
     grep "^WM_" "$PROGRAM_LOG" | sed "s/^/W2 program: /"
     ;;
