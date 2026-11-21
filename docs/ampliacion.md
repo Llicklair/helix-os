@@ -545,7 +545,7 @@ tanda. Además:
 | Pieza | Qué es | Estado |
 |---|---|---|
 | Z1 | El escritorio, ligero: que pintarlo no se coma la CPU | construida (falta su tanda) |
-| X1 | Programas de X11: Xwayland, y `helix-display` como gestor de ventanas X | construida: su prueba pasa en su rama |
+| X1 | Programas de X11: Xwayland, y `helix-display` como gestor de ventanas X | construida (falta su tanda) |
 | W2 | Programas de Windows con ventana: Wine en el escritorio | construida (falta su tanda) |
 | O1 | Aplicaciones de GNOME de verdad: el editor y la calculadora, con su bus y el portapapeles | por construir |
 | J1 | El navegador de Hélix: páginas de verdad, por HTTPS | construida (falta su tanda) |
