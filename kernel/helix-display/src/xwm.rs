@@ -657,7 +657,8 @@ impl Server {
             Prop::Type => {}
             Prop::Motif => w.frame = x::wants_frame(&prop),
             Prop::State => w.states = prop.words(),
-            Prop::Serial => w.serial = x::serial_of(&prop),
+            // Xwayland 23.2 says it by a message, which may come before this reply: kept.
+            Prop::Serial => w.serial = x::serial_of(&prop).or(w.serial),
             Prop::Command => w.command = x::class_of(&prop).0.rsplit('/').next().unwrap_or_default().to_string(),
         }
         let Some(win) = w.win else { return };

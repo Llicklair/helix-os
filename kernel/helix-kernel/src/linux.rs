@@ -733,6 +733,9 @@ const EPOLL_CTL: u64 = 233;
 const EPOLL_PWAIT: u64 = 281;
 const EPOLL_CREATE1: u64 = 291;
 const RECVMMSG: u64 = 299;
+// ampliacion.md, X1: select and pselect6 (xterm's loop; glibc's select is pselect6).
+const SELECT: u64 = 23;
+const PSELECT6: u64 = 270;
 const SENDMMSG: u64 = 307;
 
 /// Every call the personality answers (published with hito N4.3; hito N7's at the end).
@@ -831,6 +834,9 @@ pub const IMPLEMENTED: &[u64] = &[
     SETSOCKOPT,
     GETSOCKOPT,
     PPOLL,
+    // ampliacion.md, X1.
+    SELECT,
+    PSELECT6,
     ACCEPT4,
     PWRITE64,
     FSYNC,
@@ -1076,6 +1082,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
     let (a, b, c, d) = (f.rdi, f.rsi, f.rdx, f.r10);
     let result = match nr {
         POLL | PPOLL => return poll_wait(p, frame, nr),
+        SELECT | PSELECT6 => return select_wait(p, frame, nr),
         PWRITE64 | CREAT | TRUNCATE | FTRUNCATE | FSYNC | FDATASYNC | RENAME | MKDIR | RMDIR | UNLINK | SYMLINK
         | CHMOD | FCHMOD | MKDIRAT | UNLINKAT | RENAMEAT | SYMLINKAT | FCHMODAT | UTIMENSAT | RENAMEAT2 | SYNC
         | SYNCFS | MEMFD_CREATE | FALLOCATE | STATX | STATFS | CHOWN | FCHOWN | LCHOWN | FCHOWNAT => {
@@ -3485,6 +3492,182 @@ fn poll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
             Some(What::Socket(socket)) => sockets::register_poll(socket, id),
             Some(What::Event(n)) => input::wait(*n, id),
             Some(What::Framebuffer) => crate::consoles::wait(id), // ampliacion.md, B1
+            Some(What::PtyMaster(t) | What::PtySlave(t)) => t.borrow_mut().wait(id),
+            Some(What::Counter(c)) => c.borrow_mut().wait(id),
+            Some(What::Timer(t)) => {
+                let mut t = t.borrow_mut();
+                t.wait(id);
+                if let Some(next) = t.next() {
+                    until = Some(until.map_or(next, |u| u.min(next)));
+                }
+            }
+            _ => {}
+        }
+    }
+    match until {
+        Some(until) => sched::wait_until(until, frame),
+        None => sched::wait_for_answer(frame),
+    }
+}
+
+/// ampliacion.md, X1: select(n, readfds, writefds, exceptfds, timeval) and pselect6(n, readfds,
+/// writefds, exceptfds, timespec, {mask, its size}), as Linux: poll's readiness (fd_revents) over
+/// the three sets of descriptors below `n` (read: POLLIN, POLLHUP or POLLERR; write: POLLOUT or
+/// POLLERR; except: POLLPRI), EBADF for one set that is not open. With none ready, the thread
+/// waits as in poll until one is, its time runs out, or a signal cuts it short (EINTR). When it
+/// answers, the sets say what is ready, and the timeout what was left of it.
+#[inline(never)]
+fn select_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
+    let f = unsafe { &mut *frame };
+    let (n, sets, timeout) = (f.rdi, [f.rsi, f.rdx, f.r10], f.r8);
+    if n > 1024 {
+        return signals::done(frame, -EINVAL);
+    }
+    // pselect6's mask: a pointer to {the mask, its size}.
+    let mut mask_at = 0;
+    if nr == PSELECT6 && f.r9 != 0 {
+        let mut m = [0u8; 16];
+        if !copy_from_user(f.r9, &mut m) {
+            return signals::done(frame, -EFAULT);
+        }
+        mask_at = u64::from_le_bytes(m[..8].try_into().unwrap());
+        if mask_at != 0 && u64::from_le_bytes(m[8..].try_into().unwrap()) != 8 {
+            return signals::done(frame, -EINVAL);
+        }
+    }
+    let masked = mask_at != 0;
+    let now = TICKS.load(Ordering::Relaxed);
+    let until = match p.poll_until {
+        Some(until) => until,
+        None => {
+            let until = if timeout == 0 {
+                None
+            } else if nr == PSELECT6 {
+                match deadline(timeout, false, false) {
+                    Ok(until) => Some(until),
+                    Err(e) => return signals::done(frame, e),
+                }
+            } else {
+                let mut tv = [0u8; 16];
+                if !copy_from_user(timeout, &mut tv) {
+                    return signals::done(frame, -EFAULT);
+                }
+                let (s, us) =
+                    (i64::from_le_bytes(tv[..8].try_into().unwrap()), i64::from_le_bytes(tv[8..].try_into().unwrap()));
+                if s < 0 || !(0..1_000_000).contains(&us) {
+                    return signals::done(frame, -EINVAL);
+                }
+                Some(now + (s as u64 * 1_000_000_000 + us as u64 * 1000).div_ceil(NS_PER_TICK))
+            };
+            if masked {
+                let mut m = [0u8; 8];
+                if !copy_from_user(mask_at, &mut m) {
+                    return signals::done(frame, -EFAULT);
+                }
+                signals::swap_mask(p, u64::from_le_bytes(m));
+            }
+            p.poll_until = Some(until);
+            until
+        }
+    };
+    // The sets asked, a word for each 64 descriptors.
+    let words = n.div_ceil(64) as usize;
+    let mut asked = [[0u64; 16]; 3];
+    for (k, &at) in sets.iter().enumerate() {
+        if at == 0 {
+            continue;
+        }
+        let mut raw = [0u8; 128];
+        if !copy_from_user(at, &mut raw[..words * 8]) {
+            p.poll_until = None;
+            if masked {
+                signals::restore_mask(p);
+            }
+            return signals::done(frame, -EFAULT);
+        }
+        for w in 0..words {
+            asked[k][w] = u64::from_le_bytes(raw[w * 8..w * 8 + 8].try_into().unwrap());
+        }
+    }
+    // The bits above `n` are not looked at.
+    if n % 64 != 0 {
+        for set in &mut asked {
+            set[words - 1] &= (1u64 << (n % 64)) - 1;
+        }
+    }
+    let mut ready = [[0u64; 16]; 3];
+    let mut count = 0i64;
+    let mut bad = false;
+    for fd in 0..n as usize {
+        let (w, bit) = (fd / 64, 1u64 << (fd % 64));
+        if (asked[0][w] | asked[1][w] | asked[2][w]) & bit == 0 {
+            continue;
+        }
+        let revents = fd_revents(p, fd as i32, 1 | 2 | 4);
+        if revents & 0x20 != 0 {
+            bad = true;
+            break;
+        }
+        let got = [revents & (1 | 8 | 0x10) != 0, revents & (4 | 8) != 0, revents & 2 != 0];
+        for k in 0..3 {
+            if got[k] && asked[k][w] & bit != 0 {
+                ready[k][w] |= bit;
+                count += 1;
+            }
+        }
+    }
+    let finish = |p: &mut Task, frame: *mut TrapFrame, result: i64| {
+        p.poll_until = None;
+        if masked {
+            signals::restore_mask(p);
+        }
+        signals::done(frame, result)
+    };
+    if bad {
+        return finish(p, frame, -EBADF);
+    }
+    if count != 0 || until.is_some_and(|u| now >= u) {
+        for (k, &at) in sets.iter().enumerate() {
+            if at == 0 {
+                continue;
+            }
+            let bytes: Vec<u8> = ready[k][..words].iter().flat_map(|w| w.to_le_bytes()).collect();
+            if !copy_to_user(at, &bytes) {
+                return finish(p, frame, -EFAULT);
+            }
+        }
+        // What was left of the time, as Linux writes it back.
+        if let Some(u) = until {
+            let left = u.saturating_sub(now) * NS_PER_TICK;
+            let (s, sub) = (left / 1_000_000_000, left % 1_000_000_000);
+            let second = if nr == PSELECT6 { sub } else { sub / 1000 };
+            let mut out = [0u8; 16];
+            out[..8].copy_from_slice(&s.to_le_bytes());
+            out[8..].copy_from_slice(&second.to_le_bytes());
+            let _ = copy_to_user(timeout, &out);
+        }
+        return finish(p, frame, count);
+    }
+    if signals::cut_short() {
+        p.poll_until = None;
+        if masked {
+            signals::restore_mask(p);
+        }
+        return signals::interrupted(frame, false);
+    }
+    // Woken by any of them when it changes, as poll is.
+    let id = sched::current_task().0;
+    let mut until = until;
+    for fd in 0..n as usize {
+        let (w, bit) = (fd / 64, 1u64 << (fd % 64));
+        if (asked[0][w] | asked[1][w] | asked[2][w]) & bit == 0 {
+            continue;
+        }
+        match p.what(fd as u64) {
+            Some(What::Reads(pipe) | What::Writes(pipe)) => pipe.borrow_mut().wait(id),
+            Some(What::Socket(socket)) => sockets::register_poll(socket, id),
+            Some(What::Event(n)) => input::wait(*n, id),
+            Some(What::Framebuffer) => crate::consoles::wait(id),
             Some(What::PtyMaster(t) | What::PtySlave(t)) => t.borrow_mut().wait(id),
             Some(What::Counter(c)) => c.borrow_mut().wait(id),
             Some(What::Timer(t)) => {
