@@ -32,7 +32,7 @@ mount -t vfat -o "utf8,shortname=mixed,$WHO" "$dev" /media/HELIXFAT && echo "HEL
 sh /usr/share/helix/d8-steps.sh list /media/HELIXFAT fat32
 sh /usr/share/helix/d8-steps.sh read64 /media/HELIXFAT linux
 sh /usr/share/helix/d8-steps.sh write /media/HELIXFAT
-echo "HELIX-D8-LINUX: D8-swap"
+echo "D8-swap"
 dev=$(stick 131072)
 echo "HELIX-D8-LINUX: the exFAT stick is ${dev:-not there}"
 mkdir -p /media/Memoria

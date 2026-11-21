@@ -164,6 +164,7 @@ fn main() {
         ),
         Some("sonido") => d4::sonido(),
         Some("memoria") => d8::memoria(args.get(2).map_or("", |s| s)),
+        Some("lee") => d8::lee(args.get(2).map_or("", |s| s)),
         Some("reloj") => p1::reloj(args.get(2).map_or("/tmp/reloj", |s| s)),
         Some("pulsadas") => {
             p1::pulsadas(args.get(2).map_or("/dev/input/event0", |s| s), args.get(3).map_or("/tmp/pulsadas", |s| s))

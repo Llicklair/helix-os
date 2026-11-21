@@ -99,6 +99,6 @@ else
   # 4. The same on both.
   python3 /k/d8.py compare "$OUT/d8-serial.log" "$OUT/d8-linux.log" || bad "not the same as Linux"
 fi
-grep -a "^D8 helix dd\|D8 helix dd" "$OUT/d8-serial.log" | sed "s/\r//; s/^/  [D8.5] Hélix: /"
-grep -a "^D8 linux dd" "$OUT/d8-linux.log" 2> /dev/null | sed "s/\r//; s/^/  [D8.5] Linux: /"
+grep -a "^D8 helix read" "$OUT/d8-serial.log" | sed "s/\r//; s/^/  [D8.5] Hélix: /"
+grep -a "^D8 linux read" "$OUT/d8-linux.log" 2> /dev/null | sed "s/\r//; s/^/  [D8.5] Linux: /"
 [ "$fail" = 0 ]

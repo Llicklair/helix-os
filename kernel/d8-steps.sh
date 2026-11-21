@@ -5,12 +5,15 @@
 # and total, and on exFAT its ., as the design's note says) or with "D8 helix " or "D8 linux " (what
 # only one system can say: times) are not compared.
 #   sh d8-steps.sh list <folder> <fat32|exfat>   D8.1: ls -laR, and the SHA-256 of every file
-#   sh d8-steps.sh read64 <folder> <system>      D8.5: 64 MiB read by dd (its line is the system's)
+#   sh d8-steps.sh read64 <folder> <system>      D8.5: 64 MiB read by linux-check lee, in MiB/s (its
+#                                                line is the system's; BusyBox's dd says no time)
 #   sh d8-steps.sh write <folder>                D8.2: a folder, a copy of 5 MiB, a rename, a move,
 #                                                two removals, and the eject (umount)
 step=$1
 dir=$2
 kind=$3
+# BusyBox's ls writes names in UTF-8 only with a locale that says so (else '?' for each byte).
+export LC_ALL=C.UTF-8
 said() {
   if [ "$2" = 0 ]; then echo "D8 write $1: ok"; else echo "D8 write $1: failed ($2)"; fi
 }
@@ -35,7 +38,7 @@ case $step in
     ;;
   read64)
     cd "$dir" || { echo "D8 $kind dd: no $dir"; exit 1; }
-    dd if=datos64.bin of=/dev/null bs=1048576 2>&1 | tail -1 | sed "s/^/D8 $kind dd /"
+    /usr/bin/linux-check lee datos64.bin | sed "s/^/D8 $kind /"
     ;;
   write)
     cd "$dir" || { echo "D8 write: no $dir"; exit 1; }

@@ -87,7 +87,7 @@ pub fn run_d8(r: &mut Report) {
     let gone_dir = run("ls /media; echo end");
 
     // The person swaps the sticks: the exFAT one.
-    kprintln!("HELIX-D8: D8-swap");
+    kprintln!("D8-swap"); // bare: d8.py waits for a line that starts so
     let exfat = wait_for(Some("Memoria"), 180);
     let listed_ex =
         if exfat { run("sh /usr/share/helix/d8-steps.sh list /media/Memoria exfat") } else { String::new() };
@@ -123,7 +123,7 @@ pub fn run_d8(r: &mut Report) {
         wait_ticks(SECOND / 2);
         said = String::from_utf8_lossy(&sh("cat /tmp/d8-memoria.log").stdout).into_owned();
     }
-    kprintln!("HELIX-D8: D8-pull");
+    kprintln!("D8-pull");
     while !said.contains("errno") && !said.contains("three minutes") && now() < start + 300 * SECOND {
         wait_ticks(SECOND / 2);
         said = String::from_utf8_lossy(&sh("cat /tmp/d8-memoria.log").stdout).into_owned();
@@ -135,7 +135,7 @@ pub fn run_d8(r: &mut Report) {
     let alive = run("ls /disk/dir; echo still here");
     let after = run("ls /media/Memoria; echo end");
     let goes_on = alive.contains("a.txt") && alive.contains("still here");
-    kprintln!("HELIX-D8: D8-again");
+    kprintln!("D8-again");
     let back = wait_for(Some("Memoria"), 180);
     let again = if back { run("sha256sum /media/Memoria/grande.bin; ls /media") } else { String::new() };
     let same = again.contains("grande.bin")
@@ -149,6 +149,6 @@ pub fn run_d8(r: &mut Report) {
         ok(eio), after.lines().next().unwrap_or(""), ok(goes_on), ok(back && same)));
 
     // D8.5: measured, not judged.
-    let line = dd.lines().find(|l| l.starts_with("D8 helix dd ")).unwrap_or("");
+    let line = dd.lines().find(|l| l.starts_with("D8 helix read ")).unwrap_or("");
     r.check("D8", 5, "measured", !line.is_empty(), format_args!("64 MiB read from the FAT32 stick: {line}"));
 }
