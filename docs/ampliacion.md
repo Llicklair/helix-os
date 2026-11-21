@@ -728,6 +728,19 @@ Lo que dicen:
     un campo tiene el foco, y escribir cuesta el doble. El parpadeo cuesta poco (en Hélix, ~10 %
     mientras la nota tiene el foco): se queda.
 
+**Nota** (2026-11-21, el segundo arranque de `ONLY=Z1`, con lo de arriba y la hélice ya en el disco):
+- **Z1.3**: Linux **2,5 s** (PASS); Hélix **6,3 s** (no; eran 60 s antes de Z1 y 9,0 en el primer
+  arranque). Del «shell loaded» a `GET /apps`, 25 s en Linux y 29 s en Hélix. En Hélix, parado, la CPU
+  está libre el 88 % del tiempo (era el 72 %).
+- **Lo que queda en Hélix es del núcleo, no de la página** (para quien lo mire; no se toca en Z1):
+  - las teclas llegan a `helix-display` tarde: el núcleo las recibe (`WAKES ... key 35 1 reached the
+    kernel`) y `helix-display` las lee 0,8–0,9 s después (`took N events of device 0`), en los dos
+    arranques, con la CPU medio libre; un clic del ratón (dispositivo 1) lo lee a los 20–60 ms. Es lo
+    que la nota de N13 del 2026-11-14 vio como «la entrada llega tarde a veces». El detector de
+    despertares perdidos no lo marca (mira cada medio segundo, dos veces seguidas);
+  - el mismo trabajo de WebKit cuesta en Hélix unas dos o tres veces la CPU que en Linux.
+  Sin ese retraso de las teclas, Hélix quedaría en torno a 5,4 s.
+
 ### X1 · Programas de X11
 
 Muchos programas de Linux solo hablan X11. Xwayland de Ubuntu, sin tocar, sobre `helix-display`, y
