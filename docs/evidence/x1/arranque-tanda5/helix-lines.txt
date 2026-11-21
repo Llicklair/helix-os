@@ -1,0 +1,348 @@
+HELIX-BOOT: helix-boot: kernel of 3478448 bytes inside
+HELIX-BOOT: helix-boot: 4 kernel segments loaded, entry 0xffffffff800c4730
+HELIX-BOOT: helix-boot: program disk.manifest (620081 bytes)
+HELIX-BOOT: helix-boot: program BOOTX64.EFI (3494400 bytes)
+HELIX-BOOT: helix-boot: program x1.boot (2 bytes)
+HELIX-BOOT: helix-boot: program linux-check (1116000 bytes)
+HELIX-BOOT: helix-boot: program busybox (2124608 bytes)
+HELIX-BOOT: helix-boot: program disk.sha256 (65 bytes)
+HELIX-BOOT: helix-boot: program disk.seal (65 bytes)
+HELIX-BOOT: helix-boot: the ACPI tables at 0x7fb7e014
+HELIX-BOOT: helix-boot: the firmware's clock says 1793786405 s since 1970
+HELIX-BOOT: helix-boot: physical memory mapped up to 4 GiB; leaving the firmware
+HELIX-KERNEL: Hélix kernel 0.1.0 starting
+HELIX-KERNEL: AVX on: its registers are kept with XSAVE
+HELIX-KERNEL: X1: programs of X11 (docs/ampliacion.md, kernel/x1.sh)
+HELIX-KERNEL: disk: virtio-blk for 1af4:1042
+HELIX-X1: the framebuffer 1280x800; 2 virtio-input device(s)
+HELIX-TASK i8042: i8042: ready: the keyboard reset yes, set 2 yes, scanning yes; the configuration 0x77; port 0x70 asked: NO_RIGHT
+HELIX-TASK fs: fs: the disk matches the seal the kernel carries; data places: /tmp /w /wine /media
+HELIX-KERNEL: profiles: 1 read from /etc/helix/profiles: /usr/bin/caja
+HELIX-KERNEL: linux: `sh` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `python3.12` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `helix-kiosk` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `helix-kiosk` asked for clone3 (435), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `helix-kiosk` asked for mremap (25), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `helix-kiosk` asked for pidfd_open (434), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `WebKitWebProcess` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `WebKitNetworkProcess` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `WebKitNetworkProcess` asked for clone3 (435), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `WebKitWebProcess` asked for clone3 (435), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `WebKitNetworkProcess` asked for inotify_init1 (294), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `WebKitNetworkProcess` asked for inotify_init (253), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `python3.12` asked for clone3 (435), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `python3.12` asked for mremap (25), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `xterm` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `Xwayland` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `xkbcomp` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `utempter` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `xeyes` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `xwininfo` asked for rseq (334), not in Hélix yet: ENOSYS
+HELIX-KERNEL: linux: `sh` asked for sendfile (40), not in Hélix yet: ENOSYS
+X1 launch debian-xterm: {"ok": true, "pid": -, "x11": ":1"}
+X1 launch helix-xeyes: {"ok": true, "pid": -, "x11": ":2"}
+X1 xwininfo :1: xwininfo: Window id: 0x46 (the root window) (has no name)
+X1 xwininfo :1:   Root window id: 0x46 (the root window) (has no name)
+X1 xwininfo :1:   Parent window id: 0x0 (none)
+X1 xwininfo :1:      2 children:
+X1 xwininfo :1:      0x40000c "xterm": ("xterm" "XTerm")  484x316+32+76  +32+76
+X1 xwininfo :1:         1 child:
+X1 xwininfo :1:         0x40001b (has no name): ()  484x316+0+0  +32+76
+X1 xwininfo :1:      0x200001 "helix-display": ()  1x1+-100+-100  +-100+-100
+X1 xwininfo :2: xwininfo: Window id: 0x46 (the root window) (has no name)
+X1 xwininfo :2:   Root window id: 0x46 (the root window) (has no name)
+X1 xwininfo :2:   Parent window id: 0x0 (none)
+X1 xwininfo :2:      2 children:
+X1 xwininfo :2:      0x40000a "xeyes": ("xeyes" "XEyes")  150x100+80+124  +80+124
+X1 xwininfo :2:         1 child:
+X1 xwininfo :2:         0x40000b (has no name): ()  150x100+0+0  +80+124
+X1 xwininfo :2:      0x200001 "helix-display": ()  1x1+-100+-100  +-100+-100
+X1 Xwayland running: 2
+X1 helix-display: ready on /tmp/run/wayland-0, the screen 1280x800
+X1 helix-display: window helix-desktop at 0,0, 1280x800
+X1 helix-display: wm: 1 has the keyboard
+X1 helix-display: x11: :1 connected
+X1 helix-display: x11: :1 ready
+X1 helix-display: window XTerm at 32,76, 484x316
+X1 helix-display: wm: 2 has the keyboard
+X1 helix-display: x11: :2 connected
+X1 helix-display: x11: :2 ready
+X1 helix-display: window XEyes at 80,124, 150x100
+X1 helix-display: wm: 3 has the keyboard
+X1 list: window 3 normal focused XEyes xeyes
+X1 list: window 2 normal - XTerm xterm
+X1 list: end 6
+X1 windows: {"available": true, "version": 6, "windows": [{"id": 3, "state": "normal", "focused": true, "app_id": "XEyes", "title": "xeyes", "app": "helix-xeyes", "name": "Ojos", "icon": false}, {"id": 2, "state": "normal", "focused": false, "app_id": "XTerm", "title": "xterm", "app": "debian-xterm", "name": "XTerm", "icon": true}]}
+X1 helix-desktop: test mode: no animations, the page's clock fixed at 1793786400000
+X1 helix-desktop: session started, showing http://127.0.0.1:8090/?unlock&open=security
+X1 helix-desktop: shell loaded: http://127.0.0.1:8090/?unlock&open=security
+X1 helix-desktop: settled; windows: Seguridad; taskbar: xeyes, xterm
+X1 shot 1
+X1 x1.txt: hola
+X1 helix-display: button 272 down
+X1 helix-display: wm: 2 has the keyboard
+X1 helix-display: button 272 up
+X1 helix-display: key 18 down
+X1 helix-display: key 18 up
+X1 helix-display: key 46 down
+X1 helix-display: key 46 up
+X1 helix-display: key 35 down
+X1 helix-display: key 35 up
+X1 helix-display: key 24 down
+X1 helix-display: key 24 up
+X1 helix-display: key 57 down
+X1 helix-display: key 57 up
+X1 helix-display: key 35 down
+X1 helix-display: key 35 up
+X1 helix-display: key 24 down
+X1 helix-display: key 24 up
+X1 helix-display: key 38 down
+X1 helix-display: key 38 up
+X1 helix-display: key 30 down
+X1 helix-display: key 30 up
+X1 helix-display: key 57 down
+X1 helix-display: key 57 up
+X1 helix-display: key 42 down
+X1 helix-display: key 52 down
+X1 helix-display: key 52 up
+X1 helix-display: key 42 up
+X1 helix-display: key 57 down
+X1 helix-display: key 57 up
+X1 helix-display: key 42 down
+X1 helix-display: key 41 down
+X1 helix-display: key 41 up
+X1 helix-display: key 42 up
+X1 helix-display: key 53 down
+X1 helix-display: key 53 up
+X1 helix-display: key 45 down
+X1 helix-display: key 45 up
+X1 helix-display: key 2 down
+X1 helix-display: key 2 up
+X1 helix-display: key 52 down
+X1 helix-display: key 52 up
+X1 helix-display: key 20 down
+X1 helix-display: key 20 up
+X1 helix-display: key 45 down
+X1 helix-display: key 45 up
+X1 helix-display: key 20 down
+X1 helix-display: key 20 up
+X1 helix-display: key 28 down
+X1 helix-display: key 28 up
+X1 helix-display: key 87 down
+X1 helix-display: key 87 up
+X1 list: window 2 normal focused XTerm xterm
+X1 list: window 3 normal - XEyes xeyes
+X1 list: end 8
+X1 windows: {"available": true, "version": 8, "windows": [{"id": 2, "state": "normal", "focused": true, "app_id": "XTerm", "title": "xterm", "app": "debian-xterm", "name": "XTerm", "icon": true}, {"id": 3, "state": "normal", "focused": false, "app_id": "XEyes", "title": "xeyes", "app": "helix-xeyes", "name": "Ojos", "icon": false}]}
+X1 helix-desktop: settled; windows: Seguridad; taskbar: xterm, xeyes
+X1 shot 2
+X1 xterm on :1: Absolute upper-left X:  332
+X1 xterm on :1: Absolute upper-left Y:  326
+X1 xterm on :1: Width: 484
+X1 xterm on :1: Height: 316
+X1 helix-display: button 272 down
+X1 helix-display: button 272 up
+X1 helix-display: key 87 down
+X1 helix-display: key 87 up
+X1 list: window 2 normal focused XTerm xterm
+X1 list: window 3 normal - XEyes xeyes
+X1 list: end 9
+X1 windows: {"available": true, "version": 9, "windows": [{"id": 2, "state": "normal", "focused": true, "app_id": "XTerm", "title": "xterm", "app": "debian-xterm", "name": "XTerm", "icon": true}, {"id": 3, "state": "normal", "focused": false, "app_id": "XEyes", "title": "xeyes", "app": "helix-xeyes", "name": "Ojos", "icon": false}]}
+X1 helix-desktop: settled; windows: Seguridad; taskbar: xterm, xeyes
+X1 shot 3
+X1 helix-display: button 272 down
+X1 helix-display: wm: 3 has the keyboard
+X1 helix-display: button 272 up
+X1 helix-display: key 87 down
+X1 helix-display: key 87 up
+X1 list: window 3 normal focused XEyes xeyes
+X1 list: window 2 normal - XTerm xterm
+X1 list: end 11
+X1 windows: {"available": true, "version": 11, "windows": [{"id": 3, "state": "normal", "focused": true, "app_id": "XEyes", "title": "xeyes", "app": "helix-xeyes", "name": "Ojos", "icon": false}, {"id": 2, "state": "normal", "focused": false, "app_id": "XTerm", "title": "xterm", "app": "debian-xterm", "name": "XTerm", "icon": true}]}
+X1 helix-desktop: settled; windows: Seguridad; taskbar: xeyes, xterm
+X1 shot 4
+X1 xwininfo :1: xwininfo: Window id: 0x46 (the root window) (has no name)
+X1 xwininfo :1:   Root window id: 0x46 (the root window) (has no name)
+X1 xwininfo :1:   Parent window id: 0x0 (none)
+X1 xwininfo :1:      2 children:
+X1 xwininfo :1:      0x40000c "xterm": ("xterm" "XTerm")  484x316+332+326  +332+326
+X1 xwininfo :1:         1 child:
+X1 xwininfo :1:         0x40001b (has no name): ()  484x316+0+0  +332+326
+X1 xwininfo :1:      0x200001 "helix-display": ()  1x1+-100+-100  +-100+-100
+X1 Xwayland running: 1
+X1 /tmp/.X11-unix: X1 
+X1 helix-display: button 272 down
+X1 helix-display: button 272 up
+X1 helix-display: x11: :2 asked XEyes to close (WM_DELETE_WINDOW)
+X1 helix-display: wm: 2 has the keyboard
+X1 helix-display: x11: :2 gone
+X1 helix-display: key 87 down
+X1 helix-display: key 87 up
+X1 list: window 2 normal focused XTerm xterm
+X1 list: end 13
+X1 windows: {"available": true, "version": 13, "windows": [{"id": 2, "state": "normal", "focused": true, "app_id": "XTerm", "title": "xterm", "app": "debian-xterm", "name": "XTerm", "icon": true}]}
+X1 helix-desktop: settled; windows: Seguridad; taskbar: xterm
+X1 shot 5
+HELIX-KERNEL: linux: `xev` asked for rseq (334), not in Hélix yet: ENOSYS
+X1 helix-display: x11: :2 connected
+X1 helix-display: x11: :2 ready
+X1 helix-display: window xev at 128,172, 178x178
+X1 helix-display: wm: 4 has the keyboard
+X1 list: window 4 normal focused xev Event%20Tester
+X1 list: window 2 normal - XTerm xterm
+X1 list: end 15
+X1 windows: {"available": true, "version": 15, "windows": [{"id": 4, "state": "normal", "focused": true, "app_id": "xev", "title": "Event Tester", "app": null, "name": "Event Tester", "icon": false}, {"id": 2, "state": "normal", "focused": false, "app_id": "XTerm", "title": "xterm", "app": "debian-xterm", "name": "XTerm", "icon": true}]}
+X1 helix-desktop: settled; windows: Seguridad; taskbar: Event Tester, xterm
+X1 shot 6
+X1 helix-display: button 272 down
+X1 helix-display: button 272 up
+X1 helix-display: key 35 down
+X1 helix-display: key 35 up
+X1 helix-display: key 24 down
+X1 helix-display: key 24 up
+X1 helix-display: key 38 down
+X1 helix-display: key 38 up
+X1 helix-display: key 30 down
+X1 helix-display: key 30 up
+X1 helix-display: key 88 down
+X1 helix-display: key 88 up
+X1 list: window 4 normal focused xev Event%20Tester
+X1 list: window 2 normal - XTerm xterm
+X1 list: end 15
+X1 windows: {"available": true, "version": 15, "windows": [{"id": 4, "state": "normal", "focused": true, "app_id": "xev", "title": "Event Tester", "app": null, "name": "Event Tester", "icon": false}, {"id": 2, "state": "normal", "focused": false, "app_id": "XTerm", "title": "xterm", "app": "debian-xterm", "name": "XTerm", "icon": true}]}
+X1 xev: Outer window is 0x400001, inner window is 0x400002
+X1 xev: PropertyNotify event, serial -, synthetic NO, window 0x400001,
+X1 xev:     atom 0x27 (WM_NAME), time -, state PropertyNewValue
+X1 xev: PropertyNotify event, serial -, synthetic NO, window 0x400001,
+X1 xev:     atom 0x22 (WM_COMMAND), time -, state PropertyNewValue
+X1 xev: PropertyNotify event, serial -, synthetic NO, window 0x400001,
+X1 xev:     atom 0x28 (WM_NORMAL_HINTS), time -, state PropertyNewValue
+X1 xev: CreateNotify event, serial -, synthetic NO, window 0x400001,
+X1 xev:     parent 0x400001, window 0x400002, (10,10), width 50, height 50
+X1 xev: border_width 4, override NO
+X1 xev: PropertyNotify event, serial -, synthetic NO, window 0x400001,
+X1 xev:     atom 0xec (WM_PROTOCOLS), time -, state PropertyNewValue
+X1 xev: MapNotify event, serial -, synthetic NO, window 0x400001,
+X1 xev:     event 0x400001, window 0x400002, override NO
+X1 xev: PropertyNotify event, serial -, synthetic NO, window 0x400001,
+X1 xev:     atom 0xef (WM_STATE), time -, state PropertyNewValue
+X1 xev: ConfigureNotify event, serial -, synthetic NO, window 0x400001,
+X1 xev:     event 0x400001, window 0x400001, (0,0), width 178, height 178,
+X1 xev:     border_width 0, above 0x200001, override NO
+X1 xev: MapNotify event, serial -, synthetic NO, window 0x400001,
+X1 xev:     event 0x400001, window 0x400001, override NO
+X1 xev: VisibilityNotify event, serial -, synthetic NO, window 0x400001,
+X1 xev:     state VisibilityUnobscured
+X1 xev: Expose event, serial -, synthetic NO, window 0x400001,
+X1 xev:     (0,0), width 178, height 10, count 3
+X1 xev: Expose event, serial -, synthetic NO, window 0x400001,
+X1 xev:     (0,10), width 10, height 58, count 2
+X1 xev: Expose event, serial -, synthetic NO, window 0x400001,
+X1 xev:     (68,10), width 110, height 58, count 1
+X1 xev: Expose event, serial -, synthetic NO, window 0x400001,
+X1 xev:     (0,68), width 178, height 110, count 0
+X1 xev: ConfigureNotify event, serial -, synthetic NO, window 0x400001,
+X1 xev:     event 0x400001, window 0x400001, (128,172), width 178, height 178,
+X1 xev:     border_width 0, above 0x200001, override NO
+X1 xev: PropertyNotify event, serial -, synthetic NO, window 0x400001,
+X1 xev:     atom 0xf6 (_NET_WM_STATE), time -, state PropertyNewValue
+X1 xev: PropertyNotify event, serial -, synthetic NO, window 0x400001,
+X1 xev:     atom 0xef (WM_STATE), time -, state PropertyNewValue
+X1 xev: FocusIn event, serial -, synthetic NO, window 0x400001,
+X1 xev:     mode NotifyNormal, detail NotifyNonlinear
+X1 xev: KeymapNotify event, serial -, synthetic NO, window 0x0,
+X1 xev:     keys:  -   0   0   0   0   0   0   0   0   0   0   0   0   0   0   0   
+X1 xev:            0   0   0   0   0   0   0   0   0   0   0   0   0   0   0   0   
+X1 xev: EnterNotify event, serial -, synthetic NO, window 0x400001,
+X1 xev:     root 0x46, subw 0x400002, time -, (40,40), root:(168,212),
+X1 xev:     mode NotifyNormal, detail NotifyVirtual, same_screen YES,
+X1 xev:     focus YES, state 0
+X1 xev: KeymapNotify event, serial -, synthetic NO, window 0x0,
+X1 xev:     keys:  -   0   0   0   0   0   0   0   0   0   0   0   0   0   0   0   
+X1 xev:            0   0   0   0   0   0   0   0   0   0   0   0   0   0   0   0   
+X1 xev: MotionNotify event, serial -, synthetic NO, window 0x400001,
+X1 xev:     root 0x46, subw 0x400002, time -, (40,40), root:(168,212),
+X1 xev:     state 0x0, is_hint 0, same_screen YES
+X1 xev: MotionNotify event, serial -, synthetic NO, window 0x400001,
+X1 xev:     root 0x46, subw 0x400002, time -, (60,50), root:(188,222),
+X1 xev:     state 0x0, is_hint 0, same_screen YES
+X1 xev: ButtonPress event, serial -, synthetic NO, window 0x400001,
+X1 xev:     root 0x46, subw 0x400002, time -, (60,50), root:(188,222),
+X1 xev:     state 0x0, button 1, same_screen YES
+X1 xev: EnterNotify event, serial -, synthetic NO, window 0x400001,
+X1 xev:     root 0x46, subw 0x0, time -, (60,50), root:(188,222),
+X1 xev:     mode NotifyGrab, detail NotifyInferior, same_screen YES,
+X1 xev:     focus YES, state 256
+X1 xev: KeymapNotify event, serial -, synthetic NO, window 0x0,
+X1 xev:     keys:  -   0   0   0   0   0   0   0   0   0   0   0   0   0   0   0   
+X1 xev:            0   0   0   0   0   0   0   0   0   0   0   0   0   0   0   0   
+X1 xev: ButtonRelease event, serial -, synthetic NO, window 0x400001,
+X1 xev:     root 0x46, subw 0x400002, time -, (60,50), root:(188,222),
+X1 xev:     state 0x100, button 1, same_screen YES
+X1 xev: LeaveNotify event, serial -, synthetic NO, window 0x400001,
+X1 xev:     root 0x46, subw 0x0, time -, (60,50), root:(188,222),
+X1 xev:     mode NotifyUngrab, detail NotifyInferior, same_screen YES,
+X1 xev:     focus YES, state 0
+X1 xev: KeyPress event, serial -, synthetic NO, window 0x400001,
+X1 xev:     root 0x46, subw 0x400002, time -, (60,50), root:(188,222),
+X1 xev:     state 0x0, keycode 43 (keysym 0x68, h), same_screen YES,
+X1 xev:     XLookupString gives 1 bytes: (68) "h"
+X1 xev:     XmbLookupString gives 1 bytes: (68) "h"
+X1 xev:     XFilterEvent returns: False
+X1 xev: KeyRelease event, serial -, synthetic NO, window 0x400001,
+X1 xev:     root 0x46, subw 0x400002, time -, (60,50), root:(188,222),
+X1 xev:     state 0x0, keycode 43 (keysym 0x68, h), same_screen YES,
+X1 xev:     XLookupString gives 1 bytes: (68) "h"
+X1 xev:     XFilterEvent returns: False
+X1 xev: KeyPress event, serial -, synthetic NO, window 0x400001,
+X1 xev:     root 0x46, subw 0x400002, time -, (60,50), root:(188,222),
+X1 xev:     state 0x0, keycode 32 (keysym 0x6f, o), same_screen YES,
+X1 xev:     XLookupString gives 1 bytes: (6f) "o"
+X1 xev:     XmbLookupString gives 1 bytes: (6f) "o"
+X1 xev:     XFilterEvent returns: False
+X1 xev: KeyRelease event, serial -, synthetic NO, window 0x400001,
+X1 xev:     root 0x46, subw 0x400002, time -, (60,50), root:(188,222),
+X1 xev:     state 0x0, keycode 32 (keysym 0x6f, o), same_screen YES,
+X1 xev:     XLookupString gives 1 bytes: (6f) "o"
+X1 xev:     XFilterEvent returns: False
+X1 xev: KeyPress event, serial -, synthetic NO, window 0x400001,
+X1 xev:     root 0x46, subw 0x400002, time -, (60,50), root:(188,222),
+X1 xev:     state 0x0, keycode 46 (keysym 0x6c, l), same_screen YES,
+X1 xev:     XLookupString gives 1 bytes: (6c) "l"
+X1 xev:     XmbLookupString gives 1 bytes: (6c) "l"
+X1 xev:     XFilterEvent returns: False
+X1 xev: KeyRelease event, serial -, synthetic NO, window 0x400001,
+X1 xev:     root 0x46, subw 0x400002, time -, (60,50), root:(188,222),
+X1 xev:     state 0x0, keycode 46 (keysym 0x6c, l), same_screen YES,
+X1 xev:     XLookupString gives 1 bytes: (6c) "l"
+X1 xev:     XFilterEvent returns: False
+X1 xev: KeyPress event, serial -, synthetic NO, window 0x400001,
+X1 xev:     root 0x46, subw 0x400002, time -, (60,50), root:(188,222),
+X1 xev:     state 0x0, keycode 38 (keysym 0x61, a), same_screen YES,
+X1 xev:     XLookupString gives 1 bytes: (61) "a"
+X1 xev:     XmbLookupString gives 1 bytes: (61) "a"
+X1 xev:     XFilterEvent returns: False
+X1 xev: KeyRelease event, serial -, synthetic NO, window 0x400001,
+X1 xev:     root 0x46, subw 0x400002, time -, (60,50), root:(188,222),
+X1 xev:     state 0x0, keycode 38 (keysym 0x61, a), same_screen YES,
+X1 xev:     XLookupString gives 1 bytes: (61) "a"
+X1 xev:     XFilterEvent returns: False
+X1 xev: KeyPress event, serial -, synthetic NO, window 0x400001,
+X1 xev:     root 0x46, subw 0x400002, time -, (60,50), root:(188,222),
+X1 xev:     state 0x0, keycode 96 (keysym 0xffc9, F12), same_screen YES,
+X1 xev:     XLookupString gives 0 bytes: 
+X1 xev:     XmbLookupString gives 0 bytes: 
+X1 xev:     XFilterEvent returns: False
+X1 xev: KeyRelease event, serial -, synthetic NO, window 0x400001,
+X1 xev:     root 0x46, subw 0x400002, time -, (60,50), root:(188,222),
+X1 xev:     state 0x0, keycode 96 (keysym 0xffc9, F12), same_screen YES,
+X1 xev:     XLookupString gives 0 bytes: 
+X1 xev:     XFilterEvent returns: False
+X1 helix-display: client 0: helix-desktop: frames
+X1 helix-display: client 1: XTerm: frames
+X1 helix-display: ended
+HELIX-KERNEL: X1.1 xterm and xeyes, in their windows: PASS (serve.py opened xterm and xeyes (ok), and helix-display put both on the screen (ok); the steps ended well (ok); kernel/x1.sh compares the screenshots and the frames)
+HELIX-KERNEL: X1.2 the keyboard and the mouse: PASS (xterm's shell wrote ~/x1.txt (ok); xev saw the click and the keys (ok); kernel/x1.sh compares xev's events with Linux's)
+HELIX-KERNEL: X1.3 moved, focused and closed: PASS (the window manager asked xeyes to close with WM_DELETE_WINDOW, and its Xwayland went (ok); kernel/x1.sh compares the screenshots of the move, the focus and the close)
+HELIX-KERNEL: X1.4 each its own server: PASS (two Xwayland ran, each with its own windows (ok); kernel/x1.sh looks at which windows each one has)
+HELIX-KERNEL: PASS
