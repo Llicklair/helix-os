@@ -65,6 +65,16 @@ def where(lines):
     return size, wins
 
 
+def panicked(serial):
+    """Linux's "Kernel panic" line, if it said one (QEMU has gone: nothing more will come)."""
+    try:
+        data = open(serial, "rb").read()
+    except OSError:
+        return None
+    at = data.find(b"Kernel panic")
+    return data[at:data.find(b"\n", at)].decode("latin-1") if at >= 0 else None
+
+
 def typed(q, text):
     """Keys for a text: one at a time, Shift for *."""
     names = {"*": ["shift", "8"], ".": ["dot"]}
@@ -80,7 +90,8 @@ def inject(qmp, serial, prefix, seconds=7200):
         said = None
         while time.time() < end and not said:
             said = wait_for(serial, f"O1 {kind} {n}", 5) or wait_for(serial, "HELIX-KERNEL: PASS", 0.1) \
-                or wait_for(serial, "HELIX-KERNEL: FAIL", 0.1) or wait_for(serial, "HELIX-O1-LINUX: done", 0.1)
+                or wait_for(serial, "HELIX-KERNEL: FAIL", 0.1) or wait_for(serial, "HELIX-O1-LINUX: done", 0.1) \
+                or panicked(serial)
         if not said or not said.startswith("O1 "):
             print(f"[o1] the boot never said \"O1 {kind} {n}\" ({said or 'it did not end either'})")
             return 1

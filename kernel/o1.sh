@@ -15,7 +15,9 @@
 #    with N13's tree (/out/n13-root, which has O1's packages too), O1's steps and helix-session,
 #    the same memory and clock.
 # 3. o1.py compares them (O1.1 to O1.4), and the Hélix boot's own checks have to pass.
-#   bash /k/o1.sh                    (O1_HELIX_ONLY=1: Hélix's boot alone, for development)
+#   bash /k/o1.sh                    (O1_HELIX_ONLY=1: Hélix's boot alone, for development;
+#                                     O1_LINUX_ONLY=1: Linux's alone, compared with the last
+#                                     Hélix boot's serial log and screenshots in /out)
 set -uo pipefail
 OUT=/out
 ESP=/tmp/esp-o1
@@ -34,6 +36,11 @@ LIMIT=${O1_TIMEOUT:-7200}
 MEMORY=${O1_MEMORY:-2048}
 
 # 1. Hélix.
+if [ "${O1_LINUX_ONLY:-0}" = 1 ]; then
+  echo "[o1] Linux's boot alone (O1_LINUX_ONLY=1), against Hélix's last ($OUT/o1-serial.log)"
+  for n in 1 2 3 4; do cp "$OUT/o1-helix-$n.ppm" "/tmp/o1-helix-$n.ppm" 2> /dev/null; done
+  grep -aq "HELIX-KERNEL: PASS" "$OUT/o1-serial.log" || bad "Hélix's last boot did not pass"
+else
 rm -rf "$ESP" && cp -r "$OUT/esp" "$ESP" && rm -f "$ESP/HELIX/PROGRAMS/only"
 echo 1 > "$ESP/HELIX/PROGRAMS/o1.boot"
 rm -f /tmp/qmp-o1h.sock /tmp/o1-helix-*.ppm "$OUT/o1-serial.log"
@@ -55,6 +62,7 @@ if [ "$code" != 33 ] || ! grep -aq "HELIX-KERNEL: PASS" "$OUT/o1-serial.log"; th
   bad "Hélix's boot did not pass"
 fi
 for n in 1 2 3 4; do cp "/tmp/o1-helix-$n.ppm" "$OUT/o1-helix-$n.ppm" 2> /dev/null; done
+fi
 if [ "${O1_HELIX_ONLY:-0}" = 1 ]; then
   echo "[o1] Hélix's boot alone (O1_HELIX_ONLY=1): not compared"
   exit 1
@@ -73,6 +81,9 @@ else
   rm -rf /tmp/o1-root && cp -a "$OUT/n13-root" /tmp/o1-root || exit 1
   install -D -m 0644 /k/o1-steps.sh /tmp/o1-root/usr/share/helix/o1-steps.sh
   install -D -m 0755 "$OUT/helix-session" /tmp/o1-root/usr/bin/helix-session
+  # What comes from /out through Windows' folder may come without its x (papercuts, 2026-11-15:
+  # "No working init found"): the programs of Hélix's own in the tree, executable.
+  chmod 0755 /tmp/o1-root/usr/bin/busybox /tmp/o1-root/usr/bin/linux-check /tmp/o1-root/usr/bin/helix-display
   python3 /k/n13.py cpio /tmp/o1-root /k/o1-init.sh /tmp/virtio_input.ko.zst /tmp/o1.cpio || exit 1
   # Compressed, as kernel/n13.sh does: uncompressed it does not fit in its memory.
   gzip -1 -f /tmp/o1.cpio && mv /tmp/o1.cpio.gz /tmp/o1.cpio

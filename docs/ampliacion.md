@@ -795,6 +795,31 @@ cambian). Lo que salió distinto del diseño:
   de vuelta, los dos programas en el bus, nada sale a la red (`strace` de la calculadora, sin un solo
   `connect` de `AF_INET`), y ningún cliente echado.
 
+**Construida en su rama** (2026-11-21):
+- **`helix-display`**: `data.rs` (el portapapeles y `ctl selection`, con sus pruebas); en `main.rs`,
+  el tipo `wl_data_offer`, el reparto de las peticiones de los cuatro objetos, un menú hecho otra vez
+  sobre su superficie y los descriptores que esperan con sus bytes si el socket está lleno; en
+  `seat.rs`, la selección antes de `wl_keyboard.enter`.
+- **`helix-session`**: `bus.rs` (el bus de la persona, y `--bus`); en `main.rs`, arrancarlo y
+  vigilarlo en la sesión, su dirección y lo demás del entorno de GNOME, y la carpeta de la persona
+  en una función que usan los dos.
+- **Los programas**: `kernel/apps/o1.txt` (30 paquetes, de `kernel/o1-debs.sh`) y
+  `kernel/apps/o1.gschema.override`; en `n13-build.sh`, el `override` junto a los esquemas y los
+  cargadores de gdk-pixbuf con las bibliotecas del árbol; en `run.sh`, los pasos en el disco,
+  `ONLY=O1`, `O1_TIMEOUT`, `O1_HELIX_ONLY`, `O1_MEMORY` y rehacer `generated.tar` si cambia un
+  `override`.
+- **La prueba**: `kernel/o1.sh`, `o1.py`, `o1-steps.sh`, `o1-init.sh`, `tests_o1.rs` y su entrada en
+  `tests.rs`; y en el anfitrión `kernel/o1-host.sh` y `o1-host.py`.
+- **En el núcleo no hizo falta nada nuevo**: lo que pidieron y no hay (`rseq`, `clone3`,
+  `inotify_init1`, `mremap`, `capget`, `pidfd_open`, `sendfile`) tiene alternativa, y siguen sin ello.
+  `dbus-daemon` avisa de que no tiene inotify (no ve si cambian sus ficheros de configuración), y
+  GLib no vigila ficheros.
+- **Un arranque de desarrollo de Hélix solo** (`ONLY=O1 RUNS=0 O1_HELIX_ONLY=1`, que no cuenta): los
+  pasos enteros, y el núcleo dice PASS de O1.1 a O1.4 por su cuenta: la calculadora calcula 408 y lo
+  copia, el editor guarda `~/o1.txt` («hola», de helix y 644), luego «408», la nota rápida guarda
+  «408», la carpeta y el socket del bus son de helix y 0700, los dos programas están en el bus como
+  1000, y ana recibe `EACCES`.
+
 ### J1 · El navegador de Hélix
 
 Un navegador propio, en C, con GTK 3 y la misma WebKitGTK que ya corre el escritorio: barra de
