@@ -37,9 +37,11 @@
 #   ONLY=D5 RUNS=0 bash kernel/run.sh    kernel/d5.sh alone: USB, keyboard and mouse, on Hélix and Linux (ampliacion.md, D5)
 #   ONLY=D7 RUNS=0 bash kernel/run.sh    kernel/d7.sh alone: the PS/2 keyboard, on Hélix and Linux (ampliacion.md, D7)
 #   ONLY=D6 RUNS=0 bash kernel/run.sh    kernel/d6.sh alone: a SATA disk on AHCI, and mejora 7 on it (ampliacion.md, D6)
+#   ONLY=D8 RUNS=0 bash kernel/run.sh    kernel/d8.sh alone: USB sticks, FAT32 and exFAT, on Hélix and Linux (ampliacion.md, D8; D8_TIMEOUT=1800 s a boot)
 #   ONLY=V1 RUNS=0 bash kernel/run.sh    kernel/v1.sh alone: /home on a data volume, three boots, Hélix and Linux (ampliacion.md, V1)
 #   ONLY=U1 RUNS=0 bash kernel/run.sh    kernel/u1.sh alone: users and the login, Hélix and Linux (ampliacion.md, U1)
 #   ONLY=A1 RUNS=0 bash kernel/run.sh    kernel/a1.sh alone: installed programs the person approves (ampliacion.md, A1)
+#   ONLY=A3 RUNS=0 bash kernel/run.sh    kernel/a3.sh alone: installing programs of Ubuntu with helix-get, the person approving (ampliacion.md, A3)
 #   ONLY=R1 RUNS=0 bash kernel/run.sh    kernel/r1.sh alone: the network as a service, Hélix and Linux (ampliacion.md, R1)
 #   ONLY=R2 RUNS=0 bash kernel/run.sh    kernel/r2.sh alone: the desktop with the network, through serve.py (ampliacion.md, R2)
 #   ONLY=S2 RUNS=0 bash kernel/run.sh    kernel/s2.sh alone: the system settings, sound, clock, power, About (ampliacion.md, S2)
@@ -48,6 +50,8 @@
 #   ONLY=U2 RUNS=0 bash kernel/run.sh    kernel/u2.sh alone: passwords and new accounts (ampliacion.md, U2)
 #   ONLY=I1 RUNS=0 bash kernel/run.sh    kernel/i1.sh alone: the installer, to an empty disk, and a boot from it (ampliacion.md, I1)
 #   ONLY=C1 RUNS=0 bash kernel/run.sh    kernel/c1.sh alone: windows of programs, on Hélix and Linux (ampliacion.md, C1)
+#   ONLY=W2 RUNS=0 bash kernel/run.sh    kernel/w2.sh alone: programs of Windows with windows, Wine on helix-display, on Hélix and Linux (ampliacion.md, W2)
+#   ONLY=J1 RUNS=0 bash kernel/run.sh    kernel/j1.sh alone: Hélix's browser, HTTPS from outside, Hélix and Linux (ampliacion.md, J1)
 #   ONLY=PREVIEW RUNS=0 bash kernel/run.sh   not a test: the system in a browser, http://localhost:8080 (kernel/preview.sh),
 #                                     until the container helix-os-preview is stopped; PREVIEW_MODE=system (default: the greeter), console or desktop
 #   ONLY=D4 RUNS=0 bash kernel/run.sh    kernel/d4.sh alone: sound, on Hélix and Linux (ampliacion.md, D4)
@@ -84,7 +88,7 @@ echo "[kernel] build"
 RUSTFLAGS="-C relocation-model=static" cargo build -q --release -p helix-user --target x86_64-unknown-none --target-dir target/user
 # Linux's side of N2.6: a static program that is the whole of a Linux system's userspace.
 # And linux-check, the Linux program of N4.2, the same file on both.
-cargo build -q --release -p linux-bench -p linux-check -p helix-launch -p helix-api -p helix-display -p helix-sound -p helix-term -p helix-time -p helix-session -p helix-install --target x86_64-unknown-linux-musl
+cargo build -q --release -p linux-bench -p linux-check -p helix-launch -p helix-api -p helix-display -p helix-sound -p helix-term -p helix-time -p helix-session -p helix-install -p helix-get --target x86_64-unknown-linux-musl
 mkdir -p out/esp/EFI/BOOT out/esp/HELIX/PROGRAMS out/busybox out/packages
 cp target/x86_64-unknown-linux-musl/release/linux-bench out/linux-bench
 cp target/x86_64-unknown-linux-musl/release/helix-launch out/helix-launch
@@ -94,6 +98,8 @@ cp target/x86_64-unknown-linux-musl/release/helix-display out/helix-display
 cp target/x86_64-unknown-linux-musl/release/helix-sound target/x86_64-unknown-linux-musl/release/helix-play out/
 cp target/x86_64-unknown-linux-musl/release/helix-volume target/x86_64-unknown-linux-musl/release/helix-time out/
 cp target/x86_64-unknown-linux-musl/release/helix-session target/x86_64-unknown-linux-musl/release/helix-install out/
+# ampliacion.md, A3: helix-get, which installs programs of Ubuntu.
+cp target/x86_64-unknown-linux-musl/release/helix-get out/
 # ampliacion.md, S2: the commit the disk is made from, for «Acerca de» (/etc/helix/version).
 git rev-parse --short HEAD > out/version 2> /dev/null || echo unknown > out/version
 cp target/x86_64-unknown-linux-musl/release/helix-term out/
@@ -146,7 +152,8 @@ done
 # sound, kernel/d4.sh, which takes the module out and checks it.
 SOUND_DEB=linux-modules-extra-6.8.0-149-generic_6.8.0-149.149_amd64.deb
 SOUND_DEB_SHA256=0b890878fb95315151299fa4106f86be206ddd77a3116ffff18a02f01b83a5a6
-if [ "${ONLY:-}" = D4 ] || [ "${ONLY:-}" = H1 ]; then
+# ampliacion.md, D8: the exfat module of Linux is in the same package.
+if [ "${ONLY:-}" = D4 ] || [ "${ONLY:-}" = H1 ] || [ "${ONLY:-}" = D8 ]; then
   mkdir -p out/sound
   [ -f "out/sound/$SOUND_DEB" ] || curl -fsSL -o "out/sound/$SOUND_DEB" "http://archive.ubuntu.com/ubuntu/pool/main/l/linux/$SOUND_DEB"
   echo "$SOUND_DEB_SHA256  out/sound/$SOUND_DEB" | sha256sum -c --quiet -
@@ -169,8 +176,13 @@ if [ "${ONLY:-}" = H1 ]; then
 fi
 if [ ! -f out/n13/generated.tar ] || [ ! -f out/n13/helix-kiosk ] || [ helix-kiosk/kiosk.c -nt out/n13/helix-kiosk ] \
   || [ n13-debs.txt -nt out/n13/generated.tar ] || [ n13-build.sh -nt out/n13/generated.tar ] \
-  || [ -n "$(find apps -name '*.txt' -newer out/n13/generated.tar 2> /dev/null)" ]; then
+  || [ -n "$(find apps -name '*.txt' -newer out/n13/generated.tar 2> /dev/null)" ] \
+  || [ ! -f out/n13/helix-web ] || [ helix-web/web.c -nt out/n13/helix-web ]; then
   MSYS_NO_PATHCONV=1 docker run --rm -v "$HERE/out:/out" -v "$HERE:/k:ro" ubuntu:24.04 bash /k/n13-build.sh
+fi
+# ampliacion.md, A3: the test archive of kernel/a3.sh, made once in a container (kernel/a3-archive.sh).
+if [ "${ONLY:-}" = A3 ] && { [ ! -f out/a3/hashes.txt ] || [ a3-archive.sh -nt out/a3/hashes.txt ]; }; then
+  MSYS_NO_PATHCONV=1 docker run --rm -v "$HERE/out:/out" -v "$HERE:/k:ro" ubuntu:24.04 bash /k/a3-archive.sh
 fi
 # The shell, ui/, for the disk: the builder container sees only this folder.
 rm -rf out/n13/ui && cp -r ../ui out/n13/ui
@@ -178,7 +190,8 @@ rm -rf out/n13/ui && cp -r ../ui out/n13/ui
 echo "$BUSYBOX_W32_SHA256  out/wine/busybox.exe" | sha256sum -c --quiet -
 cargo build -q --release -p windows-check --target x86_64-pc-windows-gnu
 cp target/x86_64-pc-windows-gnu/release/windows-check.exe out/wine/windows-check.exe
-if [ ! -f out/wine/prefix.tar ]; then
+# W2: the same tar has the template of the people's prefixes (/usr/lib/helix/wine-prefix).
+if [ ! -f out/wine/prefix.tar ] || [ ../lab/wine/prefix.sh -nt out/wine/prefix.tar ]; then
   LAB=$(cd ../lab/wine && (pwd -W 2> /dev/null || pwd))
   docker build -q -t helix-wine-ref -f ../lab/wine/Dockerfile ../lab/wine > /dev/null
   MSYS_NO_PATHCONV=1 docker run --rm -v "$HERE/out/wine:/o" -v "$LAB:/l:ro" helix-wine-ref bash /l/prefix.sh
@@ -240,7 +253,17 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   files+=(--file /usr/bin/helix-display=/out/helix-display --text /usr/share/helix/n12-steps.sh=/k/n12-steps.sh)
   # ampliacion.md, C1: its steps, and the programs Inicio lists (their .desktop files).
   files+=(--text /usr/share/helix/c1-steps.sh=/k/c1-steps.sh)
+  # ampliacion.md, D8: the steps of the USB sticks, the same for Linux.
+  files+=(--text /usr/share/helix/d8-steps.sh=/k/d8-steps.sh)
   for f in /k/c1-applications/*.desktop; do files+=(--text "/usr/share/applications/$(basename "$f")=$f"); done
+  # ampliacion.md, W2: its steps, and the programs of Windows of Inicio (helix-wine and the
+  # template of the prefixes are in Wine s tree).
+  files+=(--text /usr/share/helix/w2-steps.sh=/k/w2-steps.sh)
+  for f in /k/w2-applications/*.desktop; do files+=(--text "/usr/share/applications/$(basename "$f")=$f"); done
+  # ampliacion.md, J1: its steps, and the test authority (kernel/j1-pki.sh, once), which nothing of
+  # the system trusts: the test person puts it in her own anchors.
+  bash /k/j1-pki.sh /out/j1/pki || exit 1
+  files+=(--text /usr/share/helix/j1-steps.sh=/k/j1-steps.sh --text /usr/share/helix/j1/ca.pem=/out/j1/pki/ca.pem)
   files+=(--text /usr/share/X11/xkb/README.helix=/k/xkb-note.txt)
   # And the same files, where they go on the disk, for the Linux of kernel/n12.sh.
   rm -rf /out/n12-root && mkdir -p /out/n12-root
@@ -272,6 +295,8 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   files+=(--file /usr/bin/helix-session=/out/helix-session)
   # ampliacion.md, I1: the installer (its service is in services.d).
   files+=(--file /usr/bin/helix-install=/out/helix-install)
+  # ampliacion.md, A3: helix-get and the system s sources of packages (Ubuntu 24.04, signed).
+  files+=(--file /usr/bin/helix-get=/out/helix-get --text /etc/helix/get/sources=/k/helix-get/sources)
   for f in /k/desktop.d/*; do files+=(--text "/etc/helix/desktop.d/$(basename "$f")=$f"); done
   for f in /k/services.d/*; do files+=(--text "/etc/helix/services.d/$(basename "$f")=$f"); done
   # Mejora 10: the profiles, and caja, linux-check by another name, with one.
@@ -298,7 +323,8 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   # file of the disk, those of the trees of N13 and N15 too (hito N15, R7), from helixfs.py itself.
   # ampliacion.md, V1: /home, empty, where the data volume goes.
   # U1: /etc/shadow is nobody s (user 0), and only it may read it: nobody may.
-  rm -rf /tmp/tree && python3 /k/helixfs.py /out/disk.img "${files[@]}" --folder /home --owner /etc/shadow=0:0:0600 --cpio /out/disk.cpio --tree /tmp/tree \
+  # D8: /media, empty and nobody s, where the kernel puts the USB sticks.
+  rm -rf /tmp/tree && python3 /k/helixfs.py /out/disk.img "${files[@]}" --folder /home --folder /media --owner /media=0:0:0755 --owner /etc/shadow=0:0:0600 --cpio /out/disk.cpio --tree /tmp/tree \
     --seal /out/disk.seal --manifest /out/esp/HELIX/PROGRAMS/disk.manifest || exit 1
   sha256sum /out/disk.img | cut -d" " -f1 > /out/esp/HELIX/PROGRAMS/disk.sha256
   echo "  [host] disk.manifest: $(wc -l < /out/esp/HELIX/PROGRAMS/disk.manifest) files, SHA-256 $(sha256sum < /out/esp/HELIX/PROGRAMS/disk.manifest | cut -d" " -f1)"
@@ -329,7 +355,7 @@ status=0
 # The preview (kernel/preview.sh): its page, on this machine only, and a name to stop it by.
 PREVIEW=()
 [ "${ONLY:-}" = PREVIEW ] && PREVIEW=(--name helix-os-preview -p 127.0.0.1:8080:8080)
-MSYS_NO_PATHCONV=1 docker run --rm "${PREVIEW[@]}" -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D7_TIMEOUT="${D7_TIMEOUT:-1800}" -e D6_TIMEOUT="${D6_TIMEOUT:-1800}" -e V1_TIMEOUT="${V1_TIMEOUT:-1800}" -e U1_TIMEOUT="${U1_TIMEOUT:-1800}" -e A1_TIMEOUT="${A1_TIMEOUT:-1800}" -e R1_TIMEOUT="${R1_TIMEOUT:-1800}" -e R2_TIMEOUT="${R2_TIMEOUT:-1800}" -e S2_TIMEOUT="${S2_TIMEOUT:-1800}" -e B1_TIMEOUT="${B1_TIMEOUT:-3600}" -e L1_TIMEOUT="${L1_TIMEOUT:-7200}" -e U2_TIMEOUT="${U2_TIMEOUT:-7200}" -e I1_TIMEOUT="${I1_TIMEOUT:-3600}" -e C1_TIMEOUT="${C1_TIMEOUT:-7200}" -e C1_HELIX_ONLY="${C1_HELIX_ONLY:-0}" -e PREVIEW_MODE="${PREVIEW_MODE:-system}" -e D5_TRACE="${D5_TRACE:-0}" -e D4_TIMEOUT="${D4_TIMEOUT:-1800}" -e H1_TIMEOUT="${H1_TIMEOUT:-1800}" -e P1_TIMEOUT="${P1_TIMEOUT:-1800}" -e PIECE="${PIECE:-}" -e RUN="${RUN:-}" -e K1_TIMEOUT="${K1_TIMEOUT:-1800}" -e E1_TIMEOUT="${E1_TIMEOUT:-1800}" -e SOUND_DEB="$SOUND_DEB" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
+MSYS_NO_PATHCONV=1 docker run --rm "${PREVIEW[@]}" -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D7_TIMEOUT="${D7_TIMEOUT:-1800}" -e D6_TIMEOUT="${D6_TIMEOUT:-1800}" -e D8_TIMEOUT="${D8_TIMEOUT:-1800}" -e V1_TIMEOUT="${V1_TIMEOUT:-1800}" -e U1_TIMEOUT="${U1_TIMEOUT:-1800}" -e A1_TIMEOUT="${A1_TIMEOUT:-1800}" -e A3_TIMEOUT="${A3_TIMEOUT:-3600}" -e R1_TIMEOUT="${R1_TIMEOUT:-1800}" -e R2_TIMEOUT="${R2_TIMEOUT:-1800}" -e S2_TIMEOUT="${S2_TIMEOUT:-1800}" -e B1_TIMEOUT="${B1_TIMEOUT:-3600}" -e L1_TIMEOUT="${L1_TIMEOUT:-7200}" -e U2_TIMEOUT="${U2_TIMEOUT:-7200}" -e I1_TIMEOUT="${I1_TIMEOUT:-3600}" -e C1_TIMEOUT="${C1_TIMEOUT:-7200}" -e C1_HELIX_ONLY="${C1_HELIX_ONLY:-0}" -e PREVIEW_MODE="${PREVIEW_MODE:-system}" -e D5_TRACE="${D5_TRACE:-0}" -e D4_TIMEOUT="${D4_TIMEOUT:-1800}" -e H1_TIMEOUT="${H1_TIMEOUT:-1800}" -e P1_TIMEOUT="${P1_TIMEOUT:-1800}" -e PIECE="${PIECE:-}" -e RUN="${RUN:-}" -e K1_TIMEOUT="${K1_TIMEOUT:-1800}" -e E1_TIMEOUT="${E1_TIMEOUT:-1800}" -e W2_TIMEOUT="${W2_TIMEOUT:-7200}" -e W2_HELIX_ONLY="${W2_HELIX_ONLY:-0}" -e J1_TIMEOUT="${J1_TIMEOUT:-7200}" -e J1_HELIX_ONLY="${J1_HELIX_ONLY:-0}" -e SOUND_DEB="$SOUND_DEB" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
   -e Z1_L1="${Z1_L1:-1}" -e WAKES_TIMEOUT="${WAKES_TIMEOUT:-3600}" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
   set -o pipefail
@@ -369,9 +395,11 @@ MSYS_NO_PATHCONV=1 docker run --rm "${PREVIEW[@]}" -e RUNS="$RUNS" -e BOOT_TIMEO
     [ "$ONLY" = D5 ] && bash /k/d5.sh
     [ "$ONLY" = D7 ] && bash /k/d7.sh
     [ "$ONLY" = D6 ] && bash /k/d6.sh
+    [ "$ONLY" = D8 ] && bash /k/d8.sh
     [ "$ONLY" = V1 ] && bash /k/v1.sh
     [ "$ONLY" = U1 ] && bash /k/u1.sh
     [ "$ONLY" = A1 ] && bash /k/a1.sh
+    [ "$ONLY" = A3 ] && bash /k/a3.sh
     [ "$ONLY" = R1 ] && bash /k/r1.sh
     [ "$ONLY" = R2 ] && bash /k/r2.sh
     [ "$ONLY" = S2 ] && bash /k/s2.sh
@@ -380,6 +408,8 @@ MSYS_NO_PATHCONV=1 docker run --rm "${PREVIEW[@]}" -e RUNS="$RUNS" -e BOOT_TIMEO
     [ "$ONLY" = U2 ] && bash /k/u2.sh
     [ "$ONLY" = I1 ] && bash /k/i1.sh
     [ "$ONLY" = C1 ] && bash /k/c1.sh
+    [ "$ONLY" = W2 ] && bash /k/w2.sh
+    [ "$ONLY" = J1 ] && bash /k/j1.sh
     [ "$ONLY" = PREVIEW ] && bash /k/preview.sh
     [ "$ONLY" = WAKES ] && bash /k/wakes.sh
     [ "$ONLY" = D4 ] && bash /k/d4.sh

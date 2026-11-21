@@ -70,6 +70,32 @@ class Home(unittest.TestCase):
             fn(*args)
         self.assertEqual(r.exception.errno, number)
 
+    # --- D8: the USB sticks, at /media/<name> (here a folder of the test in its place)
+    @unittest.skipUnless(POSIX, "the sticks' paths are POSIX ones")
+    def test_sticks(self):
+        media = os.path.join(self.top, "media")
+        stick = os.path.join(media, "HELIXFAT")
+        os.makedirs(os.path.join(stick, "Fotos"))
+        with open(os.path.join(stick, "nota.txt"), "wb") as f:
+            f.write(b"hola\n")
+        old, sf.MEDIA = sf.MEDIA, media
+        try:
+            self.assertEqual(sf.sticks(), [{"name": "HELIXFAT", "path": stick}])
+            listed = sf.listing(stick)
+            self.assertEqual((listed["path"], sorted(e["name"] for e in listed["entries"])), (stick, ["Fotos", "nota.txt"]))
+            self.assertEqual(sf.read(stick + "/nota.txt")["text"], "hola\n")
+            sf.make_folder(stick + "/Nueva", False)
+            self.assertTrue(os.path.isdir(os.path.join(stick, "Nueva")))
+            self.put("Documentos/a.txt")
+            self.assertEqual(sf.copy("Documentos/a.txt", stick, None)["path"], stick + "/a.txt")
+            self.assertIn(stick + "/Fotos", sf.folders(""))
+            self.refused(409, "stick trash", sf.trash, stick + "/nota.txt")
+            self.refused(409, "place", sf.rename, stick, "otro")
+            self.refused(400, "bad path", sf.resolve, stick + "/../x")
+            self.refused(404, "ENOENT", sf.resolve, media + "/OTRA/x")
+        finally:
+            sf.MEDIA = old
+
     # --- paths
     def test_bad_paths(self):
         for bad in ["/etc/passwd", "../x", "a/../b", "a//b", "./a", "a/.", "a/", "a\0b", "..", "."]:

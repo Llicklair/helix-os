@@ -59,9 +59,18 @@ ONLY=H1 RUNS=0 bash kernel/run.sh               # Intel HD Audio, en Hélix y en
 python ui/test/greeter_test.py; python ui/test/settings_test.py; python ui/test/files_test.py   # la entrada, los ajustes y los ficheros, en Edge
 python ui/test/terminal_test.py; python ui/test/install_test.py --browser                       # la terminal (serve.py en un contenedor) y el instalador
 bash kernel/c1-host.sh                          # C1 en un contenedor: helix-display con wev, weston y una ventana de GTK 3
+bash kernel/w2-host.sh                          # W2 en un contenedor: el Wine de Ubuntu sobre helix-display, el Bloc de notas y windows-check window
+ONLY=W2 RUNS=0 bash kernel/run.sh               # W2: programas de Windows con ventana, en Hélix y en Linux (kernel/w2.sh)
+bash kernel/j1-host.sh                          # J1 en un contenedor: helix-web sobre helix-display contra los servidores HTTPS de j1.py
+ONLY=J1 RUNS=0 bash kernel/run.sh               # J1: el navegador en Hélix y en Linux, con HTTPS de fuera y la captura del cable
 rustc --edition 2024 --test kernel/helix-user/src/bin/hda/tests.rs --out-dir target/hda-tests && target/hda-tests/tests -q   # H1, lo que no toca hardware
 rustc --edition 2024 --test kernel/accounts-test.rs --out-dir target/accounts-tests && target/accounts-tests/accounts-test -q   # U2, mezclar las cuentas
+ONLY=D8 RUNS=0 bash kernel/run.sh               # D8, memorias USB (FAT32 y exFAT), en Hélix y en Linux, con QMP de persona
+MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W)/kernel/out:/out" -v "$(pwd -W)/kernel:/k:ro" helix-os-builder bash /k/d8-images.sh   # D8, las dos memorias
+rustc --edition 2024 --test kernel/helix-user/src/bin/fat/tests.rs -o target/fat-tests && target/fat-tests   # D8, el servidor fat sobre ellas
 (cd kernel && cargo test -q -p helix-install)   # I1: GPT, CRC32, FAT32, el volumen de datos, PBKDF2
+(cd kernel && cargo test -q -p helix-get)       # A3: versiones y dependencias de Debian, índices, ar, tar, gzip, zstd y xz
+ONLY=A3 RUNS=0 bash kernel/run.sh               # A3: helix-get instala, con el espejo de prueba (kernel/a3-archive.sh) y QMP de persona
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" ubuntu:24.04 bash /src/kernel/n13-debs.sh > kernel/n13-debs.txt   # rehace la lista de paquetes de N13
 MSYS_NO_PATHCONV=1 python kernel/helixfs.py disk.img --tree out/   # la imagen helixfs (docs/helixfs.md) y su árbol; con --file DESTINO=ORIGEN, programas (N6)
 
@@ -547,6 +556,24 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     anfitrión). El escritorio es la ventana de `app_id` `helix-desktop`. Su control,
     `$XDG_RUNTIME_DIR/helix-display.ctl`, una orden por línea (`list`, `focus`, `minimize`,
     `maximize`, `close`, `area`, `top`, `watch`). `HELIX_DISPLAY_INPUT` es una FIFO solo para pruebas.
+  - W2, Wine con ventanas: el driver de Wayland de Wine 9.0 (`winewayland.drv`, en `libwine`) se
+    elige con `HKCU\Software\Wine\Drivers`, `Graphics` = `wayland`, que lleva la plantilla del prefijo
+    de las personas (`/usr/lib/helix/wine-prefix`, de `lab/wine/prefix.sh`), no el prefijo de N10. No
+    arranca sin `zwp_pointer_constraints_v1` ni `zwp_relative_pointer_manager_v1` (`constraints.rs`).
+    Wine dibuja su propio marco y abre una conexión por proceso con ventanas: un `.desktop` con
+    `X-Helix-Frame=program` lo lanza `serve_windows.py` con un socket suyo, que entrega a
+    `helix-display` por la conexión de control (`listen program APP_ID` y el descriptor, `listen.rs`).
+    `helix-wine` hace `~/.wine` desde la plantilla (enlaces al disco sellado, el registro copiado) y
+    deja lo que dicen Wine y el programa en `$XDG_RUNTIME_DIR/helix-wine-NOMBRE.log`. Sin `fonts-wine`
+    los botones del título salen como «0 1 r»; sin `evdev.xml` de `xkb-data`, Wine no tiene teclado.
+    Wine escribe el registro en su sitio: `prefix.sh` copia los `.reg` de la plantilla, no los enlaza.
+  - J1, el navegador (`kernel/helix-web/web.c`): se compila con el quiosco (`n13-build.sh`). En
+    WebKitGTK 2.52 `enable-hyperlink-auditing` no hace nada: los `ping` de los enlaces y los
+    *beacons* los para una regla de contenido (`block_pings`), y sin ella no arranca. Un certificado
+    malo solo pasa por los ficheros de la persona (`~/.config/helix-web/anchors.pem` y
+    `exceptions`); el almacén del sistema es el `ca-certificates.crt` que hace `n13-build.sh`.
+    `kernel/j1.sh` cambia el `/etc/resolv.conf` del contenedor mientras corre (el DNS de QEMU le
+    pregunta a él) y lo devuelve al acabar. En el anfitrión: `bash kernel/j1-host.sh`.
   - H1 y S2, el sonido: `sound.rs` elige la tarjeta (virtio-sound primero; si no, la primera PCI
     de clase 04/03, con el driver `hda`), y `system::start` la arranca. El volumen lo aplica
     `helix-sound` (`HVOL`). En QEMU, `hda-output` va con `mixer=off`, o las muestras no son
@@ -567,6 +594,31 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     puertos: no le des a nadie `IOPL` ni un mapa de E/S en la TSS. Lo que una tarea escribe sale
     por el puerto serie detrás de `HELIX-TASK <nombre>: `, y las pruebas que lo buscan no lo
     anclan al principio de la línea.
+  - A3, instalar programas de Ubuntu: `helix-get` (`kernel/helix-get`, musl, sin nada de fuera)
+    comprueba `InRelease` con el `gpgv` de Ubuntu (`kernel/apps/a3.txt`) y desempaqueta con su
+    propio ar, tar, gzip, zstd y xz. Lo que ejecuta lo aprueba la persona de una vez (propuesta
+    `package`, `person.rs`); `forget` lo quita sin la persona (`approvals.rs`: cada SHA-256 lleva su
+    porqué, `<uid> <paquete>`). Para probarlo en Linux antes que en Hélix: `helix-get/dev/try.sh`
+    (con la *feature* `dev` y `dev/kernel.py` en lugar del núcleo), que además compara 170 paquetes
+    desempaquetados con los de `dpkg-deb -x`. Lo que el disco tiene entero para las dependencias está
+    en `/var/lib/helix-get/system` (`n13-tree.sh`).
+  - D8, las memorias USB: el almacenamiento masivo está en el mismo `xhci` de D5
+    (`xhci/storage.rs`), y el servidor de ficheros es `fat` (`helix-user/src/bin/fat.rs`), no
+    `fs`. Lo que es FAT32 y exFAT (`fat/*.rs`) es lógica pura: se prueba en el anfitrión con
+    `rustc --edition 2024 --test kernel/helix-user/src/bin/fat/tests.rs` sobre las imágenes de
+    `kernel/d8-images.sh` (en `kernel/out/d8/`). Lo que `fat` muestra de la FAT32 tiene que ser lo que
+    da el `vfat` de Linux (`d8-fat32.list`, hecha montándola en un contenedor privilegiado): no
+    cambies modos, enlaces, tamaños de carpeta ni bloques sin mirar esa lista.
+  - El núcleo tiene un tercer volumen, MEDIA (`storage.rs`), y `media.rs` lo monta en
+    `/media/<etiqueta>`: `/media` está en el disco sellado, es de 0 y es un sitio de datos, así que
+    solo el núcleo hace ahí la carpeta de cada memoria. Los *handles* de una memoria llevan el número
+    de su montaje: uno de una memoria anterior da `EIO`. Expulsar es `umount2` (el `umount` de
+    BusyBox), solo de su dueño.
+  - Nunca FUSE en un contenedor de prueba: un montaje FUSE que se queda sin su demonio en la VM de
+    WSL2 cuelga todo `sync()` de la máquina, y los contenedores que lo esperan no se pueden parar
+    (papercuts.md, 2026-11-21). Por eso `d8.py exfat-fill` llena la imagen exFAT sin montarla.
+  - `n12.wait_for` (y con él los `d*.py inject`) busca líneas que **empiezan** por el texto: las
+    marcas para la persona de QMP van solas en su línea (`kprintln!("D8-swap")`).
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).

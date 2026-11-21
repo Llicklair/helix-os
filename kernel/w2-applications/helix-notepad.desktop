@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Notepad
+Name[es]=Bloc de notas
+Comment=Wine's Notepad, a program of Windows (docs/ampliacion.md, W2)
+Comment[es]=El Bloc de notas de Wine, un programa de Windows (docs/ampliacion.md, W2)
+Exec=helix-wine notepad.exe
+TryExec=helix-wine
+Categories=Utility;TextEditor;
+X-Helix-Frame=program

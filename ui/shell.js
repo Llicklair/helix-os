@@ -23,7 +23,7 @@ import { startSetup } from "./setup.js";
 import { flush, initVfs, vfs } from "./vfs.js";
 import { findSoon, initFiles, openPath, realFiles } from "./files.js";
 import { initTerminal } from "./terminal.js";
-import { initWindows } from "./windows.js";
+import { initWindows, launchNative } from "./windows.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -230,6 +230,8 @@ function askGrant(id, then) {
 function openApp(id, geom, arg) {
   const app = APPS[id];
   if (!app) return;
+  // J1: the machine's own program (helix-web for the globe), where serve.py can open it.
+  if (app.native && launchNative(app.native, app.name)) return;
   if (windows.has(id) && !arg) {
     windows.get(id).win.classList.remove("minimized");
     return focus(id);

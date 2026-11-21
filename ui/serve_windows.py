@@ -18,8 +18,16 @@ Launching is the only thing here that runs a program, and only this: the command
 without its field codes; from the page only the id comes. A program the kernel does not let run
 (not of the sealed disk and not approved, A1) is proposed to the person
 (/dev/helix/proposals), who approves it on their console (Ctrl+Alt+H).
+
+W2: a program whose .desktop says X-Helix-Frame=program (Wine's: it draws its own frame, and opens
+a connection to the display for each of its processes) gets a display socket of its own, made
+here in $XDG_RUNTIME_DIR and handed to helix-display (`listen program ID`, its descriptor beside
+the line) on a control connection kept until the program ends; it runs with WAYLAND_DISPLAY set
+to it, not with WAYLAND_SOCKET. helix-display does not frame its windows, and gives them the
+application's id while they say none.
 """
 
+import itertools
 import json
 import os
 import shutil
@@ -255,6 +263,7 @@ def apps_index():
                     "exec": k["Exec"], "icon": k.get("Icon"), "wmclass": k.get("StartupWMClass"),
                     "tryexec": k.get("TryExec"), "hidden": truthy(k.get("Hidden")),
                     "nodisplay": truthy(k.get("NoDisplay")), "terminal": truthy(k.get("Terminal")),
+                    "own_frame": (k.get("X-Helix-Frame") or "").strip() == "program",
                 }
     return index
 
@@ -370,6 +379,53 @@ def apps_list():
             "can_launch": display_here()}
 
 
+# W2: the display sockets made for programs that draw their own frame (helix-app-N).
+_SOCKETS = itertools.count(1)
+
+
+def own_display(app):
+    """W2: a display socket of this server's for application `app`, handed to helix-display:
+    (its name in $XDG_RUNTIME_DIR, the control connection that keeps it, its path), or None if
+    helix-display does not take it (the program is then launched as any other)."""
+    family = getattr(socket, "AF_UNIX", None)
+    if family is None or not hasattr(socket, "send_fds"):
+        return None
+    ctl = connect(5.0)
+    if ctl is None:
+        return None
+    name = f"helix-app-{os.getpid()}-{next(_SOCKETS)}"
+    path = os.path.join(runtime_dir(), name)
+    listener = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        listener.bind(path)
+        listener.listen(16)
+        socket.send_fds(ctl, [f"listen program {app['id']}\n".encode()], [listener.fileno()])
+        said = next(lines_of(ctl), None)
+    except OSError:
+        said = None
+    finally:
+        listener.close()
+    if said != "ok":
+        ctl.close()
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return None
+    return name, ctl, path
+
+
+def collect(p, display):
+    """Waits for launched program `p`; then its own display socket, if it had one, goes."""
+    p.wait()
+    if display is not None:
+        collect_now(display)
+
+
 def launch(app_id):
     """Starts application `app_id`: (code, answer)."""
     app = apps_index().get(app_id) if isinstance(app_id, str) else None
@@ -385,8 +441,15 @@ def launch(app_id):
     env.setdefault("WAYLAND_DISPLAY", "wayland-0")
     env.setdefault("PATH", "/usr/bin:/bin")
     home = env.get("HOME") or os.path.expanduser("~")
-    # In a session, its own connection to the display, inherited (WAYLAND_SOCKET).
-    given = WAYLAND_FD() if WAYLAND_FD is not None else None
+    # W2: a program that draws its own frame, with a display socket of its own.
+    display = own_display(app) if app.get("own_frame") else None
+    given = None
+    if display is not None:
+        env["WAYLAND_DISPLAY"] = display[0]
+        env.pop("WAYLAND_SOCKET", None)
+    else:
+        # In a session, its own connection to the display, inherited (WAYLAND_SOCKET).
+        given = WAYLAND_FD() if WAYLAND_FD is not None else None
     if given is not None:
         env["WAYLAND_SOCKET"] = str(given)
     try:
@@ -394,6 +457,8 @@ def launch(app_id):
                              cwd=home if os.path.isdir(home) else "/", env=env, start_new_session=True, close_fds=True,
                              pass_fds=(given,) if given is not None else ())
     except PermissionError:
+        if display is not None:
+            collect_now(display)
         # A1: not of the sealed disk, and nobody approved it.
         program = shutil.which(argv[0], path=env["PATH"]) or argv[0]
         program = os.path.realpath(program)
@@ -407,13 +472,25 @@ def launch(app_id):
                 proposed = False
         return 403, {"approval": "proposed" if proposed else "needed", "program": program}
     except OSError as e:
+        if display is not None:
+            collect_now(display)
         return 404, {"error": f"it could not start: {e.strerror or e}"}
     finally:
         if given is not None:
             os.close(given)
-    # Someone has to collect it when it ends.
-    threading.Thread(target=p.wait, daemon=True).start()
+    # Someone has to collect it when it ends (and its own display socket, W2).
+    threading.Thread(target=collect, args=(p, display), daemon=True).start()
     return 200, {"ok": True, "pid": p.pid}
+
+
+def collect_now(display):
+    """W2: a display socket of a program that did not start, gone."""
+    _, ctl, path = display
+    ctl.close()
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
 
 # --- the routes ----------------------------------------------------------------------------------
