@@ -2186,7 +2186,8 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
         // gives what the kernel kept of it. Who made it is the kernel's to say.
         What::Proposals(made) => {
             let total: u64 = buffers.iter().map(|b| b.1).sum();
-            if total > 8192 {
+            // A3: a package's proposal lists its files: up to 64 KiB (person.rs checks the rest).
+            if total > 66 * 1024 {
                 return Step::Done(-EINVAL);
             }
             let mut bytes = alloc::vec![0u8; total as usize];
@@ -2198,6 +2199,38 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
                 at += len as usize;
             }
             let by = alloc::string::String::from_utf8_lossy(&crate::procfs::comm_of(p)).into_owned();
+            // A3: a whole package, each file read by the kernel's thread as this process may read
+            // it; it waits. And forgetting one, at once.
+            if let Some(paths) = crate::person::package_paths(&bytes) {
+                let hashed = match crate::approvals::answers(id, &paths) {
+                    Some(h) => h,
+                    None if paths.is_empty() => alloc::vec::Vec::new(),
+                    None if crate::approvals::waiting(id) => return Step::Block,
+                    None if paths.len() > 512 || paths.iter().any(|p| p.first() != Some(&b'/')) => {
+                        return Step::Done(-EINVAL);
+                    }
+                    None => {
+                        let cred = crate::users::id_of(&p.creds);
+                        return if crate::approvals::ask_many(id, paths, cred) { Step::Block } else { Step::Done(-EAGAIN) };
+                    }
+                };
+                return match crate::person::propose_package(&bytes, &hashed, p.pid, p.creds.uid, &by) {
+                    Ok(kept) => {
+                        *made.borrow_mut() = (kept, 0);
+                        Step::Done(total as i64)
+                    }
+                    Err(e) => Step::Done(e),
+                };
+            }
+            if let Some(done) = crate::person::forget(&bytes, p.pid, p.creds.uid, &by) {
+                return match done {
+                    Ok(kept) => {
+                        *made.borrow_mut() = (kept, 0);
+                        Step::Done(total as i64)
+                    }
+                    Err(e) => Step::Done(e),
+                };
+            }
             // A1: a program, read by the kernel's thread as this process may read it; it waits.
             if let Some(path) = crate::person::program_path(&bytes) {
                 let path = path.to_vec();

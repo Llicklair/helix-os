@@ -59,6 +59,8 @@ mod tests7;
 mod tests8;
 mod tests9;
 mod tests_a1;
+// ampliacion.md, A3: installing programs of Ubuntu.
+mod tests_a3;
 mod tests_both;
 mod tests_c1;
 mod tests_d4;

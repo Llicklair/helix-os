@@ -1,0 +1,6 @@
+# The system's sources of packages for helix-get (docs/ampliacion.md, A3), on the sealed disk at
+# /etc/helix/get/sources: Ubuntu 24.04's archive, each suite's InRelease checked by gpgv with
+# Ubuntu's keyring (ubuntu-keyring). A person may add their own in ~/.config/helix-get/sources.
+deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu noble main universe
+deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu noble-updates main universe
+deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://security.ubuntu.com/ubuntu noble-security main universe

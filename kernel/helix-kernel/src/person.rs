@@ -61,6 +61,12 @@ pub enum Kind {
     Account,
     /// ampliacion.md, I1: Hélix installed on disk `target` (disks.rs), by the process proposing.
     Install,
+    /// ampliacion.md, A3: a whole package that user `target` installs: every program and library
+    /// of it (and of what it brings), by their SHA-256, approved at once (approvals.rs).
+    Package,
+    /// ampliacion.md, A3: user `target` removed a package: its approvals go, at once. Taking away
+    /// needs no person (R3 asks one only to relax), and the listing keeps it said.
+    Forget,
 }
 
 impl Kind {
@@ -76,6 +82,8 @@ impl Kind {
             Kind::Clock => "clock",
             Kind::Account => "account",
             Kind::Install => "install",
+            Kind::Package => "package",
+            Kind::Forget => "forget",
         }
     }
 
@@ -91,6 +99,8 @@ impl Kind {
             Kind::Clock,
             Kind::Account,
             Kind::Install,
+            Kind::Package,
+            Kind::Forget,
         ]
         .into_iter()
         .find(|k| k.name() == word)
@@ -159,7 +169,12 @@ pub fn propose(bytes: &[u8], pid: u64, by: &str) -> Result<Vec<u8>, i64> {
     let why = parts.next().unwrap_or("").trim();
     let text = parts.next().unwrap_or("").trim_end();
     let mut words = head.split_whitespace();
-    let kind = words.next().and_then(Kind::parse).filter(|&k| k != Kind::Program).ok_or(-EINVAL)?;
+    // A1's programs and A3's packages and forgetting have their own ways in (linux.rs).
+    let kind = words
+        .next()
+        .and_then(Kind::parse)
+        .filter(|&k| !matches!(k, Kind::Program | Kind::Package | Kind::Forget))
+        .ok_or(-EINVAL)?;
     // U2: `account NAME FULL NAME...`; what it is goes in the text, which it does not take.
     let account = if kind == Kind::Account { Some(account_text(&mut words)?) } else { None };
     let text = account.as_deref().unwrap_or(text);
@@ -297,7 +312,163 @@ pub fn propose_program(
     })
 }
 
+/// A3: the most a package's text says, and the most files it has.
+const PACKAGE_TEXT_MOST: usize = 64 * 1024;
+const PACKAGE_FILES_MOST: usize = 512;
+
+/// A3: whether `s` is a Debian package's name (Debian Policy 5.6.1).
+fn package_name(s: &str) -> bool {
+    s.len() >= 2
+        && s.len() <= 128
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"+-.".contains(&c))
+}
+
+/// A3: whether `s` is a version as Debian writes them (Debian Policy 5.6.12).
+fn package_version(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 128 && s.bytes().all(|c| c.is_ascii_alphanumeric() || b".+-~:".contains(&c))
+}
+
+/// A3: if what is written to /dev/helix/proposals proposes a package, the path of each of its
+/// files (the lines `file <package> <path>`), for the kernel to read first (linux.rs).
+pub fn package_paths(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let text = core::str::from_utf8(bytes).ok()?;
+    let mut lines = text.lines();
+    lines.next()?.strip_prefix("package ")?;
+    Some(
+        lines
+            .skip(1)
+            .filter_map(|l| l.strip_prefix("file "))
+            .filter_map(|rest| rest.split_once(' ').map(|(_, path)| path.as_bytes().to_vec()))
+            .collect(),
+    )
+}
+
+/// A3: a proposal of a whole package, `package <name> <version>`, by process `pid` (`by`) of user
+/// `uid`, each of whose files the kernel read as that process could (`hashed`, in the order of
+/// the `file` lines). Its text: `name`, `version`, then helix-get's `from` and `with` lines as they
+/// came, and each `file <package> <size> <sha256> <path>` as the kernel found it. EINVAL if it is
+/// not one; a file that could not be read is its error.
+pub fn propose_package(
+    bytes: &[u8],
+    hashed: &[crate::approvals::Hashed],
+    pid: u64,
+    uid: u32,
+    by: &str,
+) -> Result<Vec<u8>, i64> {
+    let all = core::str::from_utf8(bytes).map_err(|_| -EINVAL)?;
+    let mut lines = all.lines();
+    let head = lines.next().unwrap_or("");
+    let why = lines.next().unwrap_or("").trim();
+    let words: Vec<&str> = head.split_whitespace().collect();
+    let (name, version) = match words.as_slice() {
+        ["package", n, v] if package_name(n) && package_version(v) => (*n, *v),
+        _ => return Err(-EINVAL),
+    };
+    if why.is_empty() || why.len() > WHY_MOST {
+        return Err(-EINVAL);
+    }
+    let mut text = format!("name {name}\nversion {version}\n");
+    let mut files = 0;
+    for line in lines.filter(|l| !l.is_empty()) {
+        if line.starts_with("from ") {
+            text += line;
+        } else if let Some(with) = line.strip_prefix("with ") {
+            match with.split_whitespace().collect::<Vec<_>>().as_slice() {
+                [n, v] if package_name(n) && package_version(v) => text += line,
+                _ => return Err(-EINVAL),
+            }
+        } else if let Some(rest) = line.strip_prefix("file ") {
+            let Some((package, path)) = rest.split_once(' ') else { return Err(-EINVAL) };
+            if !package_name(package) || !path.starts_with('/') {
+                return Err(-EINVAL);
+            }
+            let (sha, size) = (*hashed.get(files).ok_or(-EINVAL)?)?;
+            let hex: String = sha.iter().map(|b| format!("{b:02x}")).collect();
+            text += &format!("file {package} {size} {hex} {path}");
+            files += 1;
+        } else {
+            return Err(-EINVAL);
+        }
+        text.push('\n');
+    }
+    if files != hashed.len() || files > PACKAGE_FILES_MOST || text.len() > PACKAGE_TEXT_MOST {
+        return Err(-EINVAL);
+    }
+    without_interrupts(|| {
+        let list = proposals();
+        if list.len() >= MOST {
+            return Err(-ENOSPC);
+        }
+        let p = Proposal {
+            id: list.len() as u32 + 1,
+            kind: Kind::Package,
+            target: uid as u64,
+            why: why.to_string(),
+            text: text.trim_end().to_string(),
+            by: by.to_string(),
+            pid,
+            state: State::Pending,
+            decided_ms: 0,
+            program: None,
+        };
+        kprintln!("HELIX-PERSON: proposal {} ({}) by {} (process {pid}), pending: {}", p.id, title(&p), by, p.why);
+        let said = block(&p);
+        list.push(p);
+        if OPEN.load(Ordering::Relaxed) {
+            draw();
+        }
+        Ok(said.into_bytes())
+    })
+}
+
+/// A3: `forget <name>`, by process `pid` (`by`) of user `uid`: that user's package's approvals go,
+/// at once (taking away needs no person), and the listing says so; or EINVAL if it is not one.
+pub fn forget(bytes: &[u8], pid: u64, uid: u32, by: &str) -> Option<Result<Vec<u8>, i64>> {
+    let all = core::str::from_utf8(bytes).ok()?;
+    let mut lines = all.lines();
+    let name = lines.next()?.strip_prefix("forget ")?.trim();
+    let why = lines.next().unwrap_or("").trim();
+    if !package_name(name) || why.is_empty() || why.len() > WHY_MOST {
+        return Some(Err(-EINVAL));
+    }
+    let n = crate::approvals::forget(uid, name);
+    Some(without_interrupts(|| {
+        let list = proposals();
+        if list.len() >= MOST {
+            return Err(-ENOSPC);
+        }
+        let p = Proposal {
+            id: list.len() as u32 + 1,
+            kind: Kind::Forget,
+            target: uid as u64,
+            why: why.to_string(),
+            text: format!("name {name}\nforgot {n} approval(s) of user {uid}'s package {name}"),
+            by: by.to_string(),
+            pid,
+            state: State::Approved,
+            decided_ms: now_ms(),
+            program: None,
+        };
+        kprintln!("HELIX-PERSON: proposal {} ({}) by {} (process {pid}), done: {n} approval(s) forgotten", p.id, title(&p), by);
+        let said = block(&p);
+        list.push(p);
+        Ok(said.into_bytes())
+    }))
+}
+
+/// A field of a text (`name `, `version `...).
+fn field<'a>(text: &'a str, name: &str) -> &'a str {
+    text.lines().find_map(|l| l.strip_prefix(name)).unwrap_or("")
+}
+
 fn title(p: &Proposal) -> String {
+    if p.kind == Kind::Package {
+        return format!("package {} {}", field(&p.text, "name "), field(&p.text, "version "));
+    }
+    if p.kind == Kind::Forget {
+        return format!("forget {}", field(&p.text, "name "));
+    }
     if p.kind.on_task() || p.kind == Kind::Install {
         format!("{} {}", p.kind.name(), p.target)
     } else if p.kind == Kind::Network {
@@ -328,7 +499,9 @@ fn block(p: &Proposal) -> String {
         out += &format!("text {line}\n");
     }
     if p.state != State::Pending {
-        out += &format!("decided {} by {WHO}\n", p.decided_ms);
+        // A3: forgetting is the kernel's, at once.
+        let who = if p.kind == Kind::Forget { "the kernel: taking away needs no person" } else { WHO };
+        out += &format!("decided {} by {who}\n", p.decided_ms);
     }
     out + "end\n"
 }
@@ -513,7 +686,66 @@ fn carry_out(p: &Proposal) -> State {
         // I1: that process, and no other, may write that disk whole.
         Kind::Install if crate::disks::allow(p.target as usize, p.pid) => State::Approved,
         Kind::Install => State::Failed("the disk is not there, or the system uses it".to_string()),
+        // A3: every file's SHA-256, with its package and the user who installs it.
+        Kind::Package => {
+            let files = package_files(&p.text);
+            let approved: Vec<([u8; 32], String)> = files.iter().map(|f| (f.3, f.0.to_string())).collect();
+            crate::approvals::approve_package(p.target as u32, &approved);
+            kprintln!("HELIX-PERSON: proposal {}: {} file(s) may run", p.id, approved.len());
+            State::Approved
+        }
+        // Done when it was made: never pending.
+        Kind::Forget => State::Approved,
     }
+}
+
+/// A3: a package proposal's files, as the kernel wrote them: (package, path, size, SHA-256).
+fn package_files(text: &str) -> Vec<(&str, &str, u64, [u8; 32])> {
+    let mut out = Vec::new();
+    for rest in text.lines().filter_map(|l| l.strip_prefix("file ")) {
+        let mut w = rest.splitn(4, ' ');
+        let (Some(package), Some(size), Some(hex), Some(path)) = (w.next(), w.next(), w.next(), w.next()) else { continue };
+        let mut sha = [0u8; 32];
+        if hex.len() != 64 {
+            continue;
+        }
+        for (i, b) in sha.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap_or(0);
+        }
+        out.push((package, path, size.parse().unwrap_or(0), sha));
+    }
+    out
+}
+
+/// A3: what approving a package would do, for the console.
+fn package_change(p: &Proposal) -> Vec<String> {
+    let files = package_files(&p.text);
+    let mut out = alloc::vec![
+        format!(
+            "Package {} {}, that user {} installs: {} program(s) and librar(ies) of it could run,",
+            field(&p.text, "name "),
+            field(&p.text, "version "),
+            p.target,
+            files.len()
+        ),
+        "with the seal: this content, and no other, for anyone who has it. Rejected, nothing of it stays.".to_string(),
+    ];
+    for l in p.text.lines() {
+        if let Some(from) = l.strip_prefix("from ") {
+            out.push(format!("helix-get says it comes from {from}"));
+        } else if let Some(with) = l.strip_prefix("with ") {
+            out.push(format!("It brings {with}."));
+        }
+    }
+    const SHOWN: usize = 16;
+    for (package, path, size, sha) in files.iter().take(SHOWN) {
+        let hex: String = sha.iter().take(8).map(|b| format!("{b:02x}")).collect();
+        out.push(format!("  {package}: {path} ({size} bytes, SHA-256 {hex}...)"));
+    }
+    if files.len() > SHOWN {
+        out.push(format!("  ... and {} more (/dev/helix/proposals lists them all)", files.len() - SHOWN));
+    }
+    out
 }
 
 /// What it would change: the law's rules that go and those that come; the task and how it is.
@@ -577,6 +809,8 @@ fn change(p: &Proposal) -> Vec<String> {
             out
         }
         Kind::Install => install_change(p),
+        Kind::Package => package_change(p),
+        Kind::Forget => p.text.lines().map(|l| format!("  {l}")).collect(),
     }
 }
 
