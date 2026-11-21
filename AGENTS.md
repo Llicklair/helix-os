@@ -59,6 +59,8 @@ ONLY=H1 RUNS=0 bash kernel/run.sh               # Intel HD Audio, en Hélix y en
 python ui/test/greeter_test.py; python ui/test/settings_test.py; python ui/test/files_test.py   # la entrada, los ajustes y los ficheros, en Edge
 python ui/test/terminal_test.py; python ui/test/install_test.py --browser                       # la terminal (serve.py en un contenedor) y el instalador
 bash kernel/c1-host.sh                          # C1 en un contenedor: helix-display con wev, weston y una ventana de GTK 3
+bash kernel/x1-host.sh                          # X1 en un contenedor: helix-display, gestor de ventanas de Xwayland, con xterm, xeyes y xev
+ONLY=X1 RUNS=0 bash kernel/run.sh               # X1: programas de X11, un Xwayland cada uno, en Hélix y en Linux (X1_HELIX_ONLY=1: sin Linux)
 rustc --edition 2024 --test kernel/helix-user/src/bin/hda/tests.rs --out-dir target/hda-tests && target/hda-tests/tests -q   # H1, lo que no toca hardware
 rustc --edition 2024 --test kernel/accounts-test.rs --out-dir target/accounts-tests && target/accounts-tests/accounts-test -q   # U2, mezclar las cuentas
 (cd kernel && cargo test -q -p helix-install)   # I1: GPT, CRC32, FAT32, el volumen de datos, PBKDF2
@@ -547,6 +549,15 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     anfitrión). El escritorio es la ventana de `app_id` `helix-desktop`. Su control,
     `$XDG_RUNTIME_DIR/helix-display.ctl`, una orden por línea (`list`, `focus`, `minimize`,
     `maximize`, `close`, `area`, `top`, `watch`). `HELIX_DISPLAY_INPUT` es una FIFO solo para pruebas.
+  - X1, los programas de X11: `helix-display` es el gestor de ventanas X de cada Xwayland (`xwm.rs`; los
+    bytes de X11, nuestros, en `x11proto.rs`). Xwayland 23.2 solo da superficie a las ventanas que el
+    gestor redirige a mano con Composite (`RedirectSubwindows`), dice el serial de cada superficie con
+    un mensaje `WL_SURFACE_SERIAL` al gestor (no con una propiedad), y no acepta programas hasta que
+    el gestor coge `WM_S0`. Cada programa de X11 de Inicio pasa por `helix-display x11` (`x11run.rs`):
+    su propio Xwayland, su `:N` (el nombre abstracto atado sin escuchar, el socket en
+    `$XDG_RUNTIME_DIR/x11/XN` y el enlace en `/tmp/.X11-unix`), y la orden `xwayland :N` con dos
+    descriptores por la conexión de control. `serve_windows.py` sabe que es de X11 por `X-Helix-X11` o
+    por las bibliotecas del ELF. En el anfitrión, `bash kernel/x1-host.sh`; el arranque, `ONLY=X1`.
   - H1 y S2, el sonido: `sound.rs` elige la tarjeta (virtio-sound primero; si no, la primera PCI
     de clase 04/03, con el driver `hda`), y `system::start` la arranca. El volumen lo aplica
     `helix-sound` (`HVOL`). En QEMU, `hda-output` va con `mixer=off`, o las muestras no son

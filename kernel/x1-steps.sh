@@ -70,9 +70,24 @@ wait_for() {
   done
 }
 
+# The kiosk settles the page (SIGUSR1) once more: the times are counted in /tmp/x1-settles.
 settle() {
+  s=$(($(cat /tmp/x1-settles 2> /dev/null || echo 0) + 1))
+  echo "$s" > /tmp/x1-settles
   kill -USR1 "$(cat /tmp/x1-kiosk.pid)"
-  wait_for "$KIOSK_LOG" "settled" "$1" 600
+  wait_for "$KIOSK_LOG" "settled" "$s" 600
+}
+
+# Settles until the page's taskbar shows $1 (the page hears of the windows when it can: under
+# emulation, WebKit takes seconds for each request), at most 8 times.
+settle_until() {
+  k=0
+  while settle || return 1; k=$((k + 1)); [ "$k" -lt 8 ]; do
+    grep "helix-desktop: settled" "$KIOSK_LOG" | busybox tail -n 1 | grep -q "$1" && return 0
+    sleep 10
+  done
+  # Not seen: the comparison says what it showed.
+  return 0
 }
 
 # What the window manager did and was given since the step before (its lines from the $1-th on),
@@ -84,15 +99,27 @@ said() {
   helix-display ctl list | sed "s/^/X1 list: /"
   wget -q -O - "$SHELL_URL/windows" | sed "s/^/X1 windows: /"
   echo
-  busybox awk -v want="$2" -v what="$3" 'index($0, what) { n++ } n >= want' "$KIOSK_LOG" \
-    | grep "helix-desktop:" | grep -v "helix-desktop: shows:" | sed "s/^/X1 /"
+  kiosk "$2" "$3"
+}
+
+# The kiosk's lines from the $1-th "$2" on; of its "settled" lines, only the last: how many times
+# the page had to settle to show the windows is not the same on both.
+kiosk() {
+  busybox awk -v want="$1" -v what="$2" 'index($0, what) { n++ } n >= want' "$KIOSK_LOG" \
+    | grep "helix-desktop:" | grep -v "helix-desktop: shows:\|helix-desktop: settled" | sed "s/^/X1 /"
+  grep "helix-desktop: settled" "$KIOSK_LOG" | busybox tail -n 1 | sed "s/^/X1 /"
 }
 
 mark() {
   grep -c "$WM_LINES" "$DISPLAY_LOG" > /tmp/x1-mark
+  cat /tmp/x1-settles > /tmp/x1-mark-settles
 }
 since() {
   echo $(($(cat /tmp/x1-mark) + 1))
+}
+# The first settle of this step.
+settled_since() {
+  echo $(($(cat /tmp/x1-mark-settles) + 1))
 }
 
 # X1.4: the windows each X server has (its root's tree, as xwininfo writes it), and how many
@@ -138,7 +165,7 @@ case "$1" in
     # The taskbar hears of them (GET /windows?wait), and draws them.
     sleep 10
     servers ":1 :2"
-    settle 1 || exit 1
+    settle_until "taskbar: xeyes, xterm$" || exit 1
     said 1 1 "test mode" | sed "s/, [0-9]* input device(s)//"
     mark
     ;;
@@ -151,23 +178,23 @@ case "$1" in
     done
     echo "X1 x1.txt: $(cat "$HOME/x1.txt" 2>&1)"
     sleep 5
-    settle 2 || exit 1
-    said "$(since)" 2 "settled"
+    settle_until "taskbar: xterm, xeyes$" || exit 1
+    said "$(since)" "$(settled_since)" "settled"
     mark
     ;;
   move)
     wait_for "$DISPLAY_LOG" "key 87 up" 2 18000 || exit 1
     sleep 5
     xterm_at
-    settle 3 || exit 1
-    said "$(since)" 3 "settled"
+    settle_until "taskbar: xterm, xeyes$" || exit 1
+    said "$(since)" "$(settled_since)" "settled"
     mark
     ;;
   focus)
     wait_for "$DISPLAY_LOG" "key 87 up" 3 18000 || exit 1
     sleep 5
-    settle 4 || exit 1
-    said "$(since)" 4 "settled"
+    settle_until "taskbar: xeyes, xterm$" || exit 1
+    said "$(since)" "$(settled_since)" "settled"
     mark
     ;;
   close)
@@ -176,8 +203,8 @@ case "$1" in
     sleep 5
     servers ":1"
     echo "X1 /tmp/.X11-unix: $(busybox ls /tmp/.X11-unix | busybox tr '\n' ' ')"
-    settle 5 || exit 1
-    said "$(since)" 5 "settled"
+    settle_until "taskbar: xterm$" || exit 1
+    said "$(since)" "$(settled_since)" "settled"
     mark
     ;;
   xev)
@@ -185,14 +212,14 @@ case "$1" in
     (helix-display x11 xev > /tmp/x1-xev.out 2> /tmp/x1-xev.err &)
     wait_for "$DISPLAY_LOG" "window xev at" 1 3000 || exit 1
     sleep 5
-    settle 6 || exit 1
-    said "$(since)" 6 "settled"
+    settle_until "taskbar: Event Tester, xterm$" || exit 1
+    said "$(since)" "$(settled_since)" "settled"
     mark
     ;;
   events)
     wait_for "$DISPLAY_LOG" "key 88 up" 1 18000 || exit 1
     sleep 3
-    said "$(since)" 6 "settled" | grep -v "^X1 helix-desktop:"
+    said "$(since)" "$(settled_since)" "settled" | grep -v "^X1 helix-desktop:"
     # What xev wrote, its times out (X1.2).
     sed "s/time [0-9]*/time -/" /tmp/x1-xev.out | grep . | sed "s/^/X1 xev: /"
     ;;

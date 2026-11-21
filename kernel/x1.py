@@ -245,7 +245,7 @@ def compare(helix_log, linux_log, helix_prefix, linux_prefix):
            and p(1, xeyes_edge) == EDGE_FOCUS and p(1, xeyes_bar) == BAR_FOCUS
            and len(launched) == 2 and all('"ok": true' in ln for ln in launched)
            and '"x11": ":1"' in launched[0] and '"x11": ":2"' in launched[1]
-           and names(w1) == ["Ojos", "XTerm"] and bar1 is not None and "XTerm" in bar1 and "XEyes" in bar1)
+           and names(w1) == ["Ojos", "XTerm"] and bar1 == "xeyes, xterm")
     print(f"[x1] X1.1, xterm and xeyes in their windows with their frame, and on the taskbar: {'yes' if c11 else 'NO'} "
           f"(xterm's border {p(1, xterm_edge):06x} and bar {p(1, xterm_bar):06x}, without the focus; xeyes' "
           f"{p(1, xeyes_edge):06x} and {p(1, xeyes_bar):06x}, with it; serve.py: {names(w1)}; the taskbar: {bar1!r}; "
@@ -265,7 +265,7 @@ def compare(helix_log, linux_log, helix_prefix, linux_prefix):
     close_ok = (p(5, xeyes_bar) not in FRAME[:2] and p(5, moved_edge) == EDGE_FOCUS
                 and ok(closed, "x11: :2 asked XEyes to close (WM_DELETE_WINDOW)") and ok(closed, "x11: :2 gone")
                 and ok(closed, "X1 Xwayland running: 1") and ok(closed, "X1 /tmp/.X11-unix: X1 ")
-                and names(w5) == ["XTerm"] and bar5 is not None and "XEyes" not in bar5)
+                and names(w5) == ["XTerm"] and bar5 == "xterm")
     c13 = all(shots_same[2:5]) and moved_ok and focus_ok and close_ok
     print(f"[x1] X1.3, moved, focused and closed with QMP's mouse, the screenshots the same: {'yes' if c13 else 'NO'} "
           f"(moved, with the focus, and X11 told where: {moved_ok}; xeyes focused: {focus_ok}; closed by "
