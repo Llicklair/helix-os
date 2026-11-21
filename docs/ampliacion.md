@@ -507,15 +507,15 @@ paralelo, y probarlo al final: arrancar y probar cada pieza por separado lleva d
 | Pieza | Qué es | Estado |
 |---|---|---|
 | N13 | El escritorio carga sobre el núcleo propio (`docs/nucleo.md`, criterios E1 a E8, sin cambios) | en construcción |
-| B1 | Arrancar en el escritorio: el sistema arranca en la pantalla de entrada, y la consola queda detrás | por construir |
+| B1 | Arrancar en el escritorio: el sistema arranca en la pantalla de entrada, y la consola queda detrás | construida (falta su tanda) |
 | L1 | Entrar desde el escritorio: la pantalla de entrada con las personas de U1, y la sesión de cada una | por construir |
-| U2 | Cambiar la contraseña, y cuentas nuevas con la aprobación de la persona | por construir |
+| U2 | Cambiar la contraseña, y cuentas nuevas con la aprobación de la persona | construida (falta su tanda) |
 | R2 | El escritorio con la red: su indicador y su panel | por construir |
 | S2 | Los ajustes del sistema, de verdad: sonido, fecha y hora, energía, «Acerca de» y el Monitor | por construir |
 | F1 | Archivos y Notas sobre los ficheros de verdad, los de la casa de cada persona | por construir |
 | T1 | Una terminal de verdad en el escritorio: el intérprete de la persona, por un pseudoterminal | por construir |
-| C1 | Ventanas de programas: `helix-display` compone varias, y el escritorio las ve | por construir |
-| I1 | Un instalador: el sistema sellado y el volumen de datos, a un disco vacío, y arrancar de él | por construir |
+| C1 | Ventanas de programas: `helix-display` compone varias, y el escritorio las ve | construida (falta su tanda) |
+| I1 | Un instalador: el sistema sellado y el volumen de datos, a un disco vacío, y arrancar de él | construida (falta su tanda) |
 | H1 | Sonido en un PC: Intel HD Audio, debajo del servidor de D4 | por construir |
 
 ## La quinta tanda: los programas de los grandes (desde el 2026-11-21)
@@ -1655,6 +1655,21 @@ verdad arranca en su pantalla gráfica, y la consola queda para cuando hace falt
   cambio de páginas del `mmap` con más de una CPU (la mejora 13 tendría que avisar a las demás), y
   que el aviso de `POLLPRI` llegue a tiempo.
 
+**Probada en QEMU** (2026-11-14, `ONLY=B1 RUNS=0`, en la copia de pruebas con `tanda4` en `4bf813b`;
+no es la tanda):
+- B1.1: el núcleo pasa (el sistema arriba, las consolas 0 → 1 → 2 → 1 → 2, la pantalla de entrada
+  con el escritorio delante), y en las fotos, la pantalla de arranque y luego la de entrada
+  (`['other', 'ground', 'boot', 'ground', 'other', 'greeter']`: lo de antes de `boot` es del
+  firmware, y `other` entre las dos es la pantalla de entrada a medio pintar).
+- B1.2: Ctrl+Alt+F2 trae `helix-term` con su `login:`, y Ctrl+Alt+F1 devuelve la pantalla de entrada
+  como estaba (0,000 % de píxeles distintos).
+- B1.3: con el escritorio caído tres veces, la terminal delante y `/tmp/helix/desktop.failed` lo
+  dice.
+- Cambios antes de que pasara (en las pruebas, no en los criterios): `b1.py` mira la pantalla cada
+  medio segundo hasta ver la de arranque, vuelve a mirar la última hasta que es la de entrada, y
+  juzga el orden desde `boot`; el núcleo calcula sus SHA-256 en Rust, sin las instrucciones SHA (el `#NM` del hilo
+  de entrada); 512 hilos y 512 pilas del núcleo (eran 64).
+
 ## L1 · Entrar desde el escritorio
 
 **Diseño** (fijado el 2026-11-14, antes de construirlo):
@@ -1932,6 +1947,14 @@ la contraseña y hacer cuentas nuevas.
   los formatos de U1.
 - Sin probar: todo lo del núcleo, también que el *commit* de `/home/.helix` vuelva en el segundo
   arranque, y *Ajustes › Personas* en un navegador (solo compila y carga).
+
+**Probada en QEMU** (2026-11-14, `ONLY=U2 RUNS=0`, `tanda4` en `4bf813b`; no es la tanda): pasa
+entera, en los dos arranques. U2.1: ana cambia la suya, entra la nueva y no la vieja; U2.2: con la
+actual mal, `EACCES` a los 2784 ms y la vieja sigue entrando; U2.3: `account luis` aprobada con su
+contraseña, uid 1002, su casa suya y 0700, sale en la pantalla de entrada y entra; U2.4: `account
+eva` rechazada y nada cambia en `/home/.helix`. En el segundo arranque, ana entra con la nueva y no
+con la vieja, y luis entra. Antes, en la prueba: el segundo arranque lee `ls` dentro de la línea de
+`linux-check`.
 
 ## R2 · El escritorio con la red
 
@@ -2892,6 +2915,21 @@ Lo que falta: correr `kernel/c1.sh` (necesita N13: el escritorio sobre el núcle
 `windows.js` y `serve_windows.py` en la lista de `n13-tree.sh`, y `ONLY=C1`. Y que `AGENTS.md` diga
 que `serve.py` ya abre programas (C1), y H2 lo mire también en `serve_windows.py`.
 
+**Probada en QEMU** (2026-11-21, `ONLY=C1 RUNS=0`, `tanda4` en `61b8c37`; no es la tanda): pasa
+entera, en Hélix y en Linux 6.8. Las 55 líneas «C1 ...» iguales en los dos; las cuatro fotos (las
+dos ventanas, la de abajo movida por su título, el foco en la otra, y cerrada) iguales byte a byte;
+C1.1 con los colores del marco y la barra de cada ventana con y sin foco, y el escritorio alrededor;
+C1.2 movida, enfocada y cerrada, el foco de vuelta en `wev`; C1.3 `GET /windows` y la barra de tareas
+con las dos, luego con una. Lo que hubo que cambiar antes (2026-11-15):
+- **El área de trabajo.** Los pasos abrían los programas a los 15 s de cargar la página, y en Hélix
+  la página aún no había dicho su área: `wev` salía en 32,32, con su título debajo de la barra de
+  arriba del escritorio, y el arrastre iba al escritorio. `helix-display` dice ahora el área que le
+  da la página (`the work area ...`), los pasos esperan esa línea, y un área nueva mete dentro las
+  ventanas normales que dejaba debajo de una barra (como al moverlas; con su prueba en `wm.rs`).
+- **El Linux de la prueba**: el archivo del `initramfs` va comprimido (sin comprimir, «Initramfs
+  unpacking failed»), y su `init` levanta `lo` (sin él, el quiosco nunca llegaba a `serve.py`), como
+  ya hacía el de N13.
+
 ## I1 · Un instalador
 
 **Diseño** (fijado el 2026-11-14, antes de construirlo):
@@ -3190,6 +3228,22 @@ es la imagen y el núcleo es el mismo; y sin GPT todo arranca como hoy.
   antes de la prueba propia); el hilo `disks` y el arranque del sistema esperan como mucho 10 s a
   cada driver que no contesta; y si un driver de un disco libre se para a mitad de una escritura, esa
   llamada da `EIO` y la siguiente lo arranca otra vez.
+
+**Probada en QEMU** (2026-11-21, `ONLY=I1 RUNS=0`, `tanda4` en `61b8c37`; no es la tanda): pasa
+entera. I1.1: sin la persona, el disco libre sigue igual (su SHA-256 antes y después) y otro proceso
+no lo abre; I1.2: aprobada, `helix-install` escribe la tabla, el ESP, el sistema y el volumen de
+datos, y en el anfitrión la partición del sistema es `disk.img` byte a byte, `sgdisk --verify` y
+`fsck.fat -n` no ven nada, el cargador es el del medio y el volumen de datos tiene la casa de marcos
+(1002, 0700) y sus cuentas; I1.3: del disco instalado solo, las particiones por su tipo, el sello
+vale (VERIFY entero), y la pantalla de entrada enseña a marcos («greeter: people helix (Hélix), ana
+(Ana), marcos (Marcos)»); I1.4: `marcos` entra con la contraseña dada al instalador. El disco
+sellado, igual tras los dos arranques. Lo que hubo que cambiar antes:
+- **Cómo se juzga la pantalla de entrada.** `i1.sh` llamaba a `l1.py persons`, que L1 nunca tuvo. Se
+  juzga en el arranque como L1.1: la línea de la pantalla de entrada con sus personas, en el registro
+  de las sesiones (la foto queda para verla).
+- **El segundo arranque arranca el sistema con su escritorio**, como el arranque del sistema (las
+  cuentas, las consolas de la cuenta del sistema y el gestor con su escritorio): con
+  `system::start` solo no había pantalla de entrada. Y con 2 GiB, como B1 y L1 (es WebKit).
 
 No cuenta: falta su prueba en QEMU, y su tanda.
 
