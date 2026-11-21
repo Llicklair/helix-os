@@ -772,6 +772,8 @@ cambian). Lo que salió distinto del diseño:
 - **Si el bus se cae tres veces**, la sesión sigue sin él: el escritorio no lo necesita, y cerrar la
   sesión por eso sería peor.
 - **`NO_AT_BRIDGE=1`** también, para GTK 3: con el bus, el quiosco buscaba el de accesibilidad.
+- **Sin selección, solo se le dice al que tenía una** (`selection` vacío), como Weston: un programa
+  que nunca vio una no oye nada nuevo, y `wev` escribe en N12 y C1 lo mismo que antes.
 - **La calculadora no toma nombre en el bus** (`GApplication` con `NON_UNIQUE`); el editor sí. La prueba
   mira las conexiones: de cada una, su proceso y su usuario, como los sabe el bus
   (`GetConnectionUnixProcessID` y `GetConnectionUnixUser`, de `SO_PEERCRED`).

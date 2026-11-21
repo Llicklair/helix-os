@@ -147,7 +147,8 @@ case "$1" in
     wait_for "$DISPLAY_LOG" "ready on" 1 600 || exit 1
     launch bus "$BUS_LOG" helix-session --bus
     wait_for "$BUS_LOG" "the session bus at" 1 1200 || exit 1
-    grep "the session bus at" "$BUS_LOG" | sed "s/^/O1 /"
+    # (What dbus-daemon says besides is not compared: on Hélix, that it has no inotify.)
+    grep -o "helix-session: the session bus at .*" "$BUS_LOG" | sed "s/^/O1 /"
     launch serve "$SERVE_LOG" python3.12 -u /usr/share/helix/ui/serve.py --state-dir /tmp/ui
     wait_for "$SERVE_LOG" "Hélix shell:" 1 6000 || exit 1
     launch kiosk "$KIOSK_LOG" helix-kiosk
@@ -221,13 +222,15 @@ case "$1" in
     # Who is on it: each connection's process and user, as the bus knows them (its peers'
     # SO_PEERCRED), for the two programs. The calculator takes no name of its own (GApplication's
     # NON_UNIQUE); the editor does.
+    # (A connection may go between the list and the question: dbus-send's own, before.)
     ask() {
-      dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus "org.freedesktop.DBus.$1" $2 \
-        | busybox awk 'NR > 1 { gsub(/"/, "", $2); print $2 }'
+      dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus "org.freedesktop.DBus.$1" $2 2> /dev/null \
+        | busybox awk 'NR > 1 && $1 != "array" && $1 != "]" { gsub(/"/, "", $2); print $2 }'
     }
     names=$(ask ListNames)
     for n in $names; do
       pid=$(ask GetConnectionUnixProcessID "string:$n")
+      [ -n "$pid" ] && [ -e "/proc/$pid/cmdline" ] || continue
       uid=$(ask GetConnectionUnixUser "string:$n")
       prog=$(busybox basename "$(busybox tr '\0' '\n' < /proc/$pid/cmdline 2> /dev/null | busybox head -1)")
       case "$prog" in
