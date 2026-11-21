@@ -1483,6 +1483,20 @@ cambian). Lo que salió distinto del diseño:
   (`enable-animations` falso, junto a `cursor-blink`, en los ajustes de la casa de prueba, como el modo
   de prueba del escritorio para sus animaciones): lo mismo en los dos sistemas, sin depender del
   momento.
+- **La tercera pasada** (completa, tras juntar Z1): Hélix, PASS de O1.1 a O1.4; las 67 líneas,
+  iguales; las fotos 1, 2 y 4 iguales byte a byte, la 3 no, otra vez solo por la barra: con las
+  animaciones apagadas, la barra ya no se va, pero sale o no según tarde el guardado (en Hélix salió
+  tras guardar la segunda vez y estaba en la foto 3; en Linux salió más tarde, y estaba en la 4, como
+  en Hélix). Es del editor bajo emulación, no de un sistema: en las tres pasadas se ha visto de las dos
+  maneras en cada uno.
+
+**Nota** (2026-11-21, antes de la última pasada; los criterios no cambian). O1.1 pide la foto de la
+calculadora igual byte a byte, y así se compara la foto 1. O1.2 y O1.3 no piden fotos: piden lo que
+guardan el editor y la nota, y eso lo dicen las líneas. Las fotos 2 a 4 se siguen comparando byte a
+byte, y si difieren, `o1.py` mira si todo lo distinto cae en la barra del editor (las 8 filas bajo su
+cabecera, de lado a lado de su ventana); si es así, cuentan como iguales y se dice cuántos píxeles
+de la barra eran distintos. Con lo guardado de la segunda y la tercera pasada, así sale todo igual
+fuera de la barra.
 
 ### J1 · El navegador de Hélix
 

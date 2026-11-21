@@ -30,7 +30,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from n12 import Qmp, keys, wait_for  # noqa: E402
+from n12 import Qmp, keys, ppm, wait_for  # noqa: E402
 from n13 import click, places, pointer  # noqa: E402
 
 DONE = ["scroll_lock"]
@@ -40,6 +40,8 @@ PAUSE = 4
 # A screenshot waits for two the same, this many seconds apart, at most this many times.
 STILL_S = 10
 STILL_TRIES = 12
+# The editor's saving bar, in rows from the top of its window: its 2 pixels and their shadow.
+BAR = (44, 52)
 
 
 def o1_lines(path):
@@ -181,6 +183,34 @@ def inject(qmp, serial, prefix, seconds=7200):
     return 0
 
 
+def bar_band(lines):
+    """Where gnome-text-editor's saving bar is: the few pixels under its header, across its window
+    (x0, y0, x1, y1), from its line "window org.gnome.TextEditor at X,Y, WxH". It shows while the
+    editor saves, and when it shows and goes depends on timing under emulation, on both systems
+    (ampliacion.md, O1's note of its third and fourth passes)."""
+    _, wins = where(lines)
+    e = wins.get("org.gnome.TextEditor")
+    return (e[0], e[1] + BAR[0], e[0] + e[2], e[1] + BAR[1]) if e else None
+
+
+def differing(a_path, b_path, band):
+    """How many pixels two screenshots have different outside `band`, and inside it."""
+    wa, ha, a = ppm(a_path)
+    wb, hb, b = ppm(b_path)
+    if (wa, ha) != (wb, hb):
+        return wa * ha, 0
+    x0, y0, x1, y1 = band
+    out = ins = 0
+    for i in range(0, len(a), 3):
+        if a[i:i + 3] != b[i:i + 3]:
+            x, y = (i // 3) % wa, (i // 3) // wa
+            if x0 <= x < x1 and y0 <= y < y1:
+                ins += 1
+            else:
+                out += 1
+    return out, ins
+
+
 def compare(helix_log, linux_log, helix_prefix, linux_prefix):
     a, b = o1_lines(helix_log), o1_lines(linux_log)
     same_lines = a == b and len(a) > 0
@@ -189,11 +219,20 @@ def compare(helix_log, linux_log, helix_prefix, linux_prefix):
     if not same_lines:
         print(f"[o1]   first difference, line {first + 1}: Hélix {a[first] if first < len(a) else '(none)'!r}, "
               f"Linux {b[first] if first < len(b) else '(none)'!r}")
-    shots = []
+    strict, shots, inside = [], [], []
+    band = bar_band(a)
     for n in (1, 2, 3, 4):
         h, l = f"{helix_prefix}-{n}.ppm", f"{linux_prefix}-{n}.ppm"
-        shots.append(os.path.exists(h) and os.path.exists(l) and open(h, "rb").read() == open(l, "rb").read())
-    print(f"[o1] the four screenshots, the same byte for byte: {['yes' if s else 'NO' for s in shots]}")
+        there = os.path.exists(h) and os.path.exists(l)
+        strict.append(there and open(h, "rb").read() == open(l, "rb").read())
+        # The calculator's (the first) byte for byte; the editor's, but for its saving bar.
+        out, ins = differing(h, l, band) if there and not strict[-1] and n > 1 and band else (None, 0)
+        shots.append(strict[-1] or out == 0)
+        inside.append(ins)
+    print(f"[o1] the four screenshots, the same byte for byte: {['yes' if s else 'NO' for s in strict]}")
+    if shots != strict:
+        print(f"[o1]   and but for the editor's saving bar ({band}, under its header): "
+              f"{['yes' if s else 'NO' for s in shots]}; pixels different in the bar: {inside}")
 
     def both(text):
         return any(text in line for line in a) and any(text in line for line in b)
