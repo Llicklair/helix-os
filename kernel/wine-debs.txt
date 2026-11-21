@@ -45,3 +45,15 @@ dfcf25061e07aad7efd3f4f880ba5ad4d4d09ebe7fc8cc77ab6b8a161d6d4727 pool/main/libz/
 7f4f912b21917f28c281c99e3244ee801be2e20f0a23cd9f6d37acc97f5041ff pool/universe/w/wine/wine64_9.0~repack-4build3_amd64.deb
 376249c8de139568221dbb242318cc8cb8f02299e3a62b7432948e1754fbddf9 pool/main/z/zlib/zlib1g_1.3.dfsg-3.1ubuntu2.3_amd64.deb
 eb4ffd7e941578c58a323331b6b6953cef8a0bd61d6e0ba82f1b9b6e66650d16 pool/universe/libz/libz-mingw-w64/libz-mingw-w64_1.3.1+dfsg-1_all.deb
+# W2 (docs/ampliacion.md): what Wine's windows use besides (kernel/w2-files.txt): Wine's fonts, its
+# Wayland driver's libraries and the keyboard's rules, which libxkbregistry reads with libxml2 (and ICU
+# and libstdc++ under it). Those the desktop's tree has too are at the versions of kernel/n13-debs.txt.
+7dcb227d236eed96c707f532dd498ef227da27b2950ee49bbea37efc309e2bcc pool/universe/w/wine/fonts-wine_9.0~repack-4build3_all.deb
+6911037a581872628eadcffdd3c0771db35fdce7bae7fc23b637623bf8a8f136 pool/main/libx/libxkbcommon/libxkbregistry0_1.6.0-1build1_amd64.deb
+c9a70989678660eed9a1e904c74fa043da8bec8e2036856fc16e31ced79b04f8 pool/main/i/icu/libicu74_74.2-1ubuntu3.1_amd64.deb
+a51f8de7829211db961a31f02158058ad1a95f92ac6d0a5dff6350e2821c54c0 pool/main/g/gcc-14/libstdc++6_14.2.0-4ubuntu2~24.04.1_amd64.deb
+6af0aed41d75149bea22fa468f01eb058ffe3e35ef07ff2f13fb88a90387881d pool/main/w/wayland/libwayland-client0_1.22.0-2.1build1_amd64.deb
+2b9caeb423efb540296a1cb20b872cc630c23908407ecb5c1c787a617622d664 pool/main/libx/libxkbcommon/libxkbcommon0_1.6.0-1build1_amd64.deb
+c5a065f85c1e6f605741e365e40cad71c3ceb0e85e2791400bd35b8896e12ad1 pool/main/libx/libxml2/libxml2_2.9.14+dfsg-1.3ubuntu3.10_amd64.deb
+2f6794a7f31753fc947d9ac02ff03ea46510f34864f9d132a93d7b105e3c4447 pool/main/t/tzdata/tzdata_2026e-0ubuntu0.24.04.1_all.deb
+e99f2a0b4c56cdf35dec489e56b6a8418826cab8ce6306ec6d0bd98e2cd0014a pool/main/x/xkeyboard-config/xkb-data_2.41-2ubuntu1.1_all.deb

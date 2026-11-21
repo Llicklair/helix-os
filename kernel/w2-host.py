@@ -52,8 +52,12 @@ def read(path):
         return ""
 
 
+# Under strace (--strace) everything is several times slower.
+SLOW = 6 if "--strace" in sys.argv else 1
+
+
 def wait_until(test, seconds):
-    end = time.time() + seconds
+    end = time.time() + seconds * SLOW
     while time.time() < end:
         got = test()
         if got:
@@ -260,9 +264,10 @@ def main():
     events = [l for l in read(plog).splitlines() if l.startswith("WM_")]
     check("W2.3 WM_CLOSE", events[-1:] == ["WM_CLOSE"] and "windows-check ended with 0" in read(plog),
           f"it said {read(plog).splitlines()[-2:]}")
-    only = wait_until(lambda: wine_left(uid) in (["wineserver"], []) and wine_left(uid), 60)
+    seen = wait_until(lambda: (lambda left: (left,) if left in (["wineserver"], []) else None)(wine_left(uid)), 60)
+    only = seen[0] if seen else wine_left(uid)
     t0 = time.time()
-    gone = wait_until(lambda: wine_left(uid) == [], 60)
+    wait_until(lambda: wine_left(uid) == [], 60)
     check("W2.3 nothing left", only in (["wineserver"], []) and wine_left(uid) == [],
           f"left after it ended: {only}; then {wine_left(uid)} {time.time() - t0:.1f} s later")
     sock = [n for n in os.listdir(RUN) if n.startswith("helix-app-")]

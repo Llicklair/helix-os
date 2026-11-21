@@ -32,7 +32,8 @@ OUT=$(cd out && (pwd -W 2> /dev/null || pwd))
 K=$(pwd -W 2> /dev/null || pwd)
 UI=$(cd ../ui && (pwd -W 2> /dev/null || pwd))
 STRACE_ARG=""
-[ "${STRACE:-0}" = 1 ] && STRACE_ARG="--strace /out/w2-host/trace.txt"
+# (In the container's own /tmp: written line by line into the folder Windows shares, it is far slower.)
+[ "${STRACE:-0}" = 1 ] && STRACE_ARG="--strace /tmp/trace.txt"
 MSYS_NO_PATHCONV=1 docker run --rm -e STRACE_ARG="$STRACE_ARG" -v "$OUT:/o" -v "$K:/k:ro" -v "$UI:/ui:ro" "$IMAGE" bash -c '
   set -e
   /o/w2-host/unit-tests -q
@@ -43,5 +44,8 @@ MSYS_NO_PATHCONV=1 docker run --rm -e STRACE_ARG="$STRACE_ARG" -v "$OUT:/o" -v "
   install -m 0755 /k/helix-wine.sh /usr/bin/helix-wine
   mkdir -p /w /apps && cp /o/w2-host/windows-check.exe /w/ && cp /k/w2-applications/*.desktop /apps/
   ln -s /o /out
-  python3 -u /k/w2-host.py /o/w2-host/helix-display /ui /apps $STRACE_ARG
+  code=0
+  python3 -u /k/w2-host.py /o/w2-host/helix-display /ui /apps $STRACE_ARG || code=$?
+  [ -f /tmp/trace.txt ] && cp /tmp/trace.txt /o/w2-host/trace.txt
+  exit $code
 '

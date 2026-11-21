@@ -59,6 +59,8 @@ ONLY=H1 RUNS=0 bash kernel/run.sh               # Intel HD Audio, en Hélix y en
 python ui/test/greeter_test.py; python ui/test/settings_test.py; python ui/test/files_test.py   # la entrada, los ajustes y los ficheros, en Edge
 python ui/test/terminal_test.py; python ui/test/install_test.py --browser                       # la terminal (serve.py en un contenedor) y el instalador
 bash kernel/c1-host.sh                          # C1 en un contenedor: helix-display con wev, weston y una ventana de GTK 3
+bash kernel/w2-host.sh                          # W2 en un contenedor: el Wine de Ubuntu sobre helix-display, el Bloc de notas y windows-check window
+ONLY=W2 RUNS=0 bash kernel/run.sh               # W2: programas de Windows con ventana, en Hélix y en Linux (kernel/w2.sh)
 rustc --edition 2024 --test kernel/helix-user/src/bin/hda/tests.rs --out-dir target/hda-tests && target/hda-tests/tests -q   # H1, lo que no toca hardware
 rustc --edition 2024 --test kernel/accounts-test.rs --out-dir target/accounts-tests && target/accounts-tests/accounts-test -q   # U2, mezclar las cuentas
 (cd kernel && cargo test -q -p helix-install)   # I1: GPT, CRC32, FAT32, el volumen de datos, PBKDF2
@@ -547,6 +549,17 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     anfitrión). El escritorio es la ventana de `app_id` `helix-desktop`. Su control,
     `$XDG_RUNTIME_DIR/helix-display.ctl`, una orden por línea (`list`, `focus`, `minimize`,
     `maximize`, `close`, `area`, `top`, `watch`). `HELIX_DISPLAY_INPUT` es una FIFO solo para pruebas.
+  - W2, Wine con ventanas: el driver de Wayland de Wine 9.0 (`winewayland.drv`, en `libwine`) se
+    elige con `HKCU\Software\Wine\Drivers`, `Graphics` = `wayland`, que lleva la plantilla del prefijo
+    de las personas (`/usr/lib/helix/wine-prefix`, de `lab/wine/prefix.sh`), no el prefijo de N10. No
+    arranca sin `zwp_pointer_constraints_v1` ni `zwp_relative_pointer_manager_v1` (`constraints.rs`).
+    Wine dibuja su propio marco y abre una conexión por proceso con ventanas: un `.desktop` con
+    `X-Helix-Frame=program` lo lanza `serve_windows.py` con un socket suyo, que entrega a
+    `helix-display` por la conexión de control (`listen program APP_ID` y el descriptor, `listen.rs`).
+    `helix-wine` hace `~/.wine` desde la plantilla (enlaces al disco sellado, el registro copiado) y
+    deja lo que dicen Wine y el programa en `$XDG_RUNTIME_DIR/helix-wine-NOMBRE.log`. Sin `fonts-wine`
+    los botones del título salen como «0 1 r»; sin `evdev.xml` de `xkb-data`, Wine no tiene teclado.
+    Wine escribe el registro en su sitio: `prefix.sh` copia los `.reg` de la plantilla, no los enlaza.
   - H1 y S2, el sonido: `sound.rs` elige la tarjeta (virtio-sound primero; si no, la primera PCI
     de clase 04/03, con el driver `hda`), y `system::start` la arranca. El volumen lo aplica
     `helix-sound` (`HVOL`). En QEMU, `hda-output` va con `mixer=off`, o las muestras no son
