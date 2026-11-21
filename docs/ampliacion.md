@@ -605,8 +605,8 @@ después se mide alternando con la página de antes (la variante `before`, con `
 | `full`: los efectos completos (`?fx=full`) | 95,7 % | 9,6 s |
 
 (Con el sistema inmune conectado, el widget del núcleo es más alto y el clic en la nota caía en él: en
-`calm` y `calm-still` la nota no guardó «hola», pero por eso. `z1-host.py` hace ahora el clic más
-abajo, dentro de la nota en los dos casos.)
+`calm` y `calm-still` la nota no guardó «hola», pero por eso. `z1-host.py` hace ahora el clic donde
+está la nota en cada caso: más abajo con el sistema inmune conectado.)
 
 Lo que dicen:
 - **A velocidad nativa ya no cumple**: parado, entre 3,8 y 7,0 % de un núcleo; escribir cuatro letras,

@@ -428,17 +428,31 @@ function coreState() {
   return (w.st.escalated || []).some(([, , l]) => l === "watch") ? "watch" : "calm";
 }
 
+/** ampliacion.md, Z1: what is on the page is put again only when it is something else. Without
+ *  compositing, each change paints its part of the page again, and all that is under it. */
+function put(id, text) { const e = $(id); if (e.textContent !== text) e.textContent = text; }
+function classed(e, name) { if (e.className !== name) e.className = name; }
+/** Whether `e` shows `key` already; if not, it will (the caller draws it). */
+function drawn(e, key) {
+  if (e.dataset.drawn === key) return true;
+  e.dataset.drawn = key;
+  return false;
+}
+
 function renderWidgets() {
   // The clock and the date: datetime.js (ampliacion.md, S2).
   const state = coreState();
-  for (const id of ["w-core-orb", "dock-core-orb"]) $(id).className = "core" + (id === "dock-core-orb" ? " small" : "") + (state === "calm" ? "" : " " + state);
-  $("pulse").className = "pulse" + (state === "calm" || state === "watch" ? "" : " " + state);
-  $("w-core-head").textContent = immuneHeadline();
-  $("w-core-say").textContent = immuneSummary();
+  for (const id of ["w-core-orb", "dock-core-orb"]) classed($(id), "core" + (id === "dock-core-orb" ? " small" : "") + (state === "calm" ? "" : " " + state));
+  classed($("pulse"), "pulse" + (state === "calm" || state === "watch" ? "" : " " + state));
+  put("w-core-head", immuneHeadline());
+  put("w-core-say", immuneSummary());
   const c = live.status?.counters;
   const stat = (cls, n, label) => el("span", { class: "stat " + cls }, el("b", { text: String(n || 0) }), el("span", { text: label }));
   const learning = watcher().learning;
-  if (learning) return $("w-core-stats").replaceChildren(progress(learning.done ? 1 : learning.elapsed / learning.secs));
+  const share = learning ? (learning.done ? 1 : learning.elapsed / learning.secs) : null;
+  const counts = c ? [...["log", "watch", "limit", "isolate"].map((l) => c.escalations?.[l] || 0), c.policy_blocks || 0] : [];
+  if (drawn($("w-core-stats"), learning ? `learning ${share.toFixed(3)}` : counts.join(" "))) return;
+  if (learning) return $("w-core-stats").replaceChildren(progress(share));
   $("w-core-stats").replaceChildren(...(c ? [
     ...["log", "watch", "limit", "isolate"].map((l) => stat(l, c.escalations?.[l], LEVELS[l])),
     stat("blocked", c.policy_blocks, "bloqueos"),
@@ -498,12 +512,12 @@ function renderTray() {
   const w = watcher();
   const shield = $("tray-shield");
   const alarmed = w.running && w.strong?.length > 0;
-  shield.replaceChildren(icon(alarmed ? "shieldAlert" : "shield", 18));
-  shield.className = "tray-btn" + (alarmed ? " alert" : w.running ? " ok" : w.learning ? " learn" : " off");
+  if (!drawn(shield, alarmed ? "shieldAlert" : "shield")) shield.replaceChildren(icon(alarmed ? "shieldAlert" : "shield", 18));
+  classed(shield, "tray-btn" + (alarmed ? " alert" : w.running ? " ok" : w.learning ? " learn" : " off"));
   shield.title = alarmed ? `Seguridad: ${counted(w.strong.length, "aviso", "avisos")}` : w.running ? "Seguridad: protegido"
     : w.learning ? "Seguridad: aprendiendo (primer arranque); las reglas ya bloquean" : "Seguridad: parado o sin conectar";
   const count = notifications.filter((n) => !n.read).length;
-  $("tray-bell-count").textContent = count ? String(Math.min(count, 99)) : "";
+  put("tray-bell-count", count ? String(Math.min(count, 99)) : "");
   $("tray-bell").setAttribute("aria-label", `Notificaciones: ${count} sin leer${dnd ? ", no molestar" : ""}`);
   renderWidgets();
 }
@@ -729,11 +743,15 @@ async function askLogout() {
 async function main() {
   // Locked: the lock screen, and nothing else (the server would not give it anyway).
   if (await startLocked()) return;
-  await initVfs(); // the desktop's files, from this machine's disk
-  await initFiles(); // F1: or the person's own, when the server has them
-  await initTerminal(); // T1: and the person's shell
-  await loadNotifications();
-  comp = await getJSON("/composition");
+  // ampliacion.md, Z1: these do not wait for one another, and under emulation each answer took
+  // seconds: they are asked at once.
+  [, , , , comp] = await Promise.all([
+    initVfs(), // the desktop's files, from this machine's disk
+    initFiles(), // F1: or the person's own, when the server has them
+    initTerminal(), // T1: and the person's shell
+    loadNotifications(),
+    getJSON("/composition"),
+  ]);
   render();
   for (const o of comp.open || []) if (APPS[o.app]) openApp(o.app, o);
   $("start-button").append(icon("helix", 22, "Inicio"));

@@ -76,7 +76,7 @@ KEYBOARD_CONF = "/etc/helix/keyboard.conf"
 LOCALTIME = "/etc/localtime"
 SETUP_STEPS = ("keyboard", "zone", "you", "immune")
 STATIC = {".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".json": "application/json",
-          ".svg": "image/svg+xml"}
+          ".svg": "image/svg+xml", ".png": "image/png"}  # the wallpaper's helix (ampliacion.md, Z1)
 MAX_BODY = 256 * 1024
 MAX_VFS = 8 * 1024 * 1024
 # The lock: locked after this long with no use; after FREE_TRIES wrong passwords in a row,
