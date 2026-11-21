@@ -24,6 +24,8 @@ mod immune;
 mod input;
 mod ipc;
 mod linux;
+// ampliacion.md, D8: USB sticks.
+mod media;
 mod memory;
 mod net;
 // ampliacion.md, R1: the network as programs see it.
@@ -65,6 +67,8 @@ mod tests_d4;
 mod tests_d5;
 mod tests_d6;
 mod tests_d7;
+// ampliacion.md, D8: USB sticks.
+mod tests_d8;
 mod tests_e1;
 mod tests_h1;
 mod tests_k1;

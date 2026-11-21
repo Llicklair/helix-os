@@ -136,6 +136,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_d5::run(&mut r);
         verdict(r)
     }
+    // ampliacion.md, D8: the boot of USB sticks (kernel/d8.sh).
+    if crate::tests_d8::boot() {
+        arch::enable_interrupts();
+        crate::tests_d8::run_d8(&mut r);
+        verdict(r)
+    }
     // ampliacion.md, D6: the boot of a SATA disk on AHCI (kernel/d6.sh).
     if crate::tests_d6::boot() {
         arch::enable_interrupts();

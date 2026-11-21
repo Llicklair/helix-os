@@ -15,22 +15,27 @@ library only.
       lstat says of it (mode, links, owner, group, size, blocks, mtime) and, with --sha, the
       SHA-256 of each file. What a Linux of the development machine says of the stick, for
       kernel/helix-user/src/bin/fat/tests.rs.
-  d8.py inject <qmp socket> <serial log> [seconds]
-      The person of kernel/d8.sh, through QEMU's QMP: when the boot says "D8 swap", the FAT32
-      stick goes (device_del) and the exFAT one comes (device_add); when it says "D8 pull", the
-      exFAT one goes while a program reads it, and when it says "D8 again", it comes back.
+  d8.py inject <qmp socket> <serial log> [seconds] [helix|linux]
+      The person of kernel/d8.sh, through QEMU's QMP: when the boot says "D8-swap", the FAT32
+      stick goes (device_del) and the exFAT one comes (device_add); on Hélix, when it says
+      "D8-pull", the exFAT one goes while a program reads it, and when it says "D8-again", it
+      comes back.
+  d8.py expected-write
+      What the FAT32 stick has after D8.2's steps, as kernel/d8-check.sh reads its list.
   d8.py cpio <root folder> <init> <out.cpio> <module>...
       The initramfs of kernel/d8.sh's Linux (as d5.py's), with /etc/passwd and /etc/group for
       helix and ana, and the folders /media and /home.
   d8.py compare <hélix serial> <linux serial>
       Every line starting with "D8 " the same on both, in the same order, but what the
-      design's note leaves out (the lines "D8 root ..": .. and total of the stick's root, and its
-      . on exFAT). Exits with 0 only if they are.
+      design's note leaves out ("D8 root ...": .. and total of the stick's root, and its . on
+      exFAT) and what only one system can say ("D8 helix ...", "D8 linux ...": its times). Exits
+      with 0 only if they are.
 """
 import calendar
 import hashlib
 import json
 import os
+import re
 import stat
 import sys
 import time
@@ -272,27 +277,53 @@ def listing(folder, sha=False):
     return 0
 
 
-def inject(qmp, serial, seconds=1800):
+def inject(qmp, serial, seconds=1800, system="helix"):
+    """The person: the sticks swapped at "D8-swap"; on Hélix, the exFAT one pulled out at "D8-pull"
+    and plugged in again at "D8-again"."""
     from n12 import Qmp, wait_for
-    if not wait_for(serial, "D8 swap", seconds):
+    if not wait_for(serial, "D8-swap", seconds):
         print("[d8] the boot never asked for the exFAT stick")
         return 1
     q = Qmp(qmp)
     q.call("device_del", id="stick0")
-    time.sleep(2)
+    time.sleep(3)
     q.call("device_add", driver="usb-storage", id="stick1", bus="xhci.0", drive="exfat", removable=True)
     print("[d8] the FAT32 stick out, the exFAT one in")
-    if not wait_for(serial, "D8 pull", seconds):
+    if system != "helix":
+        return 0
+    if not wait_for(serial, "D8-pull", seconds):
         print("[d8] the boot never asked to pull the stick out")
         return 1
-    time.sleep(1)
     q.call("device_del", id="stick1")
     print("[d8] the exFAT stick pulled out while a program reads it")
-    if not wait_for(serial, "D8 again", seconds):
+    if not wait_for(serial, "D8-again", seconds):
         print("[d8] the boot never asked for the stick again")
         return 1
+    time.sleep(2)
     q.call("device_add", driver="usb-storage", id="stick2", bus="xhci.0", drive="exfat", removable=True)
     print("[d8] the exFAT stick in again")
+    return 0
+
+
+def expected_write():
+    """What the FAT32 stick has after D8.2's steps (kernel/d8-steps.sh write), as kernel/d8-check.sh
+    reads its list: "path<TAB>sha256" for each file, "path/" for each folder."""
+    files = files_of("fat32")
+    # mtools wrote vacío.txt with a short name only, in code page 850; Linux reads it in 437.
+    files["vac\u2553o.txt"] = files.pop("vacío.txt")
+    files["Carpeta nueva/copia de grande.bin"] = files["grande.bin"]
+    files["Notas renombradas.txt"] = files.pop("notas.txt")
+    files["Carpeta nueva/otra (movida).txt"] = files.pop("Carpeta/otra.txt")
+    del files["LEEME.TXT"]
+    for k in [k for k in files if k.startswith("Fotos del verano/")]:
+        del files[k]
+    lines = set()
+    for path, data in files.items():
+        lines.add(f"{path}\t{hashlib.sha256(data).hexdigest()}")
+        parts = path.split("/")[:-1]
+        for i in range(1, len(parts) + 1):
+            lines.add("/".join(parts[:i]) + "/")
+    sys.stdout.buffer.write("".join(l + "\n" for l in sorted(lines)).encode())
     return 0
 
 
@@ -336,18 +367,17 @@ def cpio(root, init, out, *modules):
 
 
 def lines(path):
+    """The lines "D8 ..." of a serial log, without what OVMF writes to the terminal before them."""
     out = []
     for raw in open(path, "rb").read().split(b"\n"):
-        line = raw.strip(b"\r").decode("utf-8", "replace")
-        at = line.find("D8 ")
-        if at >= 0 and not line.startswith("D8 root "):
-            out.append(line[at:])
+        line = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", raw.strip(b"\r").decode("utf-8", "replace"))
+        if line.startswith("D8 ") and not line.startswith(("D8 root ", "D8 helix ", "D8 linux ")):
+            out.append(line)
     return out
 
 
 def compare(helix_log, linux_log):
-    a = [x for x in lines(helix_log) if not x.startswith("D8 helix ")]
-    b = [x for x in lines(linux_log) if not x.startswith("D8 linux ")]
+    a, b = lines(helix_log), lines(linux_log)
     same = a == b and len(a) > 0
     print(f"[d8] the {len(a)} lines \"D8 ...\" of Hélix and the {len(b)} of Linux are the same: {'yes' if same else 'NO'}")
     if not same:
@@ -368,7 +398,10 @@ def main():
     if len(sys.argv) >= 3 and sys.argv[1] == "listing":
         return listing(sys.argv[2], "--sha" in sys.argv[3:])
     if len(sys.argv) >= 4 and sys.argv[1] == "inject":
-        return inject(sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 1800)
+        return inject(sys.argv[2], sys.argv[3], int(sys.argv[4]) if len(sys.argv) > 4 else 1800,
+                      sys.argv[5] if len(sys.argv) > 5 else "helix")
+    if len(sys.argv) == 2 and sys.argv[1] == "expected-write":
+        return expected_write()
     if len(sys.argv) >= 5 and sys.argv[1] == "cpio":
         return cpio(*sys.argv[2:])
     if len(sys.argv) == 4 and sys.argv[1] == "compare":

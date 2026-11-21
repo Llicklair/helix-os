@@ -46,6 +46,7 @@
 
 mod d4;
 mod d5;
+mod d8;
 mod e1;
 mod g1;
 mod m10;
@@ -162,6 +163,7 @@ fn main() {
             args.get(3).and_then(|n| n.parse().ok()).unwrap_or(3),
         ),
         Some("sonido") => d4::sonido(),
+        Some("memoria") => d8::memoria(args.get(2).map_or("", |s| s)),
         Some("reloj") => p1::reloj(args.get(2).map_or("/tmp/reloj", |s| s)),
         Some("pulsadas") => {
             p1::pulsadas(args.get(2).map_or("/dev/input/event0", |s| s), args.get(3).map_or("/tmp/pulsadas", |s| s))

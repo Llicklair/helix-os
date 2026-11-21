@@ -616,6 +616,8 @@ const GETEGID: u64 = 108;
 const GETPPID: u64 = 110;
 // E1: powering off and rebooting.
 const REBOOT: u64 = 169;
+// ampliacion.md, D8: ejecting a USB stick.
+const UMOUNT2: u64 = 166;
 // G1: process groups and sessions.
 const SETPGID: u64 = 109;
 const GETPGRP: u64 = 111;
@@ -1234,6 +1236,11 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         RT_SIGRETURN => return signals::sigreturn(frame),
         KILL => return signals::kill(frame, id, a, b),
         REBOOT => reboot(p, a, b, c),
+        // ampliacion.md, D8: ejecting a USB stick (media.rs); the call waits for it.
+        UMOUNT2 => {
+            let step = umount(p, id, a, b);
+            return finish(p, frame, step);
+        }
         // ampliacion.md, S2: only helix-time, once the person allowed it (clock.rs).
         crate::clock::CLOCK_SETTIME => crate::clock::settime(p, a, b),
         crate::clock::SETTIMEOFDAY => crate::clock::settimeofday(p, a, b),
@@ -1385,6 +1392,24 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         _ => not_here(name, nr),
     };
     signals::done(frame, result)
+}
+
+/// ampliacion.md, D8: umount2 of /media/<name>, by its owner: the media thread ejects the stick,
+/// and the call waits for it (EINVAL for anything else: nothing else is mounted).
+#[inline(never)]
+fn umount(p: &mut Task, id: u64, at: u64, flags: u64) -> Step {
+    let name = match path(at) {
+        Ok(name) => name,
+        Err(e) => return Step::Done(e),
+    };
+    let full = match absolute(p, AT_FDCWD as u64, &name) {
+        Ok((full, _)) => full,
+        Err(e) => return Step::Done(e),
+    };
+    match crate::media::umount(id, &full, p.creds.euid, flags) {
+        Some(result) => Step::Done(result),
+        None => Step::Block,
+    }
 }
 
 /// A step of a call of `other` that may wait, done as `dispatch` does those of `files`.
@@ -2131,6 +2156,8 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
                 return match answer {
                     Ok(creds) => {
                         p.creds = creds;
+                        // ampliacion.md, D8: who is in front, for the USB sticks that come.
+                        crate::media::entered(id, p.creds.uid, p.creds.gid);
                         Step::Done(total as i64)
                     }
                     Err(e) => Step::Done(e),
@@ -2877,14 +2904,17 @@ fn entries(p: &mut Task, id: u64, fd: u64, at: u64, count: u64) -> Step {
 fn stat_of(a: &Attributes) -> [u8; 144] {
     let mut st = [0u8; 144];
     let mut put = |at: usize, v: u64| st[at..at + 8].copy_from_slice(&v.to_le_bytes());
-    // V1: the data volume, /home, is another device, as another file system is on Linux.
-    put(0, DISK_DEVICE + (a.inode & VOLUME_INODES != 0) as u64); // st_dev
-    put(8, a.inode & !VOLUME_INODES);
+    // V1: the data volume, /home, is another device, as another file system is on Linux; and
+    // (D8) a USB stick, another.
+    let media = a.inode & crate::storage::MEDIA_INODES != 0;
+    put(0, DISK_DEVICE + if media { 2 } else { (a.inode & VOLUME_INODES != 0) as u64 }); // st_dev
+    put(8, a.inode & !(VOLUME_INODES | crate::storage::MEDIA_INODES));
     put(16, a.links as u64);
     put(40, 0); // st_rdev
     put(48, a.size);
     put(56, PAGE); // st_blksize
-    put(64, a.size.div_ceil(PAGE) * (PAGE / 512)); // st_blocks
+    // D8: the blocks the server says it takes (FAT: whole clusters), else its pages.
+    put(64, if a.blocks != 0 { a.blocks as u64 } else { a.size.div_ceil(PAGE) * (PAGE / 512) }); // st_blocks
     for at in [72, 88, 104] {
         put(at, a.mtime as u64); // access, change and change of status: the same date
         put(at + 8, a.mtime_ns as u64);
