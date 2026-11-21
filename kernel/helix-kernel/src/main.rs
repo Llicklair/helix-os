@@ -24,6 +24,8 @@ mod immune;
 mod input;
 mod ipc;
 mod linux;
+// ampliacion.md, D8: USB sticks.
+mod media;
 mod memory;
 mod net;
 // ampliacion.md, R1: the network as programs see it.
@@ -59,14 +61,19 @@ mod tests7;
 mod tests8;
 mod tests9;
 mod tests_a1;
+// ampliacion.md, A3: installing programs of Ubuntu.
+mod tests_a3;
 mod tests_both;
 mod tests_c1;
 mod tests_d4;
 mod tests_d5;
 mod tests_d6;
 mod tests_d7;
+// ampliacion.md, D8: USB sticks.
+mod tests_d8;
 mod tests_e1;
 mod tests_h1;
+mod tests_j1;
 mod tests_k1;
 mod tests_m10;
 mod tests_m11;
@@ -116,6 +123,7 @@ mod tests_u2;
 // I1: the disks, and one of them whole for the installer the person approved; and its boot test.
 mod disks;
 mod tests_i1;
+mod tests_w2;
 
 use helix_bootinfo::{BootInfo, MAGIC};
 

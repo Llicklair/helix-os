@@ -130,6 +130,18 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_o1::run(&mut r);
         verdict(r)
     }
+    // ampliacion.md, W2: the boot of the programs of Windows with windows (kernel/w2.sh).
+    if crate::tests_w2::boot() {
+        arch::enable_interrupts();
+        crate::tests_w2::run(&mut r);
+        verdict(r)
+    }
+    // ampliacion.md, J1: the boot of Hélix's browser (kernel/j1.sh).
+    if crate::tests_j1::boot() {
+        arch::enable_interrupts();
+        crate::tests_j1::run(&mut r);
+        verdict(r)
+    }
     // Hito N15: the boot of the network (kernel/n15.sh).
     if crate::tests_n15::boot() {
         arch::enable_interrupts();
@@ -140,6 +152,12 @@ pub fn run(info: &BootInfo) -> ! {
     if crate::tests_d5::boot() {
         arch::enable_interrupts();
         crate::tests_d5::run(&mut r);
+        verdict(r)
+    }
+    // ampliacion.md, D8: the boot of USB sticks (kernel/d8.sh).
+    if crate::tests_d8::boot() {
+        arch::enable_interrupts();
+        crate::tests_d8::run_d8(&mut r);
         verdict(r)
     }
     // ampliacion.md, D6: the boot of a SATA disk on AHCI (kernel/d6.sh).
@@ -202,6 +220,12 @@ pub fn run(info: &BootInfo) -> ! {
     if let Some(boot) = crate::tests_a1::boot() {
         arch::enable_interrupts();
         crate::tests_a1::run(&mut r, boot);
+        verdict(r)
+    }
+    // ampliacion.md, A3: the boot of installing programs of Ubuntu (kernel/a3.sh).
+    if crate::tests_a3::boot() {
+        arch::enable_interrupts();
+        crate::tests_a3::run(&mut r);
         verdict(r)
     }
     // ampliacion.md, U1: the boots of users and the login (kernel/u1.sh).

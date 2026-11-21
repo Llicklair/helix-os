@@ -141,8 +141,9 @@ def kind_of(content):
     return DIRECTORY if isinstance(content, dict) else SYMLINK if isinstance(content, Link) else FILE
 
 
-# Hito N11: the data places of the sealed system, one per line (docs/nucleo.md).
-DATA_PLACES = b"/tmp\n/w\n/wine\n"
+# Hito N11: the data places of the sealed system, one per line (docs/nucleo.md). ampliacion.md, D8:
+# /media, where the kernel makes the USB sticks' places (only it may: /media is nobody's).
+DATA_PLACES = b"/tmp\n/w\n/wine\n/media\n"
 
 
 def tree(extra=(), links=(), texts=(), folders=(), empty=False):

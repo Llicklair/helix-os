@@ -4,6 +4,9 @@
 //! Linux and Wine on the Hélix kernel say the same; and exits with 3.
 //!
 //! `windows-check child` is the child it runs (CreateProcess, through std::process::Command).
+//! `windows-check window` is a window of Win32 (docs/ampliacion.md, W2: window.rs).
+
+mod window;
 
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
@@ -13,6 +16,9 @@ fn main() {
     if args.first().map(String::as_str) == Some("child") {
         print!("hola del hijo");
         std::process::exit(5);
+    }
+    if args.first().map(String::as_str) == Some("window") {
+        window::run();
     }
     println!("args: {args:?}");
     println!("env HELIX_CASO={}", std::env::var("HELIX_CASO").unwrap_or_else(|_| "(none)".into()));

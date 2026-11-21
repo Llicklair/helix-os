@@ -17,6 +17,9 @@ extern crate alloc;
 
 #[path = "xhci/hid.rs"]
 mod hid;
+// ampliacion.md, D8: USB sticks (mass storage, Bulk-Only, SCSI).
+#[path = "xhci/storage.rs"]
+mod storage;
 
 use alloc::format;
 use alloc::string::String;
@@ -300,6 +303,12 @@ struct Xhci {
     /// Endpoints (slot, DCI) that stopped on an error, to go on.
     halted: Vec<(u8, u8)>,
     next_number: u8,
+    /// D8: whether it was given the channels of a stick's file server (storage.rs), the stick it
+    /// serves, its window for DMA, and the next stick's number.
+    storage_lane: bool,
+    stick: Option<storage::Stick>,
+    window: Option<[u64; helix_user::block::WINDOW_PAGES as usize]>,
+    next_stick: u32,
 }
 
 /// The bits of PORTSC to write to leave port `p` as it is, besides `bits`.
@@ -422,6 +431,11 @@ impl Xhci {
             let_go: Vec::new(),
             halted: Vec::new(),
             next_number: 0,
+            // D8: no capability in the slot of the stick's requests gives BAD_CAP.
+            storage_lane: helix_user::try_receive(storage::REQUESTS, &mut [0u8; 64]).len != helix_user::error::BAD_CAP,
+            stick: None,
+            window: None,
+            next_stick: 1,
         }
     }
 
@@ -686,6 +700,7 @@ impl Xhci {
     }
 
     fn unplugged(&mut self, d: usize) {
+        self.stick_gone(d);
         let Some(usb) = self.devices[d].take() else { return };
         self.command(0, TRB_DISABLE_SLOT << 10 | (usb.slot as u32) << 24);
         write64(self.virt[P_BASE] + usb.slot as u64 * 8, 0);
@@ -786,6 +801,10 @@ impl Xhci {
         let total = u16_at(&head, 2).clamp(9, 4096);
         let config =
             self.descriptor(d, 0x80, DESC_CONFIG << 8, 0, total).map_err(|c| format!("no configuration ({c})"))?;
+        // D8: a USB stick.
+        if let Some(found) = storage::interface(&config) {
+            return self.stick_set_up(d, port, speed, vendor, product, &config, found);
+        }
         let interfaces = hid_interfaces(&config, speed);
         if interfaces.is_empty() {
             return Err(format!("{vendor:04x}:{product:04x}, of class {:02x}, has no HID interface", dev[4]));
@@ -993,6 +1012,8 @@ pub extern "C" fn _start(arg: u64) -> ! {
         exit(byte as u64);
     }
     let mut x = Xhci::start();
+    // D8: a stick's requests come one after the other: for a while after one, it looks again at once.
+    let mut busy = 0;
     loop {
         if x.rescan {
             x.scan();
@@ -1005,8 +1026,16 @@ pub extern "C" fn _start(arg: u64) -> ! {
             any = true;
             x.other(trb);
         }
+        if x.serve_blocks() {
+            any = true;
+            busy = time() + 2 * TICKS_PER_MS;
+        }
         if !any && !x.rescan {
-            sleep_until(time() + LOOK_EVERY);
+            if time() < busy {
+                yield_now();
+            } else {
+                sleep_until(time() + LOOK_EVERY);
+            }
         }
     }
 }

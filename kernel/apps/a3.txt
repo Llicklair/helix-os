@@ -1,0 +1,9 @@
+# ampliacion.md, A3: what helix-get needs of Ubuntu 24.04 to check the archive's signature: gpgv
+# (noble-updates), the two libraries of it the desktop's tree did not have, and Ubuntu's keyring
+# (/usr/share/keyrings/ubuntu-archive-keyring.gpg). gpgv's other libraries (libgcrypt20,
+# libgpg-error0, libbz2-1.0, zlib1g) are in kernel/n13-debs.txt. SHA-256 and where each is in the
+# archive, as apt's index says them (2026-11-21).
+c8810069e98cd343c4c5c64b3ef5a0bb1f526419cff3266cd99ed4c87ad99868 pool/main/g/gnupg2/gpgv_2.4.4-2ubuntu17.6_amd64.deb
+59c6ee6aa6fffb5d181f37373baec18c26791f5d1c907ceeb62163460b11daf2 pool/main/liba/libassuan/libassuan0_2.5.6-1build1_amd64.deb
+b380eca1221a9ac855427652452801c5ca9161dd69e12446d300524eba00944e pool/main/n/npth/libnpth0t64_1.6-3.1build1_amd64.deb
+36de43b15853ccae0028e9a767613770c704833f82586f28eb262f0311adb8a8 pool/main/u/ubuntu-keyring/ubuntu-keyring_2023.11.28.1_all.deb

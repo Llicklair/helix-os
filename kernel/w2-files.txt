@@ -1,0 +1,96 @@
+# W2 (docs/ampliacion.md): what Wine's windows use, besides what N10's tree has (kernel/wine-files.txt),
+# as W2's research found it (lab/wine/w2.sh over STRACE=1 bash kernel/w2-host.sh): the files that come
+# from Wine's packages (kernel/wine-debs.txt), each with its SHA-256 ("SHA256 PATH"), and the links
+# ("link PATH TARGET"). Wine's fonts, its Wayland driver and its libraries, the keyboard's rules,
+# comctl32, comdlg32 and the Notepad. glibc and its loader are N6's, as for N10.
+link /usr/lib/x86_64-linux-gnu/libicudata.so.74 libicudata.so.74.2
+ddbb3718b8bd9cbd780e5ab08b4503c30a6c4fa0706ebe5d074ed6b596c1714e /usr/lib/x86_64-linux-gnu/libicudata.so.74.2
+link /usr/lib/x86_64-linux-gnu/libicuuc.so.74 libicuuc.so.74.2
+7560aadde38e5f4237a47a1ddd5891f9b36768a77a60faae30beee003ac01901 /usr/lib/x86_64-linux-gnu/libicuuc.so.74.2
+link /usr/lib/x86_64-linux-gnu/libstdc++.so.6 libstdc++.so.6.0.33
+1fd75fe70354a416d75aef22bcae68c47bd25d20e2d0568c30b1a9838cf62f11 /usr/lib/x86_64-linux-gnu/libstdc++.so.6.0.33
+link /usr/lib/x86_64-linux-gnu/libwayland-client.so.0 libwayland-client.so.0.22.0
+1c22abb422953442aa12822ea51ac76d1c8be92ed143e0159e0f830776cde2b2 /usr/lib/x86_64-linux-gnu/libwayland-client.so.0.22.0
+link /usr/lib/x86_64-linux-gnu/libxkbcommon.so.0 libxkbcommon.so.0.0.0
+3eb6c7315985803a7c72cb81aa3293b763e6cfc907b70b7b2f641c2827cd90f9 /usr/lib/x86_64-linux-gnu/libxkbcommon.so.0.0.0
+link /usr/lib/x86_64-linux-gnu/libxkbregistry.so.0 libxkbregistry.so.0.0.0
+f368dce47345415e81be57a4c1bd10f918263fbcbf809ccc71b20fe20b5f406a /usr/lib/x86_64-linux-gnu/libxkbregistry.so.0.0.0
+link /usr/lib/x86_64-linux-gnu/libxml2.so.2 libxml2.so.2.9.14
+209e941be9eb2eb9ab36caaa0b81d1c6b36c8f5d7268c24f19e81039137e6485 /usr/lib/x86_64-linux-gnu/libxml2.so.2.9.14
+63d201297e2eeec54af23d0093866d37199040623d960d60ef70713b301d740d /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/winewayland.so
+2e75e0cc51a490a82ddfded4b0d34cb8ea2551691e44cd5308a1deb41b92b5a1 /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/winspool.so
+22cea38a957bfe3d8b3a9acba1f5e181983b866ef5ace0d7cf80ef321c500e6f /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/comctl32.dll
+99d97adc916bbfab4335fa3ca06cd09ea71c7e81117b89dcd78b7aca1a9374be /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/comdlg32.dll
+57f217c6b1f0400c4545057b1625ae3b53b1e2e8ed41c1dc57f5f8fa2cfc141b /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/compstui.dll
+45a82e386cfeac6fa76f6d6145c6969b3436d5376e9fd450604f9a4acc724c53 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/msimg32.dll
+108168df2b9679c5ef4004a5fa63990c99b189661ee3cac4bb8f9dd467ad6d69 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/notepad.exe
+35b019c6349ab057900f9b91d81f61435ae93ee982a343bdaf1ebf14a13d6943 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/rpcss.exe
+a03ee25c31a207f8617fd05fbd7963a37e44eccc2e63042d96658090632dc9bb /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/start.exe
+89073e055143199058e07bababfe78b08549dc61927b9df52c81bec7e9725597 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/winewayland.drv
+b685a3f4b6a34b016a90a100b8a4dbb13cc0a8d6533fe9c16829f60cb467b057 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/winspool.drv
+b6f661b0c2ab40b92c7a22e8d7f129047ed91c3931d93746a2b7de4daabccd71 /usr/share/X11/xkb/rules/evdev.xml
+db11f966b5e1413d66bc116f589f8698396af94104211ab94cd0b25014749b87 /usr/share/wine/fonts/coue1255.fon
+9afdb41a16ccb371fba76cafa7332671e1954ecf1eff6096ed6b0c5f021e60d1 /usr/share/wine/fonts/coue1256.fon
+6df92d257757dec1d93913c4ee55d3a9418d414dbdaac3e6885880be00fc057c /usr/share/wine/fonts/coue1257.fon
+e55d2d1f38f85f6c182409a857e505eab71d053d24970c12c6cf0820760439b1 /usr/share/wine/fonts/coure.fon
+34d5eef9c3d07108089c74d09c0373a7be67369d5347d116193f7ce50acb7a5c /usr/share/wine/fonts/couree.fon
+9a4caa8dda32e1d0eda0e64bec824445a9ca74c164cf56e2925e2ddb330d49f7 /usr/share/wine/fonts/coureg.fon
+3ac6f651a5a3b682cfec97ff0a046ec9bfa0b255cc03517059eab8f1d7d23e3c /usr/share/wine/fonts/courer.fon
+c7f2a90cdb0c28ec1193e1c7401f7711b7aab39d1f22b851453627fe717d9b64 /usr/share/wine/fonts/couret.fon
+4c460230a9b3c3db2d4e488aab041bdae2822d8996fce700dc6ccfd1c372f2fa /usr/share/wine/fonts/courier.ttf
+665f2a694dae7e408cbd592da2ef8dc2a07d5ae0908a7548c3fb1e2390528afb /usr/share/wine/fonts/cvgasys.fon
+c5f334e504e87e9b3d431e5029e400b44674cf3493b4036c95d18e2b7683ad3d /usr/share/wine/fonts/fixedsys.ttf
+c8e7245f9fbcacd6a09bc78ddc32f7e93f48c3f0c168b926bda5423f2fc312bb /usr/share/wine/fonts/fixedsys_jp.ttf
+1bfd8c89f6ec72dc1322a1a12d02fb8d4e89627ac9be00f4df73ad8f32f14815 /usr/share/wine/fonts/hvgasys.fon
+edd598c955bf7588b71d02c1bba528f14ccea42af15997c061f4ec7d07e11418 /usr/share/wine/fonts/jsmalle.fon
+9d84ad6a697c9de0863120bf8016c11a94ee9190cd3a2b1d61f6c69acd3f57ea /usr/share/wine/fonts/jvgafix.fon
+5a65aa8e211c568b08f032e52be43a6511a7644ac6701248825b70beb93c61ac /usr/share/wine/fonts/jvgasys.fon
+b55ed4b519aa410545be657ac3c5d0f80403fa4468e8ba27d287e4c3ff7e2312 /usr/share/wine/fonts/marlett.ttf
+8bdcf62bfd2e737ca9cb4ac37debce0d9ec71019a5b6813c6691811f4de51e3f /usr/share/wine/fonts/ms_sans_serif.ttf
+4fd653519d3675c01d1c32e9099369048fa8eae24fe16865d32cb30b5b4bf1a0 /usr/share/wine/fonts/smae1255.fon
+3ca245654b7c904037fc51d8acf8fd122daf6942404ffcaa2243f09e29f41122 /usr/share/wine/fonts/smae1256.fon
+fa007f822ff9092785e2cd8eb7f0380835c2c28dd20d87413b8b20cd8989c10f /usr/share/wine/fonts/smae1257.fon
+7531222e456f703fd5df22bd775106b0cdd932361b387fea4d723facaf34cba4 /usr/share/wine/fonts/small_fonts.ttf
+c20e946f05de8114d2ce0d9084484f46ec6c9b447d30def7cb13aea0cd491d77 /usr/share/wine/fonts/small_fonts_jp.ttf
+244bdea4ba8ff10d9c566142544a42e084ad763e44180a5ef8a4a626e9b317b1 /usr/share/wine/fonts/smalle.fon
+d2f78226369292adfbb9ff6c62efef2b3e69e712cc6768a76242ad28e3cfb815 /usr/share/wine/fonts/smallee.fon
+a4b53240f0f8fed4287c9e4b9c50cd7e69bbe523f392858fd3f499e0f1a0347e /usr/share/wine/fonts/smalleg.fon
+18b4e1f74db46133335631c1a7c8d1b8ed33f37f9acc242cd2a5bb49999a56c4 /usr/share/wine/fonts/smaller.fon
+64b0cefb17055722bd695a9d51804b3210381611b5cc733ffab271d3c4df1d0d /usr/share/wine/fonts/smallet.fon
+113377d92812a0d5d91ed21273db27481cecfa46a48515838267f5e027ddb9cd /usr/share/wine/fonts/ssee1255.fon
+806f10a07ab304967b0e03e98d409ce9bb5aa1de4ec7de06b50eeb98f2b6c527 /usr/share/wine/fonts/ssee1256.fon
+c6c4e017d38d5d67df5a81c22cb3b976a7d5348cd57cfaf6e9f4c6ab15c366a2 /usr/share/wine/fonts/ssee1257.fon
+80b807c73c6b61aed9a957cdf58332a914fdd20a1eaf6732a41d771916763d8b /usr/share/wine/fonts/ssee874.fon
+ce45696f11d0f3fc14e659732e44657bef9d3f3f477f0f1fe7e1be71568af9d6 /usr/share/wine/fonts/ssef1255.fon
+4af84bc7d3cfa407ba8314c8e73625a8365d4cd01f893d7cfc1419093e7abfd7 /usr/share/wine/fonts/ssef1256.fon
+2fc75882b8f3381fb11d705c10db6d7281cd36e6cfbf06660b3cdaf4d9357836 /usr/share/wine/fonts/ssef1257.fon
+5440dc23764bf2f1c64305052c89eaa544196deca5518ebf9ffe6c11e39590ff /usr/share/wine/fonts/ssef874.fon
+cc9359d812d2cf98be82af39f837fc8785862b0d78690922abb11a649ef8d4e6 /usr/share/wine/fonts/sserife.fon
+823ffd5be4c524ff3559b327733edf872eeb1bb131bc27a6262fbbc79340ccbc /usr/share/wine/fonts/sserifee.fon
+d3e4c3e090a8ca9057e33d5596b5835d9ec635a19f624e20afa1df1e2f6f6c5d /usr/share/wine/fonts/sserifeg.fon
+edc1992d93c238d1f9bb584224d43bc15195994584597eb9b197bd5ebe331ec0 /usr/share/wine/fonts/sserifer.fon
+a9c4cf139b04caa73c6fe678cc5e9422e83ec04add4ed9cb147d0949b7909183 /usr/share/wine/fonts/sserifet.fon
+9f796ab65afd85cc0f9e3ec834d428c5441f5efaa3b0cc64f3ffef4be4a18f16 /usr/share/wine/fonts/sseriff.fon
+4d4322712afafb0bc8b096cd037268f5de8e0fb623c1672946cb89a7f269589e /usr/share/wine/fonts/sseriffe.fon
+4f9e61d6b9806d0ac65c739c4b1105581765594e9448e5cfa99e82351b28a3fe /usr/share/wine/fonts/sseriffg.fon
+a4c3766bfadbbf04711382ef8f3bd67c5ad3682ceec4c363a0dd64a7825b1459 /usr/share/wine/fonts/sseriffr.fon
+b2993be421a23fc53c68e25004e32ab6af5897dbca7e9e4c06073f884980d689 /usr/share/wine/fonts/sserifft.fon
+b5df7fe22eb94646a84fc4b5310cfe3d63975888f13e61be74c2fb045eb96fe5 /usr/share/wine/fonts/svgasys.fon
+31a352d4ae4209fc0d80b4f4dfbf8ee7914b10578fafe450ad5d4c4e4a3d752e /usr/share/wine/fonts/symbol.ttf
+b3a4cdcae000aed598d3eeb5e5af3ae3db6b6cb7dc3be7592e10107725f72411 /usr/share/wine/fonts/system.ttf
+53aa70b1c551b052406424fadda144c835235225a026a51c93862c1a8e5c1a70 /usr/share/wine/fonts/tahoma.ttf
+1f93ef1af00b1c75fb752172ffe1df58c7df24e84282f8a16ef4fa51a008d639 /usr/share/wine/fonts/tahomabd.ttf
+87b8914f116a09c37a47d67e23e41c52a59c6e7e7bc70c36844f1a92f262928d /usr/share/wine/fonts/vgafix.fon
+e34774b4bde724adcdcba0ca1f7a957d4599f3a47ed664f74638b0c94e74c515 /usr/share/wine/fonts/vgas1255.fon
+ed6506357d20fc50a9d755e972ceda577660b45f20952e51648dffe2ad7ee3cb /usr/share/wine/fonts/vgas1256.fon
+a436ef28c6aff46e24f5ae6da8390296f4c62d9bc4903439b788635b2b1a7743 /usr/share/wine/fonts/vgas1257.fon
+9c5dc2a279d3f156bbe52032b316563fdaf572f87a82fe921a7fb1e74b493645 /usr/share/wine/fonts/vgas874.fon
+3ecf600cad467be12df0b3d8a337b384de0d97592f1e812bc0ec406c1dc55327 /usr/share/wine/fonts/vgasys.fon
+dbdb2b60c6c9991c3a2a644b48b345c3d89c67695fcb868c0edfc376adf1db80 /usr/share/wine/fonts/vgasyse.fon
+466fa94915cced6de0d7229386097f2fbb99b0336dc233eec747b370d48ecb43 /usr/share/wine/fonts/vgasysg.fon
+8d3b07f02e9558b75260f604bbb7ca6450ffe16798dd13b6beb54179c9a84e28 /usr/share/wine/fonts/vgasysr.fon
+853bc7ea527a36133de9ead46a5ecadaf47069b588bbe56f85d3e59bda1d3908 /usr/share/wine/fonts/vgasyst.fon
+cc875461579ab7f24e2bf4dcf47a2a1b49e5025fc00d4c5f16954da7979bc203 /usr/share/wine/fonts/webdings.ttf
+a41631124eae5947fe143f36efd6e5c2f6fff75c8b79a9eb470bc0317fd6fbe5 /usr/share/wine/fonts/wingding.ttf
+8b85846791ab2c8a5463c83a5be3c043e2570d7448434d41398969ed47e3e6f2 /usr/share/zoneinfo/Etc/UTC
+link /usr/share/zoneinfo/UTC Etc/UTC

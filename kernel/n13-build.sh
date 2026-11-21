@@ -19,6 +19,9 @@ mkdir -p /out/n13
 gcc -O2 -Wall -Wextra -Werror -o /out/n13/helix-kiosk /k/helix-kiosk/kiosk.c \
   $(pkg-config --cflags --libs webkit2gtk-4.1 gtk+-3.0)
 echo "[n13] helix-kiosk: $(sha256sum /out/n13/helix-kiosk | cut -d' ' -f1)"
+# ampliacion.md, J1: Hélix's browser, against the same WebKitGTK.
+gcc -O2 -Wall -Wextra -Werror -o /out/n13/helix-web /k/helix-web/web.c $(pkg-config --cflags --libs webkit2gtk-4.1 gtk+-3.0)
+echo "[n13] helix-web: $(sha256sum /out/n13/helix-web | cut -d' ' -f1)"
 
 T=/tmp/n13
 rm -rf "$T" && mkdir -p "$T"
@@ -45,6 +48,16 @@ GDK_PIXBUF_MODULEDIR=$LIB/gdk-pixbuf-2.0/2.10.0/loaders LD_LIBRARY_PATH=$LIB /us
 # The modules' cache of GIO names them by file, not by path: it is the same on the disk.
 fc-cache -s -y "$T"
 update-mime-database "$T/usr/share/mime"
+# J1: the authorities GnuTLS trusts, one file, as ca-certificates' postinst makes it
+# (update-ca-certificates): /etc/ca-certificates.conf names them all, and the bundle is each, in
+# that order, ending with a newline.
+if [ -d "$T/usr/share/ca-certificates" ]; then
+  (cd "$T/usr/share/ca-certificates" && find . -type f -name '*.crt' | sed 's#^\./##' | LC_ALL=C sort) > "$T/etc/ca-certificates.conf"
+  mkdir -p "$T/etc/ssl/certs"
+  while read -r crt; do sed -e '$a\' "$T/usr/share/ca-certificates/$crt"; done < "$T/etc/ca-certificates.conf" \
+    > "$T/etc/ssl/certs/ca-certificates.crt"
+  echo "[n13] the authorities' bundle: $(grep -c . "$T/etc/ca-certificates.conf") of them"
+fi
 # Bytecode that never looks at its source's date (PEP 552): the same on any disk.
 python3.12 -m compileall -q -j 0 --invalidation-mode unchecked-hash -d /usr/lib/python3.12 "$T/usr/lib/python3.12" > /dev/null
 find "$T" | sort > /tmp/after

@@ -199,6 +199,7 @@ impl Inode {
             size: self.size,
             mtime: self.mtime,
             mtime_ns: self.mtime_ns,
+            blocks: 0,
         }
     }
 }
@@ -949,6 +950,7 @@ impl Server {
                     size,
                     mtime: MTIME,
                     mtime_ns: 0,
+                    blocks: 0,
                 })
             }
         }

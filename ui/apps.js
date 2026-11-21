@@ -251,6 +251,7 @@ export function makeApps(sys) {
 
     browser: {
       name: "Navegador", icon: "globe", aliases: ["navegador", "internet", "web", "browser"],
+      native: "helix-web", // J1: Hélix's browser, where this machine has it (windows.js)
       purpose: "Navegar por la web, con cada página aislada.",
       responsible: "Hélix", caps: ["red: solo cuando tú lo pidas"],
       mount(body) {

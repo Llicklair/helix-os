@@ -9,3 +9,9 @@
 .viewer-stage { flex: 1; min-height: 0; overflow: auto; display: grid; place-items: center; border-radius: 12px; border: 1px solid var(--edge);
   background: repeating-conic-gradient(color-mix(in srgb, var(--text) 7%, transparent) 0 25%, transparent 0 50%) 0 0 / 22px 22px; }
 .viewer-image.fit { max-width: 100%; max-height: 100%; object-fit: contain; }
+
+/* D8: the USB sticks on Archivos's side, each with its eject button. */
+.side-head { margin: 10px 12px 2px; font-size: 12px; }
+.side-stick { display: flex; align-items: center; gap: 2px; }
+.side-stick .side-item { flex: 1; min-width: 0; }
+.side-stick .eject { flex: none; }

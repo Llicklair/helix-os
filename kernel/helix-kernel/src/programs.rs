@@ -41,6 +41,8 @@ program!(HDA, "hda");
 // ampliacion.md, D7: the driver of the PC's PS/2 keyboard (the i8042 controller).
 program!(I8042, "i8042");
 program!(FS, "fs");
+// ampliacion.md, D8: a USB stick's file server (FAT32 and exFAT), as `fs` is for helixfs.
+program!(FAT, "fat");
 program!(LENDER, "lender");
 program!(BORROWER, "borrower");
 // Hito N15: the network's driver and stack, outside the kernel (net.rs). Until the merge

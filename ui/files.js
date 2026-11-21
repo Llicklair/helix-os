@@ -2,7 +2,8 @@
 // ui/serve_files.py, with --home), for Archivos, Notas, the Papelera and the image viewer. When
 // the server has no real files (the prototype, Hélix Live, N13's test), the apps keep the test
 // files of vfs.js. Paths here are arrays of names from the home ([] is the home), as in vfs.js.
-// What the server says goes in as text, never as HTML.
+// What the server says goes in as text, never as HTML. D8: a USB stick's paths start with
+// "/media" (["/media", name, ...]), and the side lists the sticks, each with «Expulsar».
 import { icon } from "./icons.js";
 
 let state = "test";   // "real": /files answers; "denied": it has files, but not for this page (no key); "test"
@@ -51,6 +52,8 @@ export const files = {
   empty: () => call("POST", "/files/empty", {}),
   folders: () => call("GET", "/files/folders?path="),
   find: (text, content) => call("GET", `/files/find?q=${encodeURIComponent(text)}&content=${content ? 1 : 0}`),
+  media: () => call("GET", "/files/media"),
+  eject: (name) => call("POST", "/files/eject", { name }),
 };
 
 // What each answer of the server means, for a person.
@@ -64,6 +67,8 @@ const SAY = {
   trash: "Lo que está en la papelera se saca con «Restaurar».", "into itself": "Una carpeta no puede ir dentro de sí misma.",
   changed: "El fichero cambió en el disco desde que lo abriste.", "not text": "No es un fichero de texto.",
   key: "Este escritorio no tiene la llave de la sesión: no puede abrir tus ficheros.",
+  "stick trash": "En una memoria no hay papelera.", "no eject": "Este equipo no puede expulsar memorias desde aquí.",
+  EBUSY: "La memoria está en uso: cierra lo que tengas abierto en ella.", EIO: "La memoria no responde: ¿se ha quitado?",
 };
 export function why(res) {
   if (res.status === 423) return "El escritorio está bloqueado.";
@@ -77,7 +82,8 @@ const documents = () => places().find((p) => p.key === "documents")?.path || ["D
 const PLACE_ICON = { desktop: "folder", documents: "file", downloads: "download", pictures: "image", music: "music", videos: "folder" };
 const KIND_ICON = { folder: "folder", image: "image", text: "note", other: "file" };
 const isPlace = (path) => path.length === 0 || places().some((p) => join(p.path) === join(path));
-const label = (path) => (path.length ? ["Carpeta personal", ...path] : ["Carpeta personal"]).join(" › ");
+const onStick = (path) => path[0] === "/media";
+const label = (path) => (onStick(path) ? path.slice(1) : ["Carpeta personal", ...path]).join(" › ");
 
 /** Opens a file of the home with what fits its kind: text in Notas, an image in the viewer; for
  *  anything else, a file of another kind is tried as text before saying there is nothing. */
@@ -136,6 +142,7 @@ export function mountFiles(body, sys, arg) {
   let loading = 0;
   let seen = "";
   let lastLoad = 0;
+  let sticks = [];
   const say = (text) => sys.notify({ title: "Archivos", text, quiet: true });
   const sorted = (list) => [...list].sort((a, b) => (b.type === "folder") - (a.type === "folder") || a.name.localeCompare(b.name, "es"));
   const grid = el("div", { class: "grid" });
@@ -207,7 +214,7 @@ export function mountFiles(body, sys, arg) {
     const choices = [[], ...res.data.map((p) => p.split("/"))]
       .filter((p) => copy || !(join(p) === join(from) || join(p).startsWith(join(from) + "/")));
     const list = el("select", { class: "field", "aria-label": "Carpeta de destino" },
-      choices.map((p, i) => el("option", { value: String(i), text: p.length ? p.join(" › ") : "Carpeta personal" })));
+      choices.map((p, i) => el("option", { value: String(i), text: p.length ? (p[0] === "" ? p.slice(2) : p).join(" › ") : "Carpeta personal" })));
     const finish = async () => {
       const to = choices[Number(list.value)];
       const r = copy ? await files.copy(from, to) : await files.move(from, to);
@@ -229,6 +236,22 @@ export function mountFiles(body, sys, arg) {
     return null;
   };
   const toTrash = async (name) => done(await files.trash([...path, name]), () => { selected = null; });
+  // D8: the USB sticks there are, and ejecting one.
+  async function loadSticks() {
+    const res = await files.media();
+    const now = res.ok ? res.data.sticks : [];
+    if (JSON.stringify(now) === JSON.stringify(sticks)) return;
+    sticks = now;
+    if (onStick(path) && !sticks.some((s) => s.name === path[1])) return go(documents());
+    return drawSide();
+  }
+  const ejectStick = async (name) => {
+    const res = await files.eject(name);
+    if (!res.ok) return say(why(res));
+    say(`Ya puedes quitar la memoria «${name}».`);
+    if (onStick(path) && path[1] === name) go(documents());
+    return loadSticks();
+  };
   const removeForGood = async (name) => done(await files.remove(name), () => { selected = null; });
 
   let searchTimer = null;
@@ -293,16 +316,17 @@ export function mountFiles(body, sys, arg) {
       act("Renombrar", askRename, !!it),
       act("Mover…", () => askWhere(false), !!it),
       act("Copiar…", () => askWhere(true), !!it),
-      act("Mover a la papelera", () => toTrash(it.name), !!it),
+      act("Mover a la papelera", () => toTrash(it.name), !!it && !onStick(path)),
       el("span", { class: "spacer" }), showHidden,
     ]));
     const origin = inTrash && it ? (it.origin === null ? "No se sabe de dónde venía." : `Venía de ${it.inside ? label(it.origin.split("/").slice(0, -1)) : it.origin}.`) : "";
     where.textContent = inTrash ? `${origin} Lo que hay en la papelera sigue en el disco hasta que la vacíes.`.trim()
+      : onStick(path) ? `Estás en la memoria «${path[1]}» (/media/${path[1]}). Expúlsala antes de quitarla.`
       : `Tus archivos están en tu carpeta personal (${info?.home || "~"}), en el disco de este equipo.`;
   }
 
-  /** What changes with the folder: the side, the path and the search box. */
-  function drawFrame() {
+  /** The side: the home, the usual folders, the trash and (D8) the sticks. */
+  function drawSide() {
     side.replaceChildren(
       el("button", { class: "side-item" + (!inTrash && path.length === 0 ? " on" : ""), type: "button", on: { click: () => go([]) } },
         icon("user", 16), el("span", { text: "Carpeta personal" })),
@@ -310,13 +334,24 @@ export function mountFiles(body, sys, arg) {
         class: "side-item" + (!inTrash && join(path) === join(p.path) ? " on" : ""), type: "button", on: { click: () => go(p.path) } },
         icon(PLACE_ICON[p.key] || "folder", 16), el("span", { text: p.name }))),
       el("button", { class: "side-item" + (inTrash ? " on" : ""), type: "button", on: { click: () => go([], true) } },
-        icon("trash", 16), el("span", { text: "Papelera" })));
+        icon("trash", 16), el("span", { text: "Papelera" })),
+      ...(sticks.length ? [el("p", { class: "side-head muted", text: "Memorias" })] : []),
+      ...sticks.map((s) => el("div", { class: "side-stick" },
+        el("button", { class: "side-item" + (!inTrash && onStick(path) && path[1] === s.name ? " on" : ""), type: "button", on: { click: () => go(["/media", s.name]) } },
+          icon("download", 16), el("span", { text: s.name })),
+        el("button", { class: "icon-btn eject", type: "button", title: `Expulsar ${s.name}`, "aria-label": `Expulsar ${s.name}`, on: { click: () => ejectStick(s.name) } },
+          el("span", { text: "⏏" })))));
+  }
+
+  /** What changes with the folder: the side, the path and the search box. */
+  function drawFrame() {
+    drawSide();
     const box = el("input", { class: "field search-files", type: "search", value: query, placeholder: "Buscar", "aria-label": "Buscar en tus archivos" });
     box.addEventListener("input", () => { query = box.value; search(); });
     const content = el("label", { class: "check" }, el("input", { type: "checkbox", ...(inContent ? { checked: "" } : {}) }), " en el contenido");
     content.firstChild.addEventListener("change", (e) => { inContent = e.target.checked; search(); });
     crumbs.replaceChildren(...[
-      !inTrash && path.length ? el("button", { class: "icon-btn", type: "button", "aria-label": "Atrás", on: { click: () => go(path.slice(0, -1)) } }, icon("back", 16)) : null,
+      !inTrash && path.length > (onStick(path) ? 2 : 0) ? el("button", { class: "icon-btn", type: "button", "aria-label": "Atrás", on: { click: () => go(path.slice(0, -1)) } }, icon("back", 16)) : null,
       el("span", { text: inTrash ? "Papelera" : label(path) }), el("span", { class: "spacer" }), inTrash ? null : box, inTrash ? null : content,
     ].filter(Boolean));
     drawItems();
@@ -326,8 +361,15 @@ export function mountFiles(body, sys, arg) {
   body.replaceChildren(el("div", { class: "files" }, side, el("div", { class: "files-main" }, crumbs, actions, askBox, grid, where)));
   drawFrame();
   load();
-  // The shell's ticks (every 2 s): what changed on the disk meanwhile (the terminal, another app).
-  return () => { if (!asking && !found && body.isConnected && Date.now() - lastLoad > 4000) load(true); };
+  loadSticks();
+  // The shell's ticks (every 2 s): what changed on the disk meanwhile (the terminal, another app);
+  // D8: and the sticks that came or went.
+  return () => {
+    if (!asking && !found && body.isConnected && Date.now() - lastLoad > 4000) {
+      load(true);
+      loadSticks();
+    }
+  };
 }
 
 /** Notas, over the real files: saved in one go; asks before writing over a file that changed

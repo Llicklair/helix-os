@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Web Browser
+Name[es]=Navegador
+Comment=Browse the web; nothing goes out unless you ask
+Comment[es]=Navega por la web; no sale nada que no pidas
+Exec=helix-web %U
+TryExec=helix-web
+Icon=helix-web
+StartupWMClass=helix-web
+Categories=Network;WebBrowser;
+MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
