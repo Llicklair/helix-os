@@ -53,6 +53,7 @@ pub const WM_NAME: u32 = 39;
 pub const WM_NORMAL_HINTS: u32 = 40;
 pub const WM_CLASS: u32 = 67;
 pub const WM_TRANSIENT_FOR: u32 = 68;
+pub const WM_COMMAND: u32 = 34;
 
 /// InputOnly, for CreateWindow's class.
 pub const INPUT_ONLY: u16 = 2;

@@ -11,7 +11,8 @@ ui/serve.py, which only routes here (and through its lock, like every other endp
                                  person's own)
   GET  /apps/ID/icon             its icon, if it is a PNG or an SVG
   POST /launch {id}              starts that program's Exec, as this server's user (the
-                                 person), detached, on this session's display
+                                 person), detached, on this session's display; a program of
+                                 X11 (X1) with an X server of its own (`helix-display x11`)
 
 Launching is the only thing here that runs a program, and only this: the command comes from the
 .desktop file, split as freedesktop.org's Desktop Entry Specification says, without a shell and
@@ -22,10 +23,13 @@ without its field codes; from the page only the id comes. A program the kernel d
 
 import json
 import os
+import select
 import shutil
 import socket
+import struct
 import subprocess
 import threading
+import time
 import urllib.parse
 
 APP_DIRS = ["/usr/share/applications", os.path.join(os.path.expanduser("~"), ".local", "share", "applications")]
@@ -255,6 +259,7 @@ def apps_index():
                     "exec": k["Exec"], "icon": k.get("Icon"), "wmclass": k.get("StartupWMClass"),
                     "tryexec": k.get("TryExec"), "hidden": truthy(k.get("Hidden")),
                     "nodisplay": truthy(k.get("NoDisplay")), "terminal": truthy(k.get("Terminal")),
+                    "x11_key": k.get("X-Helix-X11"),
                 }
     return index
 
@@ -361,13 +366,130 @@ def icon_file(icon):
     return None
 
 
+# --- X1 (docs/ampliacion.md): which programs are of X11 ----------------------------------------
+X11_LIBS = ("libX11.so.6", "libxcb.so.1")
+WAYLAND_LIB = "libwayland-client.so.0"
+LIB_DIRS = ["/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu", "/lib64", "/usr/lib64", "/lib", "/usr/lib"]
+NEEDED = {}  # path -> ((mtime, size), [names]) of what elf_needed read
+
+
+def elf_needed(path):
+    """The libraries an ELF file asks for (its DT_NEEDED), or None if it is no ELF of 64 bits,
+    little-endian. Only its headers, its dynamic section and its string table are read."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (st.st_mtime_ns, st.st_size)
+    if path in NEEDED and NEEDED[path][0] == key:
+        return NEEDED[path][1]
+    names = None
+    try:
+        with open(path, "rb") as f:
+            head = f.read(64)
+            if len(head) == 64 and head[:4] == b"\x7fELF" and head[4] == 2 and head[5] == 1:
+                phoff, = struct.unpack_from("<Q", head, 0x20)
+                phentsize, phnum = struct.unpack_from("<HH", head, 0x36)
+                f.seek(phoff)
+                ph = f.read(phentsize * phnum)
+                loads, dynamic = [], None
+                for i in range(phnum):
+                    kind, _, offset, vaddr, _, filesz = struct.unpack_from("<IIQQQQ", ph, i * phentsize)
+                    if kind == 1:
+                        loads.append((vaddr, offset, filesz))
+                    elif kind == 2:
+                        dynamic = (offset, filesz)
+                names = []
+                if dynamic:
+                    f.seek(dynamic[0])
+                    dyn = f.read(dynamic[1])
+                    needed, strtab, strsz = [], None, 0
+                    for at in range(0, len(dyn) - 15, 16):
+                        tag, val = struct.unpack_from("<qQ", dyn, at)
+                        if tag == 0:
+                            break
+                        if tag == 1:
+                            needed.append(val)
+                        elif tag == 5:
+                            strtab = val
+                        elif tag == 10:
+                            strsz = val
+                    where = next((strtab - v + o for v, o, n in loads if strtab is not None and v <= strtab < v + n), None)
+                    if where is not None and strsz:
+                        f.seek(where)
+                        table = f.read(min(strsz, 1 << 20))
+                        names = [table[i:table.index(b"\0", i)].decode(errors="replace") for i in needed if i < len(table)]
+    except (OSError, ValueError, struct.error):
+        names = None
+    NEEDED[path] = (key, names)
+    return names
+
+
+def libraries_of(program):
+    """Every library `program` asks for, and those ask for, by name (found in LIB_DIRS)."""
+    seen, queue = set(), list(elf_needed(program) or [])
+    while queue and len(seen) < 400:
+        name = queue.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        found = next((os.path.join(d, name) for d in LIB_DIRS if os.path.isfile(os.path.join(d, name))), None)
+        if found:
+            queue.extend(elf_needed(found) or [])
+    return seen
+
+
+def is_x11(app):
+    """Whether application `app` is a program of X11: its .desktop's X-Helix-X11 says so; or its
+    program is an ELF that links libX11 or libxcb, and nothing it links speaks Wayland (GTK, Qt,
+    SDL and WebKit do, and stay on Wayland)."""
+    key = (app.get("x11_key") or "").strip().lower()
+    if key in ("true", "false"):
+        return key == "true"
+    argv = exec_argv(app)
+    program = shutil.which(argv[0], path=os.environ.get("PATH") or "/usr/bin:/bin") if argv else None
+    if not program or elf_needed(os.path.realpath(program)) is None:
+        return False
+    libs = libraries_of(os.path.realpath(program))
+    return any(lib in libs for lib in X11_LIBS) and WAYLAND_LIB not in libs
+
+
 def apps_list():
     index = apps_index()
     shown = [a for a in index.values() if not a["nodisplay"] and runnable(a) and exec_argv(a)]
     shown.sort(key=lambda a: a["name"].lower())
-    return {"apps": [{"id": a["id"], "name": a["name"], "icon": bool(icon_file(a["icon"])), "user": a["user"]}
-                     for a in shown],
+    return {"apps": [{"id": a["id"], "name": a["name"], "icon": bool(icon_file(a["icon"])), "user": a["user"],
+                      "x11": is_x11(a)} for a in shown],
             "can_launch": display_here()}
+
+
+def propose(program, app):
+    """A1: a program the kernel does not let run, proposed to the person (403)."""
+    proposed = False
+    if os.path.exists(PROPOSALS):
+        try:
+            with open(PROPOSALS, "w", encoding="utf-8") as f:
+                f.write(f"program {program}\n{app['name']}, desde Inicio\n")
+            proposed = True
+        except OSError:
+            proposed = False
+    return 403, {"approval": "proposed" if proposed else "needed", "program": program}
+
+
+def status_line(fd, seconds):
+    """The first line `helix-display x11` writes on its status descriptor (X1), within `seconds`."""
+    end, got = time.monotonic() + seconds, b""
+    poller = select.poll()
+    poller.register(fd, select.POLLIN)
+    while b"\n" not in got:
+        left = end - time.monotonic()
+        if left <= 0 or not poller.poll(int(left * 1000) + 1):
+            break
+        chunk = os.read(fd, 512)
+        if not chunk:
+            break
+        got += chunk
+    return got.split(b"\n")[0].decode(errors="replace")
 
 
 def launch(app_id):
@@ -385,35 +507,55 @@ def launch(app_id):
     env.setdefault("WAYLAND_DISPLAY", "wayland-0")
     env.setdefault("PATH", "/usr/bin:/bin")
     home = env.get("HOME") or os.path.expanduser("~")
-    # In a session, its own connection to the display, inherited (WAYLAND_SOCKET).
-    given = WAYLAND_FD() if WAYLAND_FD is not None else None
-    if given is not None:
-        env["WAYLAND_SOCKET"] = str(given)
+    # X1: a program of X11 goes through `helix-display x11`, which gives it an X server of its own,
+    # and says on a pipe (HELIX_X11_STATUS_FD) whether it runs; in a session, with the control
+    # connection to helix-display (HELIX_DISPLAY_CTL_FD) instead of a display connection.
+    x11 = is_x11(app)
+    given = status_r = status_w = None
+    if x11:
+        helper = shutil.which("helix-display", path=env["PATH"])
+        if not helper:
+            return 503, {"error": "there is no helix-display to open a program of X11 with"}
+        argv = [helper, "x11", "--"] + argv
+        given = CTL_FD() if CTL_FD is not None else None
+        if given is not None:
+            env["HELIX_DISPLAY_CTL_FD"] = str(given)
+        status_r, status_w = os.pipe()
+        env["HELIX_X11_STATUS_FD"] = str(status_w)
+    else:
+        # In a session, its own connection to the display, inherited (WAYLAND_SOCKET).
+        given = WAYLAND_FD() if WAYLAND_FD is not None else None
+        if given is not None:
+            env["WAYLAND_SOCKET"] = str(given)
     try:
         p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              cwd=home if os.path.isdir(home) else "/", env=env, start_new_session=True, close_fds=True,
-                             pass_fds=(given,) if given is not None else ())
+                             pass_fds=tuple(fd for fd in (given, status_w) if fd is not None))
     except PermissionError:
         # A1: not of the sealed disk, and nobody approved it.
+        if status_r is not None:
+            os.close(status_r)
         program = shutil.which(argv[0], path=env["PATH"]) or argv[0]
-        program = os.path.realpath(program)
-        proposed = False
-        if os.path.exists(PROPOSALS):
-            try:
-                with open(PROPOSALS, "w", encoding="utf-8") as f:
-                    f.write(f"program {program}\n{app['name']}, desde Inicio\n")
-                proposed = True
-            except OSError:
-                proposed = False
-        return 403, {"approval": "proposed" if proposed else "needed", "program": program}
+        return propose(os.path.realpath(program), app)
     except OSError as e:
+        if status_r is not None:
+            os.close(status_r)
         return 404, {"error": f"it could not start: {e.strerror or e}"}
     finally:
-        if given is not None:
-            os.close(given)
+        for fd in (given, status_w):
+            if fd is not None:
+                os.close(fd)
     # Someone has to collect it when it ends.
     threading.Thread(target=p.wait, daemon=True).start()
-    return 200, {"ok": True, "pid": p.pid}
+    if not x11:
+        return 200, {"ok": True, "pid": p.pid}
+    said = status_line(status_r, 60)
+    os.close(status_r)
+    if said.startswith("denied "):
+        return propose(said[len("denied "):], app)
+    if not said.startswith("x11 "):
+        return 503, {"error": f"its X server did not start: {said or 'nothing said'}"}
+    return 200, {"ok": True, "pid": p.pid, "x11": said[len("x11 "):]}
 
 
 # --- the routes ----------------------------------------------------------------------------------

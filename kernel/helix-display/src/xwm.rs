@@ -97,9 +97,10 @@ enum Prop {
     Motif,
     State,
     Serial,
+    Command,
 }
 
-const ALL_PROPS: [Prop; 11] = [
+const ALL_PROPS: [Prop; 12] = [
     Prop::Name,
     Prop::NetName,
     Prop::Class,
@@ -111,6 +112,7 @@ const ALL_PROPS: [Prop; 11] = [
     Prop::Motif,
     Prop::State,
     Prop::Serial,
+    Prop::Command,
 ];
 
 /// What a reply that comes is for.
@@ -142,6 +144,8 @@ struct Xwin {
     title_net: Option<String>,
     instance: String,
     class: String,
+    /// WM_COMMAND's program (`xev` has no WM_CLASS): its app id if there is no class.
+    command: String,
     protocols: Vec<u32>,
     input: Option<bool>,
     min: Option<(i32, i32)>,
@@ -164,9 +168,14 @@ impl Xwin {
         self.title_net.clone().or_else(|| self.title_icccm.clone()).unwrap_or_default()
     }
 
-    /// Its app id: WM_CLASS's class (`XTerm`), else its instance; never the desktop's.
+    /// Its app id: WM_CLASS's class (`XTerm`), else its instance, else WM_COMMAND's program;
+    /// never the desktop's.
     fn app_id(&self) -> String {
-        let app = if self.class.is_empty() { self.instance.clone() } else { self.class.clone() };
+        let app = [&self.class, &self.instance, &self.command]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_default();
         if app == wm::DESKTOP { format!("x11-{app}") } else { app }
     }
 }
@@ -226,6 +235,7 @@ impl Xconn {
             Prop::Motif => self.atom(MOTIF_WM_HINTS),
             Prop::State => self.atom(NET_WM_STATE),
             Prop::Serial => self.atom(WL_SURFACE_SERIAL),
+            Prop::Command => x::WM_COMMAND,
         }
     }
 
@@ -648,6 +658,7 @@ impl Server {
             Prop::Motif => w.frame = x::wants_frame(&prop),
             Prop::State => w.states = prop.words(),
             Prop::Serial => w.serial = x::serial_of(&prop),
+            Prop::Command => w.command = x::class_of(&prop).0.rsplit('/').next().unwrap_or_default().to_string(),
         }
         let Some(win) = w.win else { return };
         let (title, app, min, max, transient, frame, surface) =
@@ -655,7 +666,7 @@ impl Server {
         // A normal window on the screen: wm.rs hears what changed.
         let fx = match p {
             Prop::Name | Prop::NetName => self.wm.set_title(win, &title),
-            Prop::Class => {
+            Prop::Class | Prop::Command => {
                 if let Some(s) = surface
                     && let Some(surf) =
                         self.clients.get_mut(conn.client).and_then(|c| c.as_mut()).and_then(|c| c.surfaces.get_mut(&s))

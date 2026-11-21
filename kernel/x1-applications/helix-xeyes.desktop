@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Eyes
+Name[es]=Ojos
+Comment=Two eyes that follow the pointer (xeyes, of Ubuntu: a program of X11)
+Comment[es]=Dos ojos que siguen al ratón (xeyes, de Ubuntu: un programa de X11)
+Exec=xeyes
+StartupWMClass=XEyes
+Categories=Utility;
