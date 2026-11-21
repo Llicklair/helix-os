@@ -1012,6 +1012,13 @@ cambian). Lo que salió distinto del diseño:
   aún estaba 15 s después de guardar (en un contenedor se va en 2 s). Así que O1.1, O1.3 y O1.4 se
   cumplieron entre los dos, y O1.2 no, por su foto. Desde entonces cada foto espera a que la pantalla
   se quede quieta (dos iguales a 10 s, como dice el diseño) y los pasos esperan 30 s más tras guardar.
+- **La segunda pasada** (completa, Hélix y Linux): Hélix, PASS de O1.1 a O1.4 por su cuenta; las 67
+  líneas, iguales; las fotos 1 y 4 iguales, la 2 y la 3 no, por la misma raya, quieta: en Linux la
+  barra no se fue. En un contenedor, con las animaciones de GTK apagadas, la barra se queda siempre:
+  el editor la quita al acabar su animación. Así que la prueba apaga las animaciones
+  (`enable-animations` falso, junto a `cursor-blink`, en los ajustes de la casa de prueba, como el modo
+  de prueba del escritorio para sus animaciones): lo mismo en los dos sistemas, sin depender del
+  momento.
 
 ### J1 · El navegador de Hélix
 
