@@ -61,6 +61,8 @@ python ui/test/terminal_test.py; python ui/test/install_test.py --browser       
 bash kernel/c1-host.sh                          # C1 en un contenedor: helix-display con wev, weston y una ventana de GTK 3
 bash kernel/x1-host.sh                          # X1 en un contenedor: helix-display, gestor de ventanas de Xwayland, con xterm, xeyes y xev
 ONLY=X1 RUNS=0 bash kernel/run.sh               # X1: programas de X11, un Xwayland cada uno, en Hélix y en Linux (X1_HELIX_ONLY=1: sin Linux)
+bash kernel/z1-host.sh                          # Z1.1: la CPU del escritorio parado, a velocidad nativa (variantes: before, calm, still...)
+ONLY=Z1 RUNS=0 bash kernel/run.sh               # Z1.3 (wakes, Hélix y Linux) y Z1.2 (L1; Z1_L1=0 lo deja fuera)
 bash kernel/w2-host.sh                          # W2 en un contenedor: el Wine de Ubuntu sobre helix-display, el Bloc de notas y windows-check window
 ONLY=W2 RUNS=0 bash kernel/run.sh               # W2: programas de Windows con ventana, en Hélix y en Linux (kernel/w2.sh)
 bash kernel/j1-host.sh                          # J1 en un contenedor: helix-web sobre helix-display contra los servidores HTTPS de j1.py
@@ -648,6 +650,13 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `/lock` y `/unlock`. Un endpoint nuevo pasa por `locked_out` como los demás.
   - Lo que el escritorio guarda en la máquina vive en la carpeta de estado del servidor
     (`--state-dir`): ficheros, composición, cerradura, reloj y notificaciones.
+  - Z1: el quiosco pinta sin compositing, en la CPU. Cada cambio del DOM repinta su zona y todo lo
+    que hay debajo, y cada fotograma de una animación también. Por eso nada se anima para siempre
+    salvo con `data-effects="full"`, lo que se dibuja cada pocos segundos compara antes de poner
+    (`put`, `classed`, `drawn` de `shell.js`; `data-drawn`), y el fondo es una imagen (`ui/helix.png`,
+    de `ui/helix.svg` con `kernel/z1-helix.py`): WebKit vuelve a dibujar entero un fondo SVG en cada
+    repintado. Un cambio que pinta se mide con `bash kernel/z1-host.sh` (Z1.1, a velocidad nativa,
+    con `Z1_BEFORE` contra la página de antes).
 - Hélix Live (`os/`):
   - **QEMU en Docker no tiene KVM** en Windows 10, porque WSL2 no da virtualización
     anidada: la máquina se emula por software y arrancar tarda minutos.

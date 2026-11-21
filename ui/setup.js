@@ -177,6 +177,10 @@ function drawImmune() {
   if (!box) return;
   const { el } = deps;
   const words = immuneWords();
+  // ampliacion.md, Z1: drawn again only when it says something else (each change paints again).
+  const key = `${words.head}|${words.text}|${words.progress === null ? "" : Math.min(1, words.progress).toFixed(3)}`;
+  if (box.dataset.drawn === key) return;
+  box.dataset.drawn = key;
   const bar = words.progress === null ? [] : [el("progress", { max: "1", value: String(Math.min(1, words.progress)) })];
   box.replaceChildren(el("strong", { text: words.head }), el("span", { text: " " + words.text }), ...bar);
   // The last step says it big too.

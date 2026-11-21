@@ -401,10 +401,11 @@ export function makeApps(sys) {
         let asked = 0;
         const LEVEL = { watched: "watch", limited: "limit", quarantine: "isolate" };
         const WORD = { watched: "vigilado", limited: "limitado", quarantine: "aislado" };
-        return () => {
+        const draw = () => {
           if (Date.now() - asked > 1500) {
             asked = Date.now();
-            fetchJSON("/processes").then((p) => { procs = p; });
+            // ampliacion.md, Z1: drawn when the answer comes, not only at the shell's next poll.
+            fetchJSON("/processes").then((p) => { procs = p; if (body.isConnected) draw(); });
           }
           const machine = [];
           if (procs?.available) {
@@ -444,6 +445,7 @@ export function makeApps(sys) {
             procs?.available ? null : el("p", { class: "muted", text: "Este escritorio corre en un navegador, fuera de un equipo Hélix: no hay procesos del equipo que listar." }),
           ].filter(Boolean));
         };
+        return draw;
       },
     },
 

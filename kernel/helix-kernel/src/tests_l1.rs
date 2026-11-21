@@ -90,11 +90,20 @@ pub fn run(r: &mut Report) {
     let started = sessions(&mut s, "session ana started", 1, 300);
     let loaded =
         started && until(LOADS, || seen(ANA_LOG, &mut a, "HELIX-L1: ana: ", "shell loaded: http://127.0.0.1:8090/", 1));
+    // Z1.2 (docs/ampliacion.md): from «shell loaded» to the assistant's GET /setup, by the kernel's
+    // clock, each seen within half a second.
+    let loaded_ms = crate::wakes::ms();
     let hers = runs(ANA, "python3.12") && runs(ANA, "helix-kiosk");
     let none_else =
         !processes_of(HELIX).iter().any(|(_, exe)| exe.ends_with("helix-kiosk") || exe.ends_with("python3.12"));
     kprintln!("HELIX-L1: ana's processes: {}", programs(ANA));
     let asked = loaded && until(LOADS, || seen(ANA_LOG, &mut a, "HELIX-L1: ana: ", "GET /setup ", 1));
+    if asked {
+        kprintln!(
+            "HELIX-L1: Z1.2: {} ms from «shell loaded» to GET /setup (at most 60000)",
+            crate::wakes::ms() - loaded_ms
+        );
+    }
     // It is drawn a moment after it was asked for.
     until(20, || false);
     kprintln!("HELIX-L1: the assistant asked for (ok: {asked})");

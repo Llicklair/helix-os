@@ -45,7 +45,9 @@ function regions() {
 // J1 (docs/ampliacion.md): the programs serve.py can open here, from GET /apps. A page app that has
 // one of its own on this machine (the globe, «Navegador»: helix-web) opens that instead.
 const launchable = new Set();
-let tell = null;
+// Not `tell`: initWindows has a function of that name (it tells helix-display the page's regions),
+// and an assignment to `tell` in it replaced that one, so its start threw and never asked GET /apps.
+let warn = null;
 
 /** Opens program `id` of this machine if serve.py can; false if not here (the page's app then). */
 export function launchNative(id, name) {
@@ -53,7 +55,7 @@ export function launchNative(id, name) {
   post("/launch", { id }).then(async (r) => {
     if (r?.ok) return;
     const why = r ? await r.json().catch(() => ({})) : {};
-    tell?.({ title: name, text: why.approval
+    warn?.({ title: name, text: why.approval
       ? "Este programa no es del sistema: apruébalo en tu consola (Ctrl+Alt+H) y ábrelo otra vez."
       : "No he podido abrirlo." });
   });
@@ -61,7 +63,7 @@ export function launchNative(id, name) {
 }
 
 export function initWindows({ el, icon, notify, closeStart }) {
-  tell = notify;
+  warn = notify;
   let windows = [];
   // The window of a program that had the keyboard last. A press on the taskbar gives the keyboard
   // to this page before the click arrives: that window is still the one in front.

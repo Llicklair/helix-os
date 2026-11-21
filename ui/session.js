@@ -43,9 +43,11 @@ function showLock(user) {
     // On Hélix, the person's zone (S2), which the server says; else the page's own.
     let zone = state.timezone ? { timeZone: state.timezone } : {};
     try { d.toLocaleTimeString("es-ES", zone); } catch { zone = {}; }
-    $("lock-time").textContent = d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit", ...zone });
+    // ampliacion.md, Z1: put again only when it changes (each change paints the big clock again).
+    const put = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
+    put("lock-time", d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit", ...zone }));
     const date = d.toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long", ...zone });
-    $("lock-date").textContent = date.charAt(0).toUpperCase() + date.slice(1);
+    put("lock-date", date.charAt(0).toUpperCase() + date.slice(1));
   };
   tick();
   setInterval(tick, 10000);
