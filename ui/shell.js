@@ -874,7 +874,13 @@ async function main() {
     $("search-input").focus();
     if (params.get("search")) { $("search-input").value = params.get("search"); refreshSearch(); }
   }
-  setInterval(poll, 2000);
+  // ampliacion.md, Z1: every 2 s while there is an immune system to watch or the Monitor is open;
+  // without either nothing that it brings changes, and it asks every 10 s (each answer costs the
+  // web process, its network process and the server some CPU, much of it under emulation).
+  const next = () => setTimeout(async () => {
+    try { await poll(); } finally { next(); }
+  }, live.connected || windows.has("monitor") ? 2000 : 10000);
+  next();
 }
 
 main();

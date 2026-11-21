@@ -700,6 +700,34 @@ Lo que dicen:
   fichero de arranque, `wakes.boot`): no hace falta otro `tests_z1.rs`. Z1.1 y Z1.4 corren en el
   anfitrión (`z1-host.sh`, las pruebas de `ui/` y `ONLY=N13` para E1).
 
+**Nota** (2026-11-21, tras el primer arranque de `ONLY=Z1`, antes de cambiar más):
+- **Medido en el anfitrión con el cambio hecho**, alternando con la página de antes (`before`) en la
+  misma pasada (el PC muy cargado: el núcleo compilándose al lado): parado, antes 9,5, 7,9 y 9,3 %;
+  después 0,38, 0,43 y 0,47 % (**Z1.1 PASS**, 0,43 % de media). Escribir «hola», de 0,9–1,5 s de CPU a
+  0,19 s; arrastrar una ventana, de 2,3–2,9 s a 0,9–2,0 s. Con el sistema inmune en calma, de 98,4 % a
+  0,58 %. Los efectos completos siguen en el 95 %: se mueven porque la persona lo pidió.
+- **En QEMU**: Z1.2, **23,8 s** de «shell loaded» a `GET /setup` (eran 189 s): PASS. Z1.3, Linux
+  **4,3 s** (PASS) y Hélix **9,0 s** (no). En Hélix, del arranque del quiosco a `GET /apps` 71 s
+  (eran 276). Las líneas de CPU del núcleo: parado, un 72 % del tiempo sin nadie; durante la ráfaga,
+  todo ocupado, la mitad el hilo principal del proceso web (en Skia) y una cuarta parte el quiosco.
+  `helix-display` recogió las 16 teclas juntas 1,6 s después de llegar la primera al núcleo. El
+  mismo trabajo cuesta en Hélix unas dos o tres veces la CPU que en Linux (el proceso web de Linux
+  gastó ~1,4 s en las cuatro teclas): eso es del núcleo, no del escritorio, y queda dicho aquí para
+  quien lo mire.
+- **La hélice no estaba en el disco**: `kernel/n13-tree.sh` copia de `ui/` solo `*.html`, `*.css`,
+  `*.js`, `*.py` y `*.json`, así que `GET /helix.png` daba 404 y las fotos salieron sin hélice (en los
+  dos sistemas igual). Ahora copia también `*.png`.
+- **Lo que se añade**, para que Hélix tenga menos que hacer mientras se escribe:
+  - el `poll` de `shell.js` pregunta cada 2 s solo si hay sistema inmune conectado o el Monitor está
+    abierto; si no, nada de lo que trae cambia, y pregunta cada 10 s. Parado, en el anfitrión, de
+    0,4 a 0,2 %; en Hélix era lo que ocupaba buena parte de ese 28 % parado (el proceso web, su
+    proceso de red y `serve.py`, en cada respuesta). El Monitor se pinta en cuanto llega su lista de
+    procesos, no al siguiente `poll`.
+  - Probado y quitado: que el cursor de texto no parpadee (`gtk-cursor-blink` a falso en el
+    quiosco). WebKit deja de repintarlo, pero su proceso web pasa a gastar ~5 % de un núcleo mientras
+    un campo tiene el foco, y escribir cuesta el doble. El parpadeo cuesta poco (en Hélix, ~10 %
+    mientras la nota tiene el foco): se queda.
+
 ### X1 · Programas de X11
 
 Muchos programas de Linux solo hablan X11. Xwayland de Ubuntu, sin tocar, sobre `helix-display`, y

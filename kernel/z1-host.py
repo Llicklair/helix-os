@@ -71,6 +71,12 @@ VARIANTS = {
     "calm-still": {"calm": True, "query": "still"},
     "calm-no-helix": {"calm": True, "css": NO_HELIX},
     "full": {"query": "fx=full"},
+    # GTK's settings with the caret that does not blink (gtk-cursor-blink), as a settings.ini.
+    # The kiosk's Wayland requests (what it says it repaints: wl_surface.damage_buffer), kept in OUT.
+    "wayland": {"env": {"WAYLAND_DEBUG": "client"}, "keep": True},
+    "opaque-ground": {"css": "#desktop::before, #lock::before { opacity: 1 !important; }"},
+    "no-blink": {"gtk": "[Settings]\ngtk-cursor-blink=false\n"},
+    "before-no-blink": {"ui": "/before", "gtk": "[Settings]\ngtk-cursor-blink=false\n"},
     "calm-full": {"calm": True, "query": "fx=full"},
 }
 TICK = os.sysconf("SC_CLK_TCK")
@@ -248,6 +254,10 @@ def run(name, v, display, ui_src, out):
     env = {"PATH": "/usr/bin:/bin", "HOME": serve_env["HOME"], "XDG_RUNTIME_DIR": RUN, "WAYLAND_DISPLAY": "wayland-0",
            "TZ": "Europe/Madrid", **RULES, **v.get("env", {})}
     os.makedirs(env["HOME"], exist_ok=True)
+    if v.get("gtk"):
+        os.makedirs(os.path.join(env["HOME"], ".config", "gtk-3.0"), exist_ok=True)
+        with open(os.path.join(env["HOME"], ".config", "gtk-3.0", "settings.ini"), "w") as f:
+            f.write(v["gtk"])
     if v.get("query"):
         env["HELIX_SHELL"] = f"{ORIGIN}/?unlock&open=security&{v['query']}"
     t0 = time.time()
@@ -266,8 +276,12 @@ def run(name, v, display, ui_src, out):
     png(os.path.join(out, f"{name}.png"))
     # The quick note: a click, 3 s, «hola», and the CPU of the 10 s after the first key.
     display.click(*(NOTE_CALM if v.get("calm") else NOTE))
-    time.sleep(3)
+    time.sleep(2)
+    # 5 s with the note's caret there (it blinks, unless GTK is told not to), nothing typed.
+    f0 = snapshot(serve.pid, kiosk.pid)
+    time.sleep(5)
     c = snapshot(serve.pid, kiosk.pid)
+    focused = (c["web"] - f0["web"] + c["kiosk"] - f0["kiosk"]) / TICK
     typed = time.time()
     for k in KEYS + (57, *KEYS) * (REPEAT - 1):
         display.key(k)
@@ -289,8 +303,10 @@ def run(name, v, display, ui_src, out):
           + ("" if started else " (never)") + f"; CPU until then: web {boot['web'] / TICK:.2f} s, kiosk {boot['kiosk'] / TICK:.2f} s; "
           + f"at rest {IDLE:.0f} s: web {share['web']:.2f} %, kiosk {share['kiosk']:.2f} % (both {both:.2f} % of a core), "
           + f"display {share['display']:.2f} %, network {share['network']:.2f} %, serve {share['serve']:.2f} %; "
-          + f"«hola» in the note: {'saved after %.1f s' % seen if seen is not None else 'not saved in 10 s'}, "
+          + f"in the note 5 s: {focused:.2f} s of CPU; «hola» in the note: {'saved after %.1f s' % seen if seen is not None else 'not saved in 10 s'}, "
           + f"web and kiosk {typing:.2f} s of CPU in those 10 s; a window dragged: {dragging:.2f} s of CPU", flush=True)
+    if v.get("keep"):
+        shutil.copy(kiosk_log, os.path.join(out, f"kiosk-{name}.log"))
     for p in (kiosk, serve):
         try:
             os.killpg(p.pid, signal.SIGTERM)
