@@ -5,9 +5,15 @@
 # CPU time of the web process and the kiosk from /proc/<pid>/stat; then it types in the quick
 # note and reads it again. The container gets one CPU, as the emulated machine has.
 #   bash kernel/z1-host.sh                   (from the repository; Docker)
-#   bash kernel/z1-host.sh baseline still    the named variants of z1-host.py (to see what costs)
+#   bash kernel/z1-host.sh desktop still     the named variants of z1-host.py (to see what costs)
+#   Z1_BEFORE=kernel/out/z1-before/ui bash kernel/z1-host.sh before desktop before desktop
+#       the page before a change and after it, in turns; that ui/ folder made with
+#       mkdir -p kernel/out/z1-before && git archive <commit> ui | tar -x -C kernel/out/z1-before
 #   Z1_CPU=5 Z1_IDLE=60 bash kernel/z1-host.sh
 set -euo pipefail
+# Z1_BEFORE: another ui/ folder (the one before a change), for the variants "before" and "calm-before".
+BEFORE=()
+[ -n "${Z1_BEFORE:-}" ] && BEFORE=(-v "$(cd "$Z1_BEFORE" && (pwd -W 2> /dev/null || pwd)):/before:ro")
 HERE=$(cd "$(dirname "$0")" && pwd)
 cd "$HERE"
 IMAGE=helix-c1-desktop
@@ -28,9 +34,6 @@ cp target/x86_64-unknown-linux-musl/release/helix-display out/z1-host/helix-disp
 OUT=$(cd out/z1-host && (pwd -W 2> /dev/null || pwd))
 K=$(pwd -W 2> /dev/null || pwd)
 UI=$(cd ../ui && (pwd -W 2> /dev/null || pwd))
-# Z1_BEFORE: another ui/ folder (the one before a change), for the variants "before" and "calm-before".
-BEFORE=()
-[ -n "${Z1_BEFORE:-}" ] && BEFORE=(-v "$(cd "$Z1_BEFORE" && (pwd -W 2> /dev/null || pwd)):/before:ro")
 MSYS_NO_PATHCONV=1 docker run --rm --cpuset-cpus="${Z1_CPU:-3}" -e Z1_IDLE="${Z1_IDLE:-60}" -e Z1_REPEAT="${Z1_REPEAT:-1}" \
   -v "$OUT:/out" -v "$K:/k:ro" -v "$UI:/ui:ro" "${BEFORE[@]}" "$IMAGE" \
   python3 -u /k/z1-host.py /out/helix-display /ui /out "$@"
