@@ -1,0 +1,4 @@
+# ampliacion.md, D8: a tool of the development machine, not of Hélix: what kernel/d8-images.sh needs
+# besides helix-os-builder's dosfstools and mtools, to make and check the exFAT stick (mkfs.exfat and
+# fsck.exfat). Ubuntu noble's package: SHA-256 and where it is in the archive.
+64ef15897c8b80b92670fd14edd47733b90ea12c9fa836694158c04e6f60bc0d pool/universe/e/exfatprogs/exfatprogs_1.2.2-1build1_amd64.deb

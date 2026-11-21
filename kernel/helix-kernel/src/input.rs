@@ -134,13 +134,19 @@ pub fn start() -> Result<usize, &'static str> {
     for n in pci::find_all_class(XHCI_CLASS) {
         let channel = ipc::create().ok_or("no room for another channel")?;
         CHANNELS.fetch_or(1 << (channel % 64), Ordering::Relaxed);
-        let driver = task::spawn(
-            "xhci",
-            programs::XHCI,
-            0,
-            false,
-            &[Cap { channel, rights: SEND }, Cap { channel: n, rights: DEVICE }],
-        )?;
+        // ampliacion.md, D8: the first controller's driver serves a USB stick too, with the
+        // channels of media.rs: its requests, its answers and its notices.
+        let mut caps = Vec::from([Cap { channel, rights: SEND }, Cap { channel: n, rights: DEVICE }]);
+        if controllers().is_empty()
+            && let Some((to, from, notices)) = crate::media::channels()
+        {
+            caps.extend([
+                Cap { channel: to, rights: crate::ipc::RECEIVE },
+                Cap { channel: from, rights: SEND },
+                Cap { channel: notices, rights: SEND },
+            ]);
+        }
+        let driver = task::spawn("xhci", programs::XHCI, 0, false, &caps)?;
         without_interrupts(|| controllers().push((channel, driver)));
     }
     Ok(drivers().len())

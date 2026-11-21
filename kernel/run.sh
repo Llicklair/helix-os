@@ -37,6 +37,7 @@
 #   ONLY=D5 RUNS=0 bash kernel/run.sh    kernel/d5.sh alone: USB, keyboard and mouse, on Hélix and Linux (ampliacion.md, D5)
 #   ONLY=D7 RUNS=0 bash kernel/run.sh    kernel/d7.sh alone: the PS/2 keyboard, on Hélix and Linux (ampliacion.md, D7)
 #   ONLY=D6 RUNS=0 bash kernel/run.sh    kernel/d6.sh alone: a SATA disk on AHCI, and mejora 7 on it (ampliacion.md, D6)
+#   ONLY=D8 RUNS=0 bash kernel/run.sh    kernel/d8.sh alone: USB sticks, FAT32 and exFAT, on Hélix and Linux (ampliacion.md, D8; D8_TIMEOUT=1800 s a boot)
 #   ONLY=V1 RUNS=0 bash kernel/run.sh    kernel/v1.sh alone: /home on a data volume, three boots, Hélix and Linux (ampliacion.md, V1)
 #   ONLY=U1 RUNS=0 bash kernel/run.sh    kernel/u1.sh alone: users and the login, Hélix and Linux (ampliacion.md, U1)
 #   ONLY=A1 RUNS=0 bash kernel/run.sh    kernel/a1.sh alone: installed programs the person approves (ampliacion.md, A1)
@@ -148,7 +149,8 @@ done
 # sound, kernel/d4.sh, which takes the module out and checks it.
 SOUND_DEB=linux-modules-extra-6.8.0-149-generic_6.8.0-149.149_amd64.deb
 SOUND_DEB_SHA256=0b890878fb95315151299fa4106f86be206ddd77a3116ffff18a02f01b83a5a6
-if [ "${ONLY:-}" = D4 ] || [ "${ONLY:-}" = H1 ]; then
+# ampliacion.md, D8: the exfat module of Linux is in the same package.
+if [ "${ONLY:-}" = D4 ] || [ "${ONLY:-}" = H1 ] || [ "${ONLY:-}" = D8 ]; then
   mkdir -p out/sound
   [ -f "out/sound/$SOUND_DEB" ] || curl -fsSL -o "out/sound/$SOUND_DEB" "http://archive.ubuntu.com/ubuntu/pool/main/l/linux/$SOUND_DEB"
   echo "$SOUND_DEB_SHA256  out/sound/$SOUND_DEB" | sha256sum -c --quiet -
@@ -246,6 +248,8 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   files+=(--file /usr/bin/helix-display=/out/helix-display --text /usr/share/helix/n12-steps.sh=/k/n12-steps.sh)
   # ampliacion.md, C1: its steps, and the programs Inicio lists (their .desktop files).
   files+=(--text /usr/share/helix/c1-steps.sh=/k/c1-steps.sh)
+  # ampliacion.md, D8: the steps of the USB sticks, the same for Linux.
+  files+=(--text /usr/share/helix/d8-steps.sh=/k/d8-steps.sh)
   for f in /k/c1-applications/*.desktop; do files+=(--text "/usr/share/applications/$(basename "$f")=$f"); done
   files+=(--text /usr/share/X11/xkb/README.helix=/k/xkb-note.txt)
   # And the same files, where they go on the disk, for the Linux of kernel/n12.sh.
@@ -306,7 +310,8 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   # file of the disk, those of the trees of N13 and N15 too (hito N15, R7), from helixfs.py itself.
   # ampliacion.md, V1: /home, empty, where the data volume goes.
   # U1: /etc/shadow is nobody s (user 0), and only it may read it: nobody may.
-  rm -rf /tmp/tree && python3 /k/helixfs.py /out/disk.img "${files[@]}" --folder /home --owner /etc/shadow=0:0:0600 --cpio /out/disk.cpio --tree /tmp/tree \
+  # D8: /media, empty and nobody s, where the kernel puts the USB sticks.
+  rm -rf /tmp/tree && python3 /k/helixfs.py /out/disk.img "${files[@]}" --folder /home --folder /media --owner /media=0:0:0755 --owner /etc/shadow=0:0:0600 --cpio /out/disk.cpio --tree /tmp/tree \
     --seal /out/disk.seal --manifest /out/esp/HELIX/PROGRAMS/disk.manifest || exit 1
   sha256sum /out/disk.img | cut -d" " -f1 > /out/esp/HELIX/PROGRAMS/disk.sha256
   echo "  [host] disk.manifest: $(wc -l < /out/esp/HELIX/PROGRAMS/disk.manifest) files, SHA-256 $(sha256sum < /out/esp/HELIX/PROGRAMS/disk.manifest | cut -d" " -f1)"
@@ -337,7 +342,7 @@ status=0
 # The preview (kernel/preview.sh): its page, on this machine only, and a name to stop it by.
 PREVIEW=()
 [ "${ONLY:-}" = PREVIEW ] && PREVIEW=(--name helix-os-preview -p 127.0.0.1:8080:8080)
-MSYS_NO_PATHCONV=1 docker run --rm "${PREVIEW[@]}" -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D7_TIMEOUT="${D7_TIMEOUT:-1800}" -e D6_TIMEOUT="${D6_TIMEOUT:-1800}" -e V1_TIMEOUT="${V1_TIMEOUT:-1800}" -e U1_TIMEOUT="${U1_TIMEOUT:-1800}" -e A1_TIMEOUT="${A1_TIMEOUT:-1800}" -e A3_TIMEOUT="${A3_TIMEOUT:-3600}" -e R1_TIMEOUT="${R1_TIMEOUT:-1800}" -e R2_TIMEOUT="${R2_TIMEOUT:-1800}" -e S2_TIMEOUT="${S2_TIMEOUT:-1800}" -e B1_TIMEOUT="${B1_TIMEOUT:-3600}" -e L1_TIMEOUT="${L1_TIMEOUT:-7200}" -e U2_TIMEOUT="${U2_TIMEOUT:-7200}" -e I1_TIMEOUT="${I1_TIMEOUT:-3600}" -e C1_TIMEOUT="${C1_TIMEOUT:-7200}" -e C1_HELIX_ONLY="${C1_HELIX_ONLY:-0}" -e PREVIEW_MODE="${PREVIEW_MODE:-system}" -e D5_TRACE="${D5_TRACE:-0}" -e D4_TIMEOUT="${D4_TIMEOUT:-1800}" -e H1_TIMEOUT="${H1_TIMEOUT:-1800}" -e P1_TIMEOUT="${P1_TIMEOUT:-1800}" -e PIECE="${PIECE:-}" -e RUN="${RUN:-}" -e K1_TIMEOUT="${K1_TIMEOUT:-1800}" -e E1_TIMEOUT="${E1_TIMEOUT:-1800}" -e SOUND_DEB="$SOUND_DEB" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
+MSYS_NO_PATHCONV=1 docker run --rm "${PREVIEW[@]}" -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D7_TIMEOUT="${D7_TIMEOUT:-1800}" -e D6_TIMEOUT="${D6_TIMEOUT:-1800}" -e D8_TIMEOUT="${D8_TIMEOUT:-1800}" -e V1_TIMEOUT="${V1_TIMEOUT:-1800}" -e U1_TIMEOUT="${U1_TIMEOUT:-1800}" -e A1_TIMEOUT="${A1_TIMEOUT:-1800}" -e A3_TIMEOUT="${A3_TIMEOUT:-3600}" -e R1_TIMEOUT="${R1_TIMEOUT:-1800}" -e R2_TIMEOUT="${R2_TIMEOUT:-1800}" -e S2_TIMEOUT="${S2_TIMEOUT:-1800}" -e B1_TIMEOUT="${B1_TIMEOUT:-3600}" -e L1_TIMEOUT="${L1_TIMEOUT:-7200}" -e U2_TIMEOUT="${U2_TIMEOUT:-7200}" -e I1_TIMEOUT="${I1_TIMEOUT:-3600}" -e C1_TIMEOUT="${C1_TIMEOUT:-7200}" -e C1_HELIX_ONLY="${C1_HELIX_ONLY:-0}" -e PREVIEW_MODE="${PREVIEW_MODE:-system}" -e D5_TRACE="${D5_TRACE:-0}" -e D4_TIMEOUT="${D4_TIMEOUT:-1800}" -e H1_TIMEOUT="${H1_TIMEOUT:-1800}" -e P1_TIMEOUT="${P1_TIMEOUT:-1800}" -e PIECE="${PIECE:-}" -e RUN="${RUN:-}" -e K1_TIMEOUT="${K1_TIMEOUT:-1800}" -e E1_TIMEOUT="${E1_TIMEOUT:-1800}" -e SOUND_DEB="$SOUND_DEB" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
   set -o pipefail
   pass=0
@@ -376,6 +381,7 @@ MSYS_NO_PATHCONV=1 docker run --rm "${PREVIEW[@]}" -e RUNS="$RUNS" -e BOOT_TIMEO
     [ "$ONLY" = D5 ] && bash /k/d5.sh
     [ "$ONLY" = D7 ] && bash /k/d7.sh
     [ "$ONLY" = D6 ] && bash /k/d6.sh
+    [ "$ONLY" = D8 ] && bash /k/d8.sh
     [ "$ONLY" = V1 ] && bash /k/v1.sh
     [ "$ONLY" = U1 ] && bash /k/u1.sh
     [ "$ONLY" = A1 ] && bash /k/a1.sh

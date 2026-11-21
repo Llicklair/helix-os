@@ -43,6 +43,12 @@
 //! ampliacion.md, I1: a virtio-blk disk says first what is on it (its driver's PROBED), and a
 //! disk with Hélix's partitions has the system and the data volume on it, found by their types:
 //! one driver serving both file servers (partitions.rs).
+//!
+//! ampliacion.md, D8: a third volume, MEDIA, a USB stick: its driver is the xHCI one (D5), its
+//! file server `fat` (FAT32 and exFAT), started by media.rs when a stick comes, at /media/<name>.
+//! Its handles carry MEDIA_HANDLE and the number of the mount (one of a stick before gives EIO),
+//! its inodes MEDIA_INODES, and none of its pages is kept. Pulled out, its server stops: what
+//! waited gets EIO, and what asks after it too.
 
 // I1: what a probe found, and the volumes of a disk with partitions.
 #[path = "partitions.rs"]
@@ -78,10 +84,40 @@ use protocol::{
 /// volume is.
 pub const SYSTEM: usize = 0;
 pub const DATA: usize = 1;
-const VOLUMES: usize = 2;
+/// D8: a USB stick.
+pub const MEDIA: usize = 2;
+const VOLUMES: usize = 3;
 const HOME: &[u8] = b"/home";
 /// V1: a handle of the data volume's server, as the kernel gives it out.
 const DATA_HANDLE: u64 = 1 << 40;
+/// D8: a handle of the stick's server, and the mount it is of (its low 6 bits).
+const MEDIA_HANDLE: u64 = 1 << 41;
+const MOUNT_SHIFT: u32 = 42;
+const MOUNT_BITS: u64 = 0x3f;
+/// D8: the stick's inodes, as the kernel gives them out (another st_dev, linux.rs).
+pub const MEDIA_INODES: u64 = 1 << 61;
+
+/// D8: where the stick is mounted (/media/<name>), and the number of the mount.
+struct Mount {
+    prefix: Vec<u8>,
+    number: u64,
+}
+
+static MOUNT: Global<Option<Mount>> = Global::new(None);
+
+fn mount() -> Option<&'static Mount> {
+    unsafe { (*MOUNT.get()).as_ref() }
+}
+
+/// D8: the tag a stick's handles carry now (none mounted: one no handle has).
+fn mount_tag() -> u64 {
+    mount().map_or(MOUNT_BITS + 1, |m| m.number & MOUNT_BITS)
+}
+
+/// Whether `path` is `prefix` or below it.
+fn under(path: &[u8], prefix: &[u8]) -> bool {
+    path.starts_with(prefix) && matches!(path.get(prefix.len()), None | Some(b'/'))
+}
 
 /// The disk of hito N5: QEMU's virtio-blk, the modern (virtio 1.0) one.
 const VIRTIO_VENDOR: u16 = 0x1af4;
@@ -175,11 +211,11 @@ const HOLDER: u64 = 0;
 /// answer. No more than the server has (64): a fixed table, never the heap.
 static TO_CLOSE: Global<([u64; 64], usize)> = Global::new(([0; 64], 0));
 
-static DISKS: Global<[Option<Disk>; VOLUMES]> = Global::new([None, None]);
+static DISKS: Global<[Option<Disk>; VOLUMES]> = Global::new([None, None, None]);
 /// The channels the kernel takes the servers' answers from (u16::MAX before each starts):
 /// apart from DISKS, because every send looks at them.
 #[unsafe(link_section = ".data.hot")]
-static LISTENING: [AtomicU16; VOLUMES] = [AtomicU16::new(u16::MAX), AtomicU16::new(u16::MAX)];
+static LISTENING: [AtomicU16; VOLUMES] = [AtomicU16::new(u16::MAX), AtomicU16::new(u16::MAX), AtomicU16::new(u16::MAX)];
 
 /// The system's volume.
 fn disk() -> Option<&'static mut Disk> {
@@ -202,24 +238,27 @@ pub fn data_volume() -> bool {
 }
 
 /// V1: the volume `path` (absolute) is on: /home and what is below it are the data volume's,
-/// if there is one.
+/// if there is one. D8: /media/<name> and below, the stick's, while it is mounted.
 pub fn volume_of(path: &[u8]) -> usize {
-    let below = path.starts_with(HOME) && matches!(path.get(HOME.len()), None | Some(b'/'));
-    if below && data_volume() { DATA } else { SYSTEM }
+    if mount().is_some_and(|m| under(path, &m.prefix)) {
+        return MEDIA;
+    }
+    if under(path, HOME) && data_volume() { DATA } else { SYSTEM }
 }
 
-/// V1: a path of the data volume as its server sees it, from its own root.
-fn from_home(path: &[u8]) -> Vec<u8> {
-    match &path[HOME.len()..] {
+/// V1: a path of the data volume as its server sees it, from its own root (D8: or the stick's).
+fn from_home(path: &[u8], root: &[u8]) -> Vec<u8> {
+    match &path[root.len()..] {
         b"" => b"/".to_vec(),
         rest => rest.to_vec(),
     }
 }
 
-/// V1: the path (or the two of RENAME and SYMLINK) of a request for the data volume, as its
-/// server sees it. A link's target stays as it is.
-fn inside_data(op: u8, path: &[u8]) -> Vec<u8> {
-    let strip = |p: &[u8]| if volume_of(p) == DATA { from_home(p) } else { p.to_vec() };
+/// V1: the path (or the two of RENAME and SYMLINK) of a request for volume `v` (the data volume's,
+/// or D8 the stick's), as its server sees it. A link's target stays as it is.
+fn inside_data(v: usize, op: u8, path: &[u8]) -> Vec<u8> {
+    let root: Vec<u8> = if v == MEDIA { mount().map_or(Vec::new(), |m| m.prefix.clone()) } else { HOME.to_vec() };
+    let strip = |p: &[u8]| if volume_of(p) == v { from_home(p, &root) } else { p.to_vec() };
     if op != op::RENAME && op != op::SYMLINK {
         return strip(path);
     }
@@ -236,14 +275,18 @@ fn inside_data(op: u8, path: &[u8]) -> Vec<u8> {
 /// V1: which volume a request goes to: by its path (a link's own, for SYMLINK), by its handle,
 /// and SYNC with neither to the data volume; anything else to the system's.
 fn route(request: &Request, path: Option<&[u8]>) -> usize {
-    if !data_volume() {
-        return SYSTEM;
-    }
     if let Some(path) = path {
         let mut parts = path.splitn(2, |&c| c == 0);
         let first = parts.next().unwrap_or(path);
         let key = if request.op == op::SYMLINK { parts.next().unwrap_or(first) } else { first };
         return volume_of(key);
+    }
+    // D8: a handle of the stick's server.
+    if request.handle & MEDIA_HANDLE != 0 {
+        return MEDIA;
+    }
+    if !data_volume() {
+        return SYSTEM;
     }
     if request.handle & DATA_HANDLE != 0 || (request.op == op::SYNC && request.handle == 0) { DATA } else { SYSTEM }
 }
@@ -257,7 +300,7 @@ fn confinement_inside_data(text: &[u8]) -> Vec<u8> {
         let inside = if place == b"/" {
             b"/".to_vec()
         } else if place.starts_with(HOME) && matches!(place.get(HOME.len()), None | Some(b'/')) {
-            from_home(place)
+            from_home(place, HOME)
         } else {
             continue;
         };
@@ -532,7 +575,9 @@ pub fn tasks() -> (u64, u64) {
 /// Whether the kernel takes the messages sent to `channel` (the server's answers).
 #[inline(always)]
 pub fn listens(channel: u16) -> bool {
-    LISTENING[SYSTEM].load(Ordering::Relaxed) == channel || LISTENING[DATA].load(Ordering::Relaxed) == channel
+    LISTENING[SYSTEM].load(Ordering::Relaxed) == channel
+        || LISTENING[DATA].load(Ordering::Relaxed) == channel
+        || LISTENING[MEDIA].load(Ordering::Relaxed) == channel
 }
 
 /// An answer of a file server, on `channel`: its slot gets it, and whoever waits runs.
@@ -575,7 +620,7 @@ pub fn answer(channel: u16, m: &Message) {
         op::SNAPSHOT => true,
         _ => false,
     };
-    if ours && forgets {
+    if ours && forgets && v != MEDIA {
         forget_changed(v, &d.frames[s]);
     }
     match *slot {
@@ -752,9 +797,16 @@ fn send_to(
     lend: &[u64],
     data: &[u8],
 ) -> Result<u8, NotSent> {
-    let inside = if v == DATA { path.map(|p| inside_data(request.op, p)) } else { None };
+    let inside = if v != SYSTEM { path.map(|p| inside_data(v, request.op, p)) } else { None };
     let path = inside.as_deref().or(path);
-    request.handle &= !DATA_HANDLE;
+    // D8: a handle of a stick before this one, or of one pulled out: EIO.
+    if v == MEDIA && request.handle & MEDIA_HANDLE != 0 && request.handle >> MOUNT_SHIFT & MOUNT_BITS != mount_tag() {
+        return Err(NotSent::Down);
+    }
+    if v == MEDIA {
+        crate::media::tick_clock();
+    }
+    request.handle &= !(DATA_HANDLE | MEDIA_HANDLE | MOUNT_BITS << MOUNT_SHIFT);
     without_interrupts(|| {
         flush_closes();
         let d = volume(v).ok_or(NotSent::Down)?;
@@ -857,11 +909,22 @@ fn flush_closes() {
     while i > 0 {
         i -= 1;
         let handle = handles[i];
-        if let Some(d) = volume(if handle & DATA_HANDLE != 0 { DATA } else { SYSTEM }) {
+        let v = if handle & MEDIA_HANDLE != 0 {
+            MEDIA
+        } else if handle & DATA_HANDLE != 0 {
+            DATA
+        } else {
+            SYSTEM
+        };
+        // D8: one of a stick before this one, or of one pulled out, has nothing to close.
+        let stale = v == MEDIA
+            && (handle >> MOUNT_SHIFT & MOUNT_BITS != mount_tag()
+                || !volume(MEDIA).is_some_and(|d| sched::running(d.fs)));
+        if let Some(d) = volume(v).filter(|_| !stale) {
             if ipc::queued(d.to_fs) == ipc::QUEUE {
                 continue;
             }
-            let handle = handle & !DATA_HANDLE;
+            let handle = handle & !(DATA_HANDLE | MEDIA_HANDLE | MOUNT_BITS << MOUNT_SHIFT);
             let close = Request {
                 op: op::CLOSE,
                 slot: NO_SLOT,
@@ -892,6 +955,10 @@ pub fn collect(slot: u8) -> Option<i64> {
             // V1: a handle of the data volume's server, marked.
             Slot::Answered { result, .. } if v == DATA && result >= 0 && matches!(d.ops[s], op::OPEN | op::CREATE) => {
                 Some(result | DATA_HANDLE as i64)
+            }
+            // D8: a handle of the stick's server, with the mount it is of.
+            Slot::Answered { result, .. } if v == MEDIA && result >= 0 && matches!(d.ops[s], op::OPEN | op::CREATE) => {
+                Some(result | (MEDIA_HANDLE | mount_tag() << MOUNT_SHIFT) as i64)
             }
             Slot::Answered { result, .. } => Some(result),
             _ => None,
@@ -932,6 +999,9 @@ pub fn attributes(slot: u8) -> Attributes {
     if v == DATA {
         a.inode |= VOLUME_INODES;
     }
+    if v == MEDIA {
+        a.inode |= MEDIA_INODES;
+    }
     a
 }
 
@@ -943,12 +1013,13 @@ pub fn resolved_path(slot: u8) -> Vec<u8> {
     let page = unsafe { core::slice::from_raw_parts(memory::virt(d.frames[slot][0]), PAGE as usize) };
     let rest = &page[ATTRIBUTES..];
     let path = rest[..rest.iter().position(|&c| c == 0).unwrap_or(0)].to_vec();
-    // V1: a path of the data volume, from the system's root.
+    // V1: a path of the data volume, from the system's root (D8: or of the stick).
+    let root: Vec<u8> = if v == MEDIA { mount().map_or(Vec::new(), |m| m.prefix.clone()) } else { HOME.to_vec() };
     match path.as_slice() {
         b"" => path,
         _ if v == SYSTEM => path,
-        b"/" => HOME.to_vec(),
-        _ => [HOME, path.as_slice()].concat(),
+        b"/" => root,
+        _ => [root.as_slice(), path.as_slice()].concat(),
     }
 }
 
@@ -1187,4 +1258,106 @@ pub fn ended(id: u64) {
             }
         }
     });
+}
+
+/// D8: a USB stick's volume: its file server `fat` started on the driver's channels, with the
+/// parameters page (media-protocol.rs) that media.rs fills, for mount `mount`. The volume's own
+/// channels and slots are made once, with the first stick, and kept for the next ones.
+pub fn start_media(to_driver: u16, from_driver: u16, params: u64, mount: u64) -> Result<(), &'static str> {
+    if volume(MEDIA).is_none() {
+        let mut d = new_disk_on(u16::MAX, to_driver, from_driver, u16::MAX)?;
+        for slot in d.frames.iter_mut() {
+            for frame in slot.iter_mut() {
+                *frame = memory::alloc_frame().ok_or("out of memory")?;
+                unsafe { core::ptr::write_bytes(memory::virt(*frame), 0, PAGE as usize) };
+            }
+        }
+        d.to_fs = channel()?;
+        d.answers = channel()?;
+        LISTENING[MEDIA].store(d.answers, Ordering::Relaxed);
+        without_interrupts(|| unsafe { (*DISKS.get())[MEDIA] = Some(d) });
+    }
+    let d = volume(MEDIA).unwrap();
+    // What the last server never took.
+    while ipc::pop(d.to_fs).is_some() {}
+    let mut pages = Vec::new();
+    for (s, slot) in d.frames.iter().enumerate() {
+        for (p, &frame) in slot.iter().enumerate() {
+            pages.push((protocol::slot_at(s) + p as u64 * PAGE, frame, USER | WRITABLE | NO_EXECUTE | BORROWED));
+        }
+    }
+    pages.push((crate::media::protocol_media::PARAMS_AT, params, USER | NO_EXECUTE | BORROWED));
+    let fs = task::spawn_with(
+        "fat",
+        programs::FAT,
+        mount,
+        false,
+        &[
+            Cap { channel: d.to_fs, rights: RECEIVE },
+            Cap { channel: d.answers, rights: SEND },
+            Cap { channel: d.to_driver, rights: SEND },
+            Cap { channel: d.from_driver, rights: RECEIVE },
+        ],
+        &pages,
+    )?;
+    without_interrupts(|| {
+        d.fs = fs;
+        d.told.clear();
+    });
+    Ok(())
+}
+
+/// D8: the stick's file server's task (0: none).
+pub fn media_tasks() -> (u64, u64) {
+    volume(MEDIA).map_or((0, 0), |d| (d.driver, d.fs))
+}
+
+/// D8: the stick's volume is at `prefix` (/media/<name>) from now on, as mount `number`.
+pub fn media_mounted(prefix: Vec<u8>, number: u64) {
+    without_interrupts(|| unsafe { *MOUNT.get() = Some(Mount { prefix, number }) });
+}
+
+/// D8: the stick's server stops (pulled out, or ejected): what waited for its answer gets EIO.
+/// With `unmount`, /media/<name> is the system's again; without, it stays the stick's, and gives
+/// EIO, until the stick comes back or is ejected.
+pub fn stop_media(unmount: bool) {
+    let Some(d) = volume(MEDIA) else { return };
+    let fs = d.fs;
+    without_interrupts(|| {
+        let root = sched::root_of(fs);
+        for s in 0..SLOTS {
+            if !d.loans[s].is_empty() {
+                let lent = core::mem::take(&mut d.loans[s]);
+                if let Some(root) = root {
+                    for i in 0..lent.len() {
+                        memory::release(root, loan_at(s) + i as u64 * PAGE);
+                    }
+                }
+                if let Some((inode, first)) = d.fills[s].take() {
+                    for (i, &frame) in lent.iter().enumerate() {
+                        kept_pages().remove(&(inode, first + i as u64));
+                        memory::let_go(frame);
+                    }
+                }
+            }
+            match d.slots[s] {
+                Slot::Waiting { owner, tag } => {
+                    d.slots[s] = Slot::Answered { owner, tag, result: -EIO };
+                    sched::wake_task(owner);
+                }
+                Slot::Abandoned { .. } => d.slots[s] = Slot::Free,
+                _ => {}
+            }
+        }
+        d.told.clear();
+        if unmount {
+            unsafe { *MOUNT.get() = None };
+        }
+    });
+    if fs != 0 && sched::running(fs) {
+        sched::end(fs);
+    }
+    if fs != 0 {
+        let _ = sched::reap(fs);
+    }
 }

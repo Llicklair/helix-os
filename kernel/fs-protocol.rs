@@ -185,6 +185,12 @@ pub mod op {
     /// read from the disk and not from the cache. The bytes read (0 past the end). Only the
     /// kernel's own (its credentials 0): what the installer copies.
     pub const RAW: u8 = 43;
+    /// ampliacion.md, D8: what the volume is (a USB stick's `fat` server): a `Medium` of
+    /// media-protocol.rs in the slot's data, its file system, label and serial number.
+    pub const MEDIUM: u8 = 44;
+    /// D8: everything written is on the stick and it is marked clean; from then on the server
+    /// answers IO to everything. BUSY if something is open, unless `length` is 1.
+    pub const UNMOUNT: u8 = 45;
 }
 
 /// One snapshot in SNAPSHOTS's answer (and in the disk's list, docs/helixfs.md).
@@ -439,6 +445,9 @@ pub struct Attributes {
     pub size: u64,
     pub mtime: i64,
     pub mtime_ns: u32,
+    /// ampliacion.md, D8: the 512-byte blocks it takes (st_blocks), for a server whose files take
+    /// more than their size rounded up to pages (FAT: to clusters); 0, that rounding.
+    pub blocks: u32,
 }
 
 pub const ATTRIBUTES: usize = 48;
@@ -477,6 +486,7 @@ impl Attributes {
         b[24..32].copy_from_slice(&self.size.to_le_bytes());
         b[32..40].copy_from_slice(&self.mtime.to_le_bytes());
         b[40..44].copy_from_slice(&self.mtime_ns.to_le_bytes());
+        b[44..48].copy_from_slice(&self.blocks.to_le_bytes());
         b
     }
 
@@ -492,6 +502,7 @@ impl Attributes {
             size: u64_at(24),
             mtime: u64_at(32) as i64,
             mtime_ns: u32_at(40),
+            blocks: u32_at(44),
         }
     }
 }
