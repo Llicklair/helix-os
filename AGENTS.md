@@ -59,6 +59,8 @@ ONLY=H1 RUNS=0 bash kernel/run.sh               # Intel HD Audio, en Hélix y en
 python ui/test/greeter_test.py; python ui/test/settings_test.py; python ui/test/files_test.py   # la entrada, los ajustes y los ficheros, en Edge
 python ui/test/terminal_test.py; python ui/test/install_test.py --browser                       # la terminal (serve.py en un contenedor) y el instalador
 bash kernel/c1-host.sh                          # C1 en un contenedor: helix-display con wev, weston y una ventana de GTK 3
+bash kernel/o1-host.sh                          # O1 en un contenedor: la calculadora y el editor de GNOME, el bus y el portapapeles
+ONLY=O1 RUNS=0 bash kernel/run.sh               # O1: los dos programas de GNOME en Hélix y en Linux, y las fotos comparadas
 rustc --edition 2024 --test kernel/helix-user/src/bin/hda/tests.rs --out-dir target/hda-tests && target/hda-tests/tests -q   # H1, lo que no toca hardware
 rustc --edition 2024 --test kernel/accounts-test.rs --out-dir target/accounts-tests && target/accounts-tests/accounts-test -q   # U2, mezclar las cuentas
 (cd kernel && cargo test -q -p helix-install)   # I1: GPT, CRC32, FAT32, el volumen de datos, PBKDF2
@@ -547,6 +549,14 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     anfitrión). El escritorio es la ventana de `app_id` `helix-desktop`. Su control,
     `$XDG_RUNTIME_DIR/helix-display.ctl`, una orden por línea (`list`, `focus`, `minimize`,
     `maximize`, `close`, `area`, `top`, `watch`). `HELIX_DISPLAY_INPUT` es una FIFO solo para pruebas.
+  - O1, GNOME: el portapapeles es `helix-display/src/data.rs` (`wl_data_device_manager` 3, sin
+    arrastrar); el descriptor de `receive` va tal cual al dueño (`send`), y `helix-display ctl
+    selection` lee la selección como texto. El bus de sesión lo arranca `helix-session` (`bus.rs`):
+    `dbus-daemon` en `/tmp/run-<uid>/bus` (lo abre a 0777, la sesión lo cierra a 0700), y
+    `helix-session --bus` es lo mismo, solo, para las pruebas. La sesión da también `GTK_A11Y=none`,
+    `NO_AT_BRIDGE=1`, `GSETTINGS_BACKEND=keyfile` y `GSK_RENDERER=cairo`. Los `*.gschema.override` de
+    `kernel/apps/` los compila `n13-build.sh` (el de O1 deja la calculadora sin bajar monedas, R9).
+    `kernel/o1-host.sh` prueba los dos programas en un contenedor; `ONLY=O1 RUNS=0` arranca la prueba.
   - H1 y S2, el sonido: `sound.rs` elige la tarjeta (virtio-sound primero; si no, la primera PCI
     de clase 04/03, con el driver `hda`), y `system::start` la arranca. El volumen lo aplica
     `helix-sound` (`HVOL`). En QEMU, `hda-output` va con `mixer=off`, o las muestras no son
