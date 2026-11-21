@@ -59,6 +59,8 @@ ONLY=H1 RUNS=0 bash kernel/run.sh               # Intel HD Audio, en Hélix y en
 python ui/test/greeter_test.py; python ui/test/settings_test.py; python ui/test/files_test.py   # la entrada, los ajustes y los ficheros, en Edge
 python ui/test/terminal_test.py; python ui/test/install_test.py --browser                       # la terminal (serve.py en un contenedor) y el instalador
 bash kernel/c1-host.sh                          # C1 en un contenedor: helix-display con wev, weston y una ventana de GTK 3
+bash kernel/j1-host.sh                          # J1 en un contenedor: helix-web sobre helix-display contra los servidores HTTPS de j1.py
+ONLY=J1 RUNS=0 bash kernel/run.sh               # J1: el navegador en Hélix y en Linux, con HTTPS de fuera y la captura del cable
 rustc --edition 2024 --test kernel/helix-user/src/bin/hda/tests.rs --out-dir target/hda-tests && target/hda-tests/tests -q   # H1, lo que no toca hardware
 rustc --edition 2024 --test kernel/accounts-test.rs --out-dir target/accounts-tests && target/accounts-tests/accounts-test -q   # U2, mezclar las cuentas
 (cd kernel && cargo test -q -p helix-install)   # I1: GPT, CRC32, FAT32, el volumen de datos, PBKDF2
@@ -547,6 +549,13 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     anfitrión). El escritorio es la ventana de `app_id` `helix-desktop`. Su control,
     `$XDG_RUNTIME_DIR/helix-display.ctl`, una orden por línea (`list`, `focus`, `minimize`,
     `maximize`, `close`, `area`, `top`, `watch`). `HELIX_DISPLAY_INPUT` es una FIFO solo para pruebas.
+  - J1, el navegador (`kernel/helix-web/web.c`): se compila con el quiosco (`n13-build.sh`). En
+    WebKitGTK 2.52 `enable-hyperlink-auditing` no hace nada: los `ping` de los enlaces y los
+    *beacons* los para una regla de contenido (`block_pings`), y sin ella no arranca. Un certificado
+    malo solo pasa por los ficheros de la persona (`~/.config/helix-web/anchors.pem` y
+    `exceptions`); el almacén del sistema es el `ca-certificates.crt` que hace `n13-build.sh`.
+    `kernel/j1.sh` cambia el `/etc/resolv.conf` del contenedor mientras corre (el DNS de QEMU le
+    pregunta a él) y lo devuelve al acabar. En el anfitrión: `bash kernel/j1-host.sh`.
   - H1 y S2, el sonido: `sound.rs` elige la tarjeta (virtio-sound primero; si no, la primera PCI
     de clase 04/03, con el driver `hda`), y `system::start` la arranca. El volumen lo aplica
     `helix-sound` (`HVOL`). En QEMU, `hda-output` va con `mixer=off`, o las muestras no son

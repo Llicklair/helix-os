@@ -832,6 +832,16 @@ contraseñas, varias ventanas (cada `helix-web` es una), y que el escritorio le 
 - **En el anfitrión, antes**: `helix-web` en un contenedor de Ubuntu contra los mismos servidores y
   `helix-display` (como `c1-host.sh`), en `kernel/j1-host.sh`.
 
+**Nota** (2026-11-21, al construirlo, antes de la prueba de arranque): en WebKitGTK 2.52
+`enable-hyperlink-auditing` está obsoleto y **no hace nada** («is deprecated and does nothing», dice
+al ponerlo): en `kernel/j1-host.sh`, el clic en «Siguiente» mandó `POST /ping` al servidor. Así que
+los `ping` no se apagan con ese ajuste, sino con una regla de contenido de WebKit
+(`WebKitUserContentFilter`, `{"trigger": {"url-filter": ".*", "resource-type": ["ping"]},
+"action": {"type": "block"}}`), que para también los *beacons* (`navigator.sendBeacon`, del mismo
+tipo). Se compila al arrancar en la carpeta de la sesión (`$XDG_RUNTIME_DIR/helix-web`) y, si no se
+puede, `helix-web` no arranca: sin ella saldría lo que nadie pidió. Con la regla, el servidor ya no
+recibió ningún `ping`. El criterio no cambia.
+
 ### D8 · Memorias USB
 
 Almacenamiento masivo USB (clase 08, Bulk-Only, órdenes SCSI) en el driver de xHCI de D5, y FAT32
