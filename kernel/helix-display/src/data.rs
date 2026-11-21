@@ -10,7 +10,7 @@
 //! The pure part (`Clipboard`: which sources there are, the selection, which offer stands for
 //! what) has its tests on the host; the protocol's part is an `impl Server`, as the seat's.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 use std::os::fd::RawFd;
 use std::os::unix::net::UnixStream;
@@ -44,9 +44,22 @@ pub struct Clipboard {
     /// The next number each client's server-made objects take: one after the other, as
     /// libwayland's map wants them.
     next: HashMap<usize, u32>,
+    /// The clients that were offered a selection: only they are told when there is none (a
+    /// program that never saw one hears nothing, as with Weston).
+    told: HashSet<usize>,
 }
 
 impl Clipboard {
+    /// Client `c` is offered the selection there is now.
+    pub fn tell(&mut self, c: usize) {
+        self.told.insert(c);
+    }
+
+    /// Whether client `c` holds an offer, which it is now to be told is no more.
+    pub fn untell(&mut self, c: usize) -> bool {
+        self.told.remove(&c)
+    }
+
     pub fn new_source(&mut self, s: SourceId) {
         self.sources.insert(s, Vec::new());
     }
@@ -98,6 +111,7 @@ impl Clipboard {
         self.offers.retain(|o, _| o.0 != c);
         self.devices.remove(&c);
         self.next.remove(&c);
+        self.told.remove(&c);
         if self.selection.is_some_and(|s| s.0 == c) {
             self.selection = None;
             return true;
@@ -172,9 +186,10 @@ impl Server {
                 let (d, _seat) = (a.u()?, a.u()?);
                 self.client(c).new_object(d, Kind::DataDevice, version, 0)?;
                 self.clipboard.add_device(c, d, version);
-                // It may paste at once if it has the keyboard.
-                if self.keyboard.is_some_and(|k| k.0 == c) {
+                // It may paste at once if it has the keyboard (and there is something to paste).
+                if self.keyboard.is_some_and(|k| k.0 == c) && self.clipboard.selection().is_some() {
                     self.offer_to_device(c, d, version);
+                    self.clipboard.tell(c);
                 }
             }
             (Kind::DataSource, 0) => {
@@ -264,13 +279,24 @@ impl Server {
 
     /// The selection there is, to every wl_data_device of client `c` (it is to get the
     /// keyboard: before wl_keyboard.enter).
+    /// Without a selection, only a client that holds an offer is told so (`selection` empty).
     pub(crate) fn offer_selection(&mut self, c: usize) {
         if !self.clients.get(c).is_some_and(|x| x.is_some()) {
             return;
         }
-        for (d, v) in self.clipboard.devices(c) {
+        let devices = self.clipboard.devices(c);
+        if self.clipboard.selection().is_none() {
+            if self.clipboard.untell(c) {
+                for (d, v) in devices {
+                    self.offer_to_device(c, d, v);
+                }
+            }
+            return;
+        }
+        for (d, v) in devices {
             self.offer_to_device(c, d, v);
         }
+        self.clipboard.tell(c);
     }
 
     /// The selection changed: the program with the keyboard hears of it.
@@ -420,6 +446,19 @@ mod tests {
         assert!(k.client_gone(2));
         assert_eq!(k.selection(), None);
         assert_eq!(k.types((2, 4)), [] as [String; 0]);
+    }
+
+    #[test]
+    fn told_only_once() {
+        let mut k = Clipboard::default();
+        // A client never offered anything is not told there is nothing.
+        assert!(!k.untell(1));
+        k.tell(1);
+        assert!(k.untell(1));
+        assert!(!k.untell(1));
+        k.tell(2);
+        k.client_gone(2);
+        assert!(!k.untell(2));
     }
 
     #[test]
