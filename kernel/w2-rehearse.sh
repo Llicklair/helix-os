@@ -29,7 +29,7 @@ MSYS_NO_PATHCONV=1 docker run --rm --privileged -v "$OUT:/out" -v "$K:/k:ro" hel
   LOG=/out/w2-rehearse/steps.log
   : > $LOG
   python3 -u /k/w2.py rehearse $R/tmp/w2in $R/tmp/w2fb $LOG /out/w2-rehearse/shot 3600 > /out/w2-rehearse/inject.log 2>&1 &
-  run() { chroot --userspec=1000:1000 --groups=1000 $R /usr/bin/env -i HELIX_DISPLAY_FB_FILE=/tmp/w2fb:1280x800 HELIX_DISPLAY_INPUT=/tmp/w2in /bin/sh /usr/share/helix/w2-steps.sh "$1" >> $LOG 2>&1; }
+  run() { chroot --userspec=1000:1000 --groups=1000 $R /usr/bin/busybox env -i HELIX_DISPLAY_FB_FILE=/tmp/w2fb:1280x800 HELIX_DISPLAY_INPUT=/tmp/w2in /bin/sh /usr/share/helix/w2-steps.sh "$1" >> $LOG 2>&1; }
   echo "HELIX-W2-LINUX: the rehearsal" >> $LOG
   shot=0
   for step in start dialog saved program input close; do

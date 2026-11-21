@@ -101,7 +101,8 @@ class Fifo:
              "ctrl": 29, "alt": 56, "f4": 62, "f11": 87, "f12": 88}
 
     def __init__(self, fifo, fb, size=(1280, 800)):
-        self.out = open(fifo, "wb", buffering=0)
+        # Read and write: it does not wait for helix-display to open it.
+        self.out = os.fdopen(os.open(fifo, os.O_RDWR), "wb", buffering=0)
         self.fb, self.size = fb, size
 
     def ev(self, kind, code, value):
