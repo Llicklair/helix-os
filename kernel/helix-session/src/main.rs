@@ -47,12 +47,14 @@ const ME: &str = "/usr/bin/helix-session";
 const ORIGIN: &str = "http://127.0.0.1:8090";
 const PORT: u16 = 8090;
 /// What Hélix's rules ask of WebKit (kernel/desktop.sh, hito N13): no JIT, Mesa's softpipe, Skia
-/// on the CPU, no DMA-BUF nor compositing, no GStreamer plugins.
-const KIOSK_ENV: [(&str, &str); 8] = [
+/// on one thread of the CPU, no DMA-BUF nor compositing, no GStreamer plugins: the same as
+/// kernel/n13-steps.sh's (ampliacion.md, Z1).
+const KIOSK_ENV: [(&str, &str); 9] = [
     ("JSC_useJIT", "0"),
     ("GALLIUM_DRIVER", "softpipe"),
     ("DRAW_USE_LLVM", "0"),
     ("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1"),
+    ("WEBKIT_SKIA_CPU_PAINTING_THREADS", "0"),
     ("WEBKIT_DISABLE_DMABUF_RENDERER", "1"),
     ("WEBKIT_DISABLE_COMPOSITING_MODE", "1"),
     ("GST_PLUGIN_SYSTEM_PATH_1_0", "/nonexistent"),

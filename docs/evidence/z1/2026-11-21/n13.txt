@@ -1,0 +1,22 @@
+n13-run.log:[n13] shot 1 taken (/tmp/n13-helix-1.ppm), F11
+n13-run.log:[n13] shot 2 taken; E2's input sent: a click at (1120, 420), keys [['h'], ['o'], ['l'], ['a']], a double click at (56, 85), F12
+n13-run.log:[n13] shot 3 taken (/tmp/n13-helix-3.ppm), F11
+n13-run.log:  HELIX-KERNEL: N13: Hélix's desktop on its own kernel (hito N13, kernel/n13.sh)
+n13-run.log:  HELIX-KERNEL: N13.4 Hélix's rules, no exceptions: PASS (while the desktop ran, the kernel refused 0 writable and executable page(s) and 0 executable mapping(s) not of a file of the sealed disk (none: ok); the page did not leave the machine, by its CSP and by the kiosk (ok); the steps ended well (ok))
+n13-run.log:  HELIX-KERNEL: N13.5 isolated: PASS (the web process killed (SIGKILL), the kiosk loaded the desktop again and it settled (ok); kernel/n13.sh compares the screenshot with E1's)
+n13-run.log:  HELIX-KERNEL: PASS
+n13-run.log:[n13] Hélix's boot: QEMU exit 33
+n13-run.log:[n13] /tmp/n13.cpio: 5514 entries, 480 MiB
+n13-linux-run.log:[n13] /tmp/n13.cpio: 5514 entries, 480 MiB
+n13-linux-run.log:[n13] shot 1 taken (/tmp/n13-linux-1.ppm), F11
+n13-linux-run.log:[n13] shot 2 taken; E2's input sent: a click at (1120, 420), keys [['h'], ['o'], ['l'], ['a']], a double click at (56, 85), F12
+n13-linux-run.log:[n13] shot 3 taken (/tmp/n13-linux-3.ppm), F11
+n13-linux-run.log:[n13] E1: the desktop's screenshots of Hélix and Linux are the same, byte for byte: yes
+n13-linux-run.log:[n13] E2: after the input, the screenshots the same (yes); Archivos open ('N13 helix-desktop: settled; windows: Seguridad, Archivos'); the note keeps "hola" on both (['N13 note: hola'] ['N13 note: hola'])
+n13-linux-run.log:[n13] E5: after the web process was killed, each system's screenshot is its E1's again: yes
+n13-linux-run.log:[n13] the 36 lines "N13 ..." of Hélix and the 37 of Linux are the same: NO
+n13-linux-run.log:[n13]   first difference, line 13: Hélix 'N13 helix-desktop: shell loaded: http://127.0.0.1:8090/?unlock&open=security', Linux 'N13 helix-desktop: could not read the page: Unsupported result type'
+n13-linux-run.log:[n13] E6, Hélix: N13-MEASURED kiosk starts: wall clock less time since boot +3.999 s, N13-MEASURED desktop loaded: wall clock less time since boot +4.000 s, N13-MEASURED end: wall clock less time since boot +4.000 s (ok)
+n13-linux-run.log:[n13] E6, Linux: N13-MEASURED kiosk starts: wall clock less time since boot +5.735 s, N13-MEASURED desktop loaded: wall clock less time since boot +5.735 s, N13-MEASURED end: wall clock less time since boot +5.735 s (NO)
+n13-linux-run.log:[n13] E8, Hélix: the desktop loaded 62.3 s after the kiosk started; the session took 537576 KiB of free memory
+n13-linux-run.log:[n13] E8, Linux: the desktop loaded 28.4 s after the kiosk started; the session took 61028 KiB of free memory

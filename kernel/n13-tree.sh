@@ -47,8 +47,9 @@ install -D -m 0644 "$K/helix-web/helix-web.desktop" "$DEST/usr/share/application
 install -D -m 0644 "$K/helix-web/helix-web.svg" "$DEST/usr/share/icons/hicolor/scalable/apps/helix-web.svg"
 mkdir -p "$DEST/usr/share/helix/ui"
 # Every file of the shell (its pages, styles, modules and their server, which imports the modules
-# of each area), but not the state a person keeps on the development machine (*.local.json).
-for f in "$OUT"/n13/ui/*.html "$OUT"/n13/ui/*.css "$OUT"/n13/ui/*.js "$OUT"/n13/ui/*.py "$OUT"/n13/ui/*.json; do
+# of each area, and its pictures: the wallpaper's helix, ampliacion.md Z1), but not the state a
+# person keeps on the development machine (*.local.json).
+for f in "$OUT"/n13/ui/*.html "$OUT"/n13/ui/*.css "$OUT"/n13/ui/*.js "$OUT"/n13/ui/*.py "$OUT"/n13/ui/*.json "$OUT"/n13/ui/*.png; do
   case "$f" in *.local.json) continue ;; esac
   cp "$f" "$DEST/usr/share/helix/ui/"
 done

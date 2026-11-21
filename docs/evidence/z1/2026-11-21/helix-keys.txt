@@ -1,0 +1,20 @@
+WAKES 124713 key 272 0 reached the kernel
+WAKES 124734 helix-display took 2 events of device 1
+WAKES 132799 key 35 1 reached the kernel
+WAKES 132805 helix-display took 2 events of device 0
+WAKES 132838 key 35 0 reached the kernel
+WAKES 132856 helix-display took 2 events of device 0
+WAKES 132902 key 24 1 reached the kernel
+WAKES 132927 helix-display took 2 events of device 0
+WAKES 132953 key 24 0 reached the kernel
+WAKES 132972 helix-display took 2 events of device 0
+WAKES 133005 key 38 1 reached the kernel
+WAKES 133021 helix-display took 2 events of device 0
+WAKES 133060 key 38 0 reached the kernel
+WAKES 133076 helix-display took 2 events of device 0
+WAKES 133107 key 30 1 reached the kernel
+WAKES 133124 helix-display took 2 events of device 0
+WAKES 133159 key 30 0 reached the kernel
+WAKES 133176 helix-display took 2 events of device 0
+WAKES 135001 note: "hola"
+WAKES 193099 helix-display took 3 events of device 1

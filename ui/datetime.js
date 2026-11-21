@@ -63,14 +63,23 @@ function tick(fresh) {
   for (const p of panels) p.tick?.();
   if (fresh) return;
   const changes = t?.next_change_ms && Date.now() >= t.next_change_ms;
-  if (changes || Date.now() - asked > 60000) refreshTime();
+  if (changes || Date.now() - asked >= 59000) refreshTime();
 }
 
-/** The clocks of the bar and the desktop: drawn every second from now on. */
+// ampliacion.md, Z1: the bar and the desktop say hours and minutes, so the clocks wake when a minute
+// begins; each second only while a panel that shows the seconds is open (Ajustes › Fecha y hora).
+let timer = null;
+function schedule() {
+  clearTimeout(timer);
+  const every = panels.size ? 1000 : 60000;
+  timer = setTimeout(() => { tick(false); schedule(); }, every - (Date.now() % every) + 20);
+}
+
+/** The clocks of the bar and the desktop: drawn now, and again at each minute. */
 export function initTime() {
   tick(true);
   refreshTime();
-  setInterval(() => tick(false), 1000);
+  schedule();
 }
 
 async function post(body) {
@@ -160,6 +169,7 @@ export function datetimePanel(el) {
   panels.add(box);
   box.draw();
   refreshTime();
+  schedule(); // its seconds, from now on
   return box;
 }
 

@@ -4,9 +4,11 @@
 # its test mode: helix-display, ui/serve.py and helix-kiosk, kept running. What they say goes to
 # /tmp/desktop-*.log.
 export PATH=/usr/bin:/bin HOME=/tmp/home XDG_RUNTIME_DIR=/tmp/run WAYLAND_DISPLAY=wayland-0 TZ=Europe/Madrid
-# What Hélix's rules ask of WebKit (docs/nucleo.md, N13): no JIT, Mesa's softpipe, Skia on the CPU.
+# What Hélix's rules ask of WebKit (docs/nucleo.md, N13): no JIT, Mesa's softpipe, Skia on one
+# thread of the CPU (the same as kernel/n13-steps.sh and helix-session's, ampliacion.md Z1).
 export JSC_useJIT=0 GALLIUM_DRIVER=softpipe DRAW_USE_LLVM=0 WEBKIT_SKIA_ENABLE_CPU_RENDERING=1 \
-  WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 GST_PLUGIN_SYSTEM_PATH_1_0=/nonexistent
+  WEBKIT_SKIA_CPU_PAINTING_THREADS=0 WEBKIT_DISABLE_DMABUF_RENDERER=1 WEBKIT_DISABLE_COMPOSITING_MODE=1 \
+  GST_PLUGIN_SYSTEM_PATH_1_0=/nonexistent
 busybox mkdir -p "$XDG_RUNTIME_DIR" "$HOME" /tmp/ui
 busybox chmod 700 "$XDG_RUNTIME_DIR"
 helix-display > /tmp/desktop-display.log 2>&1 &
