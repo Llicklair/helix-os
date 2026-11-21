@@ -25,6 +25,7 @@ Where the windows are comes from the steps' lines ("O1 helix-display: window APP
 the quick note is where n13.py clicks it.
 """
 import os
+import re
 import sys
 import time
 
@@ -39,11 +40,13 @@ PAUSE = 4
 
 
 def o1_lines(path):
+    """The lines "O1 ...", but how many input devices helix-display found, which is not compared
+    (as C1: Linux has the machine's PS/2 keyboard and mouse besides)."""
     out = []
     for raw in open(path, "rb").read().split(b"\n"):
         line = raw.strip(b"\r").decode("utf-8", "replace")
         if line.startswith("O1 "):
-            out.append(line)
+            out.append(re.sub(r", [0-9]+ input device\(s\)", "", line))
     return out
 
 

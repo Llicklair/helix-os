@@ -112,7 +112,7 @@ input_came() {
 # without where the pointer went or the keys (the host's input, not compared), and the windows.
 WM_LINES="ready on\|window \|wm: \|selection\|the work area"
 said() {
-  grep "$WM_LINES" "$DISPLAY_LOG" | busybox awk -v from="$1" 'NR >= from' | sed "s/^/O1 /"
+  grep "$WM_LINES" "$DISPLAY_LOG" | busybox awk -v from="$1" 'NR >= from' | sed "s/, [0-9]* input device(s)//; s/^/O1 /"
   helix-display ctl list | sed "s/^/O1 list: /"
 }
 mark() {
