@@ -596,7 +596,7 @@ def cpio(root, init, out):
     def entry(name, mode, body=b"", rdev=(0, 0)):
         nonlocal ino, data
         ino += 1
-        fields = [ino, mode, 0, 0, 2 if stat.S_ISDIR(mode) else 1, 0, len(body), 0, 0, rdev[0], rdev[1], len(name) + 1, 0]
+        fields = [ino, mode, 0, 0, 2 if stat.S_ISDIR(mode) else 1, 0, len(body), 0, 0, rdev[0], rdev[1], len(name.encode()) + 1, 0]
         data += ("070701" + "".join(f"{x:08x}" for x in fields)).encode() + name.encode() + b"\0"
         data += b"\0" * (-len(data) % 4)
         data += body + b"\0" * (-len(body) % 4)
