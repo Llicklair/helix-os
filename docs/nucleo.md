@@ -1461,6 +1461,10 @@ fijados antes de escribir el código). Hasta hoy `setsockopt` los tomaba y no ha
   de un socketpair sin nada da `EAGAIN` (`WouldBlock`) a los 0,2 s o más y antes de 2 s, y
   `getsockopt` da los mismos 200 ms. La línea es la misma en Linux y en Hélix, y N8.3 pide, como
   siempre, que todas digan «(yes)».
+- **Probado (2026-11-21, c2262ef)**, un arranque de `ONLY=BOTH` con `linux-check sockets`: en Hélix
+  acaba con 0 y sus 11 líneas, la nueva también, dicen «(yes)», byte a byte las mismas que en Linux
+  (comparadas a mano: `both.py` solo compara las líneas que empiezan por el nombre de la pieza).
+  Falta N8.3 dentro de la pasada completa.
 
 ## Hito N9 · lo que Wine pide a Linux (fijado el 2026-11-02, antes de construirlo)
 
