@@ -866,6 +866,10 @@ En Hélix, cuatro arranques de desarrollo (`ONLY=A3 RUNS=0`):
   `/home/.helix/programs` sin ningún SHA-256 de `hello`), y el disco sellado, igual byte a byte.
   Ningún GET se paró.
 
+Como la lista de A1 cambió por dentro (cada SHA-256 con su porqué, y sus líneas en el disco), se volvió
+a pasar `ONLY=A1`: A1.1 a A1.5 en sus dos arranques, la copia de `ana` corrió en el segundo sin
+aprobarla otra vez, y el disco sellado, igual tras los dos.
+
 Lo que pidieron los programas y Hélix no tiene: `rseq` (todos los de la glibc, como siempre),
 `getrusage` (`gpgv`) y `sendfile` (el `cp` de BusyBox, que sigue sin él): `ENOSYS`, y siguen bien.
 
