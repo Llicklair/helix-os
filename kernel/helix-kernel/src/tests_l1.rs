@@ -112,10 +112,13 @@ pub fn run(r: &mut Report) {
     let kept = loaded && until(300, || !kernel_text(settings).is_empty());
     let listing =
         out("/usr/bin/linux-check entra ana puerta-ana /usr/bin/busybox ls -ln /home/ana/.config/helix-desktop");
-    for line in listing.lines() {
+    // linux-check prints what the program said as a Rust string ({:?}): its lines are joined by
+    // «\n», two characters.
+    let lines: Vec<&str> = listing.split("\\n").flat_map(str::lines).collect();
+    for line in &lines {
         kprintln!("HELIX-L1: {line}");
     }
-    let theirs = listing.lines().any(|l| l.contains("setup.local.json") && l.split_whitespace().nth(2) == Some("1001"));
+    let theirs = lines.iter().any(|l| l.contains("setup.local.json") && l.split_whitespace().nth(2) == Some("1001"));
     r.check("L1", 3, "ana enters", started && loaded && hers && none_else && kept && theirs, format_args!(
         "her session started ({}) and her desktop loaded ({}); serve.py and helix-kiosk are uid 1001 ({}), none of them helix's ({}); her settings in {settings} ({}), hers ({})",
         ok(started), ok(loaded), ok(hers), ok(none_else), ok(kept), ok(theirs)));

@@ -36,6 +36,7 @@ use crate::net::{self, protocol::op as netop};
 use crate::sched;
 use crate::signals::{self, Info, SI_USER, SIGPIPE};
 use crate::syscall::{copy_from_user, copy_to_user, copy_user};
+use crate::trap::TICKS;
 
 const AF_UNIX: u64 = 1;
 const AF_INET: u64 = 2;
@@ -65,6 +66,7 @@ const EACCES: i64 = 13;
 const EAGAIN: i64 = 11;
 const EFAULT: i64 = 14;
 const EINVAL: i64 = 22;
+const EDOM: i64 = 33;
 const EMFILE: i64 = 24;
 const EPIPE: i64 = 32;
 const EAFNOSUPPORT: i64 = 97;
@@ -203,6 +205,65 @@ pub struct Socket {
     /// Hito N15: a TCP socket's bind address before it listens. 0.0.0.0 or a network address
     /// listens on the stack (network peers); 127.0.0.1 stays in the kernel.
     bind_addr: Option<([u8; 4], u16)>,
+    /// SO_RCVTIMEO and SO_SNDTIMEO (docs/nucleo.md, N8's note of 2026-11-21): how long a receive
+    /// and a send may wait, in microseconds as setsockopt gave them; 0, for ever; NO_WAIT, not at
+    /// all (negative seconds, as Linux).
+    rcv_timeout: u64,
+    snd_timeout: u64,
+}
+
+/// A socket's time limit that does not wait at all.
+const NO_WAIT: u64 = u64::MAX;
+
+/// When each receive or send that waits with a time limit gives up, by thread and socket number:
+/// the call is made again each time the thread wakes, as tty.rs keeps VTIME's.
+static DEADLINES: Global<BTreeMap<(u64, u64), u64>> = Global::new(BTreeMap::new());
+
+fn deadlines() -> &'static mut BTreeMap<(u64, u64), u64> {
+    unsafe { &mut *DEADLINES.get() }
+}
+
+/// A receive's or a send's step, with the socket's time limit: a call that would wait waits until
+/// its deadline at most, then gives EAGAIN, as Linux does; a call that ends forgets its deadline.
+/// A send that already sent part and waits for room (Step::Wrote) still waits for ever.
+fn timed(id: u64, socket: &Rc<RefCell<Socket>>, step: Step, receive: bool) -> Step {
+    let (limit, number) = {
+        let s = socket.borrow();
+        (if receive { s.rcv_timeout } else { s.snd_timeout }, s.number)
+    };
+    let key = (id, number);
+    match step {
+        Step::Block if limit != 0 => {
+            let now = TICKS.load(Ordering::Relaxed);
+            // Rounded up, and one more for the tick already going.
+            let wait = if limit == NO_WAIT { 0 } else { limit.saturating_mul(1_000).div_ceil(linux::NS_PER_TICK) + 1 };
+            // A deadline older than a whole wait is one a signal left behind: this is a new call.
+            let until = match deadlines().get(&key) {
+                Some(&u) if now < u.saturating_add(wait) => u,
+                _ => now.saturating_add(wait),
+            };
+            if now >= until {
+                deadlines().remove(&key);
+                socket.borrow_mut().waiting.retain(|&w| w != id);
+                return Step::Done(-EAGAIN);
+            }
+            deadlines().insert(key, until);
+            Step::BlockUntil(until)
+        }
+        Step::Done(_) => {
+            if !deadlines().is_empty() {
+                deadlines().remove(&key);
+            }
+            step
+        }
+        _ => step,
+    }
+}
+
+/// A time limit as getsockopt gives it, a struct timeval: for ever and not at all are both 0.
+fn timeval(us: u64) -> Vec<u8> {
+    let us = if us == NO_WAIT { 0 } else { us };
+    [((us / 1_000_000) as i64).to_le_bytes(), ((us % 1_000_000) as i64).to_le_bytes()].concat()
 }
 
 /// The abstract namespace: each name, and the socket bound to it.
@@ -299,6 +360,8 @@ impl Socket {
             port: 0,
             net: None,
             bind_addr: None,
+            rcv_timeout: 0,
+            snd_timeout: 0,
         }))
     }
 
@@ -906,15 +969,44 @@ pub fn name(p: &mut Task, id: u64, fd: u64, at: u64, len_at: u64, peer: bool) ->
     }
 }
 
-/// setsockopt(fd, level, name, value, len): the common ones are taken (and change nothing).
-pub fn setsockopt(p: &mut Task, fd: u64, level: u64, option: u64) -> i64 {
-    if let Err(e) = socket_of(p, fd) {
-        return e;
-    }
+/// setsockopt(fd, level, name, value, len): the common ones are taken (most change nothing);
+/// SO_RCVTIMEO and SO_SNDTIMEO keep their time (docs/nucleo.md, N8's note of 2026-11-21).
+pub fn setsockopt(p: &mut Task, fd: u64, level: u64, option: u64, value: u64, len: u64) -> i64 {
+    let socket = match socket_of(p, fd) {
+        Ok((_, s)) => s,
+        Err(e) => return e,
+    };
     match (level, option) {
+        // SO_RCVTIMEO, SO_SNDTIMEO: a struct timeval, as Linux checks it.
+        (SOL_SOCKET, 20 | 21) => {
+            if len < 16 {
+                return -EINVAL;
+            }
+            let mut tv = [0u8; 16];
+            if !copy_from_user(value, &mut tv) {
+                return -EFAULT;
+            }
+            let sec = i64::from_le_bytes(tv[..8].try_into().unwrap());
+            let usec = i64::from_le_bytes(tv[8..].try_into().unwrap());
+            if !(0..1_000_000).contains(&usec) {
+                return -EDOM;
+            }
+            let us = if sec < 0 {
+                NO_WAIT
+            } else {
+                (sec as u64).saturating_mul(1_000_000).saturating_add(usec as u64).min(NO_WAIT - 1)
+            };
+            let mut s = socket.borrow_mut();
+            if option == 20 {
+                s.rcv_timeout = us;
+            } else {
+                s.snd_timeout = us;
+            }
+            0
+        }
         // SO_REUSEADDR, SO_BROADCAST (hito N15, ping), SO_SNDBUF, SO_RCVBUF, SO_KEEPALIVE,
-        // SO_LINGER, SO_REUSEPORT, SO_PASSCRED, SO_RCVTIMEO, SO_SNDTIMEO
-        (SOL_SOCKET, 2 | 6 | 7 | 8 | 9 | 13 | 15 | 16 | 20 | 21) => 0,
+        // SO_LINGER, SO_REUSEPORT, SO_PASSCRED
+        (SOL_SOCKET, 2 | 6 | 7 | 8 | 9 | 13 | 15 | 16) => 0,
         // Hito N13: TCP_NODELAY and the keepalive's times, IP_TOS: nothing to change here.
         (IPPROTO_TCP, 1 | 4 | 5 | 6) | (0, 1) => 0,
         // Hito N15: IP_TTL, IP_PKTINFO, IP_MTU_DISCOVER, IP_RECVERR. glibc's resolver asks for
@@ -963,6 +1055,8 @@ pub fn getsockopt(p: &mut Task, fd: u64, level: u64, option: u64, at: u64, len_a
         (SOL_SOCKET, 7 | 8) => (INBOX as u32).to_le_bytes().to_vec(), // SO_SNDBUF, SO_RCVBUF
         (SOL_SOCKET, 30) => (matches!(s.state, State::Listening(_)) as u32).to_le_bytes().to_vec(),
         (SOL_SOCKET, 38) => 0u32.to_le_bytes().to_vec(), // SO_PROTOCOL
+        (SOL_SOCKET, 20) => timeval(s.rcv_timeout),      // SO_RCVTIMEO
+        (SOL_SOCKET, 21) => timeval(s.snd_timeout),      // SO_SNDTIMEO
         (SOL_SOCKET, 39) => ((if s.inet { AF_INET } else { AF_UNIX }) as u32).to_le_bytes().to_vec(), // SO_DOMAIN
         (SOL_SOCKET, 17) => {
             // SO_PEERCRED: who made the other end, and who it is (U1).
@@ -992,6 +1086,21 @@ pub struct Extra {
 /// send, sendto, sendmsg and write on `socket`: `buffers` (already checked readable), `done`
 /// bytes of which went already (the thread waited). Gives how many went in all, or waits.
 pub fn send(
+    p: &mut Task,
+    id: u64,
+    socket: &Rc<RefCell<Socket>>,
+    nonblocking: bool,
+    buffers: &[(u64, u64)],
+    flags: u64,
+    extra: Extra,
+    done: u64,
+) -> Step {
+    let step = send_now(p, id, socket, nonblocking, buffers, flags, extra, done);
+    timed(id, socket, step, false)
+}
+
+/// `send`, without its time limit.
+fn send_now(
     p: &mut Task,
     id: u64,
     socket: &Rc<RefCell<Socket>>,
@@ -1114,6 +1223,19 @@ pub struct Got {
 /// recv, recvfrom, recvmsg and read on `socket`, into `buffers` (already checked writable):
 /// what there is (a whole datagram, or bytes of a stream); 0 at the end; or the thread waits.
 pub fn recv(
+    id: u64,
+    socket: &Rc<RefCell<Socket>>,
+    nonblocking: bool,
+    buffers: &[(u64, u64)],
+    flags: u64,
+    got: &mut Got,
+) -> Step {
+    let step = recv_now(id, socket, nonblocking, buffers, flags, got);
+    timed(id, socket, step, true)
+}
+
+/// `recv`, without its time limit.
+fn recv_now(
     id: u64,
     socket: &Rc<RefCell<Socket>>,
     nonblocking: bool,
@@ -1661,6 +1783,20 @@ pub fn net_send(
     flags: u64,
     to: Option<([u8; 4], u16)>,
 ) -> Step {
+    let step = net_send_now(p, id, socket, nonblocking, buffers, flags, to);
+    timed(id, socket, step, false)
+}
+
+/// `net_send`, without its time limit.
+fn net_send_now(
+    p: &mut Task,
+    id: u64,
+    socket: &Rc<RefCell<Socket>>,
+    nonblocking: bool,
+    buffers: &[(u64, u64)],
+    flags: u64,
+    to: Option<([u8; 4], u16)>,
+) -> Step {
     let nonblocking = nonblocking || flags & MSG_DONTWAIT != 0;
     if let Some(step) = ensure_handle(p, id, socket) {
         return step;
@@ -1714,6 +1850,20 @@ pub struct NetGot {
 /// writable): a TCP stream's bytes (0 at the end), a whole UDP datagram, or a whole ICMP packet
 /// with its IPv4 header; or the thread waits.
 pub fn net_recv(
+    p: &mut Task,
+    id: u64,
+    socket: &Rc<RefCell<Socket>>,
+    nonblocking: bool,
+    buffers: &[(u64, u64)],
+    flags: u64,
+    got: &mut NetGot,
+) -> Step {
+    let step = net_recv_now(p, id, socket, nonblocking, buffers, flags, got);
+    timed(id, socket, step, true)
+}
+
+/// `net_recv`, without its time limit.
+fn net_recv_now(
     p: &mut Task,
     id: u64,
     socket: &Rc<RefCell<Socket>>,

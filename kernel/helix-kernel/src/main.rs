@@ -124,6 +124,8 @@ mod tests_u2;
 mod disks;
 mod tests_i1;
 mod tests_w2;
+// ampliacion.md, X1: the boot test of the programs of X11.
+mod tests_x1;
 
 use helix_bootinfo::{BootInfo, MAGIC};
 

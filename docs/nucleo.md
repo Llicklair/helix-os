@@ -1442,6 +1442,30 @@ En el anillo 0 siguen solo los 4 paquetes del repositorio, y nada de red.
   procesos que compartan la memoria con su padre (`CLONE_VM` sin `CLONE_THREAD`, como hace
   `posix_spawn`): `ENOSYS`.
 
+**Nota (2026-11-21): el plazo de un socket, `SO_RCVTIMEO` y `SO_SNDTIMEO`** (diseño y prueba
+fijados antes de escribir el código). Hasta hoy `setsockopt` los tomaba y no hacía nada con ellos;
+`helix-get` (A3, `docs/ampliacion.md`) se quedó así 900 s en una lectura de TCP, y Rust
+(`set_read_timeout`) y muchos programas de C cuentan con ellos.
+
+- **Diseño.** Cada socket guarda sus dos plazos como se los dan, en microsegundos (0: para
+  siempre), y los pasa a ticks, hacia arriba, al esperar. `setsockopt` lee el
+  `struct timeval` (16 bytes; menos: `EINVAL`; `tv_usec` fuera de 0 a 999 999: `EDOM`; segundos
+  negativos: no espera, como Linux) y `getsockopt` lo devuelve. Una recepción (`recv`, `recvfrom`,
+  `recvmsg`, `read`, local o de red) que esperaría, con plazo, espera como mucho hasta ese tick y
+  después da `EAGAIN`; un envío que no ha podido mandar nada, igual con el suyo. La hora límite se
+  guarda por hilo y socket, como la de `VTIME` de `tty.rs`: la llamada vuelve a hacerse cuando la
+  despiertan, y la que acaba la olvida. Una hora límite más vieja que un plazo entero es la de una
+  llamada que cortó una señal: la nueva empieza de cero. Un envío que ya mandó parte y espera sitio
+  sigue sin plazo (Linux daría lo mandado): queda dicho.
+- **Prueba.** `linux-check sockets` (N8.3) suma una línea: con `SO_RCVTIMEO` de 200 ms, una lectura
+  de un socketpair sin nada da `EAGAIN` (`WouldBlock`) a los 0,2 s o más y antes de 2 s, y
+  `getsockopt` da los mismos 200 ms. La línea es la misma en Linux y en Hélix, y N8.3 pide, como
+  siempre, que todas digan «(yes)».
+- **Probado (2026-11-21, c2262ef)**, un arranque de `ONLY=BOTH` con `linux-check sockets`: en Hélix
+  acaba con 0 y sus 11 líneas, la nueva también, dicen «(yes)», byte a byte las mismas que en Linux
+  (comparadas a mano: `both.py` solo compara las líneas que empiezan por el nombre de la pieza).
+  Falta N8.3 dentro de la pasada completa.
+
 ## Hito N9 · lo que Wine pide a Linux (fijado el 2026-11-02, antes de construirlo)
 
 **Antes de fijarlo se trazó Wine en Linux.** Se usó el `wine64` de Ubuntu 24.04

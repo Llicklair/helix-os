@@ -1,0 +1,26 @@
+# ampliacion.md, X1: the packages of Ubuntu 24.04 whose files Xwayland, xterm, xeyes, xev and xwininfo
+# open (kernel/x1-probe.sh), and the desktop's tree has not, as kernel/x1-debs.sh found them (2026-11-21).
+64bf085d16e504e9ed39b91d2a46748fb8881ad7f3603fbacef6c11c04aa7064 pool/main/libd/libdecor-0/libdecor-0-0_0.2.2-1build2_amd64.deb
+0c5d57211cac9659e7f4c856f5e1922c4a522fe8bcf5776e9707b2811f965702 pool/main/libf/libfontenc/libfontenc1_1.1.8-1build1_amd64.deb
+ad1edb5303574fee154e487947177e5bd15363aa71b92f78f5a2a7145fdb81c5 pool/main/libi/libice/libice6_1.0.10-1build3_amd64.deb
+1d27ebc381b499075a28c504be4d7d424c63b6866354736ac7f8d25813860cdf pool/main/libs/libsm/libsm6_1.2.3-1build3_amd64.deb
+3a3cd37160399ab235fdf2f13159fd288940abb9660e0ed1afb418b44c73d43a pool/main/libt/libtirpc/libtirpc3t64_1.3.4+ds-1.1build1_amd64.deb
+46c0dfbfeca19ba0773398d654b7e7225b178f26b414f0e2f8250519551bfb32 pool/main/libu/libutempter/libutempter0_1.2.1-3build1_amd64.deb
+7e2992d3a79fc05514dc5966558ee9c66a7214a47edf2a36017b9e2777528665 pool/main/u/util-linux/libuuid1_2.39.3-9ubuntu6.6_amd64.deb
+5cb70f7a8e7178e0bae4fd49eee49feaed623d2d821caf6ea5862b66f9e9630b pool/main/libx/libx11/libx11-data_1.8.7-1ubuntu0.1_all.deb
+2a9cdc82ecf566de76e05394efc604c9cced49e12c28b10e1ca101062b47bac0 pool/main/libx/libxaw/libxaw7_1.0.14-1build2_amd64.deb
+d028756c2a2059c7f034c5e39a4a121c3664ddd39ff69feca04d99329bcbdf7f pool/main/libx/libxcb/libxcb-damage0_1.15-1ubuntu2_amd64.deb
+ad57fed687ec9c2a4808b8e30ab1753d57daeddc9ad7fb883bfa0701f6da57c8 pool/main/libx/libxcb/libxcb-shape0_1.15-1ubuntu2_amd64.deb
+73215b31e1585e042aa2b9dc97cf4dfcfc6287fb0f6eca8bcab0b1f30a51c8e7 pool/main/libx/libxcvt/libxcvt0_0.1.2-1build1_amd64.deb
+e2ed49a20ccff6ffa52719a6cd118538e24c434d9035acd7fb736e7e4f8d6485 pool/main/libx/libxfont/libxfont2_2.0.6-1+deb13u1build0.24.04.2_amd64.deb
+b4f4f3255c0b8773b260c61cbe20ee7c63799cfc0e4e389fa58375dd480b093a pool/main/x/xft/libxft2_2.3.6-1build1_amd64.deb
+22ac5b7dca740e606261cebdfaf1a07738e92ad3d123570694374ddb4d5afea2 pool/main/libx/libxkbfile/libxkbfile1_1.1.0-1build4_amd64.deb
+05c13bce0e9a80139dfa72cc8e7a695b4f7d58b1884423929eade62179d99853 pool/main/libx/libxmu/libxmu6_1.1.3-3build2_amd64.deb
+e14b1581dc675ded6519132f5fccb31b39d534117399d3153082e353b6fe2704 pool/main/libx/libxpm/libxpm4_3.5.17-1ubuntu0.24.04.2_amd64.deb
+2e4317d5ae1a45e517771ea0b8d93519b5f915ab08983facecd480d64dbd1489 pool/main/libx/libxt/libxt6t64_1.2.1-1.2build1_amd64.deb
+7a00fc1174fbc32ce68bfd2038ca4b8275dc2851f78e911180c0928534682b05 pool/main/n/ncurses/ncurses-base_6.4+20240113-1ubuntu2.2_all.deb
+e81cbe75a3e46797bba360205d0ecb45809959c0137b52fda47d321fc556149b pool/main/x/x11-apps/x11-apps_7.7+11build3_amd64.deb
+ffcc681f98ad4bd1857456f09c5464b5bdcb95a1162582899b2d93abaf361c74 pool/main/x/x11-utils/x11-utils_7.7+6build2_amd64.deb
+69df4191e165f8b89d067f6234fcce89a4923d27d1e66dd92e6d63d6da93cdb0 pool/main/x/x11-xkb-utils/x11-xkb-utils_7.7+8build2_amd64.deb
+3541b6956d6c4be71db7b66ec91985bd5eb128fb130e806f1c879f9d94a97c72 pool/universe/x/xterm/xterm_390-1ubuntu3_amd64.deb
+ae2240a95cf1c798ff4a065c3df77dc58a3502e32562267b116ce1656a7d1881 pool/main/x/xwayland/xwayland_23.2.6-1ubuntu0.8_amd64.deb

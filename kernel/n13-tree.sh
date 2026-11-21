@@ -39,6 +39,9 @@ rm "$DEST/usr/lib/x86_64-linux-gnu/libc.so.6" "$DEST/usr/lib/x86_64-linux-gnu/ld
 # Where the packages' own scripts would have put something: nothing of it runs here.
 rm -rf "$DEST/etc/init.d" "$DEST/etc/cron.daily" "$DEST/etc/logrotate.d" "$DEST/usr/share/doc" \
   "$DEST/usr/share/man" "$DEST/usr/share/lintian" "$DEST/usr/share/bug"
+# ampliacion.md, X1: xterm's UXTerm is a script (uxterm), which Inicio cannot tell is of X11: from
+# there it would open nothing. XTerm stays.
+rm -f "$DEST/usr/share/applications/debian-uxterm.desktop"
 tar -xf "$OUT/n13/generated.tar" -C "$DEST"
 install -D -m 0755 "$OUT/n13/helix-kiosk" "$DEST/usr/bin/helix-kiosk"
 # ampliacion.md, J1: Hélix's browser, its entry in Inicio and its icon.
