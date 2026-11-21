@@ -545,7 +545,7 @@ tanda. Además:
 | Pieza | Qué es | Estado |
 |---|---|---|
 | Z1 | El escritorio, ligero: que pintarlo no se coma la CPU | por construir |
-| X1 | Programas de X11: Xwayland, y `helix-display` como gestor de ventanas X | por construir |
+| X1 | Programas de X11: Xwayland, y `helix-display` como gestor de ventanas X | construida: su prueba pasa en su rama |
 | W2 | Programas de Windows con ventana: Wine en el escritorio | por construir |
 | O1 | Aplicaciones de GNOME de verdad: el editor y la calculadora, con su bus y el portapapeles | por construir |
 | J1 | El navegador de Hélix: páginas de verdad, por HTTPS | por construir |
@@ -750,6 +750,96 @@ cada sistema: en un arranque de desarrollo, los mismos eventos salieron con `ser
 escribe lo que quedaba en su cola (0, 70 o 239). Por eso los eventos de `xev` se comparan sin sus
 tiempos, sin su `serial` y sin ese primer número; todo lo demás (qué eventos, en qué orden, en qué
 ventana, dónde y con qué teclas) tiene que ser igual, y lo fue.
+
+**Construida en su rama, y su prueba pasa** (2026-11-21):
+- **`helix-display`**: `x11proto.rs` (el protocolo X11, escrito aquí desde su especificación: el saludo,
+  las peticiones que usa un gestor, las respuestas, los errores y los eventos, y las propiedades de
+  ICCCM y EWMH), `xwm.rs` (el gestor de ventanas de cada Xwayland) y `x11run.rs` (`helix-display
+  x11`). En `main.rs`, los enganches: el global `xwayland_shell_v1` (solo para las conexiones de
+  Wayland de un Xwayland) y sus dos objetos; la orden `xwayland :N` de la conexión de control, con sus
+  dos descriptores (la conexión de control lee con `recvmsg`); `Effect::Configure` y `Effect::Close`
+  de una ventana X van a X11; y en cada vuelta del bucle, `x11_poll` y `x11_step`. En `main.rs` y
+  `seat.rs`, un menú de X11 (un `Role::Popup` sin `xdg_popup`, objeto 0) no recibe `popup_done`.
+- **El núcleo**: `select` y `pselect6` con descriptores en la personalidad (`linux.rs`), sobre lo mismo
+  que `poll` (`fd_revents`): con ellas espera `xterm`.
+- **`ui/serve_windows.py`**: qué programa es de X11 (`X-Helix-X11`, o sus bibliotecas, leídas del
+  ELF y de las que pide), `x11` en `GET /apps`, y `POST /launch` de uno de X11 con `helix-display x11`
+  y su línea de estado (`x11 :N`, o `denied RUTA` para A1).
+- **Los programas**: `kernel/apps/x1.txt`, 24 paquetes de Ubuntu noble, los dueños de lo que abrieron
+  Xwayland, `xterm`, `xeyes`, `xev` y `xwininfo` en un contenedor (`kernel/x1-probe.sh`, que deja
+  `docs/evidence/x1/abiertos.txt`, y `kernel/x1-debs.sh`, que hace la lista quitando lo que el árbol
+  del escritorio ya tiene). `kernel/x1-applications/helix-xeyes.desktop` («Ojos»); el de `xterm` es
+  el de Ubuntu. `n13-tree.sh` quita `debian-uxterm.desktop`.
+- **Las pruebas**: en el anfitrión, `kernel/x1-host.sh` y `x1-host.py`; el arranque, `kernel/x1.sh`,
+  `x1.py`, `x1-steps.sh`, `x1-init.sh`, `tests_x1.rs` (en `tests.rs`, con `x1.boot`) y `ONLY=X1` en
+  `run.sh`, que pone en el disco `x1-steps.sh` y los `.desktop`.
+
+Lo que cambió al construirlo, y por qué:
+- **Xwayland 23.2 solo hace la `wl_surface` de una ventana que el gestor redirige a mano con Composite**
+  (`RedirectSubwindows` de la raíz, `Manual`), como piden los gestores de Weston y de wlroots. Sin eso
+  las ventanas se mapeaban en X11 y no salían en la pantalla. El gestor pregunta por Composite
+  (`QueryExtension`) con los átomos, y lo pide antes de `WM_S0`.
+- **El número de serie de la superficie llega en un mensaje al gestor** (`ClientMessage` de tipo
+  `WL_SURFACE_SERIAL`, la palabra baja primero), no en una propiedad de la ventana. El gestor toma las
+  dos cosas, y una propiedad que no está no borra el número que dio el mensaje.
+- **`xev` no tiene `WM_CLASS`**: su `app_id` es entonces el programa de su `WM_COMMAND` (`xev`).
+- **`xterm` espera con `pselect6`** (la `select` de glibc): sin ella (`ENOSYS`) terminaba nada más
+  abrirse, en el primer arranque de desarrollo. Entran `select` y `pselect6`.
+- **`xkb-data` ya estaba en el árbol** (`n13-debs.txt`), y **`xserver-common` no hace falta**: Xwayland
+  no abre nada de él. Compila los mapas con `xkbcomp` por el `sh` de BusyBox, en `$XDG_RUNTIME_DIR`.
+- **La barra de tareas de la página se entera de las ventanas cuando puede**: bajo emulación, WebKit
+  tarda segundos en cada petición, y en el segundo arranque de desarrollo la foto 1 salió con un solo
+  botón. Los pasos asientan la página hasta que la barra enseña lo que toca (como mucho 8 veces) y,
+  10 s después, una vez más: lo que llegó entretanto (el icono de un botón) pintó solo una parte, y en
+  Linux 10 píxeles de las esquinas del buscador salieron ±1 (lo que N13 ya vio). De las líneas
+  «settled» del quiosco se compara la última.
+- **La barra de tareas enseña los títulos** de las ventanas (`xterm`, `xeyes`, `Event Tester`), no sus
+  `app_id`: es lo que hace `windows.js` para cualquier programa.
+- **El Linux de la vara de medir monta `devpts` en su `init`**, como todo Linux: sin él `xterm` no tiene
+  terminal y termina. En Hélix los pseudoterminales son de la personalidad (Y1). Y su raíz recupera el
+  bit de ejecución de BusyBox antes del `cpio` (por la carpeta de Windows llegaba 0644, y Linux no
+  encontraba `init`).
+- **`xev` se compara sin `serial` ni el primer número de `keys:`** (la nota de arriba).
+
+Lo que se probó, en el anfitrión:
+- **Las pruebas de Rust de `helix-display`**: 33, las de `x11proto.rs` (6) entre ellas, compiladas para
+  Linux y corridas en un contenedor de Ubuntu. Pasan.
+- **`kernel/x1-host.sh`**: `helix-display` como gestor de Xwayland de Ubuntu, con `serve.py` abriendo
+  `xterm` y `xeyes` como Inicio, la entrada por la FIFO y la pantalla leída píxel a píxel. Pasan las 12
+  comprobaciones: Inicio dice cuáles son de X11; los dos con su marco, en los sitios de C1, en `:1` y
+  `:2`; `GET /windows`; cada servidor solo con su ventana, dos Xwayland, sus enlaces a
+  `$XDG_RUNTIME_DIR/x11`; el foco (el de X11 incluido: `SetInputFocus` y `_NET_ACTIVE_WINDOW`); las
+  teclas (`xterm` escribe el fichero); mover (X11 sabe el sitio nuevo); el menú de `xterm`
+  (Ctrl+clic, `override_redirect`) bajo el ratón; maximizar y volver; cerrar `xeyes` con
+  `WM_DELETE_WINDOW` (se va con su Xwayland y su enlace); `xev` con el ratón y las teclas; y terminar.
+- **`kernel/c1-host.sh`** sigue: 14 de 14.
+
+**El arranque, `ONLY=X1 RUNS=0 bash kernel/run.sh`** (2026-11-21, código de `2f7bf73`, con otras ramas
+arrancando a la vez en el mismo PC): Hélix y el Linux 6.8 de Ubuntu, el mismo `helix-display`, el mismo
+Xwayland y la misma entrada de QMP. **X1.1 a X1.4 se cumplen**:
+- las seis fotos, iguales byte a byte en los dos, y las 301 líneas «X1 ...», iguales;
+- el arranque de Hélix: `HELIX-KERNEL: X1.1` a `X1.4: PASS` y `HELIX-KERNEL: PASS` (QEMU sale con 33);
+- X1.1: `xterm` y `xeyes`, abiertos con `POST /launch` (`"x11": ":1"` y `":2"`), en sus ventanas con
+  su marco (el de `xterm` sin foco, el de `xeyes` con él), en `GET /windows` («XTerm» y «Ojos») y en la
+  barra de tareas;
+- X1.2: `xterm` escribió `~/x1.txt` con «hola»; `xev` vio los movimientos, el clic y `h`, `o`, `l`, `a`,
+  los mismos eventos, en el mismo orden, en los dos;
+- X1.3: `xterm` movido por su título (y X11 lo sabe: `xwininfo` dice 332,326), `xeyes` con el foco por
+  un clic, y su botón de cerrar: `WM_DELETE_WINDOW`, `xeyes` terminó y su Xwayland con él (queda uno, y
+  solo `/tmp/.X11-unix/X1`);
+- X1.4: `xwininfo -root -tree` de `:1` tiene la ventana de `xterm` y no la de `xeyes`, y el de `:2` al
+  revés; dos Xwayland en marcha.
+
+Los brutos, en [`evidence/x1/arranque/`](evidence/x1/arranque/): lo que dijo `run.sh`, las líneas de los
+dos, el SHA-256 de las doce fotos y las fotos 1 y 6 de Hélix.
+
+Antes, cuatro arranques de desarrollo (que no cuentan): `xterm` sin `pselect6`; Hélix entero con la
+barra de tareas a medias en la foto 1; el Linux sin `init` (BusyBox sin su bit de ejecución); y el Linux
+sin `devpts`, y luego con los `serial` de `xev` distintos y los 10 píxeles de la foto 1.
+
+Lo que no se ha probado: abrir un programa de X11 desde una sesión de L1 (con `HELIX_DISPLAY_CTL_FD`,
+la conexión de control que da el gestor de sesiones), y un programa de X11 que el núcleo no deja
+correr (A1, `denied`): el código está, la prueba de arranque usa el modo de prueba de C1.
 
 ### W2 · Programas de Windows con ventana
 
