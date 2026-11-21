@@ -344,19 +344,19 @@ const LL_BASE: [u32; 36] = [
 const LL_BITS: [u8; 36] =
     [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 const ML_BASE: [u32; 53] = [
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33,
-    34, 35, 37, 39, 41, 43, 47, 51, 59, 67, 83, 99, 131, 259, 515, 1027, 2051, 4099, 8195, 16387, 32771, 65539,
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+    33, 34, 35, 37, 39, 41, 43, 47, 51, 59, 67, 83, 99, 131, 259, 515, 1027, 2051, 4099, 8195, 16387, 32771, 65539,
 ];
 const ML_BITS: [u8; 53] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3,
-    4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2,
+    3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
 ];
 // The predefined distributions (RFC 8878, 3.1.1.3.2.2).
 const LL_DEFAULT: [i16; 36] =
     [4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1, -1, -1, -1, -1];
 const ML_DEFAULT: [i16; 53] = [
-    1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-    1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1,
+    1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1,
 ];
 const OF_DEFAULT: [i16; 29] =
     [1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1];
@@ -401,7 +401,8 @@ fn literals(data: &[u8], frame: &mut Frame) -> Result<(Vec<u8>, usize), Fail> {
     let b0 = *data.first().ok_or("a block with no literals section")?;
     let kind = b0 & 3;
     let format = (b0 >> 2) & 3;
-    let byte = |i: usize| -> Result<u32, Fail> { data.get(i).map(|&b| b as u32).ok_or("a literals header cut short".into()) };
+    let byte =
+        |i: usize| -> Result<u32, Fail> { data.get(i).map(|&b| b as u32).ok_or("a literals header cut short".into()) };
     if kind < 2 {
         let (size, header) = match format {
             0 | 2 => ((b0 >> 3) as usize, 1),
@@ -558,7 +559,8 @@ pub fn decompress(data: &[u8]) -> Result<Vec<u8>, Fail> {
     while at < data.len() {
         let magic = u32::from_le_bytes(data.get(at..at + 4).ok_or("a frame cut short")?.try_into().unwrap());
         if magic & 0xffff_fff0 == 0x184d_2a50 {
-            let size = u32::from_le_bytes(data.get(at + 4..at + 8).ok_or("a skippable frame cut short")?.try_into().unwrap());
+            let size =
+                u32::from_le_bytes(data.get(at + 4..at + 8).ok_or("a skippable frame cut short")?.try_into().unwrap());
             at += 8 + size as usize;
             continue;
         }
@@ -668,7 +670,11 @@ pub fn xxh64(data: &[u8]) -> u64 {
             }
             at += 32;
         }
-        let mut h = v[0].rotate_left(1).wrapping_add(v[1].rotate_left(7)).wrapping_add(v[2].rotate_left(12)).wrapping_add(v[3].rotate_left(18));
+        let mut h = v[0]
+            .rotate_left(1)
+            .wrapping_add(v[1].rotate_left(7))
+            .wrapping_add(v[2].rotate_left(12))
+            .wrapping_add(v[3].rotate_left(18));
         for lane in v {
             h = merge(h, lane);
         }

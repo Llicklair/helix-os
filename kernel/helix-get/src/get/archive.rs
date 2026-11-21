@@ -43,7 +43,10 @@ pub fn check_signature(cache: &Path, in_release: &Path, keyring: &str) -> Result
         .map_err(|e| format!("{GPGV}: {e}"))?;
     let status = String::from_utf8_lossy(&run.stdout);
     let said = String::from_utf8_lossy(&run.stderr).trim().replace('\n', "; ");
-    let valid = status.lines().find_map(|l| l.strip_prefix("[GNUPG:] VALIDSIG ")).map(|r| r.split_whitespace().next().unwrap_or("").to_string());
+    let valid = status
+        .lines()
+        .find_map(|l| l.strip_prefix("[GNUPG:] VALIDSIG "))
+        .map(|r| r.split_whitespace().next().unwrap_or("").to_string());
     match (run.status.success(), valid) {
         (true, Some(key)) => {
             let text = std::fs::read_to_string(&out).map_err(|e| format!("what gpgv checked: {e}"))?;
@@ -52,8 +55,15 @@ pub fn check_signature(cache: &Path, in_release: &Path, keyring: &str) -> Result
         }
         _ => {
             let _ = std::fs::remove_file(&out);
-            let bad = status.lines().filter(|l| l.contains("BADSIG") || l.contains("ERRSIG") || l.contains("NO_PUBKEY")).collect::<Vec<_>>().join("; ");
-            Err(format!("its signature is not good: gpgv says: {said}{}", if bad.is_empty() { String::new() } else { format!(" ({bad})") }))
+            let bad = status
+                .lines()
+                .filter(|l| l.contains("BADSIG") || l.contains("ERRSIG") || l.contains("NO_PUBKEY"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            Err(format!(
+                "its signature is not good: gpgv says: {said}{}",
+                if bad.is_empty() { String::new() } else { format!(" ({bad})") }
+            ))
         }
     }
 }
@@ -76,18 +86,24 @@ pub fn update(cache: &Path, n: usize, source: &Source) -> Result<(Signed, Vec<Pa
     println!("helix-get: {}: fetching InRelease", source.name());
     let bytes = net::get(&source.in_release()).map_err(|e| format!("{}: {e}", source.name()))?;
     std::fs::write(&in_release, &bytes).map_err(|e| format!("{}: {e}", in_release.display()))?;
-    let (text, key) = check_signature(cache, &in_release, &source.keyring).map_err(|e| format!("{}: InRelease: {e}", source.name()))?;
+    let (text, key) = check_signature(cache, &in_release, &source.keyring)
+        .map_err(|e| format!("{}: InRelease: {e}", source.name()))?;
     let release = Release::parse(&text).map_err(|e| format!("{}: {e}", source.name()))?;
     let suite = release.fields.field("Suite");
     let codename = release.fields.field("Codename");
     if suite != source.suite && codename != source.suite {
-        return Err(format!("{}: its signed Release is of {suite} ({codename}), not of {}", source.name(), source.suite));
+        return Err(format!(
+            "{}: its signed Release is of {suite} ({codename}), not of {}",
+            source.name(),
+            source.suite
+        ));
     }
     println!("helix-get: {}: signed by {key} (gpgv: good)", source.name());
     let mut all = Vec::new();
     for component in &source.components {
         let path = Source::index_path(component);
-        let listed = release.find(&path).ok_or_else(|| format!("{}: its Release does not list {path}", source.name()))?;
+        let listed =
+            release.find(&path).ok_or_else(|| format!("{}: its Release does not list {path}", source.name()))?;
         let kept: PathBuf = PathBuf::from(format!("{}.{component}.Packages.gz", base.display()));
         let gz = match std::fs::read(&kept) {
             Ok(b) if b.len() as u64 == listed.size && sha(&b) == listed.sha256 => b,
@@ -111,7 +127,10 @@ pub fn update(cache: &Path, n: usize, source: &Source) -> Result<(Signed, Vec<Pa
         let plain = inflate::gunzip(&gz).map_err(|e| format!("{}: {path}: {e}", source.name()))?;
         if let Some(p) = release.find(&format!("{component}/binary-amd64/Packages")) {
             if plain.len() as u64 != p.size || sha(&plain) != p.sha256 {
-                return Err(format!("{}: {path}: what it holds is not the Packages the signed Release says", source.name()));
+                return Err(format!(
+                    "{}: {path}: what it holds is not the Packages the signed Release says",
+                    source.name()
+                ));
             }
         }
         let text = String::from_utf8(plain).map_err(|_| format!("{}: {path}: not text", source.name()))?;

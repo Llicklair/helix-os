@@ -74,10 +74,14 @@ pub fn parse(text: &str, from: &str) -> Result<Vec<Source>, Fail> {
         }
         let url = words[0].trim_end_matches('/');
         if !url.starts_with("http://") {
-            return Err(format!("{where_}: {url}: helix-get fetches by http:// (the archive's signature is what makes it safe)"));
+            return Err(format!(
+                "{where_}: {url}: helix-get fetches by http:// (the archive's signature is what makes it safe)"
+            ));
         }
         if keyring.is_empty() || !keyring.starts_with('/') {
-            return Err(format!("{where_}: no signed-by=<keyring> (a whole path): helix-get installs nothing unsigned"));
+            return Err(format!(
+                "{where_}: no signed-by=<keyring> (a whole path): helix-get installs nothing unsigned"
+            ));
         }
         if words[1].ends_with('/') {
             return Err(format!("{where_}: a flat archive ({}): helix-get reads only dists/<suite>", words[1]));
@@ -122,10 +126,16 @@ mod tests {
         assert_eq!(s[0].url, "http://archive.ubuntu.com/ubuntu");
         assert_eq!(s[0].components, vec!["main", "universe"]);
         assert_eq!(s[0].in_release(), "http://archive.ubuntu.com/ubuntu/dists/noble/InRelease");
-        assert_eq!(s[0].index_url("main"), "http://archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz");
+        assert_eq!(
+            s[0].index_url("main"),
+            "http://archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz"
+        );
         assert_eq!(s[1].keyring, "/tmp/k.gpg");
         assert_eq!(s[1].from, "sources:4");
-        assert_eq!(s[1].package_url("pool/main/h/hello/hello.deb"), "http://10.0.2.2:8080/bueno/pool/main/h/hello/hello.deb");
+        assert_eq!(
+            s[1].package_url("pool/main/h/hello/hello.deb"),
+            "http://10.0.2.2:8080/bueno/pool/main/h/hello/hello.deb"
+        );
         assert_eq!(s[1].cache_name(), "10.0.2.2_8080_bueno_noble");
         assert!(parse("deb http://x/ noble main\n", "f").is_err());
         assert!(parse("deb [signed-by=/k] https://x/ noble main\n", "f").is_err());

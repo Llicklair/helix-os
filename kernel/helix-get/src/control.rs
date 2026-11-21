@@ -101,7 +101,8 @@ impl Release {
         let mut files = Vec::new();
         for line in fields.field("SHA256").lines().map(str::trim).filter(|l| !l.is_empty()) {
             let mut words = line.split_whitespace();
-            let (Some(sha), Some(size), Some(path), None) = (words.next(), words.next(), words.next(), words.next()) else {
+            let (Some(sha), Some(size), Some(path), None) = (words.next(), words.next(), words.next(), words.next())
+            else {
                 return Err(format!("Release: not a line of SHA256: {line:?}"));
             };
             let size = size.parse().map_err(|_| format!("Release: not a size: {size:?}"))?;

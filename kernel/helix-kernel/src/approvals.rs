@@ -240,7 +240,10 @@ fn text() -> Vec<u8> {
     for (sha, whys) in all {
         for why in whys {
             for b in sha {
-                text.extend_from_slice(&[b"0123456789abcdef"[(b >> 4) as usize], b"0123456789abcdef"[(b & 15) as usize]]);
+                text.extend_from_slice(&[
+                    b"0123456789abcdef"[(b >> 4) as usize],
+                    b"0123456789abcdef"[(b & 15) as usize],
+                ]);
             }
             if let Why::Package { uid, name } = why {
                 text.extend_from_slice(alloc::format!(" {uid} {name}").as_bytes());

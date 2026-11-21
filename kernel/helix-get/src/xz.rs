@@ -139,7 +139,13 @@ struct Lengths {
 
 impl Lengths {
     fn new() -> Lengths {
-        Lengths { choice: PROB_INIT, choice2: PROB_INIT, low: [[PROB_INIT; 8]; 16], mid: [[PROB_INIT; 8]; 16], high: [PROB_INIT; 256] }
+        Lengths {
+            choice: PROB_INIT,
+            choice2: PROB_INIT,
+            low: [[PROB_INIT; 8]; 16],
+            mid: [[PROB_INIT; 8]; 16],
+            high: [PROB_INIT; 256],
+        }
     }
 
     fn decode(&mut self, rc: &mut Range, pos_state: usize) -> usize {
@@ -241,7 +247,13 @@ impl Lzma {
                     symbol = (symbol << 1) | rc.bit(&mut probs[symbol]) as usize;
                 }
                 out.push(symbol as u8);
-                self.state = if s < 4 { 0 } else if s < 10 { s - 3 } else { s - 6 };
+                self.state = if s < 4 {
+                    0
+                } else if s < 10 {
+                    s - 3
+                } else {
+                    s - 6
+                };
                 continue;
             }
             let length;
@@ -369,7 +381,8 @@ fn lzma2(data: &[u8], out: &mut Vec<u8>) -> Result<usize, Fail> {
             at += 1;
             lzma = Some(Lzma::new(props)?);
         } else if reset == 1 {
-            let props = lzma.as_ref().map(|l| (l.pb * 5 + l.lp) * 9 + l.lc).ok_or("an LZMA2 state reset with no properties")?;
+            let props =
+                lzma.as_ref().map(|l| (l.pb * 5 + l.lp) * 9 + l.lc).ok_or("an LZMA2 state reset with no properties")?;
             lzma = Some(Lzma::new(props as u8)?);
         }
         let l = lzma.as_mut().ok_or("an LZMA2 chunk with no properties before it")?;

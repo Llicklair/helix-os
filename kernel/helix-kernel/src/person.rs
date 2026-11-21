@@ -450,7 +450,12 @@ pub fn forget(bytes: &[u8], pid: u64, uid: u32, by: &str) -> Option<Result<Vec<u
             decided_ms: now_ms(),
             program: None,
         };
-        kprintln!("HELIX-PERSON: proposal {} ({}) by {} (process {pid}), done: {n} approval(s) forgotten", p.id, title(&p), by);
+        kprintln!(
+            "HELIX-PERSON: proposal {} ({}) by {} (process {pid}), done: {n} approval(s) forgotten",
+            p.id,
+            title(&p),
+            by
+        );
         let said = block(&p);
         list.push(p);
         Ok(said.into_bytes())
@@ -704,7 +709,9 @@ fn package_files(text: &str) -> Vec<(&str, &str, u64, [u8; 32])> {
     let mut out = Vec::new();
     for rest in text.lines().filter_map(|l| l.strip_prefix("file ")) {
         let mut w = rest.splitn(4, ' ');
-        let (Some(package), Some(size), Some(hex), Some(path)) = (w.next(), w.next(), w.next(), w.next()) else { continue };
+        let (Some(package), Some(size), Some(hex), Some(path)) = (w.next(), w.next(), w.next(), w.next()) else {
+            continue;
+        };
         let mut sha = [0u8; 32];
         if hex.len() != 64 {
             continue;

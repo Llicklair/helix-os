@@ -196,7 +196,8 @@ pub fn run(r: &mut Report) {
 
     // A3.2: a byte of InRelease's signed text changed: nothing is installed, and it says why.
     let (code, out) = ana("sig", &format!("{GET} --fuentes /tmp/a3-firma-mala.list instalar hello"), 900);
-    let refused = code.is_some_and(|c| c != 0) && out.contains("signature is not good") && out.contains("BAD signature");
+    let refused =
+        code.is_some_and(|c| c != 0) && out.contains("signature is not good") && out.contains("BAD signature");
     let same = home() == before && proposals("package ").is_empty();
     r.check(
         "A3",
@@ -212,7 +213,8 @@ pub fn run(r: &mut Report) {
 
     // A3.3: a package whose SHA-256 is not the index's: nothing is installed.
     let (code, out) = ana("deb", &format!("{GET} --fuentes /tmp/a3-deb-malo.list instalar hello"), 900);
-    let refused = code.is_some_and(|c| c != 0) && out.contains("signed index says") && out.contains("nothing is installed");
+    let refused =
+        code.is_some_and(|c| c != 0) && out.contains("signed index says") && out.contains("nothing is installed");
     let same = home() == before && proposals("package ").is_empty();
     r.check(
         "A3",
@@ -312,7 +314,9 @@ pub fn run(r: &mut Report) {
         6,
         "nothing out unasked",
         quiet,
-        format_args!("with the network off, helix-get said it could not reach the archive, and the card sent {sent} frames"),
+        format_args!(
+            "with the network off, helix-get said it could not reach the archive, and the card sent {sent} frames"
+        ),
     );
     kprintln!("HELIX-A3: done");
 }

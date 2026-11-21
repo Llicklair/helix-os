@@ -11,8 +11,7 @@ use helix_get::sources::split_url;
 
 /// What to say when the network cannot be reached (ampliacion.md, R1: it is off until the person
 /// turns it on).
-pub const NETWORK_OFF: &str =
-    "is the network on? It is off until the person turns it on: `helix-launchctl network on` proposes it, \
+pub const NETWORK_OFF: &str = "is the network on? It is off until the person turns it on: `helix-launchctl network on` proposes it, \
      and the person approves it with Ctrl+Alt+H";
 
 /// The body of `url`, following redirections to other http:// URLs.
@@ -49,7 +48,11 @@ pub fn get(url: &str) -> Result<Vec<u8>, Fail> {
         let body = &all[end + 4..];
         let mut lines = head.split("\r\n");
         let status = lines.next().unwrap_or("");
-        let code: u16 = status.split_whitespace().nth(1).and_then(|c| c.parse().ok()).ok_or_else(|| format!("{url}: not HTTP: {status:?}"))?;
+        let code: u16 = status
+            .split_whitespace()
+            .nth(1)
+            .and_then(|c| c.parse().ok())
+            .ok_or_else(|| format!("{url}: not HTTP: {status:?}"))?;
         let header = |name: &str| {
             head.split("\r\n").skip(1).find_map(|l| {
                 let (n, v) = l.split_once(':')?;

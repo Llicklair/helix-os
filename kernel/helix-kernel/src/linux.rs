@@ -2211,7 +2211,11 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
                     }
                     None => {
                         let cred = crate::users::id_of(&p.creds);
-                        return if crate::approvals::ask_many(id, paths, cred) { Step::Block } else { Step::Done(-EAGAIN) };
+                        return if crate::approvals::ask_many(id, paths, cred) {
+                            Step::Block
+                        } else {
+                            Step::Done(-EAGAIN)
+                        };
                     }
                 };
                 return match crate::person::propose_package(&bytes, &hashed, p.pid, p.creds.uid, &by) {

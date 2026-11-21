@@ -77,7 +77,10 @@ pub fn entries(bytes: &[u8]) -> Result<Vec<Entry<'_>>, Fail> {
         }
         let size = number(&h[124..136])? as usize;
         let start = at + 512;
-        let end = start.checked_add(size).filter(|&e| e <= bytes.len()).ok_or_else(|| format!("an entry at byte {at} cut short"))?;
+        let end = start
+            .checked_add(size)
+            .filter(|&e| e <= bytes.len())
+            .ok_or_else(|| format!("an entry at byte {at} cut short"))?;
         let data = &bytes[start..end];
         at = start + size.div_ceil(512) * 512;
         let flag = h[156];
@@ -123,7 +126,9 @@ pub fn entries(bytes: &[u8]) -> Result<Vec<Entry<'_>>, Fail> {
             b'5' => Kind::Folder,
             b'2' => Kind::Symlink,
             b'1' => Kind::Hardlink,
-            other => return Err(format!("{name}: an entry of a kind helix-get does not install ({:?})", other as char)),
+            other => {
+                return Err(format!("{name}: an entry of a kind helix-get does not install ({:?})", other as char));
+            }
         };
         let path = clean(&name)?;
         if path.is_empty() && kind != Kind::Folder {

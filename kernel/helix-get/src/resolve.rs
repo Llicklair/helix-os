@@ -235,9 +235,14 @@ mod tests {
 
     #[test]
     fn parse() {
-        let g = groups("libc6 (>= 2.38), libfoo1 | libbar1 (<< 2:1~), python3:any (>= 3.12~), perl:native, x [amd64] <!nocheck>, debconf (>= 0.5) | debconf-2.0");
+        let g = groups(
+            "libc6 (>= 2.38), libfoo1 | libbar1 (<< 2:1~), python3:any (>= 3.12~), perl:native, x [amd64] <!nocheck>, debconf (>= 0.5) | debconf-2.0",
+        );
         assert_eq!(g.len(), 6);
-        assert_eq!(g[0], vec![Wanted { name: "libc6".into(), relation: Some((Relation::GreaterEqual, "2.38".into())) }]);
+        assert_eq!(
+            g[0],
+            vec![Wanted { name: "libc6".into(), relation: Some((Relation::GreaterEqual, "2.38".into())) }]
+        );
         assert_eq!(g[1].len(), 2);
         assert_eq!(g[1][1].relation, Some((Relation::Less, "2:1~".into())));
         assert_eq!(g[2][0].name, "python3");

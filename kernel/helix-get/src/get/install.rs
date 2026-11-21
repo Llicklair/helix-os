@@ -17,8 +17,8 @@ use helix_get::{Fail, ar, decompress};
 
 use crate::archive::{self, Signed, set_mode, sha};
 use crate::channel;
-use helix_get::proposals::{self, Decided};
 use crate::net;
+use helix_get::proposals::{self, Decided};
 
 /// Where the packages of the sealed disk are listed (n13-tree.sh makes it).
 const SYSTEM: &str = "/var/lib/helix-get/system";
@@ -44,8 +44,10 @@ impl Me {
             .and_then(|u| u.parse().ok())
             .ok_or("/proc/self/status says no Uid")?;
         let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-        let entry = passwd.lines().map(|l| l.split(':').collect::<Vec<_>>()).find(|f| f.len() >= 6 && f[2] == uid.to_string());
-        let name = entry.as_ref().map(|f| f[0].to_string()).or_else(|| std::env::var("USER").ok()).unwrap_or(uid.to_string());
+        let entry =
+            passwd.lines().map(|l| l.split(':').collect::<Vec<_>>()).find(|f| f.len() >= 6 && f[2] == uid.to_string());
+        let name =
+            entry.as_ref().map(|f| f[0].to_string()).or_else(|| std::env::var("USER").ok()).unwrap_or(uid.to_string());
         let theirs = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.is_dir() && m.uid() == uid);
         let home = match std::env::var("HOME") {
             Ok(h) if !h.is_empty() && h != "/" && theirs(Path::new(&h)) => PathBuf::from(h),
@@ -147,7 +149,13 @@ impl Installed {
         Ok(Installed {
             auto: p.field("Helix-Auto") == "yes",
             wrappers: list("Helix-Wrappers"),
-            files: p.field("Helix-Files").lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect(),
+            files: p
+                .field("Helix-Files")
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect(),
             control: p,
         })
     }
@@ -208,7 +216,8 @@ fn unpack(deb: &[u8], tree: &Path) -> Result<(Paragraph, Vec<String>, Vec<(Strin
         .into_iter()
         .find(|e| e.path == "control" && e.kind == Kind::File)
         .ok_or("no control file in control.tar")?;
-    let control = paragraphs(&String::from_utf8_lossy(control.data))?.into_iter().next().ok_or("an empty control file")?;
+    let control =
+        paragraphs(&String::from_utf8_lossy(control.data))?.into_iter().next().ok_or("an empty control file")?;
     let data_tar = decompress(&dname, ddata)?;
     let mut files = Vec::new();
     let mut code = Vec::new();
@@ -322,7 +331,9 @@ fn wrappers(me: &Me, p: &Installed, all: &[Installed], made: &mut Made) -> Resul
     }
     let mut out = Vec::new();
     for f in &p.files {
-        let Some(name) = PROGRAM_FOLDERS.iter().find_map(|d| f.strip_prefix(d)).filter(|n| !n.contains('/')) else { continue };
+        let Some(name) = PROGRAM_FOLDERS.iter().find_map(|d| f.strip_prefix(d)).filter(|n| !n.contains('/')) else {
+            continue;
+        };
         let path = tree.join(f);
         let runs = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
         if !runs {
@@ -351,7 +362,14 @@ fn wrappers(me: &Me, p: &Installed, all: &[Installed], made: &mut Made) -> Resul
 }
 
 /// The state file of an installed package.
-fn state_text(control: &Paragraph, auto: bool, source: &str, proposal: u32, wrappers: &[String], files: &[String]) -> String {
+fn state_text(
+    control: &Paragraph,
+    auto: bool,
+    source: &str,
+    proposal: u32,
+    wrappers: &[String],
+    files: &[String],
+) -> String {
     let mut p = Paragraph::default();
     for f in ["Package", "Version", "Architecture", "Multi-Arch", "Pre-Depends", "Depends", "Provides", "Description"] {
         if let Some(v) = control.get(f) {
@@ -396,8 +414,30 @@ fn clean_stale(me: &Me) {
     }
 }
 
-/// `helix-get instalar <name>`: or why not. Rejected by the person, nothing of it stays.
+/// What helix-get changed in the person's home, kept: on Hélix the data volume is written when a
+/// program asks (fsync of a file or folder of it: V1, mejora 7), as dpkg keeps its database.
+fn settle(me: &Me) {
+    if let Ok(home) = std::fs::File::open(&me.home) {
+        let _ = home.sync_all();
+    }
+}
+
+/// `helix-get instalar <name>`: or why not. Rejected by the person, nothing of it stays; and what
+/// stays, or what goes, is kept on the disk before it ends.
 pub fn install(me: &Me, sources: &[Source], system_sources: &[bool], name: &str) -> Result<(), Fail> {
+    let done = install_now(me, sources, system_sources, name);
+    settle(me);
+    done
+}
+
+/// `helix-get quitar <name>`, kept on the disk before it ends.
+pub fn remove(me: &Me, name: &str) -> Result<(), Fail> {
+    let done = remove_now(me, name);
+    settle(me);
+    done
+}
+
+fn install_now(me: &Me, sources: &[Source], system_sources: &[bool], name: &str) -> Result<(), Fail> {
     if me.installed().join(name).exists() {
         return Err(format!("{name} is installed already (helix-get lista)"));
     }
@@ -456,7 +496,9 @@ pub fn install(me: &Me, sources: &[Source], system_sources: &[bool], name: &str)
             unpack(deb, &tree)
         });
         match step {
-            Ok((control, files, code)) if control.field("Package") == p.name && control.field("Version") == p.version => {
+            Ok((control, files, code))
+                if control.field("Package") == p.name && control.field("Version") == p.version =>
+            {
                 unpacked.push((control, files, code));
             }
             Ok((control, ..)) => {
@@ -519,7 +561,9 @@ pub fn install(me: &Me, sources: &[Source], system_sources: &[bool], name: &str)
         let (_, _, hash, path) = (w.next(), w.next(), w.next().unwrap_or(""), w.next().unwrap_or(""));
         if !ours.iter().any(|(p, h)| p == path && h == hash) {
             undo(&trees, &made);
-            return Err(format!("the kernel read {path} with SHA-256 {hash}, not what helix-get unpacked: something changed it"));
+            return Err(format!(
+                "the kernel read {path} with SHA-256 {hash}, not what helix-get unpacked: something changed it"
+            ));
         }
     }
     println!(
@@ -577,7 +621,7 @@ pub fn install(me: &Me, sources: &[Source], system_sources: &[bool], name: &str)
 
 /// `helix-get quitar <name>`: it, its scripts, its approvals, and the dependencies that came with
 /// it and nothing needs any more.
-pub fn remove(me: &Me, name: &str) -> Result<(), Fail> {
+fn remove_now(me: &Me, name: &str) -> Result<(), Fail> {
     let all = installed(me);
     if !all.iter().any(|i| i.name() == name) {
         return Err(format!("{name} is not installed (helix-get lista)"));
@@ -609,9 +653,12 @@ pub fn remove(me: &Me, name: &str) -> Result<(), Fail> {
             }
         }
         let tree = me.apps().join(g);
-        std::fs::remove_dir_all(&tree).or_else(|e| if tree.exists() { Err(e) } else { Ok(()) }).map_err(|e| format!("{}: {e}", tree.display()))?;
+        std::fs::remove_dir_all(&tree)
+            .or_else(|e| if tree.exists() { Err(e) } else { Ok(()) })
+            .map_err(|e| format!("{}: {e}", tree.display()))?;
         std::fs::remove_file(me.installed().join(g)).map_err(|e| e.to_string())?;
-        let forgot = channel::propose(&format!("forget {g}\nhelix-get quitar {name}, asked by {} (uid {})\n", me.name, me.uid));
+        let forgot =
+            channel::propose(&format!("forget {g}\nhelix-get quitar {name}, asked by {} (uid {})\n", me.name, me.uid));
         match forgot {
             Ok(block) => {
                 let said = block.lines().filter_map(|l| l.strip_prefix("text ")).collect::<Vec<_>>().join("; ");
@@ -623,7 +670,8 @@ pub fn remove(me: &Me, name: &str) -> Result<(), Fail> {
     // The last one: the folders helix-get made go too, if they are empty.
     if installed(me).is_empty() {
         let file = me.state().join("made");
-        let made = Made { dirs: std::fs::read_to_string(&file).unwrap_or_default().lines().map(PathBuf::from).collect() };
+        let made =
+            Made { dirs: std::fs::read_to_string(&file).unwrap_or_default().lines().map(PathBuf::from).collect() };
         let _ = std::fs::remove_file(&file);
         let _ = std::fs::remove_dir(me.installed());
         let _ = std::fs::remove_dir(me.apps());

@@ -25,10 +25,8 @@ pub fn members(bytes: &[u8]) -> Result<Vec<Member<'_>>, Fail> {
             return Err(format!("not a member's header at byte {at}"));
         }
         let name = String::from_utf8_lossy(&header[..16]).trim_end().trim_end_matches('/').to_string();
-        let size: usize = String::from_utf8_lossy(&header[48..58])
-            .trim()
-            .parse()
-            .map_err(|_| format!("{name}: not a size"))?;
+        let size: usize =
+            String::from_utf8_lossy(&header[48..58]).trim().parse().map_err(|_| format!("{name}: not a size"))?;
         let start = at + 60;
         let end = start.checked_add(size).filter(|&e| e <= bytes.len()).ok_or_else(|| format!("{name}: cut short"))?;
         out.push(Member { name, data: &bytes[start..end] });

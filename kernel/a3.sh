@@ -65,14 +65,16 @@ fi
 rm -rf /tmp/a3tree
 if python3 /k/helixfs.py --check "$HOME_IMG" --tree /tmp/a3tree > /tmp/a3check; then
   sed "s/^/  [host] /" /tmp/a3check
-  left=$(find /tmp/a3tree/ana -mindepth 1 | sed "s#^/tmp/a3tree##")
+  (cd /tmp/a3tree && find . | sort | sed "s/^/  [host] /")
+  left=$(find /tmp/a3tree/ana -mindepth 1 | sed "s#^/tmp/a3tree##" | tr '\n' ' ')
   [ -z "$left" ] && echo "[a3] the host: ana's home is empty, as before" || bad "the host: left in ana's home: $left"
   for sha in $(cut -d' ' -f2 "$OUT/a3/hashes.txt"); do
     if grep -q "$sha" /tmp/a3tree/.helix/programs 2> /dev/null; then
       bad "the host: $sha is still in /home/.helix/programs"
     fi
   done
-  echo "[a3] the host: /home/.helix/programs has $(grep -c . /tmp/a3tree/.helix/programs 2> /dev/null || echo 0) line(s), none of hello's"
+  lines=$(grep -c . /tmp/a3tree/.helix/programs 2> /dev/null)
+  echo "[a3] the host: /home/.helix/programs has ${lines:-no} line(s), none of hello's"
 else
   bad "the host says the data volume is not good: $(cat /tmp/a3check)"
 fi
