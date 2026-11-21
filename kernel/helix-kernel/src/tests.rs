@@ -124,6 +124,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_c1::run(&mut r);
         verdict(r)
     }
+    // ampliacion.md, W2: the boot of the programs of Windows with windows (kernel/w2.sh).
+    if crate::tests_w2::boot() {
+        arch::enable_interrupts();
+        crate::tests_w2::run(&mut r);
+        verdict(r)
+    }
     // Hito N15: the boot of the network (kernel/n15.sh).
     if crate::tests_n15::boot() {
         arch::enable_interrupts();

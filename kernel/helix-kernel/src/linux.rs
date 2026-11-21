@@ -736,6 +736,9 @@ const EPOLL_PWAIT: u64 = 281;
 const EPOLL_CREATE1: u64 = 291;
 const RECVMMSG: u64 = 299;
 const SENDMMSG: u64 = 307;
+// W2 (docs/ampliacion.md): select and pselect6 with nothing to wait on, the way Wine sleeps.
+const SELECT: u64 = 23;
+const PSELECT6: u64 = 270;
 
 /// Every call the personality answers (published with hito N4.3; hito N7's at the end).
 pub const IMPLEMENTED: &[u64] = &[
@@ -916,6 +919,9 @@ pub const IMPLEMENTED: &[u64] = &[
     SETSID,
     GETPGID,
     GETSID,
+    // W2: select and pselect6, to sleep.
+    SELECT,
+    PSELECT6,
 ];
 
 // Linux's error numbers, returned negated.
@@ -1301,6 +1307,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
             if a != 0 && !copy_to_user(a, &seconds.to_le_bytes()) { -EFAULT } else { seconds as i64 }
         }
         NANOSLEEP | CLOCK_NANOSLEEP => return nanosleep(p, frame),
+        SELECT | PSELECT6 => return select_sleep(p, frame),
         SCHED_YIELD => {
             f.rax = 0;
             return sched::yield_now(frame);
@@ -1471,6 +1478,56 @@ fn reboot(p: &Task, magic1: u64, magic2: u64, cmd: u64) -> i64 {
 /// nanosleep and clock_nanosleep: until the time asked for, or a signal (EINTR, and what was
 /// left, for a relative one).
 #[inline(never)]
+/// W2 (docs/ampliacion.md): select(2) and pselect6 with no descriptor to wait on: Wine's
+/// NtDelayExecution sleeps with `select(0, NULL, NULL, NULL, &tv)`, again and again until its time
+/// is up, and with ENOSYS it went round without sleeping, the CPU all its own. A sleep a signal cuts
+/// short (EINTR), as nanosleep's; without a timeout, until a signal comes. The time left, written
+/// back as Linux does, is none. With descriptors to wait on it is still ENOSYS (programs use poll).
+fn select_sleep(p: &mut Task, frame: *mut TrapFrame) -> *mut TrapFrame {
+    let f = unsafe { &mut *frame };
+    let (nfds, sets, timeout) = (f.rdi, [f.rsi, f.rdx, f.r10], f.r8);
+    if nfds != 0 && sets.iter().any(|&set| set != 0) {
+        return signals::done(frame, not_here_now(f.rax));
+    }
+    let now = TICKS.load(Ordering::Relaxed);
+    let until = match p.sleep_until {
+        Some(until) => until,
+        None => {
+            let until = if timeout == 0 {
+                now + (1 << 50)
+            } else {
+                let mut t = [0u8; 16];
+                if !copy_from_user(timeout, &mut t) {
+                    return signals::done(frame, -EFAULT);
+                }
+                let (s, part) =
+                    (u64::from_le_bytes(t[..8].try_into().unwrap()), u64::from_le_bytes(t[8..].try_into().unwrap()));
+                // select's is a struct timeval (microseconds), pselect6's a struct timespec.
+                let n = if f.rax == SELECT { part.saturating_mul(1000) } else { part };
+                if n >= 1_000_000_000 || (s as i64) < 0 {
+                    return signals::done(frame, -EINVAL);
+                }
+                now + s.saturating_mul(1_000_000_000).saturating_add(n).div_ceil(NS_PER_TICK)
+            };
+            p.sleep_until = Some(until);
+            until
+        }
+    };
+    if now >= until {
+        p.sleep_until = None;
+        if timeout != 0 {
+            copy_to_user(timeout, &[0u8; 16]);
+        }
+        return signals::done(frame, 0);
+    }
+    if signals::cut_short() {
+        p.sleep_until = None;
+        f.rax = (-EINTR) as u64;
+        return signals::deliver(frame);
+    }
+    sched::sleep_restart(until, frame)
+}
+
 fn nanosleep(p: &mut Task, frame: *mut TrapFrame) -> *mut TrapFrame {
     let f = unsafe { &mut *frame };
     let (request, absolute, left) =
