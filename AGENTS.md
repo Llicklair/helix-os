@@ -59,6 +59,8 @@ ONLY=H1 RUNS=0 bash kernel/run.sh               # Intel HD Audio, en Hélix y en
 python ui/test/greeter_test.py; python ui/test/settings_test.py; python ui/test/files_test.py   # la entrada, los ajustes y los ficheros, en Edge
 python ui/test/terminal_test.py; python ui/test/install_test.py --browser                       # la terminal (serve.py en un contenedor) y el instalador
 bash kernel/c1-host.sh                          # C1 en un contenedor: helix-display con wev, weston y una ventana de GTK 3
+bash kernel/z1-host.sh                          # Z1.1: la CPU del escritorio parado, a velocidad nativa (variantes: before, calm, still...)
+ONLY=Z1 RUNS=0 bash kernel/run.sh               # Z1.3 (wakes, Hélix y Linux) y Z1.2 (L1; Z1_L1=0 lo deja fuera)
 bash kernel/w2-host.sh                          # W2 en un contenedor: el Wine de Ubuntu sobre helix-display, el Bloc de notas y windows-check window
 ONLY=W2 RUNS=0 bash kernel/run.sh               # W2: programas de Windows con ventana, en Hélix y en Linux (kernel/w2.sh)
 bash kernel/j1-host.sh                          # J1 en un contenedor: helix-web sobre helix-display contra los servidores HTTPS de j1.py
