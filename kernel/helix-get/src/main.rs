@@ -53,6 +53,9 @@ fn sources(me: &Me, only: Option<&str>) -> Result<(Vec<Source>, Vec<bool>), Fail
     };
     if let Some(file) = only {
         let s = read(file)?;
+        if s.is_empty() {
+            return Err(format!("{file}: no source in it"));
+        }
         let n = s.len();
         return Ok((s, vec![false; n]));
     }

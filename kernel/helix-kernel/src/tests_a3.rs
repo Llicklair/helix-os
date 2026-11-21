@@ -55,7 +55,7 @@ fn start(name: &str, command: &str) -> String {
     let n = STARTED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     let name = format!("{name}-{n}");
     sh(&format!(
-        "{ANA} 'HOME=/home/ana; PATH=/home/ana/.local/bin:/usr/bin:/bin; export HOME PATH; {command} > /tmp/a3-{name}.out 2>&1; echo $? > /tmp/a3-{name}.code' > /dev/null 2>&1 &"
+        "{ANA} 'HOME=/home/ana; PATH=/home/ana/.local/bin:/usr/bin:/bin; export HOME PATH; ({command}) > /tmp/a3-{name}.out 2>&1; echo $? > /tmp/a3-{name}.code' > /dev/null 2>&1 &"
     ));
     name
 }
