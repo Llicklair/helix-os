@@ -63,14 +63,13 @@ impl Server {
         Ok(true)
     }
 
-    /// The pointer went from `from` to `to`: the relative pointers of the client it belongs to
-    /// (the one that holds a button on it, or the one it is over) hear by how much.
-    pub(crate) fn relative_motion(&mut self, from: (i32, i32), to: (i32, i32)) {
-        let Some((c, _)) = self.implicit.or(self.pointer_on) else { return };
+    /// The pointer moved by (dx, dy): client `c`'s relative pointers hear by how much. seat.rs
+    /// calls it inside the move's group of events, for the client the pointer is on after it
+    /// (the one that holds a button on it, or the one it is over).
+    pub(crate) fn send_relative(&mut self, c: usize, dx: i32, dy: i32) {
         if self.clients.get(c).is_none_or(|x| x.is_none()) {
             return;
         }
-        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         if dx == 0 && dy == 0 {
             return;
         }

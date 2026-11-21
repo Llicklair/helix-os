@@ -126,13 +126,12 @@ impl Server {
                 && let Some(o) = self.origin(c, s)
             {
                 let cl = self.client(c);
-                for (ptr, v) in cl.all(Kind::Pointer) {
+                for (ptr, _) in cl.all(Kind::Pointer) {
                     cl.send(Ev::new(ptr, 2).u(t).fixed(p.0 - o.0).fixed(p.1 - o.1));
-                    if v >= 5 {
-                        cl.send(Ev::new(ptr, 5));
-                    }
                 }
+                self.pointer_frame(c, true);
             }
+            self.relative = None;
             return;
         }
         let target = if self.wm.grabbing() { Target::Nothing } else { self.target_at(p) };
@@ -149,12 +148,10 @@ impl Server {
                 let serial = self.serial;
                 let cl = self.client(c);
                 if cl.surfaces.contains_key(&s) {
-                    for (ptr, v) in cl.all(Kind::Pointer) {
+                    for (ptr, _) in cl.all(Kind::Pointer) {
                         cl.send(Ev::new(ptr, 1).u(serial).u(s));
-                        if v >= 5 {
-                            cl.send(Ev::new(ptr, 5));
-                        }
                     }
+                    self.pointer_frame(c, false);
                 }
             }
             self.pointer_on = on;
@@ -162,26 +159,38 @@ impl Server {
                 self.serial += 1;
                 let serial = self.serial;
                 let cl = self.client(c);
-                for (ptr, v) in cl.all(Kind::Pointer) {
+                for (ptr, _) in cl.all(Kind::Pointer) {
                     cl.send(Ev::new(ptr, 0).u(serial).u(s).fixed(x).fixed(y));
-                    if v >= 5 {
-                        cl.send(Ev::new(ptr, 5));
-                    }
                 }
+                self.pointer_frame(c, true);
             }
             // Until the program says its own, helix-display's.
             self.set_cursor(Cursor::Shape(self.own_shape(target)), p);
         } else if let (Some(t), Some(((c, _), (x, y)))) = (time, now) {
             let cl = self.client(c);
-            for (ptr, v) in cl.all(Kind::Pointer) {
+            for (ptr, _) in cl.all(Kind::Pointer) {
                 cl.send(Ev::new(ptr, 2).u(t).fixed(x).fixed(y));
-                if v >= 5 {
-                    cl.send(Ev::new(ptr, 5));
-                }
             }
+            self.pointer_frame(c, true);
         }
+        self.relative = None;
         if now.is_none() {
             self.set_cursor(Cursor::Shape(self.own_shape(target)), p);
+        }
+    }
+
+    /// Ends a group of client `c`'s pointer events (wl_pointer.frame, version 5 and up); with
+    /// `relative`, the relative motion of the move being told goes first, in the same group, as
+    /// Mutter sends it.
+    fn pointer_frame(&mut self, c: usize, relative: bool) {
+        if relative && let Some((dx, dy)) = self.relative.take() {
+            self.send_relative(c, dx, dy);
+        }
+        let cl = self.client(c);
+        for (ptr, v) in cl.all(Kind::Pointer) {
+            if v >= 5 {
+                cl.send(Ev::new(ptr, 5));
+            }
         }
     }
 

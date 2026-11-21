@@ -314,6 +314,9 @@ struct Server {
     pointer_on: Option<(usize, u32)>,
     /// The surface a held button went to: the pointer is its own until they are all up.
     implicit: Option<(usize, u32)>,
+    /// How far the pointer moves in the move being told (W2's relative pointers): sent with
+    /// that move's events, to the client the pointer is on after it (seat.rs).
+    relative: Option<(i32, i32)>,
     buttons: u32,
     /// The buttons held now are the window manager's, not a program's.
     eaten: bool,
@@ -444,8 +447,10 @@ impl Server {
                     }
                     // X1: with W2's relative pointer, an X program lost its Ctrl+click after the
                     // pointer had left its window and come back (xterm's menu, in x1-host.sh;
-                    // the relative motion of a move goes to the client the pointer leaves). The
-                    // pointer is never locked here (constraints.rs): Xwayland goes without both.
+                    // the relative motion of a move went to the client the pointer left, before
+                    // the move: since 2026-11-21 it goes with the move, to the client the pointer
+                    // is on, seat.rs). The pointer is never locked here (constraints.rs), so
+                    // Xwayland still goes without both.
                     if xwayland && matches!(*name, "zwp_relative_pointer_manager_v1" | "zwp_pointer_constraints_v1") {
                         continue;
                     }
@@ -1566,6 +1571,7 @@ fn main() {
         keyboard: None,
         pointer_on: None,
         implicit: None,
+        relative: None,
         buttons: 0,
         eaten: false,
         pointer: (width / 2, height / 2),
@@ -1703,7 +1709,7 @@ fn main() {
                             p.1 = (p.1 + pending[i].3).clamp(0, h as i32 - 1);
                             pending[i] = (None, None, 0, 0);
                             if p != server.pointer {
-                                server.relative_motion(server.pointer, p);
+                                server.relative = Some((p.0 - server.pointer.0, p.1 - server.pointer.1));
                                 server.moved(p);
                             }
                         }
