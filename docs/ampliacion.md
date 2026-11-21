@@ -546,7 +546,7 @@ tanda. Además:
 |---|---|---|
 | Z1 | El escritorio, ligero: que pintarlo no se coma la CPU | por construir |
 | X1 | Programas de X11: Xwayland, y `helix-display` como gestor de ventanas X | por construir |
-| W2 | Programas de Windows con ventana: Wine en el escritorio | por construir |
+| W2 | Programas de Windows con ventana: Wine en el escritorio | construida (su prueba pasa en su rama) |
 | O1 | Aplicaciones de GNOME de verdad: el editor y la calculadora, con su bus y el portapapeles | por construir |
 | J1 | El navegador de Hélix: páginas de verdad, por HTTPS | por construir |
 | D8 | Memorias USB: almacenamiento masivo, FAT32 y exFAT | por construir |
@@ -738,6 +738,57 @@ lanzando los dos programas, y las mismas comprobaciones de W2.1 a W2.3.
 
 *Fuera de W2*: los menús y los avisos de Wine en su sitio (con el driver de X11 sobre X1, o un Wine más
 nuevo), el sonido (W1), OpenGL y Vulkan, programas de 32 bits, y el portapapeles con Windows.
+
+**Construida (2026-11-21): `ONLY=W2 RUNS=0 bash kernel/run.sh` pasa.** En su rama, un arranque de Hélix
+y uno de Linux 6.8, en la misma máquina emulada:
+- **Hélix**: `HELIX-KERNEL: PASS`, con W2.1, W2.2 y W2.3 en PASS (`tests_w2.rs`).
+- **`w2.py compare`**: las 47 líneas «W2 ...» de Hélix y las 47 de Linux, iguales; la ventana de la
+  prueba (420×300 en 128,128) en la foto 4, igual byte a byte en los dos, con su rectángulo azul y, encima,
+  el fondo de `helix-display` (sin marco suyo: el marco es el de Wine). W2.1: «hola» en
+  `~/Documentos/hola.txt` (4 bytes). W2.2: `WM_LBUTTONDOWN 50,50`, `WM_KEYDOWN 0x48`, `WM_CHAR 'h'`.
+  W2.3: `WM_CLOSE`, `ended with 0`, y de Wine solo quedó `wineserver`, que se fue solo.
+- Las fotos y las líneas, en [`evidence/w2/2026-11-21/`](evidence/w2/2026-11-21/). Del lanzamiento del Bloc
+  de notas a su ventana en la pantalla (con el prefijo de la persona hecho por primera vez, el servidor de
+  Wine y sus servicios), unos 50 s en Hélix y unos 70 s en Linux (no es un criterio; de las horas que dice
+  `serve.py`).
+
+Lo que se probó antes, en el anfitrión:
+- `bash kernel/w2-host.sh`: las 27 pruebas de Rust de `helix-display` (con `listen`) y 13 de 13
+  comprobaciones con el Wine de Ubuntu en un contenedor: Inicio lista los dos, el Bloc de notas sin el
+  marco de `helix-display`, su nombre en la barra de tareas («Bloc de notas», por el `app_id` que da el
+  socket), «Guardar como», `hola.txt`, Alt+F4, la ventana de la prueba pintada, el clic y la tecla,
+  `WM_CLOSE`, nada de Wine después y los sockets borrados.
+- `bash kernel/w2-rehearse.sh` (nuevo): los pasos de la prueba de arranque tal cual, sin QEMU, en el árbol
+  que lleva el Linux de `w2.sh` (el de N13 y el de Wine que tiene el disco), con la FIFO y el fichero de la
+  pantalla (`w2.py rehearse`). Así se vio que el árbol mínimo basta antes del primer arranque.
+
+Lo que cambió al construirlo, y por qué:
+- **`select` y `pselect6` sin descriptores duermen** (`linux.rs`). `NtDelayExecution` de Wine duerme así,
+  `select(0, NULL, NULL, NULL, &tv)`, una y otra vez hasta su hora; con `ENOSYS` daba vueltas sin dormir.
+  En el primer arranque de desarrollo pasaba todo, pero el Bloc de notas salía de 729×546 en Hélix y de
+  760×570 en Linux: con la CPU ocupada en esas vueltas, el Bloc de notas preguntaba el tamaño de la
+  pantalla antes de que `explorer.exe` lo dijera, y tomaba el de Wine por defecto (1024×768). Con la
+  llamada, 760×570 en los dos. Con descriptores sigue dando `ENOSYS` (los programas usan `poll`).
+- **El F11 con el que el host dice que mandó la entrada le llega también al programa** (tiene el
+  teclado): el paso espera su `WM_KEYDOWN 0x7A`, y así las líneas no dependen de cuándo llega.
+- **El registro de la plantilla se copia, no se enlaza**: Wine lo reescribe en su sitio, y con un enlace
+  duro la clave `Graphics` pasaba también al prefijo de N10 (`lab/wine/prefix.sh`).
+- **La traza de la investigación** (`lab/wine/w2.sh`) no cuenta lo que hacen `serve.py`, los intérpretes y
+  BusyBox (el `cp -Rs` de `helix-wine` mira cada fichero de la plantilla): un proceso deja de contar mientras
+  su programa es uno de ellos. Lo que Wine alcanza por `dosdevices` y por los enlaces de `~/.wine` se
+  traduce a la plantilla. Salieron 83 ficheros y 8 enlaces nuevos para el árbol de Wine (las letras de
+  `fonts-wine`, el driver, `comctl32`, `comdlg32`, el Bloc de notas, `libxkbregistry`, `libxml2`, ICU,
+  `libstdc++`, `evdev.xml` y la zona `UTC`) y 64 ficheros de la plantilla. El árbol de Wine del disco
+  tiene ahora 397 ficheros y 79 enlaces, 292 MiB.
+- **El Linux de `w2.sh`** lleva el árbol de N13 sin WebKit ni Mesa (no hay quiosco), para dejarle
+  memoria en sus 2 GiB al archivo, a sus ficheros y a Wine (511 MiB sin comprimir); no se probó sin
+  quitarlos.
+
+Lo que no se ha probado: la sesión de una persona (L1). Fuera de ella (`w2.sh`, `w2-host.sh`) `serve.py`
+habla con `helix-display` por su socket de control; en una sesión, por la conexión que da `helix-session`
+(`CTL_FD`), que es directa al mismo socket, así que la orden `listen` llega igual, pero ningún arranque lo
+ha recorrido. Tampoco una persona distinta de la de la plantilla (`helix`): `helix-wine` cambia el usuario
+del registro (probado en el anfitrión con otra cuenta, no en Hélix).
 
 ### O1 · Aplicaciones de GNOME de verdad
 

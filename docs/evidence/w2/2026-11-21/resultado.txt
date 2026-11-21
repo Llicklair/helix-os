@@ -1,0 +1,37 @@
+[w2] shot 1 taken; "hola" and Ctrl+S, F11
+[w2] shot 2 taken; "hola.txt" and Enter, F11
+[w2] shot 3 taken; Alt+F4, the pointer to a corner, F11
+[w2] shot 4 taken; a click at (182, 208) and h, F11
+[w2] shot 5 taken; a click on its close button at (531, 144), F12
+[w2] shot 6 taken (/tmp/w2-helix-6.ppm)
+  HELIX-KERNEL: W2: programs of Windows with windows (docs/ampliacion.md, kernel/w2.sh)
+  HELIX-KERNEL: linux: `sh` asked for rseq (334), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `python3.12` asked for rseq (334), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `python3.12` asked for clone3 (435), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `python3.12` asked for mremap (25), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `helix-wine` asked for rseq (334), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `sh` asked for sendfile (40), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `wine64` asked for rseq (334), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `wine64` asked for clone3 (435), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `wineserver` asked for rseq (334), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `wineserver64` asked for rseq (334), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `wine64` asked for getxattr (191), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `wine64` asked for fgetxattr (193), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `wine64` asked for fsetxattr (190), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: linux: `wine64` asked for name_to_handle_at (303), not in Hélix yet: ENOSYS
+  HELIX-KERNEL: W2.1 the Notepad: PASS (Inicio listed the two (ok); serve.py opened the Notepad, and its window was on the screen (ok); ~/Documentos/hola.txt says "hola" (ok); the steps ended well (ok))
+  HELIX-KERNEL: W2.2 a program of Win32 of our own: PASS (its window was on the screen (ok); it said the click and the key (ok); kernel/w2.sh compares the lines and the screenshot of its window with Linux)
+  HELIX-KERNEL: W2.3 closing: PASS (its title bar's close button came as WM_CLOSE, and it ended with 0 (ok); of Wine only wineserver was left, and it went by itself, and so did its display socket (ok))
+  HELIX-KERNEL: PASS
+[w2] Hélix's boot: QEMU exit 33
+[w2] shot 1 taken; "hola" and Ctrl+S, F11
+[w2] shot 2 taken; "hola.txt" and Enter, F11
+[w2] shot 3 taken; Alt+F4, the pointer to a corner, F11
+[w2] shot 4 taken; a click at (182, 208) and h, F11
+[w2] shot 5 taken; a click on its close button at (531, 144), F12
+[w2] shot 6 taken (/tmp/w2-linux-6.ppm)
+[w2] the 47 lines "W2 ..." of Hélix and the 47 of Linux are the same: yes
+[w2] the test program's window (420x300 at 128,128) in screenshot 4, the same byte for byte: yes; in Hélix's, its rectangle #3366cc and above it #04070c (helix-display's ground, no frame of its own)
+[w2] W2.1, the Notepad from Inicio, "hola" saved in Documentos/hola.txt: yes
+[w2] W2.2, our own window of Win32, its lines and its screenshot the same on both: yes (['W2 program: WM_LBUTTONDOWN 50,50', 'W2 program: WM_KEYDOWN 0x48', "W2 program: WM_CHAR 'h' U+0068"])
+[w2] W2.3, closed with its frame's button: WM_CLOSE, exit 0, and only wineserver left, which went: yes
