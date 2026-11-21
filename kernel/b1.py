@@ -25,6 +25,8 @@ from n12 import Qmp  # noqa: E402
 GROUND = (0x04, 0x07, 0x0C)
 ACCENT = (0x3D, 0xF5, 0xC4)
 GREETER = (0x0B, 0x12, 0x20)
+# bootscreen.rs's TRACK: the bar before it fills.
+TRACK = (0x1C, 0x25, 0x33)
 
 
 def press(q, *names):
@@ -54,8 +56,8 @@ def share(px, color, tolerance=2):
 
 
 def kind(path):
-    """What a picture shows: "boot" (the kernel's boot screen, with its bar), "greeter", "ground"
-    (helix-display with nothing on it yet), or "other"."""
+    """What a picture shows: "boot" (the kernel's boot screen, with its bar, empty or not),
+    "greeter", "ground" (helix-display with nothing on it yet), or "other"."""
     w, h, px = ppm(path)
     if share(px, GREETER) > 0.5:
         return "greeter"
@@ -64,7 +66,10 @@ def kind(path):
         dot = max(h // 90, 2)
         y = h // 2 + 3 * dot + 1
         row = px[(y * w + w // 3) * 3:(y * w + w // 3 + 4) * 3]
-        if any(abs(row[k] - ACCENT[k]) <= 2 for k in range(3)) or share(px, ACCENT) > 0.0005:
+        # The bar empty is its track: the disk's self-test comes before the first step, and the
+        # final pass of 2026-11-21 saw only that, then helix-display's ground.
+        if any(abs(row[k] - ACCENT[k]) <= 2 for k in range(3)) or share(px, ACCENT) > 0.0005 \
+                or share(px, TRACK) > 0.0005:
             return "boot"
         return "ground"
     return "other"

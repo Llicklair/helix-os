@@ -7,7 +7,8 @@
         after shot 1, the window below (wev) dragged by its title, 300 to the right and 250 down;
         after shot 2, a click on the other one's content (weston-simple-touch);
         after shot 3, a click on that one's close button.
-      F11 after the first two, F12 after the last: the steps wait for them.
+      F11 after the first two, F12 after the last, and F12 again after shot 4: the steps wait
+      for them (the end, for the last).
   c1.py compare <hélix serial> <linux serial> <hélix prefix> <linux prefix>
       C1.1 to C1.3: the four screenshots, byte for byte, the same on both; every line starting
       with "C1 " the same on both; and, on its own, in Hélix's screenshots, the frames where the
@@ -112,7 +113,8 @@ def inject(qmp, serial, prefix, seconds=7200):
             keys(q, ["f12"])
             print(f"[c1] shot 3 taken; a click on simple-touch's close button at {at['close']}, F12")
         else:
-            print(f"[c1] shot 4 taken ({prefix}-4.ppm)")
+            keys(q, ["f12"])
+            print(f"[c1] shot 4 taken ({prefix}-4.ppm), F12")
     return 0
 
 

@@ -69,13 +69,13 @@ elif [ ! -x "$OUT/n13-root/usr/bin/python3.12" ]; then
 else
   cp "$MODULE" /tmp/virtio_input.ko.zst
   # N13's tree, Wine's (the same files the disk has), and what W2 adds to the disk: its steps and
-  # the programs' .desktop files (C1's too, as on the disk: Inicio lists the same).
+  # the programs' .desktop files (C1's and X1's too, as on the disk: Inicio lists the same).
   rm -rf /tmp/w2-root && cp -a "$OUT/n13-root" /tmp/w2-root || exit 1
   bash /k/wine-tree.sh "$OUT" /tmp/w2-wine > /dev/null || exit 1
   tar -C /tmp/w2-wine -cf - . | tar -C /tmp/w2-root -xf - --keep-directory-symlink || exit 1
   install -D -m 0644 /k/w2-steps.sh /tmp/w2-root/usr/share/helix/w2-steps.sh
   mkdir -p /tmp/w2-root/usr/share/applications
-  cp /k/c1-applications/*.desktop /k/w2-applications/*.desktop /tmp/w2-root/usr/share/applications/
+  cp /k/c1-applications/*.desktop /k/x1-applications/*.desktop /k/w2-applications/*.desktop /tmp/w2-root/usr/share/applications/
   # What no step uses, for the memory (2 GiB, the archive and its files): the desktop's WebKit
   # and Mesa (there is no kiosk here).
   rm -rf /tmp/w2-root/usr/lib/x86_64-linux-gnu/libwebkit2gtk-4.1.so* /tmp/w2-root/usr/lib/x86_64-linux-gnu/libjavascriptcoregtk-4.1.so* \

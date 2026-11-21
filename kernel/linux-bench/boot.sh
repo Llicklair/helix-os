@@ -43,7 +43,8 @@ entry("TRAILER!!!", 0)
 open(sys.argv[2], "wb").write(out)
 EOF
 # Linux reads concatenated cpio archives one after another, each compressed or not: the disk's
-# tree goes after, compressed (hito N10: with Wine it is 260 MB, in a machine of 1 GiB).
+# tree goes after, compressed (hito N10: with Wine it is 260 MB, in a machine of 1 GiB; W2, with
+# what Wine's windows use, 440 MB, and 1 GiB could not unpack it: 2 GiB, since 2026-11-21).
 DRIVE=()
 if [ -n "$DISK" ]; then
   gzip -1 -c "$DISK_CPIO" >> /tmp/bench.cpio
@@ -56,7 +57,7 @@ fi
 # kernel's, and with SMAP on, Linux kills the program (Wine returns from its system calls so).
 # Linux 6.8 no longer takes nosmap on x86, so the emulated CPU goes without it. Hélix does not
 # turn SMAP on.
-timeout 3600 qemu-system-x86_64 -machine q35 -cpu max,-smap -m 1024 -no-reboot \
+timeout 3600 qemu-system-x86_64 -machine q35 -cpu max,-smap -m 2048 -no-reboot \
   -kernel "$KERNEL" -initrd /tmp/bench.cpio -append "console=ttyS0 quiet loglevel=1 panic=-1" \
   "${DRIVE[@]}" -display none -vga none -serial file:"$OUT/linux.log" -monitor none
 grep -a "HELIX-LINUX" "$OUT/linux.log" | sed 's/\r//' || echo "[linux] the measurement did not come out: see $OUT/linux.log"

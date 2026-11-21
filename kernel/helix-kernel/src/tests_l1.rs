@@ -123,7 +123,10 @@ pub fn run(r: &mut Report) {
         "her session started ({}) and her desktop loaded ({}); serve.py and helix-kiosk are uid 1001 ({}), none of them helix's ({}); her settings in {settings} ({}), hers ({})",
         ok(started), ok(loaded), ok(hers), ok(none_else), ok(kept), ok(theirs)));
 
-    // L1.4: locking, with her account's password and no other.
+    // L1.4: locking, with her account's password and no other. How many times her page had loaded,
+    // and asked for the programs, before (for L1.5).
+    let loads_before = kernel_text(ANA_LOG).matches("shell loaded: ").count();
+    let apps_before = kernel_text(ANA_LOG).matches("GET /apps ").count();
     kprintln!("HELIX-L1: lock");
     let locked = until(300, || seen(ANA_LOG, &mut a, "HELIX-L1: ana: ", "session: locked", 1));
     let refused = locked && until(300, || seen(ANA_LOG, &mut a, "HELIX-L1: ana: ", "session: unlock refused", 1));
@@ -143,7 +146,15 @@ pub fn run(r: &mut Report) {
         ),
     );
 
-    // L1.5: logging out, and helix after her.
+    // L1.5: logging out, and helix after her. Once unlocked, her page loads again (ui/session.js):
+    // the person waits for her desktop to be back, as when she entered (its start ended: it asked
+    // for the programs), and a moment more. In the final pass of 2026-11-21 Super came while it
+    // was still loading.
+    let back = unlocked
+        && until(LOADS, || seen(ANA_LOG, &mut a, "HELIX-L1: ana: ", "shell loaded: ", loads_before + 1))
+        && until(LOADS, || seen(ANA_LOG, &mut a, "HELIX-L1: ana: ", "GET /apps ", apps_before + 1));
+    until(20, || false);
+    kprintln!("HELIX-L1: her desktop back after unlocking (ok: {back})");
     kprintln!("HELIX-L1: logout");
     let ended = sessions(&mut s, "session ana ended", 1, 300);
     let gone = until(30, || processes_of(ANA).is_empty());

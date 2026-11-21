@@ -3,7 +3,9 @@
 # step at a time) and on Linux (the init of kernel/c1.sh's Linux, c1-init.sh), with BusyBox's sh,
 # as the user 1000. Each line it prints that starts with "C1 " is compared between the two. After
 # each step but the last the boot says "C1 shot N", and the host takes the screenshot; it says it
-# sent the next input with F11 (key 87), and the last one with F12 (key 88).
+# sent the next input with F11 (key 87), and the last one with F12 (key 88); after the last
+# screenshot, F12 again, and only then does the end come (it took the desktop away before Hélix's
+# screenshot 4 was taken, in the final pass of 2026-11-21).
 #   sh c1-steps.sh start   helix-display, serve.py and helix-kiosk as in N13, until the desktop is
 #                          loaded; then wev and weston-simple-touch, opened by serve.py (POST
 #                          /launch), until both are on the screen; settled (shot 1: C1.1, C1.3)
@@ -145,6 +147,7 @@ case "$1" in
     said "$(since)" 4 "settled"
     ;;
   end)
+    wait_for "$DISPLAY_LOG" "key 88 up" 2 18000 || exit 1
     for p in kiosk serve display; do kill -TERM "$(cat /tmp/c1-$p.pid)"; done
     n=0
     while ! grep -q "C1-ENDED display" "$DISPLAY_LOG" && [ "$n" -lt 120 ]; do

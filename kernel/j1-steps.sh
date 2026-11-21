@@ -209,14 +209,16 @@ case "$1" in
   wrongname)
     input 7 || exit 1
     wait_for "$WEB_LOG" "helix-web: loaded: https://helix-prueba.lan:8443/ | Conexión no segura" 1 6000 || exit 1
-    sleep 2
+    # The warning page is taller than the window: WebKit shows its scrollbar a moment when it
+    # loads, and Linux's screenshot caught it fading at 2 s (2026-11-21). 5 s, on both.
+    sleep 5
     settle 9 || exit 1
     said
     ;;
   expired)
     wait_for "$DISPLAY_LOG" "key 88 up" 1 18000 || exit 1
     wait_for "$WEB_LOG" "helix-web: loaded: https://helix-prueba.lan:9443/ | Conexión no segura" 1 6000 || exit 1
-    sleep 2
+    sleep 5
     settle 10 || exit 1
     said
     ;;
