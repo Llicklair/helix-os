@@ -864,6 +864,58 @@ Lo que cambió al construirlo, además de la nota de arriba:
   Hélix, el Ctrl+Alt+H de la persona le llega a medias) ni el número de dispositivos de entrada.
 - **`setxattr`** lo pide el proceso de red de WebKit al guardar una descarga (el origen, en
   `user.xdg.origin.url`) y Hélix da `ENOSYS`; WebKit sigue sin él y la descarga queda igual.
+- **El `initramfs` de Linux no se abría** («Initramfs unpacking failed: malformed archive»): `n13.py
+  cpio` daba el tamaño del nombre en letras, no en bytes, y `ca-certificates` trae nombres con tildes
+  (`NetLock_Arany_=Class_Gold=_Főtanúsítvány.crt`). Ahora en bytes. (`n12.py`, `n15.py` y `d5.py`
+  tienen la misma cuenta; con sus árboles no se nota.)
+- **La lectura del registro serie podía fallar** (`ENODATA`, en la carpeta compartida de Docker
+  Desktop mientras QEMU escribe) y el hilo de `j1.py serve` que lo vigilaba moría: sin sus marcas, J1.4
+  no tenía fases. Ahora reintenta, y los registros van al `/tmp` del contenedor (y se copian a `out/`).
+- **Un certificado de otro nombre llegó una vez como «Operation was cancelled»** (en Linux): WebKit abre
+  una conexión por adelantado mientras decide una navegación, y si el certificado de esa conexión se
+  rechaza (el saludo de TLS cortado, sin HTTP), la carga que la esperaba puede recibir que se canceló en
+  vez del porqué. `helix-web` pide otra vez, como mucho dos, una carga que GIO cancela sin que nadie la
+  parara; la segunda abre su propia conexión y da el aviso. El servidor ve un saludo cortado más y
+  ninguna petición.
+- **La consola de texto de Linux pintaba lo que se tecleaba** («^L», la dirección, el `^[[23~` de F11)
+  encima del fondo y, con el tiempo, encima de la ventana: `helix-display` la abre (su disciplina de
+  línea repite lo tecleado) y su `KDSETMODE` a `KD_GRAPHICS` da `EPERM` sin root. `stty -echo` no basta
+  (Linux reinicia el termios de un VT en cada `open`): `j1-init.sh` pone la consola en `KD_GRAPHICS`
+  como root antes de los pasos (con el Python del árbol), y el modo se queda. En Hélix no hay consola
+  debajo de `helix-display`. (Las pruebas de N13 y C1 escriben menos, pero les puede pasar lo mismo.)
+- **`GET /apps` justo tras la línea «Hélix shell:»** se rechazó una vez en Linux: los pasos lo piden hasta
+  que contesta.
+
+**Primer arranque con los dos** (2026-11-21, de desarrollo, `j1.sh` sobre el disco ya hecho): Hélix,
+`HELIX-KERNEL: PASS` con J1.1 a J1.4. El juez: **J1.1 PASS** (el título en los dos, y la foto 4 de la
+página igual byte a byte), **J1.2 PASS** (los cuatro títulos en orden en los dos, y
+`~/Descargas/helix-prueba.bin` con el SHA-256 de lo servido en los dos), **J1.4 PASS** (en la captura de
+Hélix, ninguna trama suya hasta que la persona aprueba la red, y el núcleo dice que la tarjeta mandó 0;
+luego solo DHCP; con la página en blanco y la red encendida, ninguna; con las páginas, ARP, DNS y HTTPS a
+10.0.2.2; el DNS de fuera solo oyó `helix-prueba.lan`, y ningún `ping` llegó). **J1.3 FAIL** solo en
+Linux, por la cancelación de arriba (en Hélix, los dos avisos, y los puertos 8443 y 9443 con un saludo
+cortado y ninguna petición). Las fotos 1 a 8 de la página, iguales en los dos.
+
+**La prueba pasa** (2026-11-21, `ONLY=J1 RUNS=0 bash kernel/run.sh` con el código de esta rama, el disco
+hecho por `run.sh`; un arranque de desarrollo, no la tanda). `HELIX-KERNEL: PASS` en Hélix (J1.1 a J1.4,
+QEMU sale con 33), Linux acaba sus pasos, y el juez:
+- **J1.1 PASS**: «Hélix: página de prueba» en `helix-web` y en la ventana de `helix-display`, en los dos;
+  la foto 4 de la página, igual byte a byte (y la pantalla entera también).
+- **J1.2 PASS**: los títulos de los pasos 4 a 7 (prueba, segunda, prueba, segunda), iguales en los dos;
+  `~/Descargas/helix-prueba.bin`, 262144 bytes, con el SHA-256 de lo servido (`14244758…2db2`), en una
+  carpeta 0700, en los dos.
+- **J1.3 PASS**: los dos avisos («Es de otro nombre», «Caducó el 2025-01-01») en los dos; los puertos
+  8443 y 9443, solo saludos de TLS cortados (en Linux, el de otro nombre, tres: la carga se pidió otra
+  vez dos veces) y **ninguna** petición HTTP; las fotos 9 y 10, iguales.
+- **J1.4 PASS**: en la captura de Hélix, desde su núcleo hasta la aprobación, ninguna trama (el núcleo:
+  «the card sent 0 frames»), y «Sin conexión»; luego, 2 de DHCP; con `helix-web` abierto otra vez y su
+  página en blanco con la red encendida, ninguna; con las páginas, ARP, DNS a 10.0.2.3 y HTTPS a
+  10.0.2.2; el DNS de fuera solo oyó `helix-prueba.lan`, y el `ping` del enlace no llegó nunca.
+- Las 131 líneas «J1 …» de los pasos, iguales en Hélix y en Linux, y las diez fotos, iguales byte a byte
+  (la página y la pantalla entera).
+
+En `docs/evidence/j1/2026-11-21/`: el juez, las líneas de los dos y cuatro fotos de Hélix. En el
+anfitrión (`kernel/j1-host.sh`), 13 de 13 y «Sin conexión» sin red. No cuenta: falta su tanda.
 
 ### D8 · Memorias USB
 

@@ -1,0 +1,135 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HHELIX-J1-LINUX: init, the network not up yet
+HELIX-J1-LINUX: input devices event0 event1 event2 event3 mice mouse0 
+J1 anchors: 49d390e5d511371c4ee97da03456f9e621438e6a86214388e0e453b90d0544d6
+J1 apps: "id": "helix-web", "name": "Navegador", "icon": true
+J1 launch: {"ok": true, "pid": -}
+J1 helix-display: ready on /tmp/run/wayland-0, the screen 1280x800
+J1 helix-display: window helix-web at 32,32, 1024x680
+J1 helix-display: wm: 1 has the keyboard
+J1 helix-web: website data: not kept
+J1 helix-web: off: LinkPreconnect LinkDNSPrefetch LinkPreconnectEarlyHints LinkPrefetch PrivateClickMeasurement SpeculationRulesPrefetch, DNS prefetch, WebRTC, media, WebGL
+J1 helix-web: pings and beacons blocked (a content rule, in /tmp/run/helix-web)
+J1 helix-web: test mode: one painting thread, no blinking, no animations
+J1 helix-web: started: JavaScript without JIT (JSC_useJIT=0)
+J1 helix-web: geometry: back 4,4 50x34; forward 58,4 50x34; reload 112,4 50x34; entry 166,4 644x34; view 0,79 1024x579
+J1 helix-web: loading: about:blank
+J1 helix-web: ready
+J1 helix-web: title: Página en blanco
+J1 helix-web: loaded: about:blank | Página en blanco
+J1 helix-web: settled: Página en blanco
+J1 list: window 1 normal focused helix-web Página%20en%20blanco
+J1 list: end -
+J1 windows: {"available": true, "version": -, "windows": [{"id": 1, "state": "normal", "focused": true, "app_id": "helix-web", "title": "Página en blanco", "app": "helix-web", "name": "Navegador", "icon": true}]}
+J1 shot 1
+J1 helix-web: open: https://helix-prueba.lan/
+J1 helix-web: offline: https://helix-prueba.lan/
+J1 helix-web: loading: https://helix-prueba.lan/
+J1 helix-web: title: Sin conexión
+J1 helix-web: loaded: https://helix-prueba.lan/ | Sin conexión
+J1 helix-web: settled: Sin conexión
+J1 list: window 1 normal focused helix-web Sin%20conexión
+J1 list: end -
+J1 windows: {"available": true, "version": -, "windows": [{"id": 1, "state": "normal", "focused": true, "app_id": "helix-web", "title": "Sin conexión", "app": "helix-web", "name": "Navegador", "icon": true}]}
+J1 shot 2
+HELIX-J1-LINUX: turning the network on (eth0 sent 0 frames until now)
+J1 close: ok
+J1 closed: gone
+J1 helix-display: wm: 1 asked to close
+J1 helix-web: window closed
+J1 list: end -
+J1 windows: {"available": true, "version": -, "windows": []}
+J1 mark quiet from
+J1 launch: {"ok": true, "pid": -}
+J1 helix-display: window helix-web at 80,80, 1024x680
+J1 helix-display: wm: 2 has the keyboard
+J1 helix-web: website data: not kept
+J1 helix-web: off: LinkPreconnect LinkDNSPrefetch LinkPreconnectEarlyHints LinkPrefetch PrivateClickMeasurement SpeculationRulesPrefetch, DNS prefetch, WebRTC, media, WebGL
+J1 helix-web: pings and beacons blocked (a content rule, in /tmp/run/helix-web)
+J1 helix-web: test mode: one painting thread, no blinking, no animations
+J1 helix-web: started: JavaScript without JIT (JSC_useJIT=0)
+J1 helix-web: geometry: back 4,4 50x34; forward 58,4 50x34; reload 112,4 50x34; entry 166,4 644x34; view 0,79 1024x579
+J1 helix-web: loading: about:blank
+J1 helix-web: ready
+J1 helix-web: title: Página en blanco
+J1 helix-web: loaded: about:blank | Página en blanco
+J1 helix-web: settled: Página en blanco
+J1 list: window 2 normal focused helix-web Página%20en%20blanco
+J1 list: end -
+J1 windows: {"available": true, "version": -, "windows": [{"id": 2, "state": "normal", "focused": true, "app_id": "helix-web", "title": "Página en blanco", "app": "helix-web", "name": "Navegador", "icon": true}]}
+J1 mark quiet to
+J1 shot 3
+J1 helix-web: open: https://helix-prueba.lan/
+J1 helix-web: loading: https://helix-prueba.lan/
+J1 helix-web: tls: helix-prueba.lan allowed by an authority of the person (796a12107c9f6bfb8f9ef549ec5c424685fdd5ab6d75340dd5da906b4be9a45e)
+J1 helix-web: loading: https://helix-prueba.lan/
+J1 helix-web: title: Hélix: página de prueba
+J1 helix-web: loaded: https://helix-prueba.lan/ | Hélix: página de prueba
+J1 helix-web: settled: Hélix: página de prueba
+J1 list: window 2 normal focused helix-web Hélix:%20página%20de%20prueba
+J1 list: end -
+J1 windows: {"available": true, "version": -, "windows": [{"id": 2, "state": "normal", "focused": true, "app_id": "helix-web", "title": "Hélix: página de prueba", "app": "helix-web", "name": "Navegador", "icon": true}]}
+J1 shot 4
+J1 helix-display: button 272 down
+J1 helix-display: button 272 up
+J1 helix-web: loading: https://helix-prueba.lan/
+J1 helix-web: title: Hélix: segunda página
+J1 helix-web: loaded: https://helix-prueba.lan/segunda | Hélix: segunda página
+J1 helix-web: settled: Hélix: segunda página
+J1 list: window 2 normal focused helix-web Hélix:%20segunda%20página
+J1 list: end -
+J1 windows: {"available": true, "version": -, "windows": [{"id": 2, "state": "normal", "focused": true, "app_id": "helix-web", "title": "Hélix: segunda página", "app": "helix-web", "name": "Navegador", "icon": true}]}
+J1 shot 5
+J1 helix-display: button 272 down
+J1 helix-display: button 272 up
+J1 helix-web: loading: https://helix-prueba.lan/
+J1 helix-web: title: Hélix: página de prueba
+J1 helix-web: loaded: https://helix-prueba.lan/ | Hélix: página de prueba
+J1 helix-web: settled: Hélix: página de prueba
+J1 list: window 2 normal focused helix-web Hélix:%20página%20de%20prueba
+J1 list: end -
+J1 windows: {"available": true, "version": -, "windows": [{"id": 2, "state": "normal", "focused": true, "app_id": "helix-web", "title": "Hélix: página de prueba", "app": "helix-web", "name": "Navegador", "icon": true}]}
+J1 shot 6
+J1 helix-display: button 272 down
+J1 helix-display: button 272 up
+J1 helix-web: loading: https://helix-prueba.lan/segunda
+J1 helix-web: title: Hélix: segunda página
+J1 helix-web: loaded: https://helix-prueba.lan/segunda | Hélix: segunda página
+J1 helix-web: settled: Hélix: segunda página
+J1 list: window 2 normal focused helix-web Hélix:%20segunda%20página
+J1 list: end -
+J1 windows: {"available": true, "version": -, "windows": [{"id": 2, "state": "normal", "focused": true, "app_id": "helix-web", "title": "Hélix: segunda página", "app": "helix-web", "name": "Navegador", "icon": true}]}
+J1 shot 7
+J1 download: 14244758550990eb1f27bc53637270d6270264da62cb3d224ac6523d26c92db2  ~/Descargas/helix-prueba.bin (262144 bytes, 700 folder)
+J1 helix-display: button 272 down
+J1 helix-display: button 272 up
+J1 helix-web: loading: https://helix-prueba.lan/segunda
+J1 helix-web: download started: /tmp/home/Descargas/helix-prueba.bin
+J1 helix-web: download finished: /tmp/home/Descargas/helix-prueba.bin
+J1 helix-web: settled: Hélix: segunda página
+J1 list: window 2 normal focused helix-web Hélix:%20segunda%20página
+J1 list: end -
+J1 windows: {"available": true, "version": -, "windows": [{"id": 2, "state": "normal", "focused": true, "app_id": "helix-web", "title": "Hélix: segunda página", "app": "helix-web", "name": "Navegador", "icon": true}]}
+J1 shot 8
+J1 helix-web: open: https://helix-prueba.lan:8443/
+J1 helix-web: loading: https://helix-prueba.lan:8443/
+J1 helix-web: tls error: https://helix-prueba.lan:8443/: bad-identity
+J1 helix-web: loading: https://helix-prueba.lan:8443/
+J1 helix-web: title: Conexión no segura
+J1 helix-web: loaded: https://helix-prueba.lan:8443/ | Conexión no segura
+J1 helix-web: settled: Conexión no segura
+J1 list: window 2 normal focused helix-web Conexión%20no%20segura
+J1 list: end -
+J1 windows: {"available": true, "version": -, "windows": [{"id": 2, "state": "normal", "focused": true, "app_id": "helix-web", "title": "Conexión no segura", "app": "helix-web", "name": "Navegador", "icon": true}]}
+J1 shot 9
+J1 helix-web: open: https://helix-prueba.lan:9443/
+J1 helix-web: loading: https://helix-prueba.lan:9443/
+J1 helix-web: tls error: https://helix-prueba.lan:9443/: expired
+J1 helix-web: loading: https://helix-prueba.lan:9443/
+J1 helix-web: title: Conexión no segura
+J1 helix-web: loaded: https://helix-prueba.lan:9443/ | Conexión no segura
+J1 helix-web: settled: Conexión no segura
+J1 list: window 2 normal focused helix-web Conexión%20no%20segura
+J1 list: end -
+J1 windows: {"available": true, "version": -, "windows": [{"id": 2, "state": "normal", "focused": true, "app_id": "helix-web", "title": "Conexión no segura", "app": "helix-web", "name": "Navegador", "icon": true}]}
+J1 shot 10
+HELIX-J1-LINUX: done
