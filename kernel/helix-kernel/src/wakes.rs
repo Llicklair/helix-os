@@ -5,7 +5,8 @@
 //! asked, a futex word no longer the value it waited on). One that is so in two looks in a row,
 //! still in the same call, lost its wakeup: it is said on the serial port. So are the desktop's
 //! logs as they grow, and the keys as they reach the kernel and as programs take them, each line
-//! with the kernel's time in milliseconds. Nothing here passes or fails.
+//! with the kernel's time in milliseconds; and, for Z1.3 (docs/ampliacion.md), what the quick note
+//! keeps when it changes. Nothing here passes or fails: kernel/z1.sh judges those lines.
 
 use alloc::format;
 use alloc::string::String;
@@ -64,8 +65,21 @@ pub fn run() -> ! {
         ("/tmp/desktop-display.log", "display"),
     ];
     let mut said = [0usize; 4];
+    let mut note = String::new();
+    let mut n: u64 = 0;
     loop {
-        wait_ticks(SECOND);
+        wait_ticks(SECOND / 4);
+        n += 1;
+        // Z1.3 (docs/ampliacion.md): what the quick note keeps, each quarter of a second, when it
+        // changes; kernel/wakes.py times it from the burst of keys.
+        let kept = quick_note(&kernel_text(VFS));
+        if kept != note {
+            kprintln!("WAKES {} note: \"{kept}\"", ms());
+            note = kept;
+        }
+        if n % 4 != 0 {
+            continue;
+        }
         for (i, (path, tag)) in logs.iter().enumerate() {
             let text = kernel_text(path);
             let at = ms();
@@ -75,6 +89,28 @@ pub fn run() -> ! {
             said[i] = text.lines().count().max(said[i]);
         }
     }
+}
+
+/// The desktop's files, as its shell server keeps them (kernel/desktop.sh: --state-dir /tmp/ui).
+const VFS: &str = "/tmp/ui/vfs.local.json";
+
+/// The text of the desktop's quick note (ui/shell.js, QUICK_NOTE) in the files `json` of the shell
+/// server, as the JSON has it (escaped); "" if it has none yet.
+fn quick_note(json: &str) -> String {
+    const KEY: &str = "\"Nota rápida.txt\": \"";
+    let Some(at) = json.find(KEY) else { return String::new() };
+    let rest = &json[at + KEY.len()..];
+    let mut escaped = false;
+    for (i, c) in rest.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            return String::from(&rest[..i]);
+        }
+    }
+    String::new()
 }
 
 /// Who had the CPU at the timer's ticks since the last time (`seen`): the threads that had it

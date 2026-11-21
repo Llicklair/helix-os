@@ -2,7 +2,8 @@
 # Not a test: the init of kernel/wakes.sh's Linux (development, lost wakeups), Ubuntu's 6.8 booted
 # with OVMF as N13's Linux is. It starts the same desktop as Hélix's boot of wakes.sh
 # (/usr/share/helix/desktop.sh), as the user helix, and says on the serial port the desktop's logs
-# as they grow and, every 5 s, what has the CPU, each line with the uptime in milliseconds.
+# as they grow, what the quick note keeps when it changes (Z1.3, docs/ampliacion.md) and, every 5 s,
+# what has the CPU, each line with the uptime in milliseconds.
 export PATH=/usr/bin:/bin
 busybox mount -t devtmpfs dev /dev
 busybox mount -t proc proc /proc
@@ -37,9 +38,29 @@ relay() {
     eval said_$2=$total
   fi
 }
+# Z1.3 (docs/ampliacion.md): what the quick note keeps (the shell server's files, one line of JSON),
+# said when it changes, as Hélix's kernel says it (wakes.rs); read with the shell's own read and
+# expansions, without starting a program each quarter of a second.
+note='""'
+quick_note() {
+  json=
+  { IFS= read -r json || :; } 2> /dev/null < /tmp/ui/vfs.local.json
+  rest=${json#*\"Nota rápida.txt\": \"}
+  if [ "$rest" = "$json" ]; then now='""'; else now="\"${rest%%\"*}\""; fi
+  if [ "$now" != "$note" ]; then
+    echo "WAKES $(ms) note: $now"
+    note=$now
+  fi
+}
+# A quarter of a second, also without starting a program: the shell's read waits on a FIFO that
+# nobody writes (opened to read and write, so it never ends), until its time is up.
+busybox mkfifo /tmp/wakes-tick
 k=0
 while true; do
-  busybox sleep 1
+  for q in 1 2 3 4; do
+    read -t 0.25 tick <> /tmp/wakes-tick
+    quick_note
+  done
   relay /tmp/desktop.out desktop
   relay /tmp/desktop-serve.log serve
   relay /tmp/desktop-kiosk.log kiosk
