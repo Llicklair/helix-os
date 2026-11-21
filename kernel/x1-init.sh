@@ -22,6 +22,11 @@ while [ "$(busybox ls /dev/input 2> /dev/null | busybox grep -c event)" -lt 2 ] 
 done
 # The screen and the input, for the user the steps run as: on Hélix they are the program's.
 busybox chmod 666 /dev/fb0 /dev/input/event* /dev/tty0 2> /dev/null
+# The text console stops drawing on the framebuffer (KDSETMODE, KD_GRAPHICS), here as root, as
+# kernel/j1-init.sh learned: helix-display asks for it, but as the user it gets EPERM, and the console
+# would draw what is typed over the screen. Hélix has no console under helix-display.
+python3.12 -c 'import fcntl, os; fcntl.ioctl(os.open("/dev/tty1", os.O_RDWR), 0x4B3A, 1)' \
+  || echo "HELIX-X1-LINUX: the console still draws"
 echo "HELIX-X1-LINUX: /dev/fb0 $(busybox ls -l /dev/fb0 2>&1 | busybox wc -l), input devices $(busybox ls /dev/input | busybox tr '\n' ' ')"
 as_helix() { busybox su -s /bin/sh -c "sh /usr/share/helix/x1-steps.sh $1" helix; }
 shot=0
