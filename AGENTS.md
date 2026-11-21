@@ -583,6 +583,13 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `/lock` y `/unlock`. Un endpoint nuevo pasa por `locked_out` como los demás.
   - Lo que el escritorio guarda en la máquina vive en la carpeta de estado del servidor
     (`--state-dir`): ficheros, composición, cerradura, reloj y notificaciones.
+  - Z1: el quiosco pinta sin compositing, en la CPU. Cada cambio del DOM repinta su zona y todo lo
+    que hay debajo, y cada fotograma de una animación también. Por eso nada se anima para siempre
+    salvo con `data-effects="full"`, lo que se dibuja cada pocos segundos compara antes de poner
+    (`put`, `classed`, `drawn` de `shell.js`; `data-drawn`), y el fondo es una imagen (`ui/helix.png`,
+    de `ui/helix.svg` con `kernel/z1-helix.py`): WebKit vuelve a dibujar entero un fondo SVG en cada
+    repintado. Un cambio que pinta se mide con `bash kernel/z1-host.sh` (Z1.1, a velocidad nativa,
+    con `Z1_BEFORE` contra la página de antes).
 - Hélix Live (`os/`):
   - **QEMU en Docker no tiene KVM** en Windows 10, porque WSL2 no da virtualización
     anidada: la máquina se emula por software y arrancar tarda minutos.
