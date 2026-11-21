@@ -39,6 +39,11 @@ pub mod input {
     include!("../../input-protocol.rs");
 }
 
+/// How a USB stick's driver, its file server and the kernel talk (ampliacion.md, D8).
+pub mod media {
+    include!("../../media-protocol.rs");
+}
+
 /// How the sound driver and the kernel talk (ampliacion.md, D4).
 pub mod sound {
     include!("../../sound-protocol.rs");
