@@ -819,6 +819,15 @@ cambian). Lo que salió distinto del diseño:
   copia, el editor guarda `~/o1.txt` («hola», de helix y 644), luego «408», la nota rápida guarda
   «408», la carpeta y el socket del bus son de helix y 0700, los dos programas están en el bus como
   1000, y ana recibe `EACCES`.
+- **La primera pasada de `kernel/o1.sh`** (`ONLY=O1 RUNS=0`, 2026-11-21): el arranque de Hélix,
+  PASS de O1.1 a O1.4 otra vez (QEMU salió con 33). El Linux no arrancó («No working init found»:
+  BusyBox llegaba sin permiso de ejecutar por la carpeta de Windows; ahora `o1.sh` lo pone, y el host
+  deja de esperar si Linux se para). Repetido solo el de Linux (`O1_LINUX_ONLY=1`) contra ese arranque
+  de Hélix: las 67 líneas «O1 ...» iguales; las fotos 1, 3 y 4 iguales byte a byte; la 2 no, por 198
+  píxeles: una raya de 2 píxeles bajo la barra del editor, la que enseña mientras guarda, que en Linux
+  aún estaba 15 s después de guardar (en un contenedor se va en 2 s). Así que O1.1, O1.3 y O1.4 se
+  cumplieron entre los dos, y O1.2 no, por su foto. Desde entonces cada foto espera a que la pantalla
+  se quede quieta (dos iguales a 10 s, como dice el diseño) y los pasos esperan 30 s más tras guardar.
 
 ### J1 · El navegador de Hélix
 
