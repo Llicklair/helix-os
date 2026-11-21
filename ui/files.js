@@ -214,7 +214,7 @@ export function mountFiles(body, sys, arg) {
     const choices = [[], ...res.data.map((p) => p.split("/"))]
       .filter((p) => copy || !(join(p) === join(from) || join(p).startsWith(join(from) + "/")));
     const list = el("select", { class: "field", "aria-label": "Carpeta de destino" },
-      choices.map((p, i) => el("option", { value: String(i), text: p.length ? p.join(" › ") : "Carpeta personal" })));
+      choices.map((p, i) => el("option", { value: String(i), text: p.length ? (p[0] === "" ? p.slice(2) : p).join(" › ") : "Carpeta personal" })));
     const finish = async () => {
       const to = choices[Number(list.value)];
       const r = copy ? await files.copy(from, to) : await files.move(from, to);

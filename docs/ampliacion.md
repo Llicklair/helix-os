@@ -549,7 +549,7 @@ tanda. Además:
 | W2 | Programas de Windows con ventana: Wine en el escritorio | por construir |
 | O1 | Aplicaciones de GNOME de verdad: el editor y la calculadora, con su bus y el portapapeles | por construir |
 | J1 | El navegador de Hélix: páginas de verdad, por HTTPS | por construir |
-| D8 | Memorias USB: almacenamiento masivo, FAT32 y exFAT | por construir |
+| D8 | Memorias USB: almacenamiento masivo, FAT32 y exFAT | construida |
 | A3 | Instalar programas de Ubuntu, con la firma del archivo y la aprobación de la persona | por construir |
 
 ### Z1 · El escritorio, ligero
@@ -785,6 +785,69 @@ compara el `..` de las carpetas que están justo debajo de la raíz: es la raíz
 montaje de cada sistema. En ese arranque fueron las dos únicas líneas distintas de 109
 (`Carpeta/..` y `Fotos del verano/..`). `fat` da ahora a la raíz de exFAT la hora en que se montó,
 como Linux.
+
+**Construida (2026-11-21)**:
+- El driver: `helix-user/src/bin/xhci/storage.rs`, dentro del `xhci` de D5 (que ahora, si recibe
+  los canales de la memoria, sirve también una memoria a la vez).
+- El servidor de ficheros: `helix-user/src/bin/fat.rs` y `fat/` (`disk.rs`, `names.rs`, `fat32.rs`,
+  `exfat.rs`, `volume.rs`; sus pruebas en el anfitrión, `fat/tests.rs`).
+- El núcleo: `media.rs` (el hilo `media`), el volumen MEDIA en `storage.rs`, tres canales más para
+  el primer xHCI en `input.rs`, y en `linux.rs` `umount2`, el `st_dev` y los `st_blocks` de una
+  memoria y el aviso de quién entra. Los protocolos: `kernel/media-protocol.rs` (nuevo) y, en
+  `fs-protocol.rs`, MEDIUM, UNMOUNT y `Attributes::blocks`.
+- El disco sellado lleva `/media` (0:0, 0755), y es un sitio de datos (`helixfs.py`).
+- Archivos: `ui/serve_files.py` (`/files/media`, `/files/eject` y las rutas de `/media/<nombre>`),
+  `ui/files.js` y `ui/files.css` («Memorias» en el lado, con «Expulsar»).
+- La prueba: `tests_d8.rs`, `kernel/d8.sh`, `d8.py`, `d8-init.sh`, `d8-steps.sh`, `d8-images.sh`,
+  `d8-check.sh`, `d8-tools.txt` (exfatprogs), `linux-check memoria` y `lee`, y `ONLY=D8` en `run.sh`.
+
+En el anfitrión, antes de arrancar nada:
+- `fat/tests.rs`, 4 de 4: lo que `fat` muestra de cada fichero y carpeta de la memoria FAT32 (modo,
+  enlaces, tamaño, bloques, fecha y SHA-256) es lo que da el `vfat` de Linux montándola en un
+  contenedor; la exFAT, lo que se le puso; y una copia de la FAT32 escrita con lo de D8.2 y más
+  (truncar y alargar, 40 nombres largos que hacen crecer la carpeta, una carpeta a otro padre,
+  cambiar solo mayúsculas, un fichero encima de otro) se lee otra vez bien;
+- esa copia, con `kernel/d8-check.sh`: `fsck.fat -n` no dice nada, y mtools saca los 53 ficheros
+  y carpetas esperados.
+
+Tres arranques de desarrollo (`ONLY=D8 RUNS=0`):
+- en el primero, la memoria FAT32 se montó, se leyó, se escribió (7 de 7 pasos) y se expulsó
+  limpia; pero `d8.py` no la cambió por la exFAT: espera líneas que empiecen por la marca, y la
+  marca iba detrás de `HELIX-D8: `. Además, el `ls` de BusyBox escribía `?` por cada byte de un
+  nombre con tildes (sin un *locale* UTF-8) y su `dd` no dice el tiempo: los pasos van ahora con
+  `LC_ALL=C.UTF-8`, y D8.5 lo mide `linux-check lee`;
+- en el segundo, D8.1 a D8.5 pasaron en Hélix, el anfitrión encontró bien la FAT32 que escribió, y
+  107 de las 109 líneas fueron las de Linux (las otras dos, en la nota de arriba);
+- en el tercero, todo: `HELIX-KERNEL: D8.1` a `D8.5` PASS y `HELIX-KERNEL: PASS` (QEMU 33); en el
+  anfitrión, `fsck.fat -n` sin nada que decir y los 14 ficheros y carpetas esperados; y las 107
+  líneas «D8 ...» de Hélix, las mismas que las de Linux 6.8 (`usb-storage`, `vfat`, `exfat`).
+  - D8.3: `ana` recibe «Permission denied» al listar la memoria y al leer un fichero de ella.
+  - D8.4: `linux-check memoria` recibió `errno 5` al quitarla, `ls /media/Memoria` dio
+    «Input/output error», el sistema siguió, y puesta otra vez se montó como la memoria 3 y su
+    `grande.bin` dio el mismo SHA-256.
+  - D8.5, sin juzgar: 64 MiB en 1,196 s (53,5 MiB/s) en Hélix, y en 0,344 s (186,3 MiB/s) en Linux
+    (en el segundo arranque, 20,2 y 206,7: la máquina estaba más cargada). `fat` pide 64 KiB por
+    petición (la ranura) y `xhci` sondea; Linux va por su caché de páginas con interrupciones.
+
+No probado todavía:
+- Archivos con memorias, en un navegador y en la sesión de L1: `serve_files_test.py` pasa en
+  Windows (27, 5 sin hacer allí, entre ellas la nueva de las memorias, que es de POSIX); en el
+  contenedor de Linux no se pudo pasar (ver abajo). Tampoco se ha probado que el Python del disco
+  tenga `ctypes`, que «Expulsar» necesita.
+- Quién está delante con las consolas de B1 (en la prueba nadie entra y la memoria es de `helix`).
+- Memorias con MBR o GPT (las de la prueba están formateadas enteras), con sectores de 4096 bytes,
+  y memorias de verdad.
+- Lo que queda fuera por diseño: *hubs*, varias memorias a la vez, escribir exFAT, `mmap`
+  compartido de un fichero de la memoria.
+
+Por el camino, en el anfitrión: un contenedor privilegiado que llenaba la imagen exFAT con FUSE
+murió a mitad y dejó un montaje FUSE sin demonio en la VM de WSL2. Desde entonces todo `sync()` de
+la máquina se queda colgado (también un `os.sync()` de `serve_files.py` en la prueba de Linux), y
+`docker rm -f` no puede con esos contenedores. Por eso `d8.py exfat-fill` llena la exFAT sin
+montarla. Arreglarlo (abortar esa conexión FUSE, o reiniciar WSL) es cosa de la persona
+(`papercuts.md`).
+
+No cuenta: falta su tanda.
 
 ### A3 · Instalar programas de Ubuntu
 
