@@ -100,7 +100,8 @@ def inject(qmp, serial, prefix, seconds=7200):
         said = None
         while time.time() < end and not said:
             said = wait_for(serial, f"X1 shot {n}", 5) or wait_for(serial, "HELIX-KERNEL: PASS", 0.1) \
-                or wait_for(serial, "HELIX-KERNEL: FAIL", 0.1)
+                or wait_for(serial, "HELIX-KERNEL: FAIL", 0.1) or wait_for(serial, "HELIX-X1-LINUX: done", 0.1) \
+                or wait_for(serial, "Kernel panic", 0.1)
         if not said or not said.startswith("X1 shot"):
             print(f"[x1] the boot never said \"X1 shot {n}\" ({said or 'it did not end either'})")
             return 1
@@ -252,6 +253,8 @@ def compare(helix_log, linux_log, helix_prefix, linux_prefix):
           f"{len(launched)} launched)")
 
     evnames, keysyms = xev_events(events)
+    # F12 is the harness's own: it says the input ended.
+    keysyms = [k for k in keysyms if k not in ("F11", "F12")]
     c12 = (shots_same[1] and shots_same[5] and ok(typed, "X1 x1.txt: hola") and p(2, xterm_edge) == EDGE_FOCUS
            and keysyms == ["h", "o", "l", "a"] and "ButtonPress" in evnames and "ButtonRelease" in evnames
            and "MotionNotify" in evnames and same_lines)

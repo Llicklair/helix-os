@@ -13,7 +13,9 @@
 # 2. Linux: Ubuntu's 6.8 (the helix-os-work volume), booted with OVMF, its init kernel/x1-init.sh,
 #    with N13's tree (/out/n13-root) and X1's steps and .desktop files, the same memory and clock.
 # 3. x1.py compares them (X1.1 to X1.4), and the Hélix boot's own checks have to pass.
-#   bash /k/x1.sh                    (X1_HELIX_ONLY=1: Hélix's boot alone, for development)
+#   bash /k/x1.sh                    (X1_HELIX_ONLY=1: Hélix's boot alone, for development;
+#                                     X1_LINUX_ONLY=1: Linux's alone, compared with the last Hélix
+#                                     boot's serial log and screenshots in /out, for development)
 set -uo pipefail
 OUT=/out
 ESP=/tmp/esp-x1
@@ -32,6 +34,11 @@ FIRMWARE() {
 LIMIT=${X1_TIMEOUT:-7200}
 
 # 1. Hélix.
+if [ "${X1_LINUX_ONLY:-0}" = 1 ]; then
+  for n in $SHOTS; do cp "$OUT/x1-helix-$n.ppm" "/tmp/x1-helix-$n.ppm" 2> /dev/null; done
+  echo "[x1] Linux's boot alone (X1_LINUX_ONLY=1): compared with the last Hélix boot's, in /out; it does not count"
+  fail=1
+else
 rm -rf "$ESP" && cp -r "$OUT/esp" "$ESP" && rm -f "$ESP/HELIX/PROGRAMS/only"
 echo 1 > "$ESP/HELIX/PROGRAMS/x1.boot"
 rm -f /tmp/qmp-x1h.sock /tmp/x1-helix-*.ppm "$OUT/x1-serial.log"
@@ -57,6 +64,7 @@ if [ "${X1_HELIX_ONLY:-0}" = 1 ]; then
   echo "[x1] Hélix's boot alone (X1_HELIX_ONLY=1): not compared"
   exit 1
 fi
+fi
 
 # 2. Linux.
 KERNEL=$(ls /work/root/boot/vmlinuz-* 2> /dev/null | sort -V | tail -1)
@@ -70,6 +78,9 @@ else
   # N13's tree, and what X1 adds to the disk: its steps and its .desktop files.
   rm -rf /tmp/x1-root && cp -a "$OUT/n13-root" /tmp/x1-root || exit 1
   install -D -m 0644 /k/x1-steps.sh /tmp/x1-root/usr/share/helix/x1-steps.sh
+  # What came through the folder Docker Desktop shares with Windows may have lost its execute bits
+  # (the boot partition's BusyBox, /bin/sh): without them Linux finds no init (papercuts, 2026-11-15).
+  chmod 755 /tmp/x1-root/usr/bin/busybox /tmp/x1-root/usr/bin/linux-check /tmp/x1-root/usr/bin/helix-display
   mkdir -p /tmp/x1-root/usr/share/applications && cp /k/x1-applications/*.desktop /tmp/x1-root/usr/share/applications/
   python3 /k/n13.py cpio /tmp/x1-root /k/x1-init.sh /tmp/virtio_input.ko.zst /tmp/x1.cpio || exit 1
   # Compressed, as kernel/n13.sh and c1.sh do: uncompressed, it does not fit in 2 GiB.
