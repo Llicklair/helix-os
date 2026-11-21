@@ -842,6 +842,29 @@ tipo). Se compila al arrancar en la carpeta de la sesión (`$XDG_RUNTIME_DIR/hel
 puede, `helix-web` no arranca: sin ella saldría lo que nadie pidió. Con la regla, el servidor ya no
 recibió ningún `ping`. El criterio no cambia.
 
+**Construida en su rama** (2026-11-21):
+- `kernel/helix-web/web.c` (unas 1300 líneas de C), con su `helix-web.desktop` y su icono; lo compila
+  `n13-build.sh` y lo instala `n13-tree.sh`. `kernel/apps/j1.txt` trae `ca-certificates`, y
+  `n13-build.sh` hace con él `/etc/ssl/certs/ca-certificates.crt` (120 autoridades).
+- La prueba: `kernel/j1.sh`, `j1.py`, `j1-steps.sh`, `j1-init.sh`, `j1-pki.sh`, `tests_j1.rs` y
+  `ONLY=J1` en `run.sh`. En el anfitrión, `kernel/j1-host.sh` y `j1-host.py`.
+- En `ui/`, el globo abre `helix-web` (`windows.js`, `launchNative`; en `apps.js`, `native`; en
+  `shell.js`, dos líneas de `openApp`).
+
+Lo que cambió al construirlo, además de la nota de arriba:
+- **«loaded» lleva el título cuando llega**: WebKit da el título de la página después de acabar la
+  carga, así que `helix-web` dice la línea `loaded: URI | TÍTULO` cuando tiene las dos cosas. Una
+  carga que falla de cualquier forma (también la que se convierte en descarga) no es una página
+  cargada.
+- **El servidor de fuera guardaba su registro desde dos hilos a la vez** y perdía el fichero; el hilo
+  que lo perdía cortaba su conexión, y en el anfitrión eso rompió la carga de `/segunda`. Ahora
+  guarda uno a la vez.
+- **Lo que comparan los pasos**: de `GET /apps`, solo la entrada de `helix-web` (el disco lleva otros
+  `.desktop` de otras piezas que el árbol de Linux no tiene); de `helix-display`, ni las teclas (en
+  Hélix, el Ctrl+Alt+H de la persona le llega a medias) ni el número de dispositivos de entrada.
+- **`setxattr`** lo pide el proceso de red de WebKit al guardar una descarga (el origen, en
+  `user.xdg.origin.url`) y Hélix da `ENOSYS`; WebKit sigue sin él y la descarga queda igual.
+
 ### D8 · Memorias USB
 
 Almacenamiento masivo USB (clase 08, Bulk-Only, órdenes SCSI) en el driver de xHCI de D5, y FAT32

@@ -17,7 +17,7 @@ only.
       - the serial log, watched: the host's time of the lines that matter, and how far the capture
         had got at each (J1.4's phases).
       What it saw goes to events.json, at every change; it ends at SIGTERM.
-  j1.py inject <qmp socket> <serial log> <screenshots prefix> [seconds]
+  j1.py inject <qmp socket> <serial log> <screenshots prefix> [seconds [QEMU's pid]]
       The person, through QEMU's QMP: each time the boot says "J1 shot N", the screenshot
       PREFIX-N.ppm, then the next step's input with the keyboard and the tablet (the address bar
       with Ctrl+L, a click on a link or a button, the pointer to a neutral place after each
@@ -155,9 +155,15 @@ class Outside:
         while not self.stop.is_set():
             if os.path.exists(self.serial):
                 self.event("qemu")
-                with open(self.serial, "rb") as f:
-                    f.seek(offset)
-                    data = f.read()
+                # A read can fail while QEMU writes (ENODATA, on Docker Desktop's shared folder in the
+                # first boot): it is tried again, from where it was.
+                try:
+                    with open(self.serial, "rb") as f:
+                        f.seek(offset)
+                        data = f.read()
+                except OSError:
+                    time.sleep(0.05)
+                    continue
                 offset += len(data)
                 *lines, partial = (partial + data).split(b"\n")
                 for raw in lines:
@@ -349,7 +355,7 @@ def where(lines):
     return size, win, geometry
 
 
-def inject(qmp, serial, prefix, seconds=7200):
+def inject(qmp, serial, prefix, seconds=7200, qemu=None):
     from n12 import Qmp, keys, wait_for  # noqa: E402
     from n13 import click, pointer  # noqa: E402
     from p1 import press  # noqa: E402
@@ -357,6 +363,16 @@ def inject(qmp, serial, prefix, seconds=7200):
     q = Qmp(qmp)
     end = time.time() + seconds
     approved = 0
+
+    def gone():
+        """Whether QEMU ended (a guest that panicked, say): nothing more will come."""
+        if qemu is None:
+            return False
+        try:
+            os.kill(qemu, 0)
+        except OSError:
+            return True
+        return False
 
     def look():
         nonlocal approved
@@ -386,7 +402,7 @@ def inject(qmp, serial, prefix, seconds=7200):
 
     for n in range(1, 11):
         said = None
-        while time.time() < end and not said:
+        while time.time() < end and not said and not gone():
             look()
             said = wait_for(serial, f"J1 shot {n}", 2) or wait_for(serial, "HELIX-KERNEL: PASS", 0.1) \
                 or wait_for(serial, "HELIX-KERNEL: FAIL", 0.1) or wait_for(serial, "HELIX-J1-LINUX: done", 0.1)
@@ -685,7 +701,7 @@ def main():
     if len(a) == 7 and a[1] == "serve":
         return serve(*a[2:])
     if len(a) >= 5 and a[1] == "inject":
-        return inject(a[2], a[3], a[4], int(a[5]) if len(a) > 5 else 7200)
+        return inject(a[2], a[3], a[4], int(a[5]) if len(a) > 5 else 7200, int(a[6]) if len(a) > 6 else None)
     if len(a) == 10 and a[1] == "judge":
         return judge(*a[2:])
     if len(a) == 3 and a[1] == "pages":

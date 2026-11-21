@@ -67,9 +67,9 @@ trap 'cat /tmp/resolv.conf.j1 > /etc/resolv.conf' EXIT
 # 1. Hélix.
 rm -rf "$ESP" && cp -r "$OUT/esp" "$ESP" && rm -f "$ESP/HELIX/PROGRAMS/only"
 echo 1 > "$ESP/HELIX/PROGRAMS/j1.boot"
-rm -f /tmp/qmp-j1h.sock /tmp/j1-helix-*.ppm "$OUT/j1-serial.log"
+rm -f /tmp/qmp-j1h.sock /tmp/j1-helix-*.ppm /tmp/j1-serial.log
 net helix
-if serve helix "$OUT/j1-serial.log"; then
+if serve helix /tmp/j1-serial.log; then
   # shellcheck disable=SC2046
   timeout "$LIMIT" qemu-system-x86_64 -machine q35 -cpu max -m 2048 -no-reboot $(FIRMWARE j1h) \
     -rtc base="$BASE",clock=vm \
@@ -77,15 +77,16 @@ if serve helix "$OUT/j1-serial.log"; then
     -drive if=none,id=disk,format=raw,readonly=on,file=$OUT/disk.img \
     -device virtio-blk-pci,drive=disk,disable-legacy=on "${DEVICES[@]}" "${NET[@]}" \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
-    -display none -vga std -serial file:$OUT/j1-serial.log -qmp unix:/tmp/qmp-j1h.sock,server=on,wait=off &
+    -display none -vga std -serial file:/tmp/j1-serial.log -qmp unix:/tmp/qmp-j1h.sock,server=on,wait=off &
   qemu=$!
-  python3 /k/j1.py inject /tmp/qmp-j1h.sock "$OUT/j1-serial.log" /tmp/j1-helix "$LIMIT"
+  python3 /k/j1.py inject /tmp/qmp-j1h.sock /tmp/j1-serial.log /tmp/j1-helix "$LIMIT" "$qemu"
   wait $qemu
   code=$?
   stop helix
-  grep -a "HELIX-\|^J1 shot\|^J1 mark" "$OUT/j1-serial.log" | grep -av "HELIX-TASK" | sed "s/\r//; s/^/  /"
+  cp /tmp/j1-serial.log "$OUT/j1-serial.log"
+  grep -a "HELIX-\|^J1 shot\|^J1 mark" /tmp/j1-serial.log | grep -av "HELIX-TASK" | sed "s/\r//; s/^/  /"
   echo "[j1] Hélix's boot: QEMU exit $code"
-  if [ "$code" != 33 ] || ! grep -aq "HELIX-KERNEL: PASS" "$OUT/j1-serial.log"; then
+  if [ "$code" != 33 ] || ! grep -aq "HELIX-KERNEL: PASS" /tmp/j1-serial.log; then
     bad "Hélix's boot did not pass"
   fi
 fi
@@ -109,12 +110,15 @@ else
   rm -rf /tmp/j1-root && cp -a "$OUT/n13-root" /tmp/j1-root || exit 1
   install -D -m 0644 /k/j1-steps.sh /tmp/j1-root/usr/share/helix/j1-steps.sh
   install -D -m 0644 "$OUT/j1/pki/ca.pem" /tmp/j1-root/usr/share/helix/j1/ca.pem
+  # What comes from /out may have lost its x (Docker Desktop's shared folder, papercuts 2026-11-15).
+  chmod 0755 /tmp/j1-root/usr/bin/busybox /tmp/j1-root/usr/bin/linux-check /tmp/j1-root/usr/bin/helix-display \
+    /tmp/j1-root/usr/bin/helix-web /tmp/j1-root/usr/bin/helix-kiosk
   python3 /k/n13.py cpio /tmp/j1-root /k/j1-init.sh /tmp/virtio_input.ko.zst /tmp/j1.cpio || exit 1
   # Compressed, as kernel/n13.sh does: uncompressed it does not fit in its 2 GiB.
   gzip -1 -f /tmp/j1.cpio && mv /tmp/j1.cpio.gz /tmp/j1.cpio
-  rm -f /tmp/qmp-j1l.sock /tmp/j1-linux-*.ppm "$OUT/j1-linux.log"
+  rm -f /tmp/qmp-j1l.sock /tmp/j1-linux-*.ppm /tmp/j1-linux.log
   net linux
-  if serve linux "$OUT/j1-linux.log"; then
+  if serve linux /tmp/j1-linux.log; then
     # As kernel/c1.sh boots it: without SMAP, the framebuffer console not deferred and no cursor;
     # and without IPv6, as kernel/n15.sh.
     # shellcheck disable=SC2046
@@ -123,20 +127,21 @@ else
       -kernel "$KERNEL" -initrd /tmp/j1.cpio \
       -append "console=ttyS0 quiet loglevel=1 panic=-1 fbcon=nodefer vt.global_cursor_default=0 ipv6.disable=1" \
       "${DEVICES[@]}" "${NET[@]}" \
-      -display none -vga std -serial file:$OUT/j1-linux.log -qmp unix:/tmp/qmp-j1l.sock,server=on,wait=off &
+      -display none -vga std -serial file:/tmp/j1-linux.log -qmp unix:/tmp/qmp-j1l.sock,server=on,wait=off &
     qemu=$!
-    python3 /k/j1.py inject /tmp/qmp-j1l.sock "$OUT/j1-linux.log" /tmp/j1-linux "$LIMIT"
+    python3 /k/j1.py inject /tmp/qmp-j1l.sock /tmp/j1-linux.log /tmp/j1-linux "$LIMIT" "$qemu"
     wait $qemu
     stop linux
-    grep -a "HELIX-J1-LINUX\|^J1 shot\|^J1 mark" "$OUT/j1-linux.log" | sed "s/\r//; s/^/  /"
-    grep -aq "HELIX-J1-LINUX: done" "$OUT/j1-linux.log" || bad "Linux's boot did not end its steps"
+    cp /tmp/j1-linux.log "$OUT/j1-linux.log"
+    grep -a "HELIX-J1-LINUX\|^J1 shot\|^J1 mark" /tmp/j1-linux.log | sed "s/\r//; s/^/  /"
+    grep -aq "HELIX-J1-LINUX: done" /tmp/j1-linux.log || bad "Linux's boot did not end its steps"
   fi
   for n in $(seq 10); do cp "/tmp/j1-linux-$n.ppm" "$OUT/j1-linux-$n.ppm" 2> /dev/null; done
 fi
 
 # 3. What the host judges.
-python3 /k/j1.py judge "$OUT/j1-serial.log" /tmp/j1-helix.json /tmp/j1-helix.pcap /tmp/j1-helix \
-  "$OUT/j1-linux.log" /tmp/j1-linux.json /tmp/j1-linux.pcap /tmp/j1-linux | tee "$OUT/j1-judge.log"
+python3 /k/j1.py judge /tmp/j1-serial.log /tmp/j1-helix.json /tmp/j1-helix.pcap /tmp/j1-helix \
+  /tmp/j1-linux.log /tmp/j1-linux.json /tmp/j1-linux.pcap /tmp/j1-linux | tee "$OUT/j1-judge.log"
 [ "${PIPESTATUS[0]}" = 0 ] || bad "J1.1, J1.2, J1.3 or J1.4: not met"
 cp /tmp/j1-helix.pcap /tmp/j1-linux.pcap "$OUT/" 2> /dev/null
 [ "$fail" = 0 ]
