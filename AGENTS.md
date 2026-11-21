@@ -62,6 +62,8 @@ bash kernel/c1-host.sh                          # C1 en un contenedor: helix-dis
 rustc --edition 2024 --test kernel/helix-user/src/bin/hda/tests.rs --out-dir target/hda-tests && target/hda-tests/tests -q   # H1, lo que no toca hardware
 rustc --edition 2024 --test kernel/accounts-test.rs --out-dir target/accounts-tests && target/accounts-tests/accounts-test -q   # U2, mezclar las cuentas
 (cd kernel && cargo test -q -p helix-install)   # I1: GPT, CRC32, FAT32, el volumen de datos, PBKDF2
+(cd kernel && cargo test -q -p helix-get)       # A3: versiones y dependencias de Debian, índices, ar, tar, gzip, zstd y xz
+ONLY=A3 RUNS=0 bash kernel/run.sh               # A3: helix-get instala, con el espejo de prueba (kernel/a3-archive.sh) y QMP de persona
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" ubuntu:24.04 bash /src/kernel/n13-debs.sh > kernel/n13-debs.txt   # rehace la lista de paquetes de N13
 MSYS_NO_PATHCONV=1 python kernel/helixfs.py disk.img --tree out/   # la imagen helixfs (docs/helixfs.md) y su árbol; con --file DESTINO=ORIGEN, programas (N6)
 
@@ -567,6 +569,14 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     puertos: no le des a nadie `IOPL` ni un mapa de E/S en la TSS. Lo que una tarea escribe sale
     por el puerto serie detrás de `HELIX-TASK <nombre>: `, y las pruebas que lo buscan no lo
     anclan al principio de la línea.
+  - A3, instalar programas de Ubuntu: `helix-get` (`kernel/helix-get`, musl, sin nada de fuera)
+    comprueba `InRelease` con el `gpgv` de Ubuntu (`kernel/apps/a3.txt`) y desempaqueta con su
+    propio ar, tar, gzip, zstd y xz. Lo que ejecuta lo aprueba la persona de una vez (propuesta
+    `package`, `person.rs`); `forget` lo quita sin la persona (`approvals.rs`: cada SHA-256 lleva su
+    porqué, `<uid> <paquete>`). Para probarlo en Linux antes que en Hélix: `helix-get/dev/try.sh`
+    (con la *feature* `dev` y `dev/kernel.py` en lugar del núcleo), que además compara 170 paquetes
+    desempaquetados con los de `dpkg-deb -x`. Lo que el disco tiene entero para las dependencias está
+    en `/var/lib/helix-get/system` (`n13-tree.sh`).
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).

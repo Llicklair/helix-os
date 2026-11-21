@@ -21,6 +21,14 @@ rm -rf "$DEST" && mkdir -p "$DEST"
 done
 dpkg-deb -x "$OUT/packages/$LIBC_DEB" "$DEST"
 dpkg-deb -x "$OUT/packages/$LIBSSL_DEB" "$DEST"
+# ampliacion.md, A3: the packages this tree has whole, for helix-get's dependencies, in the format of
+# /var/lib/dpkg/status.
+mkdir -p "$DEST/var/lib/helix-get"
+{ cat "$K/n13-debs.txt"; cat "$K"/apps/*.txt 2> /dev/null || true; } | grep -v '^#' | grep . | while read -r sha pool; do
+  echo "$OUT/packages/$(basename "$pool")"
+done | { cat; echo "$OUT/packages/$LIBC_DEB"; echo "$OUT/packages/$LIBSSL_DEB"; } | while read -r deb; do
+  dpkg-deb -f "$deb" Package Version Architecture Multi-Arch Provides && echo
+done > "$DEST/var/lib/helix-get/system"
 # glibc's loader and libc once, those of N6 (/lib64, /lib/x86_64-linux-gnu): a rule of the law on
 # a path names the only copy (AGENTS.md). Found in N15's normal boots (R7): with N6.4's law
 # against /lib/x86_64-linux-gnu/libc.so.6, the loader went on to this tree's copy in /usr/lib.

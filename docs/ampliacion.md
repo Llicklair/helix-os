@@ -676,6 +676,216 @@ una clave de prueba, con `hello` de GNU y una biblioteca de la que depende):
 - **A3.5 Desinstalar.** `helix-get quitar hello` quita todo lo suyo; el disco sellado, igual byte a
   byte que antes de A3.1.
 
+**Diseño** (fijado el 2026-11-21, antes de construirlo). Es lo que hace `apt` en Ubuntu, con dos
+diferencias que vienen de Hélix: no hay root que instale en `/usr` (N3), y lo que corre lo aprueba la
+persona por su contenido (A1, R3).
+- **`helix-get` es Rust**, en el espacio de trabajo del núcleo (`kernel/helix-get`, musl, solo la
+  biblioteca estándar), en el disco sellado en `/usr/bin/helix-get`, como `helix-install` y
+  `helix-session`. No Python, por tres razones: los `.deb` de Ubuntu 24.04 van en zstd, y el Python
+  3.12 del disco no tiene zstd en su biblioteca estándar; bajo QEMU sin KVM, descomprimir y calcular
+  SHA-256 en Python puro iría decenas de veces más lento; y así la lógica (índices, versiones,
+  dependencias, formatos) se prueba en el anfitrión con `cargo test`, como la de `helix-install`. La
+  biblioteca (`lib.rs`) solo hace bytes; el programa (`main.rs`) habla con Hélix.
+- **Las órdenes**: `helix-get instalar <paquete>`, `quitar <paquete>`, `buscar <texto>`, `lista` (lo
+  instalado) y `fuentes`. Las palabras de la orden van en español, como las fija A3; lo que escribe,
+  en inglés, como toda la salida de Hélix. `--fuentes FICHERO` usa solo las fuentes de ese fichero
+  (la prueba lo usa para su espejo).
+- **Las fuentes** son líneas de `sources.list` de apt, con su anillo de claves:
+  `deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] http://archive.ubuntu.com/ubuntu noble main universe`.
+  Las del sistema están en el disco sellado, `/etc/helix/get/sources`: noble, noble-updates y
+  noble-security de Ubuntu, con su anillo (`ubuntu-keyring`). Una persona puede tener las suyas en
+  `~/.config/helix-get/sources`. La propuesta dice siempre de qué fuente viene cada paquete y si es
+  una del sistema o no: quien decide es la persona, y lo ve.
+- **La firma.** Para cada fuente, `InRelease` por HTTP, y el `gpgv` de Ubuntu, sin tocar, sobre él:
+  `gpgv --homedir <vacía> --keyring <su anillo> --status-fd 1 --ignore-time-conflict --output <fichero> InRelease`.
+  Si `gpgv` no sale con 0 y un `VALIDSIG`, no se instala nada y se dice lo que dijo `gpgv`. Lo que se
+  lee después (`Release`) es lo que `gpgv` escribió con `--output`, lo que comprobó, nunca otra
+  lectura del mismo fichero (así no cuela un texto fuera de la firma). `gpgv`, `libassuan0`,
+  `libnpth0t64` y `ubuntu-keyring` van en la lista de la pieza, `kernel/apps/a3.txt` (las demás
+  bibliotecas de `gpgv` ya están en el disco por N13). HTTPS no: como apt, la seguridad del archivo
+  es la firma, no el canal.
+- **Los índices.** De `Release`, el SHA-256 y el tamaño de `<componente>/binary-amd64/Packages.gz`;
+  se baja, se comprueba, se descomprime y se comprueba también el SHA-256 del `Packages` sin
+  comprimir si `Release` lo dice. Se guardan en `/tmp/helix-get-<uid>/` (la capa en memoria, que no
+  es ningún disco): si el `InRelease` nuevo es igual al guardado, el índice no se baja otra vez.
+- **Las dependencias**, con las reglas de dpkg: `Depends` y `Pre-Depends`, las alternativas (`a |
+  b`), las versiones (`<<`, `<=`, `=`, `>=`, `>>`, con la comparación de versiones de Debian:
+  época, `~`), `Provides` (también con versión) y los calificadores de arquitectura (`:any`). Se
+  cumplen con:
+  - lo que tiene el disco sellado: `/var/lib/helix-get/system`, que hace `n13-tree.sh` con los campos
+    de cada paquete que pone entero en el árbol (los de N13, los de `kernel/apps/*.txt`, glibc y
+    OpenSSL), en el formato de `/var/lib/dpkg/status`;
+  - lo que la persona ya instaló;
+  - y lo que solo piden los guiones del mantenedor, que aquí no corren (`debconf`, `dpkg`,
+    `init-system-helpers`, `adduser`, `ucf`, `install-info`...): se dan por cumplidos, y se dice.
+
+  Lo que falta se toma del índice (la versión más alta que cumple). `Recommends`, `Suggests`,
+  `Conflicts` y `Breaks` no se miran.
+- **Bajar y comprobar.** Cada `.deb` a `/tmp/helix-get-<uid>/`, y su tamaño y su SHA-256 contra los
+  del índice firmado. Si uno no cuadra, no se desempaqueta ninguno, y se dice cuál.
+- **Desempaquetar** con código propio: `ar`, `tar` (ustar, los nombres largos de GNU y pax), zstd
+  (RFC 8878) y gzip (RFC 1951/1952), lo que usan los paquetes de Ubuntu 24.04 y sus índices. Un
+  miembro en xz o bzip2 se rechaza diciendo por qué. Del `tar`: carpetas, ficheros, enlaces simbólicos
+  y duros; ninguna ruta absoluta ni con `..`; sin setuid ni setgid (como U1). `dpkg-deb` no hace
+  falta en el disco.
+- **Dónde va, por persona** (lo de siempre):
+  - cada paquete en su carpeta, `~/.local/share/helix-get/apps/<paquete>/`, con su árbol (`usr/bin`,
+    `usr/lib/x86_64-linux-gnu`, `usr/share`...); lo que se sabe de él (su control, sus ficheros y si
+    vino como dependencia) en `~/.local/share/helix-get/installed/<paquete>`;
+  - cada programa de `usr/bin`, `bin`, `usr/sbin`, `sbin` y `usr/games`, con un guion en
+    `~/.local/bin/<programa>` que pone en `LD_LIBRARY_PATH` las carpetas de bibliotecas del paquete y
+    de sus dependencias instaladas, y ejecuta el programa. Un guion de los datos corre ya (N11: su
+    intérprete es el `sh` del disco), y el programa y sus bibliotecas corren porque están aprobados;
+  - los guiones del mantenedor (`preinst`, `postinst`...) no corren, ni los disparadores. Queda fuera
+    lo que hacen: alternativas, cachés (`ldconfig`, esquemas de GLib, iconos, MIME), cuentas y
+    servicios. Y un programa que busca sus datos por una ruta fija (`/usr/share/<paquete>`) no los
+    encuentra: `hello` sí funciona, en inglés (sus traducciones están en su carpeta, no en
+    `/usr/share/locale`).
+- **Aprobar un paquete entero** (A1 dejó fuera aprobar una carpeta de una vez). Una propuesta de tipo
+  nuevo en `/dev/helix/proposals`:
+  ```
+  package <nombre> <versión>
+  <por qué>
+  from <de dónde, con qué firma: lo dice helix-get>
+  with <dependencia> <versión>
+  file <paquete> <ruta>
+  ```
+  - una línea `file` por cada fichero ELF (programas y bibliotecas, también los `.so` sin permiso de
+    ejecución) de los paquetes que se instalan juntos: el paquete y las dependencias que trae;
+  - el núcleo lee cada uno con las credenciales de quien propone (U1), como en A1, en su hilo, y anota
+    su tamaño y su SHA-256 (`file <paquete> <tamaño> <sha256> <ruta>`). Si uno no se puede leer, no hay
+    propuesta;
+  - la consola de la persona dice el paquete y su versión, lo que trae, de dónde dice `helix-get` que
+    viene, y cada fichero con su tamaño y el principio de su SHA-256;
+  - con A, todos esos SHA-256 pasan a la lista de A1 a la vez, cada uno con su etiqueta: el usuario que
+    lo pidió y su paquete. En `/home/.helix/programs`, una línea `<sha256> <uid> <paquete>` (las de A1
+    siguen siendo solo el SHA-256). Un mismo contenido puede estar por varias razones: se aprueba si
+    hay una.
+  - Mientras espera, `helix-get` dice el número de la propuesta y que se aprueba con Ctrl+Alt+H, y lee
+    `/dev/helix/proposals` cada segundo. Los ficheros esperan en `apps/.<paquete>.new/`: aprobada, la
+    carpeta pasa a su nombre (el contenido no cambia, y la aprobación es del contenido) y se hacen los
+    guiones de `~/.local/bin`.
+- **Rechazar** (A3.4): `helix-get` borra lo que desempaquetó, y las carpetas que hizo él y quedaron
+  vacías. No queda nada en el disco de datos, y en el sellado nunca hubo nada. Si se corta a medias,
+  la siguiente vez borra las carpetas `.new` que queden.
+- **Quitar** (A3.5): los guiones, la carpeta del paquete, lo que se sabía de él, y sus aprobaciones:
+  `forget <paquete>` en `/dev/helix/proposals`. El núcleo quita de la lista las etiquetas de ese
+  paquete y de ese usuario, en el acto, sin la persona: quitar nunca relaja nada (R3 pide a la persona
+  solo para relajar). Queda anotado como las propuestas, «decided by the kernel». Las dependencias que
+  vinieron solas y que ya nadie usa se quitan también, como `apt autoremove`.
+- **Para todos.** No hay root (N3): nadie puede escribir en `/usr`, y lo de una persona no lo puede
+  cambiar otra. Instalar para todos es una propuesta `package <nombre> <versión> everyone`: además
+  de aprobar los SHA-256 (etiqueta del usuario 0), el núcleo copia el árbol, con su propio hilo y como
+  usuario 0, a `/home/apps/<paquete>/`, y los guiones a `/home/apps/bin/`, de nadie y de solo
+  lectura para todos. Quitarlo para todos también lo decide la persona (afecta a otros). Se construye
+  después de lo de una persona, si da tiempo; si no, se dice.
+- **La red** es la de R1: si está apagada, `helix-get` no puede conectar, lo dice (y cómo encenderla:
+  `helix-launchctl network on`, que aprueba la persona), y no sale nada (R9). Nada más que lo pedido:
+  ni estadísticas, ni «popularity-contest»; el `User-Agent` es solo `helix-get`.
+- Fuera de A3: actualizar lo instalado, `Conflicts`/`Breaks`, `Recommends`, xz y bzip2, los guiones
+  del mantenedor, HTTPS, la fecha de caducidad de `Release` (`Valid-Until`), dos `helix-get` a la vez
+  de la misma persona, y la tienda del escritorio (después de la orden, si da tiempo).
+
+**La prueba en detalle** (`kernel/a3.sh`, `a3.py`, `a3-archive.sh`, `tests_a3.rs`; `ONLY=A3 RUNS=0
+bash kernel/run.sh`):
+- El espejo lo hace una vez un contenedor de Ubuntu 24.04 (`kernel/a3-archive.sh`, desde `run.sh`,
+  caché en `kernel/out/a3/`), con su propia clave de prueba (`gpg`): el `hello` de Ubuntu
+  (2.10-3build1, con su SHA-256 fijado) vuelto a empaquetar con una dependencia, `libsaludo1`, una
+  biblioteca pequeña hecha allí con `gcc`, que `patchelf` añade a `hello` (`DT_NEEDED`), así que
+  `hello` no arranca sin ella. `hello` va en zstd y `libsaludo1` en gzip. Tres copias del archivo:
+  `bueno`, `firma-mala` (un byte del texto firmado de `InRelease` cambiado) y `deb-malo` (un byte del
+  `.deb` de `hello` cambiado, con el índice bueno). Allí mismo, en Linux, `hello` con su biblioteca
+  dice lo que tiene que decir: eso es lo que se compara.
+- `a3.sh` sirve el espejo desde el contenedor (`10.0.2.2:8080` para la máquina), hace `home.img` (V1)
+  y arranca Hélix con el disco sellado, el de datos, el teclado virtio y la red de usuario de QEMU;
+  `a3.py` hace de persona por QMP cuando el arranque dice `HELIX-A3: person <n> approve|reject`.
+- El arranque (`tests_a3.rs`), con `ana` (`linux-check entra`):
+  - con la red apagada, `helix-get instalar hello` no puede conectar y lo dice, y la tarjeta no ha
+    mandado ni una trama; la persona enciende la red (R1);
+  - A3.2 con `firma-mala` y A3.3 con `deb-malo`: falla, dice por qué, no hay propuesta, y la lista de
+    la casa de `ana` es la de antes;
+  - A3.4: con `bueno`, la propuesta, la persona la rechaza: falla, y la casa es la de antes;
+  - A3.1: otra vez, la persona aprueba: `hello` dice lo mismo que en Linux; la propuesta tenía el
+    SHA-256 de `hello` y de `libsaludo.so.1` que calculó el anfitrión;
+  - A3.5: `helix-get quitar hello`: la casa es la de antes de A3.1, una copia de `hello` hecha antes ya
+    no corre (sus aprobaciones se olvidaron), y la lista guardada no tiene ninguno de sus SHA-256.
+- Después, el anfitrión lee `home.img` con su propio código (`helixfs.py --check --tree`) y el disco
+  sellado es igual byte a byte que antes de arrancar.
+
+**Nota** (2026-11-21, al construirlo). Tres cosas cambian respecto del diseño, ninguna de los
+criterios:
+- **xz sí.** Al desempaquetar con `helix-get` los 170 paquetes que el disco ya tiene, uno
+  (`hicolor-icon-theme`, de 2017) era `control.tar.xz`: hay paquetes de Ubuntu 24.04 que no se
+  rehicieron desde la 21.10. `helix-get` lee también xz con LZMA2 (`xz.rs`, del formato de Tukaani y
+  del LZMA SDK, que es de dominio público), con sus tres comprobaciones (CRC32, CRC64 y SHA-256). Un
+  bloque con otros filtros (BCJ, delta) sigue rechazándose, y bzip2 también.
+- **Sin carpetas `.new`.** Los ficheros esperan a la persona ya en `apps/<paquete>/`; lo que dice que
+  un paquete está instalado es su fichero en `installed/`, que solo se escribe al aprobar. Una
+  carpeta de `apps/` sin ese fichero es de una vez que se cortó, y la siguiente la borra. Así la
+  consola enseña las rutas que se quedan.
+- **`fsync` al acabar.** En el segundo arranque de desarrollo, dentro de Hélix la casa de `ana` era la
+  de antes tras quitar `hello`, pero el anfitrión encontró `/ana/.local` en `home.img`: el volumen de
+  datos solo se escribe cuando un programa lo pide (V1, mejora 7), y nadie lo pedía después de borrar.
+  `helix-get` hace ahora `fsync` de la casa al terminar cada orden, como dpkg guarda su base de datos.
+
+**Construida (2026-11-21)**:
+- `kernel/helix-get`: la biblioteca (`version`, `control`, `resolve`, `ar`, `tar`, `inflate`, `zstd`,
+  `xz`, `sources`, `proposals`), con 20 pruebas y los vectores de `tests/` (zstd, gzip y xz hechos
+  con las herramientas de referencia por `tests/make-vectors.sh`), y el programa (`main.rs` y
+  `src/get/`: HTTP, `gpgv`, el canal de la persona, instalar y quitar). `--features dev` y
+  `dev/kernel.py` solo sirven para probarlo en Linux (`dev/try.sh`); el del disco no los lleva.
+- En el núcleo:
+  - `approvals.rs`: cada SHA-256 aprobado lleva su porqué (el programa de A1, o el paquete de A3 y su
+    usuario), los trabajos del hilo son de varios ficheros, y `forget` quita lo de un paquete;
+  - `person.rs`: los tipos `package` y `forget`, y lo que la consola dice de un paquete;
+  - `linux.rs`: `/dev/helix/proposals` los recibe (hasta 66 KiB por escritura);
+  - `tests_a3.rs`.
+- En el disco: `/usr/bin/helix-get`, `/etc/helix/get/sources` (`kernel/helix-get/sources`),
+  `kernel/apps/a3.txt` (`gpgv`, `libassuan0`, `libnpth0t64` y `ubuntu-keyring`) y
+  `/var/lib/helix-get/system` (`n13-tree.sh`).
+- La prueba: `kernel/a3-archive.sh`, `a3.sh`, `a3.py` y `ONLY=A3` en `run.sh`.
+
+En Linux (`dev/try.sh`, en el contenedor del constructor, con el `gpgv` de Ubuntu y `kernel.py` como
+núcleo), A3.1 a A3.5 a la primera; y 174 paquetes de Ubuntu (los del disco, en zstd, gzip y xz)
+desempaquetados por `helix-get` igual que por `dpkg-deb -x`: los mismos ficheros, enlaces y
+ejecutables.
+
+En Hélix, cuatro arranques de desarrollo (`ONLY=A3 RUNS=0`):
+- el primero lo cortó la prueba: un `echo` iba al fichero de salida y no a la lista de fuentes. Aun así,
+  el `gpgv` de Ubuntu, sin tocar, rechazó el `InRelease` cambiado (A3.2 y A3.3 pasaron);
+- el segundo pasó todo dentro de Hélix, y el anfitrión encontró `/ana/.local` (la nota de arriba);
+- en el tercero, el anfitrión leyó el volumen limpio, pero A3.3 se quedó 900 s leyendo `Packages.gz`:
+  una lectura de TCP que no acababa nunca. `helix-get` ponía un plazo con `SO_RCVTIMEO`, y Hélix lo
+  acepta y no hace nada con él (`sockets.rs`). Ahora `helix-get` lee sin bloquear, con su propio
+  reloj, acaba donde dicen las cabeceras (`Content-Length`) y no cuando el otro lado cierra, y pide
+  otra vez un GET que se para (un GET no cambia nada, y lo que llega se comprueba por su SHA-256). Por
+  qué se paró esa conexión no se sabe: los demás GET de ese arranque y los de los otros arranques
+  acabaron bien. Es de la pila de red o de sus sockets (N15, R1), no de A3;
+- el cuarto pasó todo: A3.1 a A3.5, y A3.6, la de R9 (con la red apagada, `helix-get` dice que no
+  llega y la tarjeta no mandó ni una trama); el anfitrión leyó `home.img` (la casa de `ana` vacía, y
+  `/home/.helix/programs` sin ningún SHA-256 de `hello`), y el disco sellado, igual byte a byte.
+  Ningún GET se paró.
+
+Como la lista de A1 cambió por dentro (cada SHA-256 con su porqué, y sus líneas en el disco), se volvió
+a pasar `ONLY=A1`: A1.1 a A1.5 en sus dos arranques, la copia de `ana` corrió en el segundo sin
+aprobarla otra vez, y el disco sellado, igual tras los dos.
+
+Lo que pidieron los programas y Hélix no tiene: `rseq` (todos los de la glibc, como siempre),
+`getrusage` (`gpgv`) y `sendfile` (el `cp` de BusyBox, que sigue sin él): `ENOSYS`, y siguen bien.
+
+No construido:
+- **para todos** (`package ... everyone`, que el núcleo copie el árbol a `/home/apps` como usuario 0):
+  diseñado arriba, pero no hecho. Hoy cada persona instala para sí; lo aprobado es por contenido, así
+  que la misma copia correría para cualquiera, pero nadie más tiene los ficheros;
+- la tienda del escritorio: `serve.py` solo ejecuta programas en dos sitios (H2 lo mira), y una tienda
+  necesita otro camino para lanzar `helix-get`;
+- `buscar` mira el nombre y la primera línea de la descripción, no la descripción entera.
+
+No probado: las fuentes de Ubuntu de verdad desde Hélix (la prueba usa su propio espejo; el universo
+de noble son unos 18 MB de índice comprimido), y un paquete con varios programas o con enlaces duros.
+
+No cuenta: falta su tanda.
+
 ## G1 · Grupos de procesos, sesiones, y parar y reanudar
 
 Hoy cada proceso de Linux está solo: no hay grupos ni sesiones (`setpgid` da `ENOSYS`), `kill`

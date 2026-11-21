@@ -198,6 +198,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_a1::run(&mut r, boot);
         verdict(r)
     }
+    // ampliacion.md, A3: the boot of installing programs of Ubuntu (kernel/a3.sh).
+    if crate::tests_a3::boot() {
+        arch::enable_interrupts();
+        crate::tests_a3::run(&mut r);
+        verdict(r)
+    }
     // ampliacion.md, U1: the boots of users and the login (kernel/u1.sh).
     if let Some(boot) = crate::tests_u1::boot() {
         arch::enable_interrupts();
