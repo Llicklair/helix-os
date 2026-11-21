@@ -550,7 +550,7 @@ tanda. Además:
 | O1 | Aplicaciones de GNOME de verdad: el editor y la calculadora, con su bus y el portapapeles | por construir |
 | J1 | El navegador de Hélix: páginas de verdad, por HTTPS | por construir |
 | D8 | Memorias USB: almacenamiento masivo, FAT32 y exFAT | por construir |
-| A3 | Instalar programas de Ubuntu, con la firma del archivo y la aprobación de la persona | por construir |
+| A3 | Instalar programas de Ubuntu, con la firma del archivo y la aprobación de la persona | construida (falta su tanda) |
 
 ### Z1 · El escritorio, ligero
 
