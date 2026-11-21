@@ -1042,9 +1042,10 @@ dos, el SHA-256 de las doce fotos y las fotos 1 y 6 de Hélix.
 
 **Otra vez, con `tanda5` dentro** (2026-11-21, código de `5b8a5d6`: A3, D8, W2, J1 y Z1 juntadas en la
 rama de X1): lo mismo. Las seis fotos y las 301 líneas, iguales en Hélix y en Linux; X1.1 a X1.4, sí;
-`HELIX-KERNEL: PASS`. Un arranque de antes, con `tanda5` sin Z1, se paró en el primer paso: el `windows.js`
-de entonces no mandaba el área de trabajo (el fallo de J1 que arregló Z1), y los pasos la esperan. Los
-brutos, en [`evidence/x1/arranque-tanda5/`](evidence/x1/arranque-tanda5/).
+`HELIX-KERNEL: PASS`. Un arranque de antes, con `tanda5` sin Z1, no salió del primer paso en 40 minutos y
+se cortó a mano; lo más probable, que el `windows.js` de entonces no mandaba el área de trabajo (el fallo
+de J1 que arregló Z1), que los pasos esperan. Los brutos, en
+[`evidence/x1/arranque-tanda5/`](evidence/x1/arranque-tanda5/).
 
 Antes, cuatro arranques de desarrollo (que no cuentan): `xterm` sin `pselect6`; Hélix entero con la
 barra de tareas a medias en la foto 1; el Linux sin `init` (BusyBox sin su bit de ejecución); y el Linux
