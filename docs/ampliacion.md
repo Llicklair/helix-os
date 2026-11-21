@@ -572,6 +572,134 @@ cuando pinta la CPU, y sin rehacer la página entera en cada consulta.
 - **Z1.4 Lo demás, igual.** `desktop_test.py`, `greeter_test.py` y `settings_test.py` pasan, y E1 de
   N13 sigue: las fotos del escritorio de Hélix y de Linux, iguales byte a byte.
 
+**Diseño** (fijado el 2026-11-21, antes de construirlo):
+
+*Lo medido antes de cambiar nada (Z1.1).* `bash kernel/z1-host.sh` (nuevo, como `c1-host.sh`): en el
+contenedor `helix-c1-desktop` (Ubuntu 24.04, con la misma WebKitGTK 2.52.6 que el árbol de N13) y con
+**una sola CPU** (`--cpuset-cpus`), como la máquina emulada, `helix-display` con la pantalla en un
+fichero de 1280×800, `serve.py` y `helix-kiosk` con las reglas de Hélix (las de `kernel/desktop.sh`),
+la página que el quiosco enseña por defecto (`/?unlock&open=security`, la del arranque de `wakes.sh`)
+y el primer arranque hecho. Tras su `GET /apps` y 10 s, 60 s sin tocarlo, y la CPU del proceso web y
+del quiosco de `/proc/<pid>/stat`; luego un clic en la nota rápida, «hola», y la CPU de los 10 s
+siguientes. Cada variante cambia una sola cosa (una regla de CSS añadida al final de `shell.css`, algo
+de JS al final de `shell.js`, el entorno, o un sistema inmune en marcha). El PC lo comparten otros
+agentes y las cifras bailan con su carga (la página tal cual dio de 3,8 a 7,0 % el mismo día): lo de
+después se mide alternando con la página de antes (la variante `before`, con `Z1_BEFORE`).
+
+| Variante (lo único que cambia) | Parado 60 s: web + quiosco | 10 s escribiendo «hola» |
+|---|---|---|
+| `desktop`: la página tal cual (tres pasadas) | 4,6 %, 3,8 % y 7,0 % de un núcleo: **Z1.1 no** | 0,70, 0,69 y 2,07 s de CPU |
+| `still`: sin animaciones ni transiciones (`?still`) | 3,9 % | 0,77 s |
+| `no-timers`: ningún `setInterval` | **0,1 %** | 0,31 s |
+| `no-helix`: sin la hélice del fondo | 3,9 % | 0,55 s |
+| `svg-no-blur`: la hélice, sin su desenfoque | 3,6 % | 0,51 s |
+| `png`: la hélice como PNG (`data:`) | 3,4 % | 1,00 s |
+| `no-timers-png`: ningún `setInterval`, y la hélice en PNG | 0,1 % | **0,10 s** |
+| `no-ground`: sin hélice ni auroras | 2,6 % | 0,49 s |
+| `no-shadows`: sin ninguna sombra | 2,8 % | 0,62 s |
+| `threads0`: `WEBKIT_SKIA_CPU_PAINTING_THREADS=0` | 4,4 % y 5,3 % | 0,71 y 0,89 s |
+| `compositing`: con el compositing de WebKit | 4,8 % | 1,09 s |
+| `calm`: el sistema inmune en marcha y en calma (dos pasadas) | **98,8 % y 98,6 %** | 9,9 s (toda la CPU) |
+| `calm-still`: lo mismo, sin animaciones | 8,6 % | 1,0 s |
+| `calm-no-helix`: en calma, sin la hélice | 96,3 % | 9,7 s |
+| `full`: los efectos completos (`?fx=full`) | 95,7 % | 9,6 s |
+
+(Con el sistema inmune conectado, el widget del núcleo es más alto y el clic en la nota caía en él: en
+`calm` y `calm-still` la nota no guardó «hola», pero por eso. `z1-host.py` hace ahora el clic más
+abajo, dentro de la nota en los dos casos.)
+
+Lo que dicen:
+- **A velocidad nativa ya no cumple**: parado, entre 3,8 y 7,0 % de un núcleo; escribir cuatro letras,
+  0,7 s de CPU (2,1 en la pasada más cargada). Bajo QEMU sin KVM este código (Skia, con SIMD que TCG emula) va decenas de veces más
+  lento: eso es toda la CPU, y de ahí el «h» a los 10 s y el «hola» a los 60 s.
+- **Parado, casi todo lo gastan los temporizadores, y lo que repintan.** Sin ningún `setInterval`,
+  0,1 %, y escribir, 0,31 s. Cada 2 s, `poll` → `renderTray` → `renderWidgets` vuelven a poner el
+  icono del escudo (un SVG nuevo), los textos del núcleo inmune y sus cifras aunque digan lo mismo: un
+  repintado cada 2 s con la página quieta, y en cada repintado se pinta otra vez todo lo que hay
+  debajo: las auroras, la hélice y las sombras (sin auroras ni hélice, 2,6 %; sin sombras, 2,8 %).
+  Igual el asistente del primer arranque (`drawImmune`, cada 2 s) y el reloj de la pantalla de
+  bloqueo (cada 10 s).
+- **La hélice del fondo pesa en cada repintado, por pequeño que sea.** `--helix` es un SVG con un
+  desenfoque gaussiano (`feGaussianBlur`). WebKit pinta un fondo SVG dibujándolo entero en un búfer
+  nuevo cada vez que pinta cualquier trozo de él (`SVGImage::drawPatternForContainer`), desenfoque
+  incluido: una letra de la nota, o el cursor de texto que parpadea, cuestan un SVG de 1600×900 con
+  dos desenfoques. La misma hélice en PNG, sin temporizadores, deja escribir en 0,10 s en vez de 0,31.
+  Con los temporizadores, la variante `png` dio 1,00 s: no lo explico (en esa pasada el PC estaba
+  más cargado); se mide otra vez con el cambio hecho, contra la página de antes.
+- **Las animaciones que no paran se lo comen todo.** Con un sistema inmune en marcha y en calma (como
+  en una máquina con `helix watch`), los núcleos respiran (`breathe`, `ripple`) y el punto de la barra
+  late, para siempre: el proceso web y el quiosco gastan el 98,6 % de un núcleo **a velocidad
+  nativa**. Sin compositing, cada fotograma de una animación repinta su zona y lo que hay debajo; sin
+  la hélice sigue en el 96 %: lo caro son los fotogramas. Sin animaciones (`calm-still`) baja al
+  8,6 %: con el sistema inmune conectado, cada 2 s se rehacen también sus cifras. En Hélix hoy el
+  sistema inmune no está conectado y los núcleos se apagan («off», quietos) en cuanto corre
+  `shell.js`; pero el HTML los trae en calma, así que mientras la página carga sus módulos respiran, y
+  el hilo principal pinta a ritmo de fotogramas en vez de cargar: las oleadas de módulos de 30–40 s de
+  la sesión de Ana.
+- **Las sombras grandes** (`--shadow`, 60 px de desenfoque; el brillo del núcleo, 26 y 64 px) se
+  calculan otra vez en cada repintado que las toca.
+- **Lo que no cambia nada**: `WEBKIT_SKIA_CPU_PAINTING_THREADS=0` (con una CPU, los hilos de pintar no
+  ayudan ni estorban).
+- **El compositing de WebKit, peor** (4,8 % parado y 1,09 s escribiendo): con él, WebKit compone las
+  capas con OpenGL, que aquí es el `softpipe` de Mesa (llvmpipe necesitaría JIT, y el sello no lo
+  deja).
+
+*Los cambios.* El aspecto del escritorio se queda: las mismas capas, colores y formas.
+1. **La hélice, una imagen.** El SVG sale de `shell.css` a `ui/helix.svg` (el dibujo, sin cambiar), y
+   `kernel/z1-helix.py` lo pinta una vez, a su tamaño y con su transparencia, en `ui/helix.png`
+   (herramienta del ordenador de desarrollo: Edge sin GPU, por Playwright, como las pruebas de `ui/`).
+   `--helix` es `url("/helix.png")`: WebKit la descodifica una vez y luego solo copia la zona que
+   repinta. `serve.py` sirve `.png` (una línea en `STATIC`; lo demás, igual: solo de `ui/`).
+2. **Nada se mueve para siempre salvo con efectos completos.** Las animaciones infinitas (`breathe` y
+   `ripple` de los núcleos, el punto de la barra, `.lock-who .muted`) van solo bajo
+   `:root[data-effects="full"]`, la opción «Completos (cristal y auroras en movimiento)» de Ajustes.
+   Con los ligeros (los de siempre por defecto), el núcleo brilla quieto, con su anillo. Un aviso
+   (`alert`) late unas pocas veces al llegar (animación finita) y se queda quieto en rojo. Así no se
+   mueve nada mientras carga la página: `data-effects` no es `full` hasta que `shell.js` lee la
+   composición. Con efectos completos, lo que tapa la pantalla de bloqueo o el asistente se para
+   (`animation-play-state: paused`). `prefers-reduced-motion` y `?still` siguen parándolo todo.
+3. **Solo se pinta lo que cambia.** `renderTray` y `renderWidgets` comparan antes de poner: el icono
+   del escudo y las cifras, por una clave (`data-drawn`, como ya hacen la red y el sonido); los textos
+   y las clases, solo si son otros. Igual `drawImmune` del asistente y el reloj del bloqueo.
+4. **El reloj, al minuto.** La barra y el widget dicen horas y minutos: `datetime.js` se despierta al
+   empezar cada minuto, no cada segundo; cada segundo solo mientras está abierto un panel que enseña
+   los segundos (Ajustes › Fecha y hora). Sigue preguntando la hora al servidor cada minuto.
+5. **Sombras más cortas con los efectos ligeros.** `--shadow` (ventanas, widgets, la barra, menús,
+   avisos) y `--glow` se quedan como están con los efectos completos; con los ligeros, el mismo color
+   con menos desenfoque (24 px en vez de 60, 12 en vez de 32), que sobre el fondo oscuro casi no se
+   distingue y que cuesta menos cada vez que se repinta una ventana que se abre o se mueve. El brillo
+   del núcleo se queda: es lo que es, y con el punto 3 ya no se repinta cada 2 s. `z1-host.py` mide
+   también arrastrar una ventana 300 px (su CPU de esos 5 s), para ver lo que cambia.
+6. **Lo primero, a la vez.** Al arrancar, `main()` espera una tras otra cinco respuestas que no
+   dependen unas de otras (`/vfs`, `/files/info`, `/pty`, `/notifications`, `/composition`): bajo
+   emulación, cada ida y vuelta eran segundos. Van a la vez (`Promise.all`); la cerradura (`/lock`)
+   sigue antes que nada, y el asistente, después de saber cómo está el sistema inmune, como ahora.
+7. **Las mismas reglas de WebKit en todas partes.** `kernel/desktop.sh` (Hélix y Linux en `wakes.sh`,
+   la vista previa) y `KIOSK_ENV` de `helix-session` no ponían `WEBKIT_SKIA_CPU_PAINTING_THREADS=0`,
+   que sí ponen `n13-steps.sh` y `c1-steps.sh`: con una CPU da lo mismo (medido), y con él las cuatro
+   dicen lo mismo. Se quedan, con su porqué: sin JIT (el sello), Skia en la CPU, sin DMA-BUF, y sin
+   compositing (medido arriba: componer con `softpipe` es más caro).
+
+*Las medidas, como líneas que se juzgan.*
+- **Z1.1**: `bash kernel/z1-host.sh` dice `Z1.1 PASS|FAIL: ... % of a core`, con su variante
+  `desktop` (la página tal cual); las demás variantes siguen ahí para ver qué cuesta cada cosa.
+- **Z1.3**: el arranque de `wakes.sh` (Hélix, `wakes.rs`) y su lado de Linux (`wakes-init.sh`) dicen
+  por el puerto serie lo que guarda la nota rápida cada cuarto de segundo, cuando cambia
+  (`WAKES <ms> note: "..."`, de `/tmp/ui/vfs.local.json`). `wakes.py` mira esas líneas desde que manda
+  la ráfaga y dice `[wakes] Z1.3 the note keeps «hola» X s after the burst` (o que no). Que la nota lo
+  guarde es más que que se vea: la página lo escribe 400 ms después de la última tecla (`vfs.js`), por
+  `PUT /vfs`. Nada de eso hace más lento el arranque: en Hélix lo lee el núcleo; en Linux, el cuarto
+  de segundo es un `read -t` del propio shell sobre una FIFO y el fichero se lee con `read`, sin
+  lanzar ningún programa (antes, un `busybox sleep` por segundo).
+- **Z1.2**: `tests_l1.rs` anota la hora del núcleo al ver «shell loaded» y al ver `GET /setup` en el
+  registro de la sesión de Ana, y dice `HELIX-L1: Z1.2: N ms from «shell loaded» to GET /setup`
+  (cada medio segundo, como ya mira).
+- **`ONLY=Z1 RUNS=0 bash kernel/run.sh`** (`kernel/z1.sh`): el arranque de `wakes.sh` en Hélix, el
+  mismo en Linux (`wakes-linux.sh`) y el de L1 (`l1.sh`, salvo con `Z1_L1=0`), uno tras otro; y de sus
+  líneas, `Z1.3 Hélix`, `Z1.3 Linux`, `Z1.2` y el veredicto. La parte de Hélix es la de `wakes.rs` (su
+  fichero de arranque, `wakes.boot`): no hace falta otro `tests_z1.rs`. Z1.1 y Z1.4 corren en el
+  anfitrión (`z1-host.sh`, las pruebas de `ui/` y `ONLY=N13` para E1).
+
 ### X1 · Programas de X11
 
 Muchos programas de Linux solo hablan X11. Xwayland de Ubuntu, sin tocar, sobre `helix-display`, y
