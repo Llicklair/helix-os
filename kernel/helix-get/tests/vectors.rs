@@ -1,7 +1,17 @@
-//! helix-get's zstd and gzip readers against what the reference tools made (make-vectors.sh):
+//! helix-get's zstd, xz and gzip readers against what the reference tools made (make-vectors.sh):
 //! every vector of data/vectors.txt, its content's SHA-256 and size.
 
-use helix_get::{hex, inflate, sha256, zstd};
+use helix_get::{hex, inflate, sha256, xz, zstd};
+
+fn decode(name: &str, data: &[u8]) -> Result<Vec<u8>, String> {
+    if name.ends_with(".zst") {
+        zstd::decompress(data)
+    } else if name.ends_with(".xz") {
+        xz::decompress(data)
+    } else {
+        inflate::gunzip(data)
+    }
+}
 
 #[test]
 fn every_vector() {
@@ -12,7 +22,7 @@ fn every_vector() {
         let mut words = line.split_whitespace();
         let (name, sha, size) = (words.next().unwrap(), words.next().unwrap(), words.next().unwrap());
         let data = std::fs::read(format!("{dir}/{name}")).unwrap();
-        let out = if name.ends_with(".zst") { zstd::decompress(&data) } else { inflate::gunzip(&data) };
+        let out = decode(name, &data);
         let out = out.unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(out.len().to_string(), size, "{name}: its size");
         assert_eq!(hex(&sha256::hash(&out)), sha, "{name}: its SHA-256");
@@ -21,12 +31,12 @@ fn every_vector() {
             let mut bad = data.clone();
             let at = data.len() / 2;
             bad[at] ^= 0x55;
-            let again = if name.ends_with(".zst") { zstd::decompress(&bad) } else { inflate::gunzip(&bad) };
+            let again = decode(name, &bad);
             if let Ok(o) = again {
                 assert_ne!(hex(&sha256::hash(&o)), sha, "{name}: a changed byte went unseen");
             }
         }
         n += 1;
     }
-    assert!(n >= 16);
+    assert!(n >= 24);
 }

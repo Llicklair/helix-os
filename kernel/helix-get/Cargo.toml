@@ -9,3 +9,8 @@ license.workspace = true
 # the sealed disk at /usr/bin/helix-get. What it reads (the archive's indexes, Debian's versions and
 # dependencies, ar, tar, zstd and gzip) is in the library, which also builds and is tested on the host.
 [dependencies]
+
+[features]
+# Only to try helix-get on Linux, with a stand-in of the kernel's proposals (dev/kernel.py): never
+# on the sealed disk (kernel/run.sh builds without it).
+dev = []
