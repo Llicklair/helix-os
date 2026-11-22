@@ -506,17 +506,17 @@ paralelo, y probarlo al final: arrancar y probar cada pieza por separado lleva d
 
 | Pieza | Qué es | Estado |
 |---|---|---|
-| N13 | El escritorio carga sobre el núcleo propio (`docs/nucleo.md`, criterios E1 a E8, sin cambios) | en construcción |
+| N13 | El escritorio carga sobre el núcleo propio (`docs/nucleo.md`, criterios E1 a E8, sin cambios) | construida (falta su tanda) |
 | B1 | Arrancar en el escritorio: el sistema arranca en la pantalla de entrada, y la consola queda detrás | construida (falta su tanda) |
-| L1 | Entrar desde el escritorio: la pantalla de entrada con las personas de U1, y la sesión de cada una | por construir |
+| L1 | Entrar desde el escritorio: la pantalla de entrada con las personas de U1, y la sesión de cada una | construida (falta su tanda) |
 | U2 | Cambiar la contraseña, y cuentas nuevas con la aprobación de la persona | construida (falta su tanda) |
-| R2 | El escritorio con la red: su indicador y su panel | por construir |
-| S2 | Los ajustes del sistema, de verdad: sonido, fecha y hora, energía, «Acerca de» y el Monitor | por construir |
-| F1 | Archivos y Notas sobre los ficheros de verdad, los de la casa de cada persona | por construir |
-| T1 | Una terminal de verdad en el escritorio: el intérprete de la persona, por un pseudoterminal | por construir |
+| R2 | El escritorio con la red: su indicador y su panel | construida (falta su tanda) |
+| S2 | Los ajustes del sistema, de verdad: sonido, fecha y hora, energía, «Acerca de» y el Monitor | construida (falta su tanda) |
+| F1 | Archivos y Notas sobre los ficheros de verdad, los de la casa de cada persona | F1.1 pasa en el anfitrión; F1.2 y F1.3, sin probar en Hélix |
+| T1 | Una terminal de verdad en el escritorio: el intérprete de la persona, por un pseudoterminal | T1.1 y T1.2 pasan en el anfitrión; T1.3, sin probar en Hélix |
 | C1 | Ventanas de programas: `helix-display` compone varias, y el escritorio las ve | construida (falta su tanda) |
 | I1 | Un instalador: el sistema sellado y el volumen de datos, a un disco vacío, y arrancar de él | construida (falta su tanda) |
-| H1 | Sonido en un PC: Intel HD Audio, debajo del servidor de D4 | por construir |
+| H1 | Sonido en un PC: Intel HD Audio, debajo del servidor de D4 | construida (falta su tanda; falla a veces con el PC cargado) |
 
 ## La quinta tanda: los programas de los grandes (desde el 2026-11-21)
 
@@ -551,6 +551,41 @@ tanda. Además:
 | J1 | El navegador de Hélix: páginas de verdad, por HTTPS | construida (falta su tanda) |
 | D8 | Memorias USB: almacenamiento masivo, FAT32 y exFAT | construida (falta su tanda) |
 | A3 | Instalar programas de Ubuntu, con la firma del archivo y la aprobación de la persona | construida (falta su tanda) |
+
+### La pasada final de la cuarta y la quinta tanda (2026-11-21 y 22)
+
+Con las siete piezas de la quinta tanda juntadas en `tanda5` (que lleva la cuarta), se pasaron todas
+las pruebas de las dos, una detrás de otra, en una copia del repositorio solo para eso
+(`helix-os-t4test`) y sin agentes construyendo al lado. Primero con el código de `426cacc` (de 20:06 a
+22:47); lo que falló, otra vez con los arreglos de las pruebas (`addff10`, de 23:01 a 00:54, y
+`70cd28d` y `5b9c302` después). No es la tanda de ninguna pieza: es una pasada. Y el PC no estaba en
+reposo: Discord, Steam y Epic abiertos, y en la segunda mitad un juego (Risk of Rain 2), con la CPU
+del PC en torno al 20 %.
+
+- **Pasaron a la primera, enteras**: N13 (E1, y E2 por primera vez; `docs/nucleo.md`), Z1, X1, O1,
+  A3, D8, I1, U2, R2 y S2.
+- **Fallaron por sus pruebas, no por Hélix, y pasaron enteras con el arreglo**: N10.1 (el Linux de la
+  vara de medir no cabía en 1 GiB con el árbol de Wine de W2), W2 (el Linux sin los programas de X1
+  en Inicio), C1.2 (la última foto), J1.3 (una barra de desplazamiento a medio borrar), B1.1 (la
+  pantalla de arranque con la barra vacía) y L1.5 (cerrar sesión antes de que el escritorio volviera
+  tras desbloquear). Cada arreglo, con su nota en su sección; ningún criterio cambia. W2 y J1
+  pasaron otra vez con la espera de la última foto, como C1 (`5b9c302`).
+- **H1**: en la primera, el WAV de Hélix no tenía el fichero entero; en la segunda, sin tocar nada, sí.
+  Con el PC cargado falla a veces (su sección).
+- **El arranque completo (`RUNS=1`)**: todo pasa menos **M11.1**, una medida: 625 608 y 539 145 ciclos
+  por apertura, y el límite es 450 000; M12.3 cae con ella. Medida después tres veces seguidas en la
+  misma copia y con el PC igual, `main` (sin la cuarta ni la quinta tanda) **también falla**: 519 048,
+  y `tanda5`, 599 184 y 532 433. La diferencia entre las dos de `tanda5` es mayor que la que hay con
+  `main`: lo que la hace fallar es la máquina, no estas piezas. Lo que no se sabe es si las piezas la
+  suben unos pocos por ciento; eso lo dirá la tanda, con el PC libre (`docs/nucleo.md`, la nota de la
+  mejora 11).
+- **Sin prueba de arranque todavía**: F1.2, la parte del núcleo de F1.3, y T1.3 (`session_check.py`
+  está en el disco, pero no lo corre ningún arranque). Sus pruebas del anfitrión pasan.
+
+Las líneas PASS y FAIL de todas las ejecuciones, en
+[`evidence/pasada-final/2026-11-21/summary.txt`](evidence/pasada-final/2026-11-21/summary.txt); lo
+que importa de cada una está en su sección. Con esto, `tanda4` y `tanda5` se
+juntan en `main` (2026-11-22). Ninguna pieza está cumplida: falta la tanda de cada una.
 
 ### Z1 · El escritorio, ligero
 
@@ -1254,6 +1289,16 @@ habla con `helix-display` por su socket de control; en una sesión, por la conex
 ha recorrido. Tampoco una persona distinta de la de la plantilla (`helix`): `helix-wine` cambia el usuario
 del registro (probado en el anfitrión con otra cuenta, no en Hélix).
 
+**Nota** (2026-11-21, en la pasada final; los criterios no cambian). W2 dijo que no por la primera de
+sus líneas, la lista de Inicio; todo lo demás era igual. Desde X1, el disco de Hélix lleva también los
+`.desktop` de X1 (los ojos, `helix-xeyes`), y el árbol del Linux de `w2.sh` no los llevaba. Ahora sí,
+como el disco. En la segunda pasada (`addff10`), W2 entera: sus líneas y la foto de su ventana,
+iguales en los dos.
+
+Y, como C1 (2026-11-22, `5b9c302`; no cambia ningún criterio): tras la foto 6 el anfitrión pulsa F12,
+y `end` espera esa tecla antes de cerrar nada. Hasta ahora `end` venía nada más decir el arranque
+«W2 shot 6», a la vez que la foto: en las pasadas ganó siempre la foto, pero en C1 no.
+
 ### O1 · Aplicaciones de GNOME de verdad
 
 Programas de GNOME de Ubuntu, sin tocar, con GTK 4 y libadwaita: el editor de texto
@@ -1808,6 +1853,16 @@ QEMU sale con 33), Linux acaba sus pasos, y el juez:
 
 En `docs/evidence/j1/2026-11-21/`: el juez, las líneas de los dos y cuatro fotos de Hélix. En el
 anfitrión (`kernel/j1-host.sh`), 13 de 13 y «Sin conexión» sin red. No cuenta: falta su tanda.
+
+**Nota** (2026-11-21, en la pasada final; los criterios no cambian). J1.3 dijo que no por la foto 9:
+una columna de 5 píxeles a la derecha. Es la barra de desplazamiento de WebKit, que sale un momento
+al cargar una página más alta que la ventana y luego se borra poco a poco; la foto de Linux la pilló
+a medio borrar a los 2 s. Los pasos esperan ahora 5 s, en los dos, antes de asentar las dos páginas de
+aviso (`j1-steps.sh`). En la segunda pasada (`addff10`), J1 entera.
+
+Y, como C1 (2026-11-22, `5b9c302`; no cambia ningún criterio): tras la foto 10 el anfitrión pulsa F12,
+y `end` espera esa tecla antes de cerrar el navegador. Hasta ahora `end` venía nada más decir el
+arranque «J1 shot 10», a la vez que la foto: en las pasadas ganó siempre la foto, pero en C1 no.
 
 ### D8 · Memorias USB
 
@@ -3240,6 +3295,13 @@ no es la tanda):
   juzga el orden desde `boot`; el núcleo calcula sus SHA-256 en Rust, sin las instrucciones SHA (el `#NM` del hilo
   de entrada); 512 hilos y 512 pilas del núcleo (eran 64).
 
+**Nota** (2026-11-21, en la pasada final; los criterios no cambian). B1.1 dijo que no, con las
+pantallas `['other', 'ground', 'other', 'greeter']`. La de arranque estaba, pero con la barra aún
+vacía: el primer paso de la barra llega después de la prueba del disco (`storage::report()`), y esa
+vez las fotos la vieron solo antes. `b1.py` la reconocía solo por el color de la barra ya empezada;
+ahora también por el del carril vacío (`TRACK`, de `bootscreen.rs`). En la segunda pasada
+(`addff10`), `['other', 'boot', 'ground', 'other', 'greeter']`, y B1 entera pasa.
+
 ## L1 · Entrar desde el escritorio
 
 **Diseño** (fijado el 2026-11-14, antes de construirlo):
@@ -3418,6 +3480,25 @@ no es la tanda):
   `Meta`: WebKitGTK con Wayland no pone `metaKey` mientras Super está pulsada, y el nombre de la
   tecla puede ser `Super`. `ui/shell.js` lleva ahora la cuenta de Super él mismo (por `key` y por
   `code`), y Super+L y Super sola valen igual en Chromium que en WebKitGTK.
+
+- **Nota** (2026-11-21 y 22, en la pasada final; no cambia ningún criterio). Con eso, L1.3 y L1.4
+  pasaron, y L1.5 no. La foto de antes de cerrar sesión enseña el escritorio a medio pintar: al
+  desbloquear, la página vuelve a cargar (`ui/session.js`), y Super llegó mientras cargaba. La
+  persona espera ahora a que su escritorio haya vuelto, y 20 s más. El primer intento esperaba un
+  `GET /apps` en el registro de `serve.py` (`addff10`), y no sirvió: `serve.py` solo escribe sus 80
+  primeras peticiones y las lentas, la espera llegó a su límite (40 minutos) y, mientras, la pantalla
+  de ana se bloqueó sola por no usarla. Ahora (`70cd28d`) es: la página cargada otra vez y, después,
+  que `helix-kiosk` diga que su indicador del sistema inmune enseña algo (vacío hasta que `shell.js`
+  ha pintado el escritorio; lo dice cada 15 s).
+
+**Probada en QEMU** (2026-11-22, `ONLY=L1 RUNS=0`, `tanda5` en `70cd28d`; no es la tanda): **pasa
+entera**, por primera vez. L1.1: la pantalla de entrada enseña a `helix` y a `ana` con su nombre, y no
+la cuenta del sistema; L1.2: con la contraseña mal, «wrong in 2540 ms», ningún proceso de ana y
+ninguna sesión; L1.3: su sesión y su escritorio, `serve.py` y `helix-kiosk` son 1001 y ninguno de
+`helix`, y sus ajustes en `/home/ana/.config/helix-desktop/setup.local.json`, suyos; L1.4: bloqueado,
+la contraseña de `helix` rechazada y la suya lo desbloquea; L1.5: su sesión acabó, ningún proceso
+suyo, la pantalla de entrada otra vez, entra `helix`, su `serve.py` es suyo, y `helix` no puede leer
+`/home/ana`. En 7 minutos.
 
 ## U2 · Contraseñas y cuentas nuevas
 
@@ -3645,6 +3726,14 @@ con la vieja, y luis entra. Antes, en la prueba: el segundo arranque lee `ls` de
   lista fija). Y, con L1, que `serve.py` corra como la persona: entonces depende de que su proceso
   pueda abrir `/dev/helix/proposals` (es 0666) y de lo que dé `SIOCGIFADDR` a un usuario que no es
   0, que R1 probó solo como `helix`.
+
+**Probada en QEMU** (`ONLY=R2 RUNS=0`; no es la tanda): pasa entera desde la cadena del 2026-11-14
+con `096cb58`, otra vez en la de regresión del 2026-11-21 y en la pasada final (`426cacc`). R2.2:
+`GET /network` dice lo mismo que `linux-check red`, con el cable y sin él (sacado y metido por QMP);
+R2.3: la red apagada antes, la propuesta desde el escritorio, aprobada en la consola, y `GET /network`
+dice conectada. Lo que hubo que cambiar antes: `settings-check.py` se arranca por la ruta entera de
+`python3.12` (el `sh` del núcleo no tiene `/usr/bin` en su `PATH`), y `stat` encuentra los ficheros
+propios de Hélix en `/dev/helix` (`proposals` daba `ENOENT`).
 
 ## S2 · Los ajustes del sistema, de verdad
 
@@ -3874,6 +3963,16 @@ firmware (RTC).
   moverla; la CPU de cada proceso sale a 0 % en el Monitor; el reloj de la pantalla de bloqueo
   (`session.js`, de L1) sigue con la zona del quiosco.
 
+**Probada en QEMU** (`ONLY=S2 RUNS=0`, sus tres arranques; no es la tanda): pasa entera en la cadena
+del 2026-11-14 (`b34b53a`) y en la pasada final (`426cacc`). S2.1: el WAV de QEMU tiene la señal a la
+mitad (`trunc(s/2)`) entera desde la primera muestra, luego 144 768 muestras de silencio (al menos las
+144 000 de la señal silenciada) y la señal entera a 100; S2.2: el reloj de la barra dice lo mismo que
+`date` con la zona de la persona; S2.3: «Apagar» acaba QEMU por ACPI (`guest-shutdown`) y «Reiniciar»
+lo reinicia (`guest-reset`); S2.4: «Acerca de» dice la misma CPU, memoria y volúmenes que `/proc`.
+Lo que hubo que cambiar antes: arrancar `settings-check.py` por la ruta entera de `python3.12`, como
+en R2. En la cadena de regresión del 2026-11-21, con los siete agentes de la quinta tanda compilando en el mismo PC, a la
+tercera señal del WAV le faltaba un trozo: lo mismo que H1 (abajo), el sonido bajo carga.
+
 ## F1 · Archivos y Notas sobre los ficheros de verdad
 
 Hoy *Archivos*, *Notas* y *Papelera* trabajan sobre un sistema de ficheros de prueba guardado en el
@@ -4029,6 +4128,11 @@ navegador (`ui/vfs.js`).
   que no son UTF-8 se ve, pero no se abre por `GET` (el navegador no la sabe escribir en la
   dirección); ni arrastrar, ni miniaturas.
 
+**Nota** (2026-11-21, en la pasada final). Ninguna prueba de arranque corre `session_check.py`: está
+en el disco, pero nadie abre con él una sesión con su llave, ni hace el segundo arranque de F1.2, ni
+pide la casa de otra persona desde la terminal. F1.2 y la parte de F1.3 que es del núcleo siguen sin
+probar en Hélix. Falta ese arranque: con la sesión de ana de L1 y un segundo arranque, como U2.
+
 ## T1 · Una terminal de verdad en el escritorio
 
 Hoy la *Terminal* del escritorio es un cascarón con órdenes propias: no corre ningún programa.
@@ -4177,6 +4281,9 @@ Hoy la *Terminal* del escritorio es un cascarón con órdenes propias: no corre 
   `serve.py` (`fork` copia, no comparte); no se ha medido cuánto tarda.
 - Sin hacer: el ratón para los programas, recolocar las líneas al cambiar el ancho, y el teclado
   numérico en modo de aplicación (se apunta, pero las teclas mandan lo mismo).
+
+**Nota** (2026-11-21, en la pasada final). Como F1.2: ninguna prueba de arranque corre
+`session_check.py id`, así que T1.3 sigue sin probar en Hélix.
 
 ## C1 · Ventanas de programas
 
@@ -4509,6 +4616,13 @@ con las dos, luego con una. Lo que hubo que cambiar antes (2026-11-15):
   unpacking failed»), y su `init` levanta `lo` (sin él, el quiosco nunca llegaba a `serve.py`), como
   ya hacía el de N13.
 
+**Nota** (2026-11-21, en la pasada final; los criterios no cambian). C1.2 dijo que no por la foto 4:
+el paso `end` cerraba el quiosco y `helix-display` antes de que el anfitrión hiciera la última foto de
+Hélix. Ahora `c1.py` pulsa F12 después de la foto 4, y `end` espera esa tecla (`key 88 up`) antes de
+cerrar nada, como N13. En la segunda pasada (`addff10`), C1 entera, con las cuatro fotos iguales. W2 y
+J1 esperan igual desde el 2026-11-22 (`5b9c302`, sus notas); X1 ya esperaba: su paso `events` espera
+la F12 que manda el anfitrión después de la foto 6.
+
 ## I1 · Un instalador
 
 **Diseño** (fijado el 2026-11-14, antes de construirlo):
@@ -4824,7 +4938,8 @@ sellado, igual tras los dos arranques. Lo que hubo que cambiar antes:
   cuentas, las consolas de la cuenta del sistema y el gestor con su escritorio): con
   `system::start` solo no había pantalla de entrada. Y con 2 GiB, como B1 y L1 (es WebKit).
 
-No cuenta: falta su prueba en QEMU, y su tanda.
+En la pasada final (2026-11-21, `426cacc`, con `tanda5` entera), I1 pasó entera otra vez. No cuenta:
+falta su tanda.
 
 ## H1 · Sonido en un PC: Intel HD Audio
 
@@ -4985,3 +5100,24 @@ D4 suena por `virtio-snd`, que solo existe en máquinas virtuales. Los PC tienen
     de configuración PCI un bit de reloj alrededor del reinicio y la clase de tráfico (`TCSEL`), y
     el driver del anillo 3 no puede escribir ahí: si el códec no aparece, es lo primero que mirar.
     Algunos ALC1220 necesitan además ajustes propios del fabricante, que H1 deja fuera.
+
+**Probada en QEMU** (`ONLY=H1 RUNS=0`, y `ONLY=D4` para H1.3; no es la tanda). Pasó entera en la
+primera cadena del 2026-11-14 (`ab99d23`): H1.1 y H1.2, muestra a muestra, el WAV de Hélix y el de
+Linux con `snd-hda-intel` y `aplay`; H1.3, D4 sigue pasando. Antes hubo que arreglar dos cosas del
+driver:
+- **El RIRB con `RINTCTL`** (`b0c205e`): el `intel-hda` de QEMU cuenta las respuestas hasta
+  `RINTCNT` y para el CORB ahí; la cuenta vuelve a empezar solo cuando la marca de respuesta de
+  `RIRBSTS` pasa de puesta a borrada, y solo se pone con `RINTCTL`. El driver no usa interrupciones y
+  lo tenía apagado: leía el fabricante del códec y luego nada. Ahora `RINTCTL` va encendido e
+  `INTCTL` a 0 (no llega ninguna interrupción).
+- **Una vuelta del búfer contada de más** (`ab99d23`): faltaban 2048 muestras del fichero. La
+  corrección por el reloj contaba una vuelta del búfer circular cuando el reloj iba medio búfer por
+  delante de `LPIB`, y bajo emulación el reloj de QEMU y el del núcleo se separan eso. En menos del
+  tiempo de un búfer entero el DMA no puede dar una vuelta sin verse: ahora cuenta solo desde ahí.
+
+**Lo que no se sabe todavía: con el PC cargado, falla a veces.** De cuatro pasadas, en dos el WAV de
+Hélix no tenía el fichero entero: en la cadena de regresión del 2026-11-21, con los siete agentes de
+la quinta tanda compilando, y en la primera de la pasada final (`426cacc`, «whole and in order (from
+frame 97516): no»). En la segunda (`addff10`), sin tocar nada, entero. No se ha buscado qué muestras
+faltan ni por qué; lo primero que mirar es la misma cuenta de vueltas, con el reloj aún más separado.
+S2.1, con `virtio-snd`, falló una vez igual.

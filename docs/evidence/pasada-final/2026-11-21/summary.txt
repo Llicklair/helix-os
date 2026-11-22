@@ -1,0 +1,438 @@
+== 20:06 chain at 426cacc O1: the test passes (ONLY=O1): O1.1 to O1.4, the 67 lines and the four screenshots the same on Hélix and Linux; its notes and evidence
+--- FULL (exit 1, 24 min)
+  HELIX-KERNEL: N1.1 boot: PASS (own UEFI loader, out of the firmware, serial; kernel at 0xffffffff80000000, 4 segments)
+  HELIX-KERNEL: N1.2 memory: PASS (1003 MiB in 256891 frames, 252509 free; own page tables at 0x9000, physical memory mapped up to 4 GiB; frames ok, pages ok, heap ok)
+  HELIX-KERNEL: N1.3 interrupts: PASS (breakpoint handled and returned: 1; timer ticks 0 -> 441)
+  HELIX-KERNEL: N1.4 preemption: PASS (thread 1: 79770 -> 155157 spins, thread 2: 80132 -> 153870; 124 switches)
+  HELIX-KERNEL: N1.5 health: PASS (100000 verified allocations and frees: ok; 10002 context switches; free frames 252499 -> 252499, free heap 16633856 -> 16633856 bytes; no unexpected exception)
+  HELIX-KERNEL: N2.1 user tasks: PASS (two workers in ring 3 that never yield, address spaces 0x608a000 and 0x609f000: 7 -> 19 and 8 -> 19 system calls)
+  HELIX-KERNEL: N2.2 isolation: PASS (reading the kernel, writing where `owner` keeps its page, cli, hlt and out: all stopped there with their cause (ok); owner (its page intact) and both workers kept going (ok))
+  HELIX-KERNEL: N2.3 system calls: PASS (write, yield, time and exit work; a call that does not exist, the kernel's memory, memory nobody has, a wrapping address and a length past the limit each came back as an error: So
+  HELIX-KERNEL: N2.4 the kernel protected: PASS (W^X with NX (ok); writing the kernel's code faulted and changed nothing (ok); running its data faulted (ok); a task's stack overflow stopped at its guard page (ok); a kern
+  HELIX-KERNEL: N2.5 health: PASS (1000 of 1000 tasks made, run and ended with their own exit code; free frames 252433 -> 252433, free heap 16633856 -> 16633856 bytes)
+  HELIX-KERNEL: N2.6 measured: PASS (an empty system call costs 785 cycles, round trip from ring 3 (rdtsc in the task, 100 000 calls, with no other task running; this emulated machine, 1683041 cycles per timer tick))
+  HELIX-KERNEL: N3.1 messages: PASS (10000 requests and their answers through two channels; answers out of order, lost or repeated: Some(Exited(0)) (0 wanted); the server ended Some(Exited(0)))
+  HELIX-KERNEL: N3.2 capabilities: PASS (an empty slot, a slot out of range, receiving with send only, granting without the right to grant and granting more rights than held: all refused (Some(Exited(0))); the capability
+  HELIX-KERNEL: N3.3 the law: PASS (with "lawbreaker cannot connect to port 5" (1 rule): `lawbreaker` 5 messages refused before reaching the channel (Some(Exited(21474836480)): refused times 2^32), `lawful` 5 delivered (
+  HELIX-KERNEL: N3.4 the immune system inside: PASS (learned from 12 traces of `service` and its client in the kernel, thresholds [0.5, 1.0, 2.0, 4.0] bits/call; the service again: ended well (ok), highest level Normal; 
+  HELIX-KERNEL: N3.5 no outside code in ring 0: PASS (the immune engine and the law built into the kernel without serde and libm; kernel/run.sh lists every package, and the host's evaluations are compared byte by byte ou
+  HELIX-KERNEL: N3.6 measured: PASS (a message round trip between two tasks (request and answer, 4 system calls) costs 100639 cycles; with the immune system judging every call, 205713 (rdtsc in the client, 10000 round tr
+  HELIX-KERNEL: N4.1 a program that is not ours: PASS (Ubuntu's BusyBox (glibc, static): 16 of 16 cases ran and exited; their lines (HELIX-CASE 1-16) are compared byte for byte with Linux 6.8 by kernel/run.sh)
+  HELIX-KERNEL: N4.2 both C libraries of Linux: PASS (linux-check (musl, position independent): case 17 ran and exited; compared with Linux by kernel/run.sh)
+  HELIX-KERNEL: N4.3 what is missing, told: PASS (every number from 335 to 511 and an absurd one: ENOSYS, nothing hung (Some(Exited(0))); 176 calls implemented: getitimer alarm setitimer read write open close stat fstat 
+  HELIX-KERNEL: N4.4 no extra rights for coming from Linux: PASS ((a) reading the kernel's memory stopped it (Some(Stopped { vector: 14, error: 5, rip: 93824992456801, address: 18446744071562067968, overflow: false })), 
+  HELIX-KERNEL: N4.5 health: PASS (two tasks with their own patterns in the 16 XMM registers gave their turn up 10 000 times each, and saw them wrong Some(Exited(0)) and Some(Exited(0)) times (as exit codes); 1000 of 100
+  HELIX-KERNEL: N4.6 measured: PASS (a Linux call (getppid, linux-check bench, rdtsc in the program) costs 942 cycles on Hélix; starting, running and reaping `busybox true` costs 3597631 cycles (average of 100, rdtsc in
+  HELIX-KERNEL: N5.1 the driver, outside: PASS (no disk code in ring 0: the kernel enumerated PCI and gave `virtio-blk` (task 2250) its device by a capability, its registers mapped and 34 pages for DMA; it read the whole
+  HELIX-KERNEL: N5.2 the files, outside, in Hélix's own format: PASS (`fs` (task 2251) read every file and folder of helixfs through the driver, and checked the inode table against its superblock and each against its in
+  HELIX-KERNEL: N5.3 Linux programs with files: PASS (Ubuntu's BusyBox read the disk in 10 of 10 cases, which ran and exited; their lines (HELIX-DISK 1-10) are compared byte for byte with Linux 6.8 by kernel/run.sh; with
+  HELIX-KERNEL: N5.4 memory shared by capabilities: PASS (`lender` was refused memory nobody has, the kernel's, its code to be written and no pages, then shared a page to read and one to write (Some(Exited(0)): 0 is all 
+  HELIX-KERNEL: N5.5 health and failures: PASS (files: 1000 of 1000 reads of /disk/etc/os-release (400 bytes) the same; free frames 249842 -> 249842, free heap 15953216 -> 15953216 bytes; the driver, stopped in the middl
+  HELIX-KERNEL: N5.6 measured: PASS (reading 8 MiB of the raw disk, the driver in ring 3: 172124959 cycles (reads of 128 KiB; the whole image of 732880896 bytes, 17341652225 cycles); `busybox sha256sum` of the 8 MiB file
+  HELIX-KERNEL: N6.1 programs from the disk, not ours: PASS (8 programs of Ubuntu's coreutils, dynamic, started from /usr/bin of the disk, with Ubuntu's loader (/lib64/ld-linux-x86-64.so.2, from the disk) loading Ubuntu'
+  HELIX-KERNEL: N6.2 the same as Linux: PASS (their lines (HELIX-DYN 1-12) are compared byte for byte with Linux 6.8, with the same tree as its root, by kernel/run.sh)
+  HELIX-KERNEL: N6.3 mmap of files: PASS (`linux-check map`: map: 8388608 bytes mapped the same as read (true); a private copy written, the file the same (true); writable and executable -13, shared to write -13; zeros pa
+  HELIX-KERNEL: N6.4 the law sees what the loader opens: PASS (with "cat cannot read /lib/x86_64-linux-gnu/libc.so.6": `cat` did not start, exit 127, the loader said "cat: error while loading shared libraries: libc.so.6:
+  HELIX-KERNEL: N6.5 health: PASS (100 of 100 runs of /usr/bin/true (dynamic, from the disk) ended with 0; free frames 247124 -> 247124, free heap 16439168 -> 16439168 bytes)
+  HELIX-KERNEL: N6.6 measured: PASS (starting /usr/bin/true from the disk, its loader loading the glibc, running and reaping it: 77140203 cycles (average of 20, rdtsc in the kernel), reading 0 bytes from the disk each ti
+  HELIX-KERNEL: M6.1 from the disk, once: PASS (with the pages kept (after the cases), a start of /usr/bin/true reads 0 bytes from the disk)
+  HELIX-KERNEL: M6.2 shared: PASS (of the 998 pages of files one start of /usr/bin/true maps, 992 are the kept pages themselves, shared and not copied (99 %), and 6 are copies (writable))
+  HELIX-KERNEL: M6.3 nobody writes what is shared: PASS (`linux-check cow`: cow: a page of /disk/etc/os-release mapped twice to read; the first made writable and written; the second, a new mapping and the file as before 
+  HELIX-KERNEL: M6.4 the same as before: PASS (N1 to N6 in this boot as above; the cases of N4, N5 and N6 are compared with Linux by kernel/run.sh)
+  HELIX-KERNEL: M6.5 cheaper: PASS (a start of /usr/bin/true costs 77140203 cycles; the baseline (N6) was 265 971 072-267 614 064, so at most 133 million)
+--- H1 (exit 1, 4 min)
+[kernel] 0 of 0 boots passed
+  HELIX-KERNEL: H1.1 the driver, outside: PASS (hda, a task of ring 3, ready (ok); one that touched the byte after its controller's registers: Some(Stopped { vector: 14, error: 4, rip: 4200290, address: 343597400064, ove
+  HELIX-KERNEL: H1.1 ALSA's device: PASS (linux-check sonido (exit 0) played its signal, drained it, and its write after the device ran dry gave EPIPE (ok); kernel/h1.sh says how much of its signal is in the WAV)
+  HELIX-KERNEL: H1.1 the sound server: PASS (helix-sound and helix-play of /tmp/h1.wav: it ended well (ok); the server drained and let the device go (ok), with no underrun (ok); kernel/h1.sh finds the file's samples in t
+  HELIX-KERNEL: PASS
+[h1] the signal is not the same in Hélix's WAV and Linux's
+[h1] Hélix's WAV does not have the file's samples
+[h1] H1.3, D4 with virtio-snd: its own test, ONLY=D4 RUNS=0 bash kernel/run.sh
+--- S2 (exit 1, 5 min)
+[kernel] 0 of 0 boots passed
+  HELIX-KERNEL: S2.4 About: PASS (S2.4 PASS cpu yes, memory yes, volumes yes, own yes)
+  HELIX-KERNEL: S2.2 the time: PASS (the bar's clock Some("20:39"), date in the person's zone ["20:39", "20:39"] (ok))
+  HELIX-KERNEL: S2.1 the volume: PASS (three helix-play ended well (ok); at half by POST /sound, muted by helix-volume, at 100 again (ok); kernel/s2.py looks at the WAV)
+--- N13 (exit 1, 9 min)
+[kernel] 0 of 0 boots passed
+  HELIX-KERNEL: N13.4 Hélix's rules, no exceptions: PASS (while the desktop ran, the kernel refused 0 writable and executable page(s) and 0 executable mapping(s) not of a file of the sealed disk (none: ok); the page did
+  HELIX-KERNEL: N13.5 isolated: PASS (the web process killed (SIGKILL), the kiosk loaded the desktop again and it settled (ok); kernel/n13.sh compares the screenshot with E1's)
+  HELIX-KERNEL: PASS
+--- Z1 (exit 0, 19 min)
+[kernel] 0 of 0 boots passed
+[wakes] Z1.3 the note keeps «hola» 3.2 s after the burst
+[wakes] Z1.3 the note keeps «hola» 1.3 s after the burst
+  HELIX-KERNEL: L1.1 the people: PASS (the system up (ok), the greeter shown (ok); "greeter: people helix (Hélix), ana (Ana)": helix and ana with their names, and not the system's account (ok))
+  HELIX-KERNEL: L1.2 a wrong password: PASS ("helix-session: login ana: wrong in 2475 ms": wrong (ok), after 2475 ms (ok); no process of ana's, and no session (ok))
+  HELIX-KERNEL: L1.3 ana enters: PASS (her session started (ok) and her desktop loaded (ok); serve.py and helix-kiosk are uid 1001 (ok), none of them helix's (ok); her settings in /home/ana/.config/helix-desktop/setup.lo
+  HELIX-KERNEL: L1.4 locking: PASS (locked (ok); helix's password refused (ok); hers unlocked it (ok); serve.py still hers (ok))
+  HELIX-KERNEL: L1.5 logging out: FAIL (her session ended (FAILED), no process of hers left (FAILED), the greeter again (FAILED); helix entered (FAILED) and his serve.py is his (FAILED); helix may not read /home/ana (ok)
+  HELIX-KERNEL: FAIL
+[l1] Hélix's boot did not pass
+--- X1 (exit 1, 13 min)
+[kernel] 0 of 0 boots passed
+  HELIX-KERNEL: X1.1 xterm and xeyes, in their windows: PASS (serve.py opened xterm and xeyes (ok), and helix-display put both on the screen (ok); the steps ended well (ok); kernel/x1.sh compares the screenshots and the 
+  HELIX-KERNEL: X1.2 the keyboard and the mouse: PASS (xterm's shell wrote ~/x1.txt (ok); xev saw the click and the keys (ok); kernel/x1.sh compares xev's events with Linux's)
+  HELIX-KERNEL: X1.3 moved, focused and closed: PASS (the window manager asked xeyes to close with WM_DELETE_WINDOW, and its Xwayland went (ok); kernel/x1.sh compares the screenshots of the move, the focus and the close)
+  HELIX-KERNEL: X1.4 each its own server: PASS (two Xwayland ran, each with its own windows (ok); kernel/x1.sh looks at which windows each one has)
+  HELIX-KERNEL: PASS
+[x1] X1.1, xterm and xeyes in their windows with their frame, and on the taskbar: yes (xterm's border 2d3644 and bar 121821, without the focus; xeyes' 4fc3a1 and 1d2735, with it; serve.py: ['Ojos', 'XTerm']; the taskbar:
+[x1] X1.2, the input: yes (xterm wrote ['X1 x1.txt: hola']; xev's keys ['h', 'o', 'l', 'a'], 40 events: ['ButtonPress', 'ButtonRelease', 'ConfigureNotify', 'CreateNotify', 'EnterNotify', 'Expose', 'FocusIn', 'KeyPress', 
+[x1] X1.3, moved, focused and closed with QMP's mouse, the screenshots the same: yes (moved, with the focus, and X11 told where: True; xeyes focused: True; closed by WM_DELETE_WINDOW, its Xwayland gone: True)
+[x1] X1.4, each its own: yes (xterm's window only on :1 and xeyes' only on :2: True; two Xwayland: True)
+--- O1 (exit 1, 21 min)
+[kernel] 0 of 0 boots passed
+  HELIX-KERNEL: O1.1 the calculator: PASS (serve.py opened the calculator, and what it copied of its display is 408 (ok); the steps ended well (ok); kernel/o1.sh compares the screenshots)
+  HELIX-KERNEL: O1.2 the editor saves in the home: PASS (the editor saved ~/o1.txt, the person's, and it says hola (ok))
+  HELIX-KERNEL: O1.3 the clipboard: PASS (the calculator's 408, pasted in the editor and saved, and from there in the quick note, which keeps it (ok))
+  HELIX-KERNEL: O1.4 the bus is the person's: PASS (/tmp/run-1000 and its socket are helix's and 0700 (ok, ok); both programs are on the bus, as 1000 (ok); ana cannot connect: EACCES (ok))
+  HELIX-KERNEL: PASS
+[o1] O1.1, the calculator: 12*34 and Enter, it shows 408 (its copy says so) and the screenshot is the same: yes
+[o1] O1.2, the editor saves ~/o1.txt, the person's, and it says hola: yes
+[o1] O1.3, the clipboard: the calculator's 408 in the editor, saved, and in the quick note: yes
+[o1] O1.4, the bus is the person's: in /tmp/run-1000, hers and 0700; ana gets EACCES; both programs on it: yes
+--- W2 (exit 1, 11 min)
+[kernel] 0 of 0 boots passed
+  HELIX-KERNEL: W2.1 the Notepad: PASS (Inicio listed the two (ok); serve.py opened the Notepad, and its window was on the screen (ok); ~/Documentos/hola.txt says "hola" (ok); the steps ended well (ok))
+  HELIX-KERNEL: W2.2 a program of Win32 of our own: PASS (its window was on the screen (ok); it said the click and the key (ok); kernel/w2.sh compares the lines and the screenshot of its window with Linux)
+  HELIX-KERNEL: W2.3 closing: PASS (its title bar's close button came as WM_CLOSE, and it ended with 0 (ok); of Wine only wineserver was left, and it went by itself, and so did its display socket (ok))
+  HELIX-KERNEL: PASS
+[w2] W2.1, the Notepad from Inicio, "hola" saved in Documentos/hola.txt: NO
+[w2] W2.2, our own window of Win32, its lines and its screenshot the same on both: NO (['W2 program: WM_LBUTTONDOWN 50,50', 'W2 program: WM_KEYDOWN 0x48', "W2 program: WM_CHAR 'h' U+0068"])
+[w2] W2.3, closed with its frame's button: WM_CLOSE, exit 0, and only wineserver left, which went: NO
+[w2] W2.1, W2.2 or W2.3: not met
+--- J1 (exit 1, 12 min)
+[kernel] 0 of 0 boots passed
+  [outside] [j1] helix: verdict: HELIX-KERNEL: PASS
+  HELIX-KERNEL: J1.1 a page: PASS (helix-web loaded https://helix-prueba.lan/, and helix-display's window says its title (ok); the steps ended well (ok); kernel/j1.sh compares the screenshots)
+  HELIX-KERNEL: J1.2 browsing: PASS (the link, back and forward (ok), and the file in ~/Descargas (ok); kernel/j1.sh checks its SHA-256 and compares the titles with Linux)
+  HELIX-KERNEL: J1.3 a bad certificate: PASS (the warning page for another name and for an expired one (ok); kernel/j1.sh checks the servers got no HTTP request)
+  HELIX-KERNEL: J1.4 no network, nothing: PASS («Sin conexión» with the network not approved (ok), the card sent 0 frames until then; the person turned it on (ok), address [10, 0, 2, 15]; kernel/j1.sh reads the captur
+  HELIX-KERNEL: PASS
+J1 J1.1 a page: PASS (loaded https://helix-prueba.lan/ with the title 'Hélix: página de prueba' on Hélix: True, on Linux: True; the window's title, from helix-display: Hélix 'Hélix: página de prueba', Linux 'Hélix
+J1 J1.2 browsing: PASS (the titles in order, Hélix ['Hélix: página de prueba', 'Hélix: segunda página', 'Hélix: página de prueba', 'Hélix: segunda página'], Linux ['Hélix: página de prueba', 'Hélix: segunda p
+J1 J1.3 a bad certificate: FAIL (Hélix 8443: the warning True, it said bad-identity True, handshakes cut 1, done 0, HTTP requests 0; Hélix 9443: the warning True, it said expired True, handshakes cut 1, done 0, HTTP re
+J1 J1.4 no network, nothing: PASS («Sin conexión» with the network not approved: True; from the kernel's start to the approval, frames from the guest: 0 (none; the kernel: before the network was on, the card sent 0 fr
+[j1] J1.1, J1.2, J1.3 or J1.4: not met
+--- A3 (exit 1, 4 min)
+[kernel] 0 of 0 boots passed
+  HELIX-KERNEL: A3.2 a bad signature: PASS (gpgv refused InRelease and helix-get said so (ok); no proposal, and ana's home as it was (ok))
+  HELIX-KERNEL: A3.3 a changed package: PASS (hello's package is not the one of the signed index, and helix-get said so (ok); no proposal, and ana's home as it was (ok))
+  HELIX-KERNEL: A3.4 without the person, nothing: PASS (the person rejected the proposal, and helix-get said so (ok); ana's home as it was (ok), and no hello (ok))
+  HELIX-KERNEL: A3.1 installs: PASS (the proposal had the SHA-256 of hello and of libsaludo.so.1 the host worked out (ok); approved, and helix-get installed it (ok); hello says "Hello, world!", as on Linux (ok); helix-ge
+  HELIX-KERNEL: A3.5 removed: PASS (helix-get quitar removed hello and libsaludo1 (ok); ana's home as before A3.1 (ok); a copy of hello made before does not run (ok): its approvals are gone, in memory (ok) and on the dat
+  HELIX-KERNEL: A3.6 nothing out unasked: PASS (with the network off, helix-get said it could not reach the archive, and the card sent 0 frames)
+  HELIX-KERNEL: PASS
+--- D8 (exit 1, 4 min)
+[kernel] 0 of 0 boots passed
+  HELIX-KERNEL: D8.1 it reads: PASS (FAT32 at /media/HELIXFAT (ok), 43 lines; exFAT at /media/Memoria (ok), 38 lines; long names with accents (ok); the driver and the server in ring 3 (ok); kernel/d8.py compares them wit
+  HELIX-KERNEL: D8.2 it writes: PASS (7 of 7 steps (mkdir, cp of 5 MiB, two mv, two rm, umount) ok; ejected, and /media without it (ok); kernel/d8.sh checks the image with fsck.fat -n and mtools)
+  HELIX-KERNEL: D8.3 it is the person's: PASS (the stick is helix's, the person in front (Some(1000)); ana gets EACCES listing it and reading a file of it, helix reads it (ok))
+  HELIX-KERNEL: D8.4 pulled out without ejecting: PASS (the program reading it got EIO (ok); /media/Memoria said "ls: /media/Memoria: Input/output error" after; the system went on (ok); plugged in again, it is mounted ag
+  HELIX-KERNEL: D8.5 measured: PASS (64 MiB read from the FAT32 stick: D8 helix read 64 MiB in 0.586 s: 109.3 MiB/s)
+  HELIX-KERNEL: PASS
+--- C1 (exit 1, 8 min)
+[kernel] 0 of 0 boots passed
+  HELIX-KERNEL: C1.1 two programs, two windows: PASS (serve.py opened wev and weston-simple-touch (ok), and helix-display put both on the screen (ok); the steps ended well (ok); kernel/c1.sh compares the screenshots and 
+  HELIX-KERNEL: C1.2 moved, focused and closed: PASS (the window manager asked weston-simple-touch to close, and it went (ok); kernel/c1.sh compares the screenshots of the move, the focus and the close)
+  HELIX-KERNEL: C1.3 the taskbar lists them: PASS (serve.py's GET /windows named both, and the kiosk saw them in the taskbar (ok); kernel/c1.sh compares it with Linux)
+  HELIX-KERNEL: PASS
+[c1] C1.1, two programs, two windows, with their frame, over the desktop: yes (wev's border 2d3644 and bar 121821, without the focus; simple-touch's 4fc3a1 and 1d2735, with it; the desktop around them ['0e131e', '0d131d'
+[c1] C1.2, moved, focused and closed with QMP's mouse, the screenshots the same: NO (moved, with the focus: True; the other one, focused: True; closed, the focus back to wev: True)
+[c1] C1.3, the taskbar lists them (serve.py), on both: yes (serve.py: ['Eventos de Wayland', 'Prueba de toque'], then ['Eventos de Wayland']; the taskbar: 'simple-touch, wev', then 'wev')
+[c1] C1.1, C1.2 or C1.3: not met
+--- I1 (exit 1, 6 min)
+[kernel] 0 of 0 boots passed
+[i1] I1.1: rejected, the target's SHA-256 a7c744c13cc101ed66c29f672f92455547889cc586ce6d44fe76ae824958ea51: the same
+  HELIX-KERNEL: I1.1 without the person, nothing: PASS (disk 2 listed free and empty, 2147483648 bytes, helix-destino (ok); another process may not open it (ok); the person rejected `install 2` (ok), and helix-install wr
+  HELIX-KERNEL: I1.2 it installs: PASS (approved by the person (ok); another process still may not open the disk (ok); helix-install wrote the ESP, the system, the data volume, checked the system and wrote the table (ok)
+  HELIX-KERNEL: PASS
+  HELIX-KERNEL: I1.3 it boots from the disk: PASS (the system and the data volume, found by their partition types: Some([(206848, 1431408), (1638400, 2555864)]) (ok); the seal holds on the system's partition (ok); VERIFY
+  HELIX-KERNEL: I1.4 the first person: PASS (/home/marcos is 1002's and 0700 (ok); /home/.helix/passwd has the account (ok); `marcos` enters with the password given to the installer (ok; needs U2's accounts on the data v
+  HELIX-KERNEL: I1.3 the login screen shows the first person: PASS (the system up (ok), the greeter shown (ok); "greeter: people helix (Hélix), ana (Ana), marcos (Marcos)": marcos with their name, and not the system's a
+  HELIX-KERNEL: PASS
+[i1] I1.3, the login screen's picture: /out/i1-screen.ppm
+--- B1 (exit 1, 5 min)
+[kernel] 0 of 0 boots passed
+[b1] B1.1 the boot screen first, then the greeter: NO (the screens, in order: ['other', 'ground', 'other', 'greeter'])
+[b1] B1.2 Ctrl+Alt+F2 brings helix-term with its login:: yes (its last line: ['login:'])
+[b1] B1.2 Ctrl+Alt+F1 gives the greeter back as it was: yes (0.000 % of the pixels differ)
+  HELIX-KERNEL: B1.1 it boots into the greeter: PASS (the system up (ok); the consoles in front: 0 -> 1 -> 2 -> 1 -> 2; the greeter shown while the desktop was the first in front (ok))
+  HELIX-KERNEL: B1.2 the console behind: PASS (the terminal came to the front and the desktop back (ok); 4 switches; the person was done (ok); kernel/b1.sh says what the screen showed)
+  HELIX-KERNEL: PASS
+  HELIX-KERNEL: B1.3 if the desktop falls: PASS (the consoles in front: 0 -> 2; the terminal in front without the desktop (ok); /tmp/helix/desktop.failed says the display ended 3 times (ok); the person read it on the scr
+  HELIX-KERNEL: PASS
+--- U2 (exit 1, 5 min)
+[kernel] 0 of 0 boots passed
+  HELIX-KERNEL: U2.2 wrong, nothing: PASS (the current one wrong: EACCES after 2812 ms (ok); the old one still enters (ok))
+  HELIX-KERNEL: U2.1 the password: PASS (ana changed hers (ok); the new one enters (ok), the old one not (ok))
+  HELIX-KERNEL: U2.4 without the person, nothing: PASS (`account eva` proposed and rejected (ok); every file of /home/.helix the same (ok); no eva (ok))
+  HELIX-KERNEL: U2.3 a new account: PASS (approved with its password (ok), and made: Some(1002) (ok); his home, his and 0700 (ok); on the greeter (ok); he entered (ok) and his session is his (ok))
+  HELIX-KERNEL: PASS
+  HELIX-KERNEL: U2.1 the password, in the second boot: PASS (ana enters with the new one (ok) and not with the old one (ok))
+  HELIX-KERNEL: U2.3 the new account, in the second boot: PASS (luis enters (ok), and his home is his and 0700 (ok))
+  HELIX-KERNEL: PASS
+--- R2 (exit 1, 3 min)
+[kernel] 0 of 0 boots passed
+  HELIX-KERNEL: R2.3 the button: PASS (off before (ok), proposed from the desktop (ok), approved at the console (ok), and GET /network said connected (ok))
+  HELIX-KERNEL: R2.2 the same as ip: PASS (the cable out (seen: ok) and in (seen: ok), connected again (ok); kernel/r2.py compares GET /network with linux-check red)
+== 22:47 chain done
+== 23:01 chain at addff10 The final pass's harness fixes, no criterion moved: the bench's Linux with 2 GiB (W2's Wine tree did not fit in 1), W2's Linux with X1's .desktop files as the disk, C1's end after an F12 for its last screenshot, J1's warning pages 5 s before settling, L1 logs out once the desktop is back after unlocking, B1 sees the boot screen by its bar's track too
+--- W2 (exit 1, 10 min)
+[kernel] 0 of 0 boots passed
+  HELIX-KERNEL: W2.1 the Notepad: PASS (Inicio listed the two (ok); serve.py opened the Notepad, and its window was on the screen (ok); ~/Documentos/hola.txt says "hola" (ok); the steps ended well (ok))
+  HELIX-KERNEL: W2.2 a program of Win32 of our own: PASS (its window was on the screen (ok); it said the click and the key (ok); kernel/w2.sh compares the lines and the screenshot of its window with Linux)
+  HELIX-KERNEL: W2.3 closing: PASS (its title bar's close button came as WM_CLOSE, and it ended with 0 (ok); of Wine only wineserver was left, and it went by itself, and so did its display socket (ok))
+  HELIX-KERNEL: PASS
+[w2] W2.1, the Notepad from Inicio, "hola" saved in Documentos/hola.txt: yes
+[w2] W2.2, our own window of Win32, its lines and its screenshot the same on both: yes (['W2 program: WM_LBUTTONDOWN 50,50', 'W2 program: WM_KEYDOWN 0x48', "W2 program: WM_CHAR 'h' U+0068"])
+[w2] W2.3, closed with its frame's button: WM_CLOSE, exit 0, and only wineserver left, which went: yes
+--- C1 (exit 1, 8 min)
+[kernel] 0 of 0 boots passed
+  HELIX-KERNEL: C1.1 two programs, two windows: PASS (serve.py opened wev and weston-simple-touch (ok), and helix-display put both on the screen (ok); the steps ended well (ok); kernel/c1.sh compares the screenshots and 
+  HELIX-KERNEL: C1.2 moved, focused and closed: PASS (the window manager asked weston-simple-touch to close, and it went (ok); kernel/c1.sh compares the screenshots of the move, the focus and the close)
+  HELIX-KERNEL: C1.3 the taskbar lists them: PASS (serve.py's GET /windows named both, and the kiosk saw them in the taskbar (ok); kernel/c1.sh compares it with Linux)
+  HELIX-KERNEL: PASS
+[c1] C1.1, two programs, two windows, with their frame, over the desktop: yes (wev's border 2d3644 and bar 121821, without the focus; simple-touch's 4fc3a1 and 1d2735, with it; the desktop around them ['0e131e', '0d131d'
+[c1] C1.2, moved, focused and closed with QMP's mouse, the screenshots the same: yes (moved, with the focus: True; the other one, focused: True; closed, the focus back to wev: True)
+[c1] C1.3, the taskbar lists them (serve.py), on both: yes (serve.py: ['Eventos de Wayland', 'Prueba de toque'], then ['Eventos de Wayland']; the taskbar: 'simple-touch, wev', then 'wev')
+--- J1 (exit 1, 11 min)
+[kernel] 0 of 0 boots passed
+  [outside] [j1] helix: verdict: HELIX-KERNEL: PASS
+  HELIX-KERNEL: J1.1 a page: PASS (helix-web loaded https://helix-prueba.lan/, and helix-display's window says its title (ok); the steps ended well (ok); kernel/j1.sh compares the screenshots)
+  HELIX-KERNEL: J1.2 browsing: PASS (the link, back and forward (ok), and the file in ~/Descargas (ok); kernel/j1.sh checks its SHA-256 and compares the titles with Linux)
+  HELIX-KERNEL: J1.3 a bad certificate: PASS (the warning page for another name and for an expired one (ok); kernel/j1.sh checks the servers got no HTTP request)
+  HELIX-KERNEL: J1.4 no network, nothing: PASS («Sin conexión» with the network not approved (ok), the card sent 0 frames until then; the person turned it on (ok), address [10, 0, 2, 15]; kernel/j1.sh reads the captur
+  HELIX-KERNEL: PASS
+J1 J1.1 a page: PASS (loaded https://helix-prueba.lan/ with the title 'Hélix: página de prueba' on Hélix: True, on Linux: True; the window's title, from helix-display: Hélix 'Hélix: página de prueba', Linux 'Hélix
+J1 J1.2 browsing: PASS (the titles in order, Hélix ['Hélix: página de prueba', 'Hélix: segunda página', 'Hélix: página de prueba', 'Hélix: segunda página'], Linux ['Hélix: página de prueba', 'Hélix: segunda p
+J1 J1.3 a bad certificate: PASS (Hélix 8443: the warning True, it said bad-identity True, handshakes cut 1, done 0, HTTP requests 0; Hélix 9443: the warning True, it said expired True, handshakes cut 1, done 0, HTTP re
+J1 J1.4 no network, nothing: PASS («Sin conexión» with the network not approved: True; from the kernel's start to the approval, frames from the guest: 0 (none; the kernel: before the network was on, the card sent 0 fr
+--- B1 (exit 1, 5 min)
+[kernel] 0 of 0 boots passed
+[b1] B1.1 the boot screen first, then the greeter: yes (the screens, in order: ['other', 'boot', 'ground', 'other', 'greeter'])
+[b1] B1.2 Ctrl+Alt+F2 brings helix-term with its login:: yes (its last line: ['login:'])
+[b1] B1.2 Ctrl+Alt+F1 gives the greeter back as it was: yes (0.000 % of the pixels differ)
+  HELIX-KERNEL: B1.1 it boots into the greeter: PASS (the system up (ok); the consoles in front: 0 -> 1 -> 2 -> 1 -> 2; the greeter shown while the desktop was the first in front (ok))
+  HELIX-KERNEL: B1.2 the console behind: PASS (the terminal came to the front and the desktop back (ok); 4 switches; the person was done (ok); kernel/b1.sh says what the screen showed)
+  HELIX-KERNEL: PASS
+  HELIX-KERNEL: B1.3 if the desktop falls: PASS (the consoles in front: 0 -> 2; the terminal in front without the desktop (ok); /tmp/helix/desktop.failed says the display ended 3 times (ok); the person read it on the scr
+  HELIX-KERNEL: PASS
+--- L1 (exit 1, 51 min)
+[kernel] 0 of 0 boots passed
+  HELIX-KERNEL: L1.1 the people: PASS (the system up (ok), the greeter shown (ok); "greeter: people helix (Hélix), ana (Ana)": helix and ana with their names, and not the system's account (ok))
+  HELIX-KERNEL: L1.2 a wrong password: PASS ("helix-session: login ana: wrong in 2526 ms": wrong (ok), after 2526 ms (ok); no process of ana's, and no session (ok))
+  HELIX-KERNEL: L1.3 ana enters: PASS (her session started (ok) and her desktop loaded (ok); serve.py and helix-kiosk are uid 1001 (ok), none of them helix's (ok); her settings in /home/ana/.config/helix-desktop/setup.lo
+  HELIX-KERNEL: L1.4 locking: PASS (locked (ok); helix's password refused (ok); hers unlocked it (ok); serve.py still hers (ok))
+  HELIX-KERNEL: L1.5 logging out: FAIL (her session ended (FAILED), no process of hers left (FAILED), the greeter again (FAILED); helix entered (FAILED) and his serve.py is his (FAILED); helix may not read /home/ana (ok)
+  HELIX-KERNEL: FAIL
+[l1] Hélix's boot did not pass
+--- H1 (exit 1, 4 min)
+[kernel] 0 of 0 boots passed
+  HELIX-KERNEL: H1.1 the driver, outside: PASS (hda, a task of ring 3, ready (ok); one that touched the byte after its controller's registers: Some(Stopped { vector: 14, error: 4, rip: 4200290, address: 343597400064, ove
+  HELIX-KERNEL: H1.1 ALSA's device: PASS (linux-check sonido (exit 0) played its signal, drained it, and its write after the device ran dry gave EPIPE (ok); kernel/h1.sh says how much of its signal is in the WAV)
+  HELIX-KERNEL: H1.1 the sound server: PASS (helix-sound and helix-play of /tmp/h1.wav: it ended well (ok); the server drained and let the device go (ok), with no underrun (ok); kernel/h1.sh finds the file's samples in t
+  HELIX-KERNEL: PASS
+[h1] H1.3, D4 with virtio-snd: its own test, ONLY=D4 RUNS=0 bash kernel/run.sh
+--- FULL (exit 1, 21 min)
+  HELIX-KERNEL: N1.1 boot: PASS (own UEFI loader, out of the firmware, serial; kernel at 0xffffffff80000000, 4 segments)
+  HELIX-KERNEL: N1.2 memory: PASS (1003 MiB in 256912 frames, 252530 free; own page tables at 0x9000, physical memory mapped up to 4 GiB; frames ok, pages ok, heap ok)
+  HELIX-KERNEL: N1.3 interrupts: PASS (breakpoint handled and returned: 1; timer ticks 0 -> 405)
+  HELIX-KERNEL: N1.4 preemption: PASS (thread 1: 87610 -> 173135 spins, thread 2: 83358 -> 165730; 126 switches)
+  HELIX-KERNEL: N1.5 health: PASS (100000 verified allocations and frees: ok; 10002 context switches; free frames 252520 -> 252520, free heap 16633856 -> 16633856 bytes; no unexpected exception)
+  HELIX-KERNEL: N2.1 user tasks: PASS (two workers in ring 3 that never yield, address spaces 0x608a000 and 0x609f000: 11 -> 23 and 11 -> 23 system calls)
+  HELIX-KERNEL: N2.2 isolation: PASS (reading the kernel, writing where `owner` keeps its page, cli, hlt and out: all stopped there with their cause (ok); owner (its page intact) and both workers kept going (ok))
+  HELIX-KERNEL: N2.3 system calls: PASS (write, yield, time and exit work; a call that does not exist, the kernel's memory, memory nobody has, a wrapping address and a length past the limit each came back as an error: So
+  HELIX-KERNEL: N2.4 the kernel protected: PASS (W^X with NX (ok); writing the kernel's code faulted and changed nothing (ok); running its data faulted (ok); a task's stack overflow stopped at its guard page (ok); a kern
+  HELIX-KERNEL: N2.5 health: PASS (1000 of 1000 tasks made, run and ended with their own exit code; free frames 252454 -> 252454, free heap 16633856 -> 16633856 bytes)
+  HELIX-KERNEL: N2.6 measured: PASS (an empty system call costs 651 cycles, round trip from ring 3 (rdtsc in the task, 100 000 calls, with no other task running; this emulated machine, 1670370 cycles per timer tick))
+  HELIX-KERNEL: N3.1 messages: PASS (10000 requests and their answers through two channels; answers out of order, lost or repeated: Some(Exited(0)) (0 wanted); the server ended Some(Exited(0)))
+  HELIX-KERNEL: N3.2 capabilities: PASS (an empty slot, a slot out of range, receiving with send only, granting without the right to grant and granting more rights than held: all refused (Some(Exited(0))); the capability
+  HELIX-KERNEL: N3.3 the law: PASS (with "lawbreaker cannot connect to port 5" (1 rule): `lawbreaker` 5 messages refused before reaching the channel (Some(Exited(21474836480)): refused times 2^32), `lawful` 5 delivered (
+  HELIX-KERNEL: N3.4 the immune system inside: PASS (learned from 12 traces of `service` and its client in the kernel, thresholds [0.5, 1.0, 2.0, 4.0] bits/call; the service again: ended well (ok), highest level Normal; 
+  HELIX-KERNEL: N3.5 no outside code in ring 0: PASS (the immune engine and the law built into the kernel without serde and libm; kernel/run.sh lists every package, and the host's evaluations are compared byte by byte ou
+  HELIX-KERNEL: N3.6 measured: PASS (a message round trip between two tasks (request and answer, 4 system calls) costs 88823 cycles; with the immune system judging every call, 187986 (rdtsc in the client, 10000 round tri
+  HELIX-KERNEL: N4.1 a program that is not ours: PASS (Ubuntu's BusyBox (glibc, static): 16 of 16 cases ran and exited; their lines (HELIX-CASE 1-16) are compared byte for byte with Linux 6.8 by kernel/run.sh)
+  HELIX-KERNEL: N4.2 both C libraries of Linux: PASS (linux-check (musl, position independent): case 17 ran and exited; compared with Linux by kernel/run.sh)
+  HELIX-KERNEL: N4.3 what is missing, told: PASS (every number from 335 to 511 and an absurd one: ENOSYS, nothing hung (Some(Exited(0))); 176 calls implemented: getitimer alarm setitimer read write open close stat fstat 
+  HELIX-KERNEL: N4.4 no extra rights for coming from Linux: PASS ((a) reading the kernel's memory stopped it (Some(Stopped { vector: 14, error: 5, rip: 93824992456801, address: 18446744071562067968, overflow: false })), 
+  HELIX-KERNEL: N4.5 health: PASS (two tasks with their own patterns in the 16 XMM registers gave their turn up 10 000 times each, and saw them wrong Some(Exited(0)) and Some(Exited(0)) times (as exit codes); 1000 of 100
+  HELIX-KERNEL: N4.6 measured: PASS (a Linux call (getppid, linux-check bench, rdtsc in the program) costs 957 cycles on Hélix; starting, running and reaping `busybox true` costs 3034303 cycles (average of 100, rdtsc in
+  HELIX-KERNEL: N5.1 the driver, outside: PASS (no disk code in ring 0: the kernel enumerated PCI and gave `virtio-blk` (task 2250) its device by a capability, its registers mapped and 34 pages for DMA; it read the whole
+  HELIX-KERNEL: N5.2 the files, outside, in Hélix's own format: PASS (`fs` (task 2251) read every file and folder of helixfs through the driver, and checked the inode table against its superblock and each against its in
+  HELIX-KERNEL: N5.3 Linux programs with files: PASS (Ubuntu's BusyBox read the disk in 10 of 10 cases, which ran and exited; their lines (HELIX-DISK 1-10) are compared byte for byte with Linux 6.8 by kernel/run.sh; with
+  HELIX-KERNEL: N5.4 memory shared by capabilities: PASS (`lender` was refused memory nobody has, the kernel's, its code to be written and no pages, then shared a page to read and one to write (Some(Exited(0)): 0 is all 
+  HELIX-KERNEL: N5.5 health and failures: PASS (files: 1000 of 1000 reads of /disk/etc/os-release (400 bytes) the same; free frames 249863 -> 249863, free heap 15953216 -> 15953216 bytes; the driver, stopped in the middl
+  HELIX-KERNEL: N5.6 measured: PASS (reading 8 MiB of the raw disk, the driver in ring 3: 152827502 cycles (reads of 128 KiB; the whole image of 732880896 bytes, 16330707346 cycles); `busybox sha256sum` of the 8 MiB file
+  HELIX-KERNEL: N6.1 programs from the disk, not ours: PASS (8 programs of Ubuntu's coreutils, dynamic, started from /usr/bin of the disk, with Ubuntu's loader (/lib64/ld-linux-x86-64.so.2, from the disk) loading Ubuntu'
+  HELIX-KERNEL: N6.2 the same as Linux: PASS (their lines (HELIX-DYN 1-12) are compared byte for byte with Linux 6.8, with the same tree as its root, by kernel/run.sh)
+  HELIX-KERNEL: N6.3 mmap of files: PASS (`linux-check map`: map: 8388608 bytes mapped the same as read (true); a private copy written, the file the same (true); writable and executable -13, shared to write -13; zeros pa
+  HELIX-KERNEL: N6.4 the law sees what the loader opens: PASS (with "cat cannot read /lib/x86_64-linux-gnu/libc.so.6": `cat` did not start, exit 127, the loader said "cat: error while loading shared libraries: libc.so.6:
+  HELIX-KERNEL: N6.5 health: PASS (100 of 100 runs of /usr/bin/true (dynamic, from the disk) ended with 0; free frames 247145 -> 247145, free heap 16439168 -> 16439168 bytes)
+  HELIX-KERNEL: N6.6 measured: PASS (starting /usr/bin/true from the disk, its loader loading the glibc, running and reaping it: 70821237 cycles (average of 20, rdtsc in the kernel), reading 0 bytes from the disk each ti
+  HELIX-KERNEL: M6.1 from the disk, once: PASS (with the pages kept (after the cases), a start of /usr/bin/true reads 0 bytes from the disk)
+  HELIX-KERNEL: M6.2 shared: PASS (of the 998 pages of files one start of /usr/bin/true maps, 992 are the kept pages themselves, shared and not copied (99 %), and 6 are copies (writable))
+  HELIX-KERNEL: M6.3 nobody writes what is shared: PASS (`linux-check cow`: cow: a page of /disk/etc/os-release mapped twice to read; the first made writable and written; the second, a new mapping and the file as before 
+  HELIX-KERNEL: M6.4 the same as before: PASS (N1 to N6 in this boot as above; the cases of N4, N5 and N6 are compared with Linux by kernel/run.sh)
+  HELIX-KERNEL: M6.5 cheaper: PASS (a start of /usr/bin/true costs 70821237 cycles; the baseline (N6) was 265 971 072-267 614 064, so at most 133 million)
+== 00:54 chain done
+== 01:00 chain at 70cd28d L1.5's person waits for her desktop drawn again after unlocking, not for a request serve.py no longer logs
+--- L1 (exit 1, 7 min)
+[kernel] 0 of 0 boots passed
+  HELIX-KERNEL: L1.1 the people: PASS (the system up (ok), the greeter shown (ok); "greeter: people helix (Hélix), ana (Ana)": helix and ana with their names, and not the system's account (ok))
+  HELIX-KERNEL: L1.2 a wrong password: PASS ("helix-session: login ana: wrong in 2540 ms": wrong (ok), after 2540 ms (ok); no process of ana's, and no session (ok))
+  HELIX-KERNEL: L1.3 ana enters: PASS (her session started (ok) and her desktop loaded (ok); serve.py and helix-kiosk are uid 1001 (ok), none of them helix's (ok); her settings in /home/ana/.config/helix-desktop/setup.lo
+  HELIX-KERNEL: L1.4 locking: PASS (locked (ok); helix's password refused (ok); hers unlocked it (ok); serve.py still hers (ok))
+  HELIX-KERNEL: L1.5 logging out: PASS (her session ended (ok), no process of hers left (ok), the greeter again (ok); helix entered (ok) and his serve.py is his (ok); helix may not read /home/ana (ok))
+  HELIX-KERNEL: PASS
+--- M11 (exit 1, 3 min)
+[kernel] 0 of 0 boots passed
+  [host] helixfs: /tmp/t1.img: BAD: the live tree: /disk/etc/os-release: its content does not match the SHA-256 its inode keeps
+  HELIX-KERNEL: seal: /disk/etc/os-release does not match the SHA-256 its inode keeps: EIO
+  HELIX-KERNEL: seal: /usr/bin/sort does not match the SHA-256 its inode keeps: EIO
+  HELIX-KERNEL: N11.2 what was changed is not read: PASS (T1, a byte changed in /usr/bin/sort and one in /disk/etc/os-release: "1\nprimera línea\nsegunda línea\ntercera línea\n126" out, "cat: read error: Input/output 
+  HELIX-KERNEL: PASS
+  HELIX-TASK fs: fs: this disk does not match the seal the kernel carries: it is not the sealed system
+  HELIX-KERNEL: N11.3 a disk that is not the sealed one does not start: PASS (T2, a byte changed in /usr/bin/sort and every SHA-256 above it made again: the file server ended (ok; what it said is on the serial port), and
+  HELIX-KERNEL: PASS
+  HELIX-KERNEL: M11.3 what is written, up to date: PASS (linux-check reescribe: "reescribe /tmp/m11.txt: \"uno\" 2000 times, 8000 bytes, fsync: read back the same; reescribe /tmp/m11.txt: \"dos\" 3 times, 12 bytes, fsync
+  HELIX-KERNEL: PASS
+== 01:12 chain done
+== 01:12 chain at 07101b0 The fourth batch: boot like a real system (N13, B1, L1, U2, R2, S2, F1, T1, C1, I1, H1): designs and tests, written before building
+--- M11 (exit 1, 4 min)
+[kernel] 0 of 0 boots passed
+  [host] helixfs: /tmp/t1.img: BAD: the live tree: /disk/etc/os-release: its content does not match the SHA-256 its inode keeps
+  HELIX-KERNEL: seal: /disk/etc/os-release does not match the SHA-256 its inode keeps: EIO
+  HELIX-KERNEL: seal: /usr/bin/sort does not match the SHA-256 its inode keeps: EIO
+  HELIX-KERNEL: N11.2 what was changed is not read: PASS (T1, a byte changed in /usr/bin/sort and one in /disk/etc/os-release: "1\nprimera línea\nsegunda línea\ntercera línea\n126" out, "cat: read error: Input/output 
+  HELIX-KERNEL: PASS
+  HELIX-TASK fs: fs: this disk does not match the seal the kernel carries: it is not the sealed system
+  HELIX-KERNEL: N11.3 a disk that is not the sealed one does not start: PASS (T2, a byte changed in /usr/bin/sort and every SHA-256 above it made again: the file server ended (ok; what it said is on the serial port), and
+  HELIX-KERNEL: PASS
+  HELIX-KERNEL: M11.3 what is written, up to date: PASS (linux-check reescribe: "reescribe /tmp/m11.txt: \"uno\" 2000 times, 8000 bytes, fsync: read back the same; reescribe /tmp/m11.txt: \"dos\" 3 times, 12 bytes, fsync
+  HELIX-KERNEL: PASS
+== 01:17 chain done
+== 01:17 chain at 70cd28d L1.5's person waits for her desktop drawn again after unlocking, not for a request serve.py no longer logs
+--- M11 (exit 1, 6 min)
+[kernel] 0 of 0 boots passed
+  [host] helixfs: /tmp/t1.img: BAD: the live tree: /disk/etc/os-release: its content does not match the SHA-256 its inode keeps
+  HELIX-KERNEL: seal: /disk/etc/os-release does not match the SHA-256 its inode keeps: EIO
+  HELIX-KERNEL: seal: /usr/bin/sort does not match the SHA-256 its inode keeps: EIO
+  HELIX-KERNEL: N11.2 what was changed is not read: PASS (T1, a byte changed in /usr/bin/sort and one in /disk/etc/os-release: "1\nprimera línea\nsegunda línea\ntercera línea\n126" out, "cat: read error: Input/output 
+  HELIX-KERNEL: PASS
+  HELIX-TASK fs: fs: this disk does not match the seal the kernel carries: it is not the sealed system
+  HELIX-KERNEL: N11.3 a disk that is not the sealed one does not start: PASS (T2, a byte changed in /usr/bin/sort and every SHA-256 above it made again: the file server ended (ok; what it said is on the serial port), and
+  HELIX-KERNEL: PASS
+  HELIX-KERNEL: M11.3 what is written, up to date: PASS (linux-check reescribe: "reescribe /tmp/m11.txt: \"uno\" 2000 times, 8000 bytes, fsync: read back the same; reescribe /tmp/m11.txt: \"dos\" 3 times, 12 bytes, fsync
+  HELIX-KERNEL: PASS
+== 01:23 chain done
+== 01:23 ab done
+== 01:24 chain at 5b9c302 W2's and J1's last screenshot as C1's: the host presses F12 after it, and the end waits for that key
+--- M11 (exit 1, 4 min)
+  HELIX-KERNEL: N1.1 boot: PASS (own UEFI loader, out of the firmware, serial; kernel at 0xffffffff80000000, 4 segments)
+  HELIX-KERNEL: N1.2 memory: PASS (1003 MiB in 256875 frames, 252493 free; own page tables at 0x9000, physical memory mapped up to 4 GiB; frames ok, pages ok, heap ok)
+  HELIX-KERNEL: N1.3 interrupts: PASS (breakpoint handled and returned: 1; timer ticks 0 -> 438)
+  HELIX-KERNEL: N1.4 preemption: PASS (thread 1: 76638 -> 151916 spins, thread 2: 76192 -> 152703; 124 switches)
+  HELIX-KERNEL: N1.5 health: PASS (100000 verified allocations and frees: ok; 10002 context switches; free frames 252483 -> 252483, free heap 16633856 -> 16633856 bytes; no unexpected exception)
+  HELIX-KERNEL: N11.1 the seal: PASS (the kernel carries the seal ed30aa98f8a81a3a9730b98b4d47cdd0d2160fee87edebca66d3e4b457400438, the host's helixfs.py --check says ed30aa98f8a81a3a9730b98b4d47cdd0d2160fee87edebca66d3e
+  HELIX-KERNEL: N11.4 only sealed programs run: PASS ((a) /tmp/bb, a copy of BusyBox: "126\nhola" out, "sh: /tmp/bb: Permission denied" said, 1 told (ok); (b) /usr/bin/true with LD_LIBRARY_PATH=/tmp/lib, a copy of the gl
+  HELIX-KERNEL: N11.5 the system does not change: PASS (6 changes of the system: 6 said "Read-only file system" ("sh: can't create /etc/passwd: Read-only file system\nrm: can't remove '/usr/bin/sort': Read-only file syst
+  HELIX-KERNEL: N11.6 measured: PASS (VERIFY of the whole disk (every file, folder and link, 886.1 MiB): 77660 million cycles, 87.6 million cycles per MiB; checked on first read in this boot: 21 disk contents, 4.4 MiB, 0
+  HELIX-KERNEL: M11.1 cheaper: FAIL (`/usr/bin/linux-check abre 1000 /disk/dir/a.txt`, after a warm-up (`/usr/bin/linux-check abre 10 /disk/dir/a.txt && /usr/bin/true`, ok): 599184 cycles each, at most 450000 (FAILED); 1
+  HELIX-KERNEL: M11.2 without the disk: PASS (over the whole command (sh, loading linux-check and its 1000 rounds), the file server asked the driver 0 time(s); the cache found 1002 block(s) and did not find 0)
+  HELIX-KERNEL: M11.4 the seal still holds: PASS (N11.1, N11.4, N11.5 and N11.6 in this boot, with the cache, all passed (ok); N11.2 and N11.3 (a disk the host changed) in kernel/n11.sh's boots)
+  HELIX-KERNEL: M11.5 health: PASS (after C1's command and `/usr/bin/true` 100 times from the disk (ok): free frames 248426 -> 248426, free heap 16539744 -> 16539744 bytes; the cache holds 2048 of 2048 blocks; Linux task
+  HELIX-KERNEL: M11.6 measured: PASS (in cycles, an open, a read of a byte and a close of /disk/dir/a.txt by `abre`: 599184 on Hélix (mejora 10's, without the cache: 4.45 to 4.62 million); Linux's by kernel/run.sh, this
+[kernel] 0 of 1 boots passed
+  [host] helixfs: /tmp/t1.img: BAD: the live tree: /disk/etc/os-release: its content does not match the SHA-256 its inode keeps
+  HELIX-KERNEL: seal: /disk/etc/os-release does not match the SHA-256 its inode keeps: EIO
+  HELIX-KERNEL: seal: /usr/bin/sort does not match the SHA-256 its inode keeps: EIO
+  HELIX-KERNEL: N11.2 what was changed is not read: PASS (T1, a byte changed in /usr/bin/sort and one in /disk/etc/os-release: "1\nprimera línea\nsegunda línea\ntercera línea\n126" out, "cat: read error: Input/output 
+  HELIX-KERNEL: PASS
+  HELIX-TASK fs: fs: this disk does not match the seal the kernel carries: it is not the sealed system
+  HELIX-KERNEL: N11.3 a disk that is not the sealed one does not start: PASS (T2, a byte changed in /usr/bin/sort and every SHA-256 above it made again: the file server ended (ok; what it said is on the serial port), and
+  HELIX-KERNEL: PASS
+  HELIX-KERNEL: M11.3 what is written, up to date: PASS (linux-check reescribe: "reescribe /tmp/m11.txt: \"uno\" 2000 times, 8000 bytes, fsync: read back the same; reescribe /tmp/m11.txt: \"dos\" 3 times, 12 bytes, fsync
+  HELIX-KERNEL: PASS
+== 01:29 chain done
+== 01:29 chain at 5b9c302 W2's and J1's last screenshot as C1's: the host presses F12 after it, and the end waits for that key
+--- J1 (exit 1, 13 min)
+[kernel] 0 of 0 boots passed
+  [outside] [j1] helix: verdict: HELIX-KERNEL: PASS
+  HELIX-KERNEL: J1.1 a page: PASS (helix-web loaded https://helix-prueba.lan/, and helix-display's window says its title (ok); the steps ended well (ok); kernel/j1.sh compares the screenshots)
+  HELIX-KERNEL: J1.2 browsing: PASS (the link, back and forward (ok), and the file in ~/Descargas (ok); kernel/j1.sh checks its SHA-256 and compares the titles with Linux)
+  HELIX-KERNEL: J1.3 a bad certificate: PASS (the warning page for another name and for an expired one (ok); kernel/j1.sh checks the servers got no HTTP request)
+  HELIX-KERNEL: J1.4 no network, nothing: PASS («Sin conexión» with the network not approved (ok), the card sent 0 frames until then; the person turned it on (ok), address [10, 0, 2, 15]; kernel/j1.sh reads the captur
+  HELIX-KERNEL: PASS
+J1 J1.1 a page: PASS (loaded https://helix-prueba.lan/ with the title 'Hélix: página de prueba' on Hélix: True, on Linux: True; the window's title, from helix-display: Hélix 'Hélix: página de prueba', Linux 'Hélix
+J1 J1.2 browsing: PASS (the titles in order, Hélix ['Hélix: página de prueba', 'Hélix: segunda página', 'Hélix: página de prueba', 'Hélix: segunda página'], Linux ['Hélix: página de prueba', 'Hélix: segunda p
+J1 J1.3 a bad certificate: PASS (Hélix 8443: the warning True, it said bad-identity True, handshakes cut 1, done 0, HTTP requests 0; Hélix 9443: the warning True, it said expired True, handshakes cut 1, done 0, HTTP re
+J1 J1.4 no network, nothing: PASS («Sin conexión» with the network not approved: True; from the kernel's start to the approval, frames from the guest: 0 (none; the kernel: before the network was on, the card sent 0 fr
+--- W2 (exit 1, 11 min)
+[kernel] 0 of 0 boots passed
+  HELIX-KERNEL: W2.1 the Notepad: PASS (Inicio listed the two (ok); serve.py opened the Notepad, and its window was on the screen (ok); ~/Documentos/hola.txt says "hola" (ok); the steps ended well (ok))
+  HELIX-KERNEL: W2.2 a program of Win32 of our own: PASS (its window was on the screen (ok); it said the click and the key (ok); kernel/w2.sh compares the lines and the screenshot of its window with Linux)
+  HELIX-KERNEL: W2.3 closing: PASS (its title bar's close button came as WM_CLOSE, and it ended with 0 (ok); of Wine only wineserver was left, and it went by itself, and so did its display socket (ok))
+  HELIX-KERNEL: PASS
+[w2] W2.1, the Notepad from Inicio, "hola" saved in Documentos/hola.txt: yes
+[w2] W2.2, our own window of Win32, its lines and its screenshot the same on both: yes (['W2 program: WM_LBUTTONDOWN 50,50', 'W2 program: WM_KEYDOWN 0x48', "W2 program: WM_CHAR 'h' U+0068"])
+[w2] W2.3, closed with its frame's button: WM_CLOSE, exit 0, and only wineserver left, which went: yes
+== 01:54 chain done
+== 01:54 chain at 07101b0 The fourth batch: boot like a real system (N13, B1, L1, U2, R2, S2, F1, T1, C1, I1, H1): designs and tests, written before building
+--- M11 (exit 1, 6 min)
+  HELIX-KERNEL: N1.1 boot: PASS (own UEFI loader, out of the firmware, serial; kernel at 0xffffffff80000000, 4 segments)
+  HELIX-KERNEL: N1.2 memory: PASS (1005 MiB in 257472 frames, 253097 free; own page tables at 0x9000, physical memory mapped up to 4 GiB; frames ok, pages ok, heap ok)
+  HELIX-KERNEL: N1.3 interrupts: PASS (breakpoint handled and returned: 1; timer ticks 0 -> 102)
+  HELIX-KERNEL: N1.4 preemption: PASS (thread 1: 70546 -> 148684 spins, thread 2: 75308 -> 148690; 124 switches)
+  HELIX-KERNEL: N1.5 health: PASS (100000 verified allocations and frees: ok; 10002 context switches; free frames 253087 -> 253087, free heap 16759296 -> 16759296 bytes; no unexpected exception)
+  HELIX-KERNEL: N11.1 the seal: PASS (the kernel carries the seal 8ce0ec88353fbb9a123513e2956f11c107cf15df88eeb9fff82311e3f399e553, the host's helixfs.py --check says 8ce0ec88353fbb9a123513e2956f11c107cf15df88eeb9fff8231
+  HELIX-KERNEL: N11.4 only sealed programs run: PASS ((a) /tmp/bb, a copy of BusyBox: "126\nhola" out, "sh: /tmp/bb: Permission denied" said, 1 told (ok); (b) /usr/bin/true with LD_LIBRARY_PATH=/tmp/lib, a copy of the gl
+  HELIX-KERNEL: N11.5 the system does not change: PASS (6 changes of the system: 6 said "Read-only file system" ("sh: can't create /etc/passwd: Read-only file system\nrm: can't remove '/usr/bin/sort': Read-only file syst
+  HELIX-KERNEL: N11.6 measured: PASS (VERIFY of the whole disk (every file, folder and link, 712.8 MiB): 76341 million cycles, 107.1 million cycles per MiB; checked on first read in this boot: 21 disk contents, 4.4 MiB, 
+  HELIX-KERNEL: M11.1 cheaper: FAIL (`/usr/bin/linux-check abre 1000 /disk/dir/a.txt`, after a warm-up (`/usr/bin/linux-check abre 10 /disk/dir/a.txt && /usr/bin/true`, ok): 519048 cycles each, at most 450000 (FAILED); 1
+  HELIX-KERNEL: M11.2 without the disk: PASS (over the whole command (sh, loading linux-check and its 1000 rounds), the file server asked the driver 0 time(s); the cache found 1002 block(s) and did not find 0)
+  HELIX-KERNEL: M11.4 the seal still holds: PASS (N11.1, N11.4, N11.5 and N11.6 in this boot, with the cache, all passed (ok); N11.2 and N11.3 (a disk the host changed) in kernel/n11.sh's boots)
+  HELIX-KERNEL: M11.5 health: PASS (after C1's command and `/usr/bin/true` 100 times from the disk (ok): free frames 249135 -> 249135, free heap 16665376 -> 16665376 bytes; the cache holds 2048 of 2048 blocks; Linux task
+  HELIX-KERNEL: M11.6 measured: PASS (in cycles, an open, a read of a byte and a close of /disk/dir/a.txt by `abre`: 519048 on Hélix (mejora 10's, without the cache: 4.45 to 4.62 million); Linux's by kernel/run.sh, this
+[kernel] 0 of 1 boots passed
+  [host] helixfs: /tmp/t1.img: BAD: the live tree: /disk/etc/os-release: its content does not match the SHA-256 its inode keeps
+  HELIX-KERNEL: seal: /disk/etc/os-release does not match the SHA-256 its inode keeps: EIO
+  HELIX-KERNEL: seal: /usr/bin/sort does not match the SHA-256 its inode keeps: EIO
+  HELIX-KERNEL: N11.2 what was changed is not read: PASS (T1, a byte changed in /usr/bin/sort and one in /disk/etc/os-release: "1\nprimera línea\nsegunda línea\ntercera línea\n126" out, "cat: read error: Input/output 
+  HELIX-KERNEL: PASS
+  HELIX-TASK fs: fs: this disk does not match the seal the kernel carries: it is not the sealed system
+  HELIX-KERNEL: N11.3 a disk that is not the sealed one does not start: PASS (T2, a byte changed in /usr/bin/sort and every SHA-256 above it made again: the file server ended (ok; what it said is on the serial port), and
+  HELIX-KERNEL: PASS
+  HELIX-KERNEL: M11.3 what is written, up to date: PASS (linux-check reescribe: "reescribe /tmp/m11.txt: \"uno\" 2000 times, 8000 bytes, fsync: read back the same; reescribe /tmp/m11.txt: \"dos\" 3 times, 12 bytes, fsync
+  HELIX-KERNEL: PASS
+== 02:00 chain done
+== 02:00 chain at 5b9c302 W2's and J1's last screenshot as C1's: the host presses F12 after it, and the end waits for that key
+--- M11 (exit 1, 7 min)
+  HELIX-KERNEL: N1.1 boot: PASS (own UEFI loader, out of the firmware, serial; kernel at 0xffffffff80000000, 4 segments)
+  HELIX-KERNEL: N1.2 memory: PASS (1003 MiB in 256875 frames, 252493 free; own page tables at 0x9000, physical memory mapped up to 4 GiB; frames ok, pages ok, heap ok)
+  HELIX-KERNEL: N1.3 interrupts: PASS (breakpoint handled and returned: 1; timer ticks 0 -> 441)
+  HELIX-KERNEL: N1.4 preemption: PASS (thread 1: 76717 -> 154264 spins, thread 2: 78239 -> 158207; 124 switches)
+  HELIX-KERNEL: N1.5 health: PASS (100000 verified allocations and frees: ok; 10002 context switches; free frames 252483 -> 252483, free heap 16633856 -> 16633856 bytes; no unexpected exception)
+  HELIX-KERNEL: N11.1 the seal: PASS (the kernel carries the seal 7c2fc8bce104ceed388fc7c67fe11b901fc28377a95f305f1e044af5bf0ad163, the host's helixfs.py --check says 7c2fc8bce104ceed388fc7c67fe11b901fc28377a95f305f1e044
+  HELIX-KERNEL: N11.4 only sealed programs run: PASS ((a) /tmp/bb, a copy of BusyBox: "126\nhola" out, "sh: /tmp/bb: Permission denied" said, 1 told (ok); (b) /usr/bin/true with LD_LIBRARY_PATH=/tmp/lib, a copy of the gl
+  HELIX-KERNEL: N11.5 the system does not change: PASS (6 changes of the system: 6 said "Read-only file system" ("sh: can't create /etc/passwd: Read-only file system\nrm: can't remove '/usr/bin/sort': Read-only file syst
+  HELIX-KERNEL: N11.6 measured: PASS (VERIFY of the whole disk (every file, folder and link, 886.1 MiB): 74405 million cycles, 84.0 million cycles per MiB; checked on first read in this boot: 21 disk contents, 4.4 MiB, 0
+  HELIX-KERNEL: M11.1 cheaper: FAIL (`/usr/bin/linux-check abre 1000 /disk/dir/a.txt`, after a warm-up (`/usr/bin/linux-check abre 10 /disk/dir/a.txt && /usr/bin/true`, ok): 532433 cycles each, at most 450000 (FAILED); 1
+  HELIX-KERNEL: M11.2 without the disk: PASS (over the whole command (sh, loading linux-check and its 1000 rounds), the file server asked the driver 0 time(s); the cache found 1002 block(s) and did not find 0)
+  HELIX-KERNEL: M11.4 the seal still holds: PASS (N11.1, N11.4, N11.5 and N11.6 in this boot, with the cache, all passed (ok); N11.2 and N11.3 (a disk the host changed) in kernel/n11.sh's boots)
+  HELIX-KERNEL: M11.5 health: PASS (after C1's command and `/usr/bin/true` 100 times from the disk (ok): free frames 248426 -> 248426, free heap 16539744 -> 16539744 bytes; the cache holds 2048 of 2048 blocks; Linux task
+  HELIX-KERNEL: M11.6 measured: PASS (in cycles, an open, a read of a byte and a close of /disk/dir/a.txt by `abre`: 532433 on Hélix (mejora 10's, without the cache: 4.45 to 4.62 million); Linux's by kernel/run.sh, this
+[kernel] 0 of 1 boots passed
+  [host] helixfs: /tmp/t1.img: BAD: the live tree: /disk/etc/os-release: its content does not match the SHA-256 its inode keeps
+  HELIX-KERNEL: seal: /disk/etc/os-release does not match the SHA-256 its inode keeps: EIO
+  HELIX-KERNEL: seal: /usr/bin/sort does not match the SHA-256 its inode keeps: EIO
+  HELIX-KERNEL: N11.2 what was changed is not read: PASS (T1, a byte changed in /usr/bin/sort and one in /disk/etc/os-release: "1\nprimera línea\nsegunda línea\ntercera línea\n126" out, "cat: read error: Input/output 
+  HELIX-KERNEL: PASS
+  HELIX-TASK fs: fs: this disk does not match the seal the kernel carries: it is not the sealed system
+  HELIX-KERNEL: N11.3 a disk that is not the sealed one does not start: PASS (T2, a byte changed in /usr/bin/sort and every SHA-256 above it made again: the file server ended (ok; what it said is on the serial port), and
+  HELIX-KERNEL: PASS
+  HELIX-KERNEL: M11.3 what is written, up to date: PASS (linux-check reescribe: "reescribe /tmp/m11.txt: \"uno\" 2000 times, 8000 bytes, fsync: read back the same; reescribe /tmp/m11.txt: \"dos\" 3 times, 12 bytes, fsync
+  HELIX-KERNEL: PASS
+== 02:08 chain done
+== 02:08 ab2 done

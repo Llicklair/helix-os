@@ -1888,6 +1888,14 @@ servidor de ficheros sigue en 1360. Lo nuevo del núcleo:
     `kernel/run.sh` a la vez en la misma copia mezclaron sus registros y su disco: un error de uso,
     que queda en `AGENTS.md`.
 
+**Nota** (2026-11-21, en la pasada final de la cuarta y la quinta tanda, `docs/ampliacion.md`; los
+criterios no cambian). N10.1 dijo que no por el lado de Linux: Wine falló allí en los 12 casos
+(«wine: error closing wineserver tmpdir file»), y Hélix dio los 12 de Windows 10. Con W2, el árbol
+de Wine del disco creció, y su archivo (`disk.cpio`) pasó a 440 MB: el Linux de la vara de medir,
+con 1 GiB, no pudo desempaquetarlo («Initramfs unpacking failed: write error», al principio de
+`kernel/out/linux.log») y le faltaban ficheros. `kernel/linux-bench/boot.sh` le da ahora 2 GiB. En
+la segunda pasada (`addff10`), los 12 casos, iguales a Linux 6.8 y a Windows 10.
+
 **Lo que N10 aún no tiene**:
 
 - Además de lo que ya no cubría: lo que Wine escribe en su prefijo (439 páginas por sesión) vive en
@@ -2596,6 +2604,30 @@ lo resuelve dentro del núcleo.
 - Escribir al disco más tarde (*write-back*): lo escrito va al disco como hasta ahora.
 - Interrupciones del disco: el driver sigue sondeando su cola.
 
+**Nota del 2026-11-22: C1 (M11.1) falla en los arranques completos de la cuarta y la quinta tanda, y
+en `main` también con el PC cargado.** En la pasada final de las dos tandas (`docs/ampliacion.md`),
+el arranque completo dio 625 608 ciclos por vuelta (`426cacc`) y 539 145 (`addff10`), con el límite
+en 450 000; en la cadena 6 de la cuarta tanda, con la vista previa corriendo al lado, 565 040. Sus
+tandas habían dado de 406 285 a 423 365, y la segunda de la mejora 12, de 395 210 a 421 893. En las
+dos pasadas el PC estaba en uso (Discord, Steam, Epic y, en la segunda, un juego), y el resto de lo
+medido salió más lento a la vez: N2.6, 785 y 651 ciclos (590 en la tanda de N15).
+
+Para saber si es la máquina o el código, se midió el arranque de la mejora 11 solo
+(`ONLY=M11 RUNS=1`) tres veces seguidas, en la misma copia y con el PC igual (de 01:24 a 02:08, CPU
+del PC al 23 %):
+
+| Código | C1 (M11.1), ciclos por vuelta |
+|---|---|
+| `tanda5` (`5b9c302`) | 599 184 |
+| `main` (`07101b0`, sin la cuarta ni la quinta tanda) | 519 048 |
+| `tanda5` (`5b9c302`), otra vez | 532 433 |
+
+`main` falla también. Entre las dos de `tanda5` hay 66 751 ciclos; entre la segunda y `main`, 13 385.
+Lo que la hace fallar ahora es la carga del PC, no la cuarta ni la quinta tanda. Si estas suben un
+poco la vuelta (en `sched.rs`, la vuelta del planificador recorre `slots[..top]`, y `top` puede pasar
+de 64 desde que caben 512 hilos), con este ruido no se ve: lo dirá la tanda medida, con el PC libre.
+No se toca el criterio.
+
 ## Mejora 12 · las pilas del núcleo, a cero (fijada el 2026-11-03, antes de escribir el código)
 
 La mejora 11 encontró por qué, en arranques completos, una de cada veinte órdenes iba de 4 a 17
@@ -3160,6 +3192,25 @@ Linux, con la misma entrada:
 Así que lo de «ho» hasta mover el ratón era la página atrasada, no un evento parado: en Linux pasa
 igual. Lo que hay que arreglar es lo que cuesta pintar el escritorio en la CPU (va a la quinta tanda,
 docs/ampliacion.md).
+
+**En la pasada final** (2026-11-21, `ONLY=N13 RUNS=0` con `tanda5` entera, `426cacc`; no es la
+tanda, y el PC estaba en uso): pasa todo lo que mira una pasada.
+- **E1**: las fotos del escritorio de Hélix y de Linux, iguales byte a byte.
+- **E2, por primera vez**: tras la entrada, las fotos iguales; Archivos abierto («settled; windows:
+  Seguridad, Archivos») y la nota guarda «hola», en los dos. Con el escritorio ligero de Z1 la
+  página ya no va atrasada.
+- **E5**: tras matar el proceso web, cada foto vuelve a ser la de E1. Las 36 líneas «N13 ...»,
+  iguales. **E6**: la hora, a 3,0 s en Hélix y a 4,8 s en Linux (como mucho 5).
+- **E8** (medido, no juzgado en una pasada): la página cargada 27,6 s después de arrancar el
+  quiosco en Hélix y 20,2 s en Linux; la sesión tomó 526 752 KiB de memoria libre en Hélix y
+  21 608 KiB en Linux, que tiene sus ficheros en el `initramfs` (ya contados antes) y no en la caché
+  de un disco.
+- El arranque de prueba de Hélix: N13.4 (ninguna página escribible y ejecutable, ningún código que
+  no sea del disco sellado) y N13.5 (el proceso web matado y la página asentada otra vez), PASS.
+
+Falta la tanda: E3, E7 y E8, con el PC libre. E7 no se cumple en esta pasada: en el arranque
+completo (`RUNS=1`), todo pasa menos M11.1, la medida de la mejora 11 (su nota, abajo), y M12.3, que
+cae con ella.
 
 ## Hito N15 · la red: un driver y una pila propios, fuera del núcleo (fijado el 2026-11-06, antes de construirlo)
 
