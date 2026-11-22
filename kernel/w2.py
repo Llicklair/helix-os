@@ -9,7 +9,8 @@
         after shot 3 (saved), Alt+F4 (it closes), and the pointer away, to a corner;
         after shot 4 (the test program), a click at (50, 50) of its client area, and the key h;
         after shot 5, a click on the close button of its title bar (Wine's).
-      F11 after each but the last, F12 after the last: the steps wait for them.
+      F11 after each but the last, F12 after the last, and F12 again after shot 6: the steps wait
+      for them (the end, for the last).
   w2.py rehearse <fifo> <screen file> <steps log> <screenshots prefix> [seconds]
       The same input without QEMU (the steps run in a container, not booted): to helix-display's
       HELIX_DISPLAY_INPUT FIFO, and the screenshots from its HELIX_DISPLAY_FB_FILE (1280x800).
@@ -183,7 +184,8 @@ def inject(qmp, serial, prefix, seconds=7200):
             press(q, ["f12"])
             print(f"[w2] shot 5 taken; a click on its close button at {at['close']}, F12")
         else:
-            print(f"[w2] shot 6 taken ({prefix}-6.ppm)")
+            press(q, ["f12"])
+            print(f"[w2] shot 6 taken ({prefix}-6.ppm), F12")
     return 0
 
 

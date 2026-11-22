@@ -21,7 +21,8 @@ only.
       The person, through QEMU's QMP: each time the boot says "J1 shot N", the screenshot
       PREFIX-N.ppm, then the next step's input with the keyboard and the tablet (the address bar
       with Ctrl+L, a click on a link or a button, the pointer to a neutral place after each
-      click), then F11 (F12 after the last). And whenever Hélix says "HELIX-J1: approve N",
+      click), then F11 (F12 after the last, and F12 again after shot 10: the end waits for it).
+      And whenever Hélix says "HELIX-J1: approve N",
       Ctrl+Alt+H, A and Esc at the person's console.
   j1.py judge <hélix serial> <hélix events> <hélix pcap> <hélix prefix> <linux serial> <linux events> <linux pcap> <linux prefix>
       J1.1 to J1.4: a line "J1 J1.n ...: PASS|FAIL (...)" each, and whether every line "J1 ..." of
@@ -444,6 +445,9 @@ def inject(qmp, serial, prefix, seconds=7200, qemu=None):
         elif n == 9:
             address(size, EXPIRED, last=True)
             did = f"Ctrl+L, {EXPIRED}, Enter"
+        elif n == 10:
+            keys(q, ["f12"])
+            did = "F12"
         print(f"[j1] shot {n} taken" + (f"; {did}" if did else ""), flush=True)
     return 0
 

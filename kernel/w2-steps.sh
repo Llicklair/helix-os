@@ -4,7 +4,9 @@
 # as the user 1000 (helix), at home in /wine as /etc/passwd says. Each line it prints that starts
 # with "W2 " is compared between the two. After each step but the last the boot says "W2 shot N",
 # and the host takes the screenshot and sends that step's input; it says it sent it with F11 (key
-# 87), and the last one with F12 (key 88). No desktop (the kiosk): the criteria are about the
+# 87), and the last one with F12 (key 88); after the last screenshot, F12 again, and only then does
+# the end come (as C1's: the end could take the windows away before the host's screenshot 6, a race
+# seen in C1's final pass of 2026-11-21). No desktop (the kiosk): the criteria are about the
 # programs' windows, and what Inicio does is GET /apps and POST /launch, which the steps do.
 #   sh w2-steps.sh start    helix-display and serve.py; Inicio's programs; the Notepad opened by
 #                           serve.py (POST /launch) until its window is on the screen (shot 1;
@@ -197,6 +199,7 @@ case "$1" in
     said "$(since)"
     ;;
   end)
+    wait_for "$DISPLAY_LOG" "key 88 up" 2 36000 || exit 1
     for p in serve display; do kill -TERM "$(cat /tmp/w2-$p.pid)"; done
     n=0
     while ! grep -q "W2-ENDED display" "$DISPLAY_LOG" && [ "$n" -lt 120 ]; do

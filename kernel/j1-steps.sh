@@ -3,7 +3,9 @@
 # step at a time) and on Linux (the init of kernel/j1.sh's Linux, j1-init.sh), with BusyBox's sh,
 # as the user 1000. Each line it prints that starts with "J1 " is compared between the two. After
 # the steps that end with a screenshot the boot says "J1 shot N"; the host (j1.py inject) takes it,
-# sends the next input, then F11 (key 87), and F12 (key 88) the last time.
+# sends the next input, then F11 (key 87), and F12 (key 88) the last time; after the last
+# screenshot, F12 again, and only then does the end come (as C1's: the end could take the browser
+# away before the host's screenshot 10, a race seen in C1's final pass of 2026-11-21).
 #   sh j1-steps.sh start      helix-display and serve.py; the test's authority in the person's
 #                             anchors; helix-web opened by serve.py as Inicio does (POST /launch),
 #                             with the network not approved: its blank page (shot 1)
@@ -223,6 +225,7 @@ case "$1" in
     said
     ;;
   end)
+    wait_for "$DISPLAY_LOG" "key 88 up" 2 18000 || exit 1
     kill -TERM "$(web_pid)" 2> /dev/null
     for p in serve display; do kill -TERM "$(cat /tmp/j1-$p.pid)"; done
     n=0
