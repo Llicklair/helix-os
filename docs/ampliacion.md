@@ -4133,6 +4133,37 @@ en el disco, pero nadie abre con él una sesión con su llave, ni hace el segund
 pide la casa de otra persona desde la terminal. F1.2 y la parte de F1.3 que es del núcleo siguen sin
 probar en Hélix. Falta ese arranque: con la sesión de ana de L1 y un segundo arranque, como U2.
 
+**Diseño de la prueba de arranque de F1.2, F1.3 y T1.3** (2026-11-28, antes de escribirla; los
+criterios no cambian):
+- **`kernel/f1.sh`**, `ONLY=F1 RUNS=0 bash kernel/run.sh` (`F1_TIMEOUT`, 7200 s por arranque). Dos
+  arranques del sistema (`system.boot`) de un mismo volumen de datos, como U2, con el fichero de
+  prueba `f1.boot` (1 o 2). El volumen lleva `/ana` (1001, 0700) y `/helix` (1000, 0700) con
+  `/helix/secreto.txt` (0600): la casa de otra persona, con algo dentro. El teclado virtio de QEMU
+  y su QMP hacen de la persona (`kernel/f1.py`): en la pantalla de entrada elige a ana y escribe
+  su contraseña; luego, sentada a su escritorio, pulsa Mayúsculas cada 30 s hasta que el arranque
+  acaba. Sin uso, el escritorio se bloquea solo a los 5 minutos (la nota de L1), y bloqueado
+  `serve.py` no contesta nada.
+- **El arranque, `tests_f1.rs`.** El sistema arriba, la pantalla de entrada, «HELIX-F1: enter», la
+  sesión de ana empezada y su página cargada («shell loaded: http://127.0.0.1:8090/»), y la llave de
+  su sesión en `/tmp/run-1001/key.json`. Entonces, como ana (`linux-check entra ana puerta-ana`),
+  `python3.12 /usr/share/helix/ui/test/session_check.py --key-file /tmp/run-1001/key.json`:
+  - en el arranque 1, `write` (F1.2: la nota por `/files/write`, como *Notas*, y `cat` de ella en una
+    terminal de T1), `outside /home/helix/secreto.txt` (F1.3: las rutas de fuera, rechazadas por
+    `serve.py`; y `cat` del fichero de `helix` en la terminal, `Permission denied` del núcleo) e
+    `id ana 1001` (T1.3);
+  - en el arranque 2, `read` (F1.2: la nota sigue ahí, para `/files/read` y para `cat`).
+  Cada línea que dice `session_check.py` va al puerto serie («HELIX-F1: ...»). El arranque juzga
+  F1.2, F1.3 y T1.3 por sus líneas PASS; el anfitrión, que la marca de la nota (`F1.2 token ...`) es
+  la misma en los dos arranques, y el volumen de datos entero (`helixfs.py --check`) entre ellos.
+- **Lo que cambia fuera de la prueba**, poco, y nada de quién puede hablar con `serve.py`:
+  - `helix-session` le pasa a `serve.py` `--key-file /tmp/run-<uid>/key.json`, en la carpeta de la
+    sesión (0700, de la persona);
+  - en una sesión, `serve.py` escribe ahí su llave, que es el secreto de la sesión, 0600, con el
+    nombre de su *cookie*, como dice de `--key-file` el diseño de F1. Ese secreto ya está en la
+    dirección del quiosco y en el registro de la sesión, los dos de la persona;
+  - `session_check.py` toma de la llave el nombre de la *cookie* (sin él, el de `serve_guard.py`), y
+    un `--timeout` para cada orden de la terminal (30 s por omisión; en Hélix, 180, por la emulación).
+
 ## T1 · Una terminal de verdad en el escritorio
 
 Hoy la *Terminal* del escritorio es un cascarón con órdenes propias: no corre ningún programa.
@@ -4283,7 +4314,8 @@ Hoy la *Terminal* del escritorio es un cascarón con órdenes propias: no corre 
   numérico en modo de aplicación (se apunta, pero las teclas mandan lo mismo).
 
 **Nota** (2026-11-21, en la pasada final). Como F1.2: ninguna prueba de arranque corre
-`session_check.py id`, así que T1.3 sigue sin probar en Hélix.
+`session_check.py id`, así que T1.3 sigue sin probar en Hélix. Su arranque, con el de F1.2 y F1.3:
+el diseño, en F1 (2026-11-28).
 
 ## C1 · Ventanas de programas
 
