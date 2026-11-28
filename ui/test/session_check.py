@@ -10,6 +10,10 @@ boots). Only Python's standard library.
     session_check.py --key-file F outside OTHER      F1.3: serve.py refuses what is outside the home, and the
                                                      kernel the file OTHER of another person's home
     session_check.py --key-file F id USER UID        T1.3: `id` in a terminal says the session's person
+
+The key file is serve_guard.py's, or, in a session of helix-session, the one serve.py writes with
+the session's secret and its cookie's name ("cookie"). --timeout: how long each order in a
+terminal may take (30 s; under emulation, more).
 """
 
 import argparse
@@ -29,17 +33,19 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[()][0-9A-Z
 
 
 class Session:
-    def __init__(self, key_file):
+    def __init__(self, key_file, timeout=30):
         with open(key_file, encoding="utf-8") as f:
             k = json.load(f)
         self.port, self.key = k["port"], k["key"]
+        self.cookie = k.get("cookie") or f"helix-key-{self.port}"
+        self.timeout = timeout
 
     def ask(self, method, path, body=None):
         req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", method=method,
                                      data=None if body is None else json.dumps(body).encode("utf-8"),
-                                     headers={"Content-Type": "application/json", "Cookie": f"helix-key-{self.port}={self.key}"})
+                                     headers={"Content-Type": "application/json", "Cookie": f"{self.cookie}={self.key}"})
         try:
-            with urllib.request.urlopen(req, timeout=40) as r:
+            with urllib.request.urlopen(req, timeout=max(40, self.timeout)) as r:
                 return r.status, json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as e:
             try:
@@ -47,7 +53,7 @@ class Session:
             except ValueError:
                 return e.code, {}
 
-    def terminal(self, line, until, timeout=30):
+    def terminal(self, line, until):
         """Opens a terminal (T1), runs `line` in it, and gives what it wrote (without the terminal's
         sequences) once `until` is in what came after the line itself, or the timeout passes. The
         terminal is closed after."""
@@ -55,7 +61,7 @@ class Session:
         if status != 201:
             return f"(no terminal: {status} {made})"
         sid, offset, out, sent = made["id"], 0, b"", False
-        end = time.time() + timeout
+        end = time.time() + self.timeout
         try:
             while time.time() < end:
                 status, got = self.ask("POST", "/pty/poll", {"sessions": {sid: offset}})
@@ -138,10 +144,11 @@ def ident(s, user, uid):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--key-file", required=True)
+    ap.add_argument("--timeout", type=float, default=30, help="seconds for each order in a terminal")
     ap.add_argument("step", choices=("write", "read", "outside", "id"))
     ap.add_argument("args", nargs="*")
     a = ap.parse_args()
-    s = Session(a.key_file)
+    s = Session(a.key_file, a.timeout)
     ok = {"write": lambda: write(s), "read": lambda: read(s), "outside": lambda: outside(s, *a.args),
           "id": lambda: ident(s, *a.args)}[a.step]()
     return 0 if ok else 1

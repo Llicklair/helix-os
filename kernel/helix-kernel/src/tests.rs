@@ -200,6 +200,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_u2::run(&mut r, boot);
         verdict(r)
     }
+    // ampliacion.md, F1 and T1: F1.2, F1.3 and T1.3 in the system boot (f1.boot, kernel/f1.sh).
+    if let Some(boot) = crate::tests_f1::boot() {
+        arch::enable_interrupts();
+        crate::tests_f1::run(&mut r, boot);
+        verdict(r)
+    }
     // ampliacion.md, I1: the boots of the installer (kernel/i1.sh): before the system boot, because
     // its second boot's ESP has system.boot too, as an installed system's does.
     if let Some(boot) = crate::tests_i1::boot() {

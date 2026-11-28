@@ -623,6 +623,12 @@ def main():
     serve_pty.configure(args.terminal, args.home)
     if (args.home or args.terminal) and not serve_session.TOKEN:
         serve_guard.configure(args.key_file or os.path.join(args.state_dir or HERE, "key.local.json"), args.port)
+    elif serve_session.TOKEN and args.key_file:
+        # In a session the key is the session's secret: written where the session says (its own
+        # folder, 0700), 0600, with its cookie's name, for what talks to serve.py as the page does
+        # (ui/test/session_check.py, F1.2, F1.3 and T1.3 on Hélix).
+        serve_guard.write_private(args.key_file, json.dumps(
+            {"key": serve_session.TOKEN, "port": args.port, "cookie": serve_session.COOKIE}) + "\n")
     if args.run:
         Handler.run = os.path.basename(os.path.normpath(args.run))
         Handler.status_path = os.path.join(args.run, "control", "status.json")

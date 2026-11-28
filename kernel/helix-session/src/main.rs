@@ -619,6 +619,9 @@ fn session_main(name: &str) -> ! {
     }
     env.extend(SESSION_ENV.iter().map(|&(k, v)| (k, v.to_string())));
     let bus_env = env.clone();
+    // F1 and T1: where serve.py writes the session's key (the secret below), in the session's own
+    // folder, for what talks to it as the page does (ui/test/session_check.py).
+    let key_file = format!("{run}/key.json");
     let start_server = |kept_link: RawFd| {
         // Only serve.py gets its link: closed on exec again once it started.
         sys::cloexec(kept_link, false);
@@ -626,6 +629,7 @@ fn session_main(name: &str) -> ! {
         // F1 and T1: the person's files and shell (--home, --terminal), behind the session's
         // secret, which is their key here (serve.py).
         c.args(["-u", UI, "--state-dir", &state, "--port", "8090", "--home", &home, "--terminal"])
+            .args(["--key-file", &key_file])
             .env_clear()
             .env("PATH", "/usr/bin:/bin");
         for (k, v) in &env {

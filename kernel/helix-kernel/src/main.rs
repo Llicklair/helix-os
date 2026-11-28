@@ -120,6 +120,8 @@ mod startup;
 mod tests_b1;
 mod tests_l1;
 mod tests_u2;
+// F1 and T1: F1.2, F1.3 and T1.3's boot test, in the system boot.
+mod tests_f1;
 // I1: the disks, and one of them whole for the installer the person approved; and its boot test.
 mod disks;
 mod tests_i1;
