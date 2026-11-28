@@ -53,8 +53,9 @@ TRACE=1 ONLY=N10 RUNS=1 bash kernel/run.sh      # lo mismo, y el núcleo escribe
 ONLY=N12 RUNS=0 bash kernel/run.sh              # solo el arranque de N12 (kernel/n12.sh): Hélix y luego Linux, con la misma entrada
 ONLY=N13 RUNS=0 N13_HELIX_ONLY=1 bash kernel/run.sh   # solo el arranque del escritorio (kernel/n13.sh), y sin el de Linux
 ONLY=N15 RUNS=0 bash kernel/run.sh              # solo el arranque de la red (kernel/n15.sh): Hélix y luego Linux, con la misma red y los mismos programas
-# la cuarta tanda (docs/ampliacion.md), cada pieza con su arranque: B1, L1, U2, R2, S2, C1, I1 y H1
+# la cuarta tanda (docs/ampliacion.md), cada pieza con su arranque: B1, L1, U2, R2, S2, C1, I1, H1 y F1 (con T1.3)
 ONLY=B1 RUNS=0 bash kernel/run.sh               # el arranque del sistema: la pantalla de entrada, y la consola detrás (Ctrl+Alt+F2)
+ONLY=F1 RUNS=0 bash kernel/run.sh               # F1.2, F1.3 y T1.3: dos arranques del sistema, ana entra y ui/test/session_check.py habla como ella con su serve.py (llave en /tmp/run-<uid>/key.json)
 ONLY=H1 RUNS=0 bash kernel/run.sh               # Intel HD Audio, en Hélix y en Linux (snd-hda-intel), y los WAV comparados
 python ui/test/greeter_test.py; python ui/test/settings_test.py; python ui/test/files_test.py   # la entrada, los ajustes y los ficheros, en Edge
 python ui/test/terminal_test.py; python ui/test/install_test.py --browser                       # la terminal (serve.py en un contenedor) y el instalador

@@ -512,8 +512,8 @@ paralelo, y probarlo al final: arrancar y probar cada pieza por separado lleva d
 | U2 | Cambiar la contraseña, y cuentas nuevas con la aprobación de la persona | construida (falta su tanda) |
 | R2 | El escritorio con la red: su indicador y su panel | construida (falta su tanda) |
 | S2 | Los ajustes del sistema, de verdad: sonido, fecha y hora, energía, «Acerca de» y el Monitor | construida (falta su tanda) |
-| F1 | Archivos y Notas sobre los ficheros de verdad, los de la casa de cada persona | F1.1 pasa en el anfitrión; F1.2 y F1.3, sin probar en Hélix |
-| T1 | Una terminal de verdad en el escritorio: el intérprete de la persona, por un pseudoterminal | T1.1 y T1.2 pasan en el anfitrión; T1.3, sin probar en Hélix |
+| F1 | Archivos y Notas sobre los ficheros de verdad, los de la casa de cada persona | construida (falta su tanda) |
+| T1 | Una terminal de verdad en el escritorio: el intérprete de la persona, por un pseudoterminal | construida (falta su tanda) |
 | C1 | Ventanas de programas: `helix-display` compone varias, y el escritorio las ve | construida (falta su tanda) |
 | I1 | Un instalador: el sistema sellado y el volumen de datos, a un disco vacío, y arrancar de él | construida (falta su tanda) |
 | H1 | Sonido en un PC: Intel HD Audio, debajo del servidor de D4 | construida (falta su tanda; falla a veces con el PC cargado) |
@@ -580,7 +580,8 @@ del PC en torno al 20 %.
   suben unos pocos por ciento; eso lo dirá la tanda, con el PC libre (`docs/nucleo.md`, la nota de la
   mejora 11).
 - **Sin prueba de arranque todavía**: F1.2, la parte del núcleo de F1.3, y T1.3 (`session_check.py`
-  está en el disco, pero no lo corre ningún arranque). Sus pruebas del anfitrión pasan.
+  está en el disco, pero no lo corre ningún arranque). Sus pruebas del anfitrión pasan. Desde el
+  2026-11-28 tienen su arranque (`ONLY=F1`), y pasa (en F1).
 
 Las líneas PASS y FAIL de todas las ejecuciones, en
 [`evidence/pasada-final/2026-11-21/summary.txt`](evidence/pasada-final/2026-11-21/summary.txt); lo
@@ -4164,6 +4165,21 @@ criterios no cambian):
   - `session_check.py` toma de la llave el nombre de la *cookie* (sin él, el de `serve_guard.py`), y
     un `--timeout` para cada orden de la terminal (30 s por omisión; en Hélix, 180, por la emulación).
 
+**Probada en QEMU** (2026-11-28, `ONLY=F1 RUNS=0`, en la copia de pruebas; no es la tanda): **pasa
+entera, F1.2 y F1.3 en Hélix**, con T1.3 (su sección). En el arranque 1, como ana: la nota, por
+`/files/write` (200), y `cat ~/Documentos/f1.txt` en una terminal de su escritorio la escribe; fuera
+de su casa, `serve.py` dice 400 a `../x`, a `/etc/shadow` y a escribir `../fuera.txt`, y 403
+(`outside`) a un enlace que sale de ella; y en la terminal, `cat /home/helix/secreto.txt` da «cat:
+can't open '/home/helix/secreto.txt': Permission denied», del núcleo. En el arranque 2, la nota sigue
+ahí, para `/files/read` y para `cat`, con la misma marca que en el 1 (`7552dce58a9c`, y en la
+segunda ejecución `ece1f130cf36`); el volumen de datos, entero (`helixfs.py --check`, *good*) tras
+cada arranque. En cada arranque, la llave de la sesión estaba en `/tmp/run-1001/key.json`. L1 volvió
+a pasar entera con el cambio de `helix-session`, y U2 también.
+
+Lo que hubo que cambiar después de la primera ejecución: nada de Hélix. Todo pasó, pero `f1.sh` dijo
+que la persona no había podido hacer lo suyo, porque `f1.py` hacía una última foto cuando QEMU ya se
+había ido (con su QMP). Ya no la hace.
+
 ## T1 · Una terminal de verdad en el escritorio
 
 Hoy la *Terminal* del escritorio es un cascarón con órdenes propias: no corre ningún programa.
@@ -4316,6 +4332,11 @@ Hoy la *Terminal* del escritorio es un cascarón con órdenes propias: no corre 
 **Nota** (2026-11-21, en la pasada final). Como F1.2: ninguna prueba de arranque corre
 `session_check.py id`, así que T1.3 sigue sin probar en Hélix. Su arranque, con el de F1.2 y F1.3:
 el diseño, en F1 (2026-11-28).
+
+**Probada en QEMU** (2026-11-28, `ONLY=F1 RUNS=0`; no es la tanda): T1.3 pasa. En una terminal del
+escritorio de ana (`/pty` de su `serve.py`, con el `sh` de BusyBox por un pseudoterminal de Y1), `id`
+dice `uid=1001(ana) gid=1001(ana) groups=1001(ana)`; y en esas terminales corrieron también los `cat`
+de F1.2 y F1.3. Es la primera vez que la terminal de T1 corre en Hélix.
 
 ## C1 · Ventanas de programas
 
