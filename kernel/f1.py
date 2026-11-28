@@ -37,8 +37,9 @@ def person(qmp, serial, folder, seconds=3600):
             press(p.q, "shift")
             used += 1
             time.sleep(30)
+        # No picture here: once the boot said its verdict, QEMU ends, and with it its QMP (the
+        # first run said "the person could not do their part" for that alone).
         print(f"[f1] at her desktop: Shift {used} times", flush=True)
-        p.picture("-done")
 
     return 0 if p.steps("HELIX-F1", {"enter": enter}, seconds) else 1
 
