@@ -6,11 +6,11 @@ cero telemetría y un sistema inmune en dos capas, una **innata** (reglas determ
 otra **adaptativa** (una IA que aprende lo propio de cada máquina y *solo puede
 endurecer, nunca conceder*).
 
-Este repositorio empieza por donde dice la hoja de ruta: **fase 1, el sistema inmune
-sobre Linux con eBPF**, antes de escribir un núcleo. El motor ya está escrito para
-portarse (`no_std`) al núcleo propio de la fase 3.
+Este repositorio empezó por donde dice la hoja de ruta: **fase 1, el sistema inmune
+sobre Linux con eBPF**, antes de escribir un núcleo. Después llegó el núcleo propio, y el
+motor (`no_std`) corre ya dentro de él.
 
-> **Estado (2026-11-01)**: fase 1 construida y medida contra criterios fijados antes de
+> **Estado (2026-12-03)**: fase 1 construida y medida contra criterios fijados antes de
 > medir ([`docs/fase1.md`](docs/fase1.md)). Resultados en
 > [`docs/evidencia.md`](docs/evidencia.md):
 > - Puerta 1a (ADFA-LD, ataques reales grabados): **no cruzada**. Detecta el 100 % de
@@ -96,10 +96,34 @@ portarse (`no_std`) al núcleo propio de la fase 3.
 >     4,5 millones de ciclos a unos 410 000, sin ir al disco (Linux, en la misma máquina, unos
 >     110 000). Y las pilas del núcleo se dan a cero, como en Linux.
 >
->   En 16 095 líneas. Su objetivo es **la unificación**: los programas y los drivers de
+>   Hasta N11, en 16 095 líneas. Su objetivo es **la unificación**: los programas y los drivers de
 >   Linux y de Windows sobre un solo núcleo y un solo modelo de seguridad, con lo mejor de macOS
 >   dentro (hitos N4 a N17). De macOS se toman sus ideas, no sus programas: sin un Mac no se
 >   pueden hacer ni comparar (decidido el 2026-11-02).
+>
+>   Después de N11 (del 2026-11-04 al 2026-11-28):
+>   - **la red, fuera del núcleo** (N15, **cumplido** el 2026-11-10): un driver y una pila propios,
+>     como procesos del anillo 3, y los programas de Linux hablan por ella;
+>   - **la pantalla, el teclado, el ratón y un servidor de Wayland propio** (N12): construido, pero
+>     sus dos tandas medidas no cumplieron, y los criterios no se mueven;
+>   - **el escritorio de Hélix sobre su propio núcleo** (N13): construido. En la pasada final del
+>     2026-11-21, sus fotos salieron iguales byte a byte que las de Linux. Le falta su tanda;
+>   - **un sistema de verdad** ([`docs/ampliacion.md`](docs/ampliacion.md)), en cuatro tandas:
+>     drivers de NVMe, SATA, e1000, USB (teclado, ratón y memorias FAT32 y exFAT), PS/2,
+>     `virtio-snd` e Intel HD Audio; un gestor de servicios, una API local y un servidor MCP con
+>     los que un agente de IA ve el sistema y propone, pero solo una persona aprueba; usuarios sin
+>     root, pseudoterminales, apagado por ACPI, un `/home` que se guarda y un instalador. El sistema
+>     arranca en la pantalla de entrada, con ventanas, terminal, archivos, ajustes, red y sonido.
+>     Corren programas de X11, de GNOME y de Windows con ventana, y un navegador propio sobre WebKit
+>     por HTTPS. Instala paquetes de Ubuntu tras comprobar la firma del archivo y con la aprobación
+>     de la persona.
+>
+>   Ninguna de esas piezas está **cumplida** todavía. Todas pasaron sus pruebas en la pasada final
+>   (2026-11-21 y 22), pero cada una espera su tanda medida con el PC libre. En el arranque completo
+>   pasó todo salvo una medida de rendimiento (M11.1), que con el PC cargado también falla en el
+>   `main` de antes. Siguen abiertas las varias CPUs (mejora 13, rama `m13`) y el núcleo en un PC de
+>   verdad (mejora 14, rama `m14`). Lo de `main` se ha probado en máquinas virtuales (QEMU sin KVM).
+>   Todo `kernel/` suma hoy unas 84 000 líneas de Rust.
 >
 > - Puerta 1a″ (LID-DS 2021, con un modelo por programa, como trabaja en vivo):
 >   **cumplida** en los tres escenarios. En la mitad de prueba: como mucho un 0,45 % de
@@ -177,9 +201,23 @@ helix revert <pid> --why "falso positivo: copia de seguridad nocturna"
 - **ADFA-LD es de 2013 y su mitad de prueba ya está gastada**: no se puede reajustar nada
   mirándola.
 - **El laboratorio es sintético**: un servicio, tráfico generado y ataques con guion.
-- **Licencia sin decidir** (el whitepaper propone GPLv3 o MPL 2.0 para el núcleo). La
-  excepción es `enforcer/`, que es GPL-2.0 por exigencia del kernel para los programas
-  LSM-BPF.
+- **Nada está auditado por terceros.** Las pruebas son las de este repositorio.
+
+## Licencia
+
+Hélix es software libre. Como propone el whitepaper, el sistema lleva copyleft, para que las
+mejoras vuelvan a la comunidad, y las bibliotecas, una licencia permisiva, para que cualquiera
+pueda usarlas:
+
+| Qué | Licencia |
+|---|---|
+| Todo lo que no se nombra abajo: el núcleo (`kernel/`), `crates/helix`, Hélix Live (`os/`), el escritorio (`ui/`), el laboratorio y la documentación | [GPL-3.0-or-later](LICENSE) |
+| Las bibliotecas [`helix-immune`](crates/helix-immune), [`helix-policy`](crates/helix-policy) y [`helix-audit`](crates/helix-audit) | [MIT](LICENSES/MIT.txt) o [Apache-2.0](LICENSES/Apache-2.0.txt), a elegir |
+| El sensor ([`sensor/`](sensor)) y el enforcer ([`enforcer/`](enforcer)) | [GPL-2.0-only](LICENSES/GPL-2.0-only.txt): el kernel de Linux solo carga programas LSM-BPF con una licencia compatible con la GPL. `helix` los ejecuta como programas aparte |
+
+Los programas de Ubuntu que corren sobre Hélix (BusyBox, la glibc, Wine, WebKit...) no están en
+este repositorio: los guiones los descargan con su SHA-256 fijado, y cada uno conserva su
+licencia.
 
 ## Mapa
 
@@ -189,6 +227,7 @@ helix revert <pid> --why "falso positivo: copia de seguridad nocturna"
 - [`docs/despliegue.md`](docs/despliegue.md): por qué helix aún no sirve fuera del laboratorio (systemd) y cómo llevarlo a una máquina real.
 - [`docs/sistema.md`](docs/sistema.md): todo lo que un sistema operativo tiene que resolver (arranque, instalador, discos, actualizaciones…) y los hitos de Hélix Live.
 - [`docs/nucleo.md`](docs/nucleo.md): el núcleo propio, la unificación y sus hitos, cada uno con sus criterios fijados antes de construirlo.
+- [`docs/ampliacion.md`](docs/ampliacion.md): drivers, servicios, la API, el MCP y las tandas que hacen de Hélix un sistema de verdad, cada pieza con su prueba fijada antes.
 - [`docs/helixfs.md`](docs/helixfs.md): el formato de disco de Hélix.
 - [`ARCHITECTURE.md`](ARCHITECTURE.md): reglas R1–R11 y decisiones.
 - [`AGENTS.md`](AGENTS.md): comandos y trampas, para quien (o lo que) trabaje aquí.
