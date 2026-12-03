@@ -313,6 +313,59 @@ impl Model {
 
 /// A machine's self: one model per program, a general fallback model for programs
 /// without enough experience, and the lineages (who launches whom) seen so far.
+impl Model {
+    /// The model as bytes (codec.rs): its counts, the index left out (it is rebuilt).
+    pub(crate) fn encode(&self, w: &mut crate::codec::Writer) {
+        w.u8(self.order as u8);
+        w.u64(self.total);
+        w.u32(self.vocabulary);
+        w.u64(self.traces);
+        w.u32(self.grams.len() as u32);
+        for (&k, &n) in &self.grams {
+            w.u64(k);
+            w.u32(n);
+        }
+        w.u32(self.contexts.len() as u32);
+        for (&k, &(seen, distinct)) in &self.contexts {
+            w.u64(k);
+            w.u32(seen);
+            w.u32(distinct);
+        }
+    }
+
+    /// A model that `encode` wrote, of the profile's `order`. The keys come in strictly rising
+    /// order, as a map writes them: one way to write each model, and no key twice.
+    pub(crate) fn decode(r: &mut crate::codec::Reader, order: usize) -> Result<Model, crate::codec::Error> {
+        use crate::codec::Error::Invalid;
+        if r.u8()? as usize != order {
+            return Err(Invalid);
+        }
+        let mut m = Model::new(order);
+        m.total = r.u64()?;
+        m.vocabulary = r.u32()?;
+        m.traces = r.u64()?;
+        let mut last = None;
+        for _ in 0..r.count(12)? {
+            let (k, n) = (r.u64()?, r.u32()?);
+            if last.is_some_and(|l| l >= k) {
+                return Err(Invalid);
+            }
+            last = Some(k);
+            m.grams.insert(k, n);
+        }
+        let mut last = None;
+        for _ in 0..r.count(16)? {
+            let (k, seen, distinct) = (r.u64()?, r.u32()?, r.u32()?);
+            if last.is_some_and(|l| l >= k) {
+                return Err(Invalid);
+            }
+            last = Some(k);
+            m.contexts.insert(k, (seen, distinct));
+        }
+        Ok(m)
+    }
+}
+
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct Profile {
@@ -374,6 +427,15 @@ impl Profile {
 
     pub fn programs(&self) -> impl Iterator<Item = (&str, &Model)> {
         self.programs.iter().map(|(p, m)| (p.as_str(), m))
+    }
+
+    pub(crate) fn general_mut(&mut self) -> &mut Model {
+        &mut self.general
+    }
+
+    /// A program's model as read back (codec.rs), in place of any it had.
+    pub(crate) fn insert_model(&mut self, program: String, model: Model) {
+        self.programs.insert(program, model);
     }
 
     pub fn lineages(&self) -> impl Iterator<Item = (&str, &str)> {

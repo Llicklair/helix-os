@@ -16,6 +16,7 @@
 
 extern crate alloc;
 
+pub mod codec;
 pub mod engine;
 pub mod explain;
 mod math;
