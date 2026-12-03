@@ -382,12 +382,15 @@ mkdir -p out/unsealed
 cp target/unsealed/x86_64-unknown-uefi/release/helix-boot.efi out/unsealed/BOOTX64.EFI
 # N14.1 (IMAGE=1): the image a person boots, out/helix.img: a GPT with the boot partition (the loader
 # with the sealed kernel inside, and system.boot), the sealed disk and an empty data volume, made by
-# the installer's own code with nobody on it and a fixed seed (the same bytes every time).
+# the installer's own code with nobody on it and a fixed seed (the same bytes every time). Its boot
+# partition carries its own loader in \HELIX\PROGRAMS too, as the test medium does: /dev/helix/loader,
+# what «Instalar Hélix» copies to the new disk (N14.7).
 if [ "${IMAGE:-0}" = 1 ]; then
   rm -f out/helix.img
   MSYS_NO_PATHCONV=1 docker run --rm -v "$HERE/out:/out" helix-os-builder \
     /out/helix-install --image /out/helix.img --size $((2 << 30)) --system-image /out/disk.img \
-      --loader /out/esp/EFI/BOOT/BOOTX64.EFI --no-person --seed 14 | grep -v "^I1 \(system\|verify\) " || exit 1
+      --loader /out/esp/EFI/BOOT/BOOTX64.EFI --no-person --seed 14 \
+      --boot-file BOOTX64.EFI=/out/esp/EFI/BOOT/BOOTX64.EFI | grep -v "^I1 \(system\|verify\) " || exit 1
   echo "[kernel] the image: out/helix.img, SHA-256 $(sha256sum < out/helix.img | cut -d" " -f1)"
 fi
 
