@@ -11,13 +11,14 @@ set -euo pipefail
 # On an ARM machine (an Apple Silicon Mac, AGENTS.md), the images are amd64: they install x86
 # packages and run x86 programs, by Rosetta.
 case "$(uname -m)" in arm64 | aarch64) export DOCKER_DEFAULT_PLATFORM="${DOCKER_DEFAULT_PLATFORM:-linux/amd64}" ;; esac
-# A pinned package of Ubuntu: from the archive or, once an update took that version out of the
-# archive's pool, from Launchpad, which keeps every file Ubuntu published. The SHA-256 is checked
-# after, as always: the same bytes either way.
+# A pinned package of Ubuntu: from the archive (MIRROR, as in os/build.sh: a mirror near the
+# development machine is much faster) or, once an update took that version out of the archive's
+# pool, from Launchpad, which keeps every file Ubuntu published. The SHA-256 is checked after, as
+# always: the same bytes either way.
 fetch_deb() {
-  curl -fsSL -o "$1" "http://archive.ubuntu.com/ubuntu/$2" && return
+  curl -fsL --connect-timeout 20 --retry 2 -o "$1" "${MIRROR:-http://archive.ubuntu.com/ubuntu}/$2" && return
   rm -f "$1"
-  curl -fsSL -o "$1" "https://launchpad.net/ubuntu/+archive/primary/+files/$(basename "$2")"
+  curl -fsSL --connect-timeout 20 --retry 2 -o "$1" "https://launchpad.net/ubuntu/+archive/primary/+files/$(basename "$2")"
 }
 HERE=$(cd "$(dirname "$0")" && pwd)
 cd "$HERE"

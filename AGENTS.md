@@ -104,6 +104,9 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     de x86 va tras `#[cfg(target_arch = "x86_64")]` (como `sha_ni` en `helix-user/src/sha256.rs`).
   - Una medida con tiempos (ciclos, segundos) hecha en el Mac no se compara con las del PC en el que
     se fijó su criterio.
+  - Desde aquí `archive.ubuntu.com` va muy lento o no contesta: `MIRROR=http://es.archive.ubuntu.com/ubuntu`
+    antes de `kernel/run.sh` (los mismos ficheros, y el SHA-256 se comprueba igual). Lo que una
+    actualización sacó del archivo se baja de Launchpad (`fetch_deb`).
   - El laboratorio eBPF (`lab/lab.sh`) no se ha probado en el Mac. El kernel de Docker es ARM, y
     las llamadas al sistema de un programa x86 que corre con Rosetta le llegan ya traducidas a las
     de ARM.
