@@ -391,6 +391,8 @@ const MAGIC1: u64 = 0xfee1_dead;
 const MAGIC2: u64 = 672_274_793;
 const POWER_OFF: u64 = 0x4321_fedc;
 const RESTART: u64 = 0x0123_4567;
+/// Linux's sync(2). On Hélix it takes the data volume's layer to its disk (mejora 7).
+const SYNC: u64 = 162;
 
 /// SIGTERM: every service stopped, its socket gone, and the end; or, for `helix-launchctl
 /// poweroff` and `reboot` (E1), the machine powers off or starts again.
@@ -424,7 +426,10 @@ fn stop(services: &mut [Service], began: Instant, then: Then) -> ! {
         std::process::exit(0);
     }
     let (order, what) = if then == Then::PowerOff { (POWER_OFF, "powering off") } else { (RESTART, "rebooting") };
-    println!("helix-launch: every service stopped; {what}");
+    // N14.8: as Linux's managers do, the disks before the machine. reboot(2) saves nothing, and
+    // what the services wrote since the data volume's last commit would be lost.
+    unsafe { syscall(SYNC, 0, 0, 0, 0) };
+    println!("helix-launch: every service stopped and the disks synced; {what}");
     let r = unsafe { syscall(REBOOT, MAGIC1, MAGIC2, order, 0) };
     eprintln!("helix-launch: reboot: error {r}");
     std::process::exit(1);
