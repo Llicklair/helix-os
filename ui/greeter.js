@@ -46,7 +46,15 @@ function render() {
     return b;
   }));
   $("hint").textContent = people.length ? "Elige quién eres." : "No hay nadie con cuenta en este equipo.";
-  if (chosen) return;
+  // N14.2: nobody yet, the first boot: the first person's account, here.
+  const first = !people.length;
+  if ($("first").hidden === first) {
+    $("first").hidden = !first;
+    $("people").hidden = first;
+    $("hint").hidden = first;
+    if (first) $("first-full").focus({ preventScroll: true });
+  }
+  if (first || chosen) return;
   const again = buttons().find((b) => b.dataset.name === focused) || buttons()[0];
   again?.focus({ preventScroll: true });
 }
@@ -115,6 +123,61 @@ async function enter(e) {
   $("said").classList.add("wrong");
   $("password").focus();
 }
+
+// --- N14.2: the first person ---------------------------------------------------------------------
+// The kernel's rules (accounts_text.rs): an account name of 1 to 31 of a-z, 0-9, - and _, starting
+// with a letter; a full name of 1 to 64 characters without ':' or ','; a password of 4 to 128.
+const NAME = /^[a-z][a-z0-9_-]{0,30}$/;
+let nameTouched = false;
+
+/** "Ana María Pérez" → "ana": the first word, without accents, as an account name. */
+function suggested(full) {
+  const word = full.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim().split(/\s+/)[0] || "";
+  return word.replace(/[^a-z0-9_-]/g, "").replace(/^[^a-z]+/, "").slice(0, 31);
+}
+
+async function makeFirst(e) {
+  e.preventDefault();
+  if (busy) return;
+  const full = $("first-full").value.trim();
+  const name = $("first-name").value.trim();
+  const password = $("first-password").value;
+  const say = (text, wrong = true) => {
+    $("first-said").textContent = text;
+    $("first-said").classList.toggle("wrong", wrong);
+  };
+  if (!full || full.length > 64 || /[:,]/.test(full)) return say("Escribe tu nombre (sin «:» ni «,»).");
+  if (!NAME.test(name)) return say("El nombre de la cuenta: minúsculas, números, - o _, empezando por una letra.");
+  if (password.length < 4 || password.length > 128) return say("La contraseña: de 4 a 128 caracteres.");
+  if (password !== $("first-again").value) return say("Las dos contraseñas no coinciden.");
+  busy = true;
+  say("Creando tu cuenta…", false);
+  let status = 0;
+  try {
+    const r = await fetch("/greeter/first", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, full, password }) });
+    status = r.status;
+  } catch { /* no answer */ }
+  if (status === 200) {
+    // helix-session takes the screen to this person's desktop.
+    say("Entrando…", false);
+    return;
+  }
+  busy = false;
+  if (status === 409) {
+    say("Ya hay alguien con cuenta en este equipo.");
+    shownList = "";
+    load();
+    return;
+  }
+  say(status === 400 ? "Revisa los datos: el equipo no los ha aceptado." : "No he podido crear la cuenta.");
+}
+
+$("first-full").addEventListener("input", () => {
+  if (!nameTouched) $("first-name").value = suggested($("first-full").value);
+});
+$("first-name").addEventListener("input", () => { nameTouched = true; });
+$("first").addEventListener("submit", makeFirst);
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && chosen) {

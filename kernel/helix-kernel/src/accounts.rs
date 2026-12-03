@@ -12,6 +12,11 @@
 //!   console asks for the new account's password, twice, with no echo, and only then the thread
 //!   makes the account, its group and its home (theirs, 0700).
 //!
+//! - /dev/helix/first (N14.2, docs/nucleo.md): the first person, at the first boot. Only the system's
+//!   account (999, the greeter's) may write it, "name\nfull name\npassword\n", and only while the
+//!   accounts have no person: there is nobody yet to approve it, and whoever is at the machine
+//!   makes it, as in any system's first setup. Then EEXIST.
+//!
 //! A password lives in the kernel only until the thread has turned it into its key; then it is
 //! wiped.
 
@@ -29,6 +34,7 @@ const EINVAL: i64 = 22;
 const EACCES: i64 = 13;
 const EROFS: i64 = 30;
 const EIO: i64 = 5;
+const EEXIST: i64 = 17;
 /// About a second, in timer ticks.
 const SECOND: u64 = 1_907;
 /// PBKDF2's rounds for a new password, as U1's.
@@ -71,7 +77,17 @@ struct Make {
     password: Vec<u8>,
 }
 
+/// N14.2: the first person, asked by the greeter, and its answer.
+struct First {
+    task: u64,
+    name: Vec<u8>,
+    full: Vec<u8>,
+    password: Vec<u8>,
+    answer: Option<i64>,
+}
+
 static CHANGES: Global<Vec<Change>> = Global::new(Vec::new());
+static FIRSTS: Global<Vec<First>> = Global::new(Vec::new());
 static MAKES: Global<Vec<Make>> = Global::new(Vec::new());
 /// The thread should read the files again.
 static RELOAD: AtomicU64 = AtomicU64::new(1);
@@ -82,6 +98,10 @@ fn changes() -> &'static mut Vec<Change> {
 
 fn makes() -> &'static mut Vec<Make> {
     unsafe { &mut *MAKES.get() }
+}
+
+fn firsts() -> &'static mut Vec<First> {
+    unsafe { &mut *FIRSTS.get() }
 }
 
 /// Starts the thread (once), which reads the accounts into memory. From a kernel thread, once
@@ -208,6 +228,55 @@ pub fn answer(task: u64) -> Option<i64> {
     without_interrupts(|| {
         let i = changes().iter().position(|c| c.task == task && c.answer.is_some())?;
         changes().remove(i).answer
+    })
+}
+
+// --- /dev/helix/first (N14.2) ------------------------------------------------------------------
+
+/// Task `task` wrote `bytes` to /dev/helix/first: "name\nfull name\npassword\n". False if it is
+/// not that (each as an account proposal asks), or the thread could not start (EINVAL then).
+/// Who may write it is linux.rs's to check (the system's account).
+pub fn ask_first(task: u64, bytes: &[u8]) -> bool {
+    let mut lines = bytes.split(|&c| c == b'\n');
+    let (Some(name), Some(full), Some(password)) = (lines.next(), lines.next(), lines.next()) else { return false };
+    if lines.any(|l| !l.is_empty())
+        || !text::valid_name(name)
+        || !text::valid_full_name(full)
+        || !text::valid_password(password)
+    {
+        return false;
+    }
+    without_interrupts(|| {
+        firsts().retain(|f| f.task != task);
+        firsts().push(First {
+            task,
+            name: name.to_vec(),
+            full: full.to_vec(),
+            password: password.to_vec(),
+            answer: None,
+        });
+    });
+    wake()
+}
+
+/// Whether task `task` asked for the first person and the answer has not come yet.
+pub fn first_waiting(task: u64) -> bool {
+    without_interrupts(|| firsts().iter().any(|f| f.task == task && f.answer.is_none()))
+}
+
+/// The answer to task `task`'s first person: 0, or an error.
+pub fn first_answer(task: u64) -> Option<i64> {
+    without_interrupts(|| {
+        let i = firsts().iter().position(|f| f.task == task && f.answer.is_some())?;
+        firsts().remove(i).answer
+    })
+}
+
+/// Whether the accounts, the sealed ones and the data volume's, have a person (1000 to 59999).
+fn has_person() -> bool {
+    let (passwd, _, _) = read_merged().unwrap_or_default();
+    text::records(&passwd).any(|f| {
+        f.len() > 2 && text::number(f[2]).is_some_and(|n| (text::FIRST_PERSON..=text::LAST_PERSON).contains(&n))
     })
 }
 
@@ -354,6 +423,39 @@ extern "sysv64" fn worker(_: u64) -> ! {
             sched::wake_task(task);
             continue;
         }
+        let first = without_interrupts(|| {
+            let f = firsts().iter_mut().find(|f| f.answer.is_none())?;
+            Some((f.task, f.name.clone(), f.full.clone(), core::mem::take(&mut f.password)))
+        });
+        if let Some((task, name, full, mut password)) = first {
+            let shown = String::from_utf8_lossy(&name).into_owned();
+            let result = if has_person() {
+                kprintln!("HELIX-KERNEL: accounts: the first person asked for, but there is one already");
+                -EEXIST
+            } else {
+                match make(&name, &full, &password) {
+                    Ok(id) => {
+                        kprintln!(
+                            "HELIX-KERNEL: accounts: the first person, {shown}, made at the first boot, number {id}"
+                        );
+                        0
+                    }
+                    Err(why) => {
+                        kprintln!("HELIX-KERNEL: accounts: the first person, {shown}, could not be made: {why}");
+                        -EIO
+                    }
+                }
+            };
+            password.fill(0);
+            load();
+            without_interrupts(|| {
+                if let Some(f) = firsts().iter_mut().find(|f| f.task == task && f.answer.is_none()) {
+                    f.answer = Some(result);
+                }
+            });
+            sched::wake_task(task);
+            continue;
+        }
         let job = without_interrupts(|| (!makes().is_empty()).then(|| makes().remove(0)));
         if let Some(mut job) = job {
             let result = make(&job.name, &job.full, &job.password);
@@ -373,7 +475,11 @@ extern "sysv64" fn worker(_: u64) -> ! {
         }
         sched::nap(10 * SECOND, || {
             RELOAD.load(Ordering::SeqCst) != 0
-                || without_interrupts(|| !makes().is_empty() || changes().iter().any(|c| c.answer.is_none()))
+                || without_interrupts(|| {
+                    !makes().is_empty()
+                        || changes().iter().any(|c| c.answer.is_none())
+                        || firsts().iter().any(|f| f.answer.is_none())
+                })
         });
     }
 }

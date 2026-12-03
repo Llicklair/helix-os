@@ -129,6 +129,8 @@ pub(crate) enum What {
     /// ampliacion.md, U2: /dev/helix/passwd, where a process changes its own password
     /// (accounts.rs).
     Passwd,
+    /// N14.2: /dev/helix/first, where the greeter makes the first person (accounts.rs).
+    First,
     /// ampliacion.md, R1: a netlink socket of NETLINK_ROUTE (netif.rs).
     Netlink(Rc<RefCell<crate::netif::Netlink>>),
     /// Y1: a pseudo-terminal's master (/dev/ptmx) and its slave (/dev/pts/N, /dev/tty; tty.rs).
@@ -2271,6 +2273,35 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
             bytes.fill(0);
             if asked { Step::Block } else { Step::Done(-EINVAL) }
         }
+        // N14.2: "name\nfull name\npassword\n", all in one write, from the system's account only (the
+        // greeter's): the first person is made if there is none (the accounts thread says, and it
+        // waits meanwhile); EEXIST if there is one.
+        What::First => {
+            let total: u64 = buffers.iter().map(|b| b.1).sum();
+            if let Some(answer) = crate::accounts::first_answer(id) {
+                return Step::Done(if answer == 0 { total as i64 } else { answer });
+            }
+            if crate::accounts::first_waiting(id) {
+                return Step::Block;
+            }
+            if p.creds.uid != crate::startup::SYSTEM_ACCOUNT {
+                return Step::Done(-EACCES);
+            }
+            if total > 512 {
+                return Step::Done(-EINVAL);
+            }
+            let mut bytes = alloc::vec![0u8; total as usize];
+            let mut at = 0;
+            for &(ptr, len) in buffers {
+                if !copy_from_user(ptr, &mut bytes[at..at + len as usize]) {
+                    return Step::Done(-EFAULT);
+                }
+                at += len as usize;
+            }
+            let asked = crate::accounts::ask_first(id, &bytes);
+            bytes.fill(0);
+            if asked { Step::Block } else { Step::Done(-EINVAL) }
+        }
         // ampliacion.md, P1: a proposal, all of it in one write; reading the same descriptor then
         // gives what the kernel kept of it. Who made it is the kernel's to say.
         What::Proposals(made) => {
@@ -2562,7 +2593,7 @@ fn open(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, flags
 fn helix_device_mode(path: &[u8]) -> Option<u32> {
     match path {
         b"/dev/helix/proposals" => Some(0o100666),
-        b"/dev/helix/login" | b"/dev/helix/passwd" => Some(0o100222),
+        b"/dev/helix/login" | b"/dev/helix/passwd" | b"/dev/helix/first" => Some(0o100222),
         b"/dev/helix/disks" => Some(0o100444),
         _ => None,
     }
@@ -2587,6 +2618,10 @@ fn device(path: &[u8]) -> Option<What> {
     // U2: changing one's own password, anyone's.
     if path == b"/dev/helix/passwd" {
         return Some(What::Passwd);
+    }
+    // N14.2: the first person; who may write it is checked when it is written.
+    if path == b"/dev/helix/first" {
+        return Some(What::First);
     }
     let n: usize = core::str::from_utf8(path.strip_prefix(b"/dev/input/event")?).ok()?.parse().ok()?;
     input::exists(n).then_some(What::Event(n))
@@ -3840,7 +3875,7 @@ fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
         Some(What::Disk { .. }) => events & 5, // a file is always ready, as on Linux
         Some(What::Output(_)) => events & 4, // POLLOUT
         Some(What::Null(_)) => events & 5,  // always ready, as on Linux
-        Some(What::Login | What::Passwd) => events & 4, // U1, U2: written, never read
+        Some(What::Login | What::Passwd | What::First) => events & 4, // U1, U2, N14.2: written, never read
         Some(What::Netlink(nl)) => (if nl.borrow().readable() { 1 } else { 0 } | 4) & events, // R1
         Some(What::Socket(socket)) => socket.borrow().events(events),
         // A pipe, as Linux says: POLLIN with bytes, POLLHUP with no writers; POLLOUT with
@@ -4370,7 +4405,7 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
                 | What::PtySlave(_) => {
                     2 // O_RDWR
                 }
-                What::Login | What::Passwd => 1, // O_WRONLY
+                What::Login | What::Passwd | What::First => 1, // O_WRONLY
                 What::Netlink(_) => 2,
                 What::Event(_) | What::Timer(_) | What::Made(..) | What::MadeFolder(_) | What::Epoll(_) => 0,
                 What::Output(_) | What::Writes(_) => 1,
