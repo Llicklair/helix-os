@@ -63,6 +63,7 @@ fn bring_up_with(immune: bool) -> bool {
     bootscreen::step(2, &alloc::format!("the input, {keyboards:?}"));
     accounts::start();
     if immune {
+        law();
         learning::start();
     }
     consoles::enable(SYSTEM_ACCOUNT);
@@ -74,6 +75,26 @@ fn bring_up_with(immune: bool) -> bool {
         }
     }
     true
+}
+
+/// N14: the law of the boot a person uses, /etc/helix/law of the sealed disk, from before the first
+/// service. It needs no learning: it holds from the first moment. A law that does not parse is
+/// said, and none is set: the law does not fail silently (helix-policy).
+fn law() {
+    let Ok((frames, attributes, _)) = storage::read_file(b"/etc/helix/law") else {
+        kprintln!("HELIX-KERNEL: law: the sealed disk has no /etc/helix/law");
+        return;
+    };
+    let mut text = alloc::vec::Vec::with_capacity(attributes.size as usize);
+    for (i, &frame) in frames.iter().enumerate() {
+        let n = (attributes.size as usize).saturating_sub(i * 4096).min(4096);
+        text.extend_from_slice(unsafe { core::slice::from_raw_parts(crate::memory::virt(frame), n) });
+    }
+    storage::drop_file(frames);
+    match core::str::from_utf8(&text).map_err(|_| "it is not UTF-8").and_then(immune::set_law) {
+        Ok(rules) => kprintln!("HELIX-KERNEL: law: /etc/helix/law, {rules} rules, from the first service on"),
+        Err(why) => kprintln!("HELIX-KERNEL: law: /etc/helix/law: {why}; no law is set"),
+    }
 }
 
 pub fn run() -> ! {

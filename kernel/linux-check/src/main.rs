@@ -54,6 +54,7 @@ mod m11;
 mod m7;
 mod m9;
 mod n13;
+mod n14;
 mod n8;
 mod n9;
 mod p1;
@@ -143,6 +144,7 @@ fn main() {
         Some("pide") => m9::pide(args.get(2).map_or("", |s| s), args.get(3).map_or("hola", |s| s)),
         Some("caja") => m10::caja(&args[2..]),
         Some("saludo") => sys::saludo(),
+        Some("intruso") => n14::intruso(args.get(2).map_or("", |s| s)),
         Some("escucha") => m10::escucha(
             args.get(2).map_or("/tmp/fuera.sock", |s| s),
             args.get(3).and_then(|n| n.parse().ok()).unwrap_or(10),

@@ -300,6 +300,8 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   mkdir -p /out/n12-root/usr/share/X11/xkb && cp /k/xkb-note.txt /out/n12-root/usr/share/X11/xkb/README.helix
   # Mejora 9: the service manager, and its services.
   files+=(--file /usr/bin/helix-launch=/out/helix-launch --text /etc/helix/services=/k/services.txt)
+  # N14: the law of the boot a person uses, read by the kernel before the first service (startup.rs).
+  files+=(--text /etc/helix/law=/k/law.txt)
   # ampliacion.md, S1: helix-launchctl, and the services of /etc/helix/services.d.
   files+=(--file /usr/bin/helix-launchctl=/out/helix-launchctl)
   # A2 and M1: the API of the system, and its MCP server.

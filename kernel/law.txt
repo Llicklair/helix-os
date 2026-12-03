@@ -1,0 +1,4 @@
+# The law of the boot a person uses (docs/nucleo.md, N14), on the sealed disk in /etc/helix/law:
+# readable, fixed, and holding from the first moment, with or without what the immune system
+# learned (crates/helix-policy: one rule per line). The kernel blocks it before the call.
+no process can read /etc/shadow
