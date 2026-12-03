@@ -38,5 +38,5 @@ OUT=$(cd out/z1-host && (pwd -W 2> /dev/null || pwd))
 K=$(pwd -W 2> /dev/null || pwd)
 UI=$(cd ../ui && (pwd -W 2> /dev/null || pwd))
 MSYS_NO_PATHCONV=1 docker run --rm --cpuset-cpus="${Z1_CPU:-3}" -e Z1_IDLE="${Z1_IDLE:-60}" -e Z1_REPEAT="${Z1_REPEAT:-1}" \
-  -v "$OUT:/out" -v "$K:/k:ro" -v "$UI:/ui:ro" "${BEFORE[@]}" "$IMAGE" \
+  -v "$OUT:/out" -v "$K:/k:ro" -v "$UI:/ui:ro" ${BEFORE[@]+"${BEFORE[@]}"} "$IMAGE" \
   python3 -u /k/z1-host.py /out/helix-display /ui /out "$@"
