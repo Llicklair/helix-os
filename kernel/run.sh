@@ -47,6 +47,7 @@
 #   ONLY=S2 RUNS=0 bash kernel/run.sh    kernel/s2.sh alone: the system settings, sound, clock, power, About (ampliacion.md, S2)
 #   ONLY=B1 RUNS=0 bash kernel/run.sh    kernel/b1.sh alone: the system boot, into the greeter, the console behind (ampliacion.md, B1)
 #   ONLY=L1 RUNS=0 bash kernel/run.sh    kernel/l1.sh alone: the greeter and each person's session (ampliacion.md, L1)
+#   ONLY=N14 RUNS=0 bash kernel/run.sh   kernel/n14.sh alone: the person's boot learns, keeps it, and the next boot watches with it (nucleo.md, N14)
 #   ONLY=U2 RUNS=0 bash kernel/run.sh    kernel/u2.sh alone: passwords and new accounts (ampliacion.md, U2)
 #   ONLY=F1 RUNS=0 bash kernel/run.sh    kernel/f1.sh alone: F1.2, F1.3 and T1.3, the person s files and terminal, two boots (ampliacion.md, F1)
 #   ONLY=I1 RUNS=0 bash kernel/run.sh    kernel/i1.sh alone: the installer, to an empty disk, and a boot from it (ampliacion.md, I1)
@@ -426,6 +427,7 @@ MSYS_NO_PATHCONV=1 docker run --rm "${PREVIEW[@]}" -e RUNS="$RUNS" -e BOOT_TIMEO
     [ "$ONLY" = S2 ] && bash /k/s2.sh
     [ "$ONLY" = B1 ] && bash /k/b1.sh
     [ "$ONLY" = L1 ] && bash /k/l1.sh
+    [ "$ONLY" = N14 ] && bash /k/n14.sh
     [ "$ONLY" = U2 ] && bash /k/u2.sh
     [ "$ONLY" = F1 ] && bash /k/f1.sh
     [ "$ONLY" = I1 ] && bash /k/i1.sh

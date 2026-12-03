@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""docs/nucleo.md, N14 (development, while N14.3 and N14.4 are built): the person at the greeter
+and the desktop, for kernel/n14.sh, by QMP, with the standard library only.
+
+  n14.py 1 <qmp socket> <serial log> <folder> [seconds]
+      the first boot: ana enters, skips the assistant, and stays until the kernel says what it
+      learned is kept; then QEMU quits
+  n14.py 2 <qmp socket> <serial log> <folder> [seconds]
+      the next boot: the kernel must say it watches with what was kept, before ana enters; she
+      enters, opens Archivos, writes in the quick note, waits, and QEMU quits; every escalation
+      after she enters is counted
+"""
+import os
+import re
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from b1 import Person, kind, press, text  # noqa: E402
+from k1 import type_text  # noqa: E402
+
+
+def wait_for(p, what, seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        t = text(p.serial).replace("\r", "")
+        if any(w in t for w in (what if isinstance(what, tuple) else (what,))):
+            return True
+        if "PANIC" in t or "panicked" in t:
+            return False
+        time.sleep(2)
+    return False
+
+
+def greeter(p, seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        if kind(p.picture()) == "greeter":
+            time.sleep(5)
+            return True
+        time.sleep(5)
+    return False
+
+
+def enter_as_ana(p):
+    """L1's way: ana is the second at the greeter."""
+    press(p.q, "right")
+    press(p.q, "ret")
+    time.sleep(2)
+    type_text(p.q, "puerta-ana\n")
+    time.sleep(60)
+    p.picture("-entered")
+
+
+def first(p, seconds):
+    p.check("the first boot learns", wait_for(p, "HELIX-IMMUNE: the first boot: learning", 600))
+    p.check("the greeter", greeter(p, 1800))
+    enter_as_ana(p)
+    # The first boot's assistant: Tab to «Saltar», Enter.
+    press(p.q, "tab")
+    press(p.q, "ret")
+    time.sleep(5)
+    p.picture("-skipped")
+    kept = wait_for(p, ("is kept in /home/.helix/immune", "holds for this boot only"), seconds)
+    p.picture("-learned")
+    p.check("what was learned is kept", kept and "is kept in /home/.helix/immune" in text(p.serial))
+
+
+def second(p, seconds):
+    t0 = time.time()
+    p.check("the next boot watches with what was kept",
+            wait_for(p, "HELIX-IMMUNE: Linux: watching with what this machine learned", 600))
+    p.check("the greeter", greeter(p, 1800))
+    before = len(re.findall(r"HELIX-KERNEL: immune:", text(p.serial)))
+    enter_as_ana(p)
+    press(p.q, "tab")
+    press(p.q, "ret")
+    time.sleep(10)
+    # E2 of N13: Archivos, then «hola» in the quick note.
+    press(p.q, "meta_l")
+    time.sleep(4)
+    type_text(p.q, "archivos\n")
+    time.sleep(20)
+    p.picture("-archivos")
+    press(p.q, "esc")
+    time.sleep(5)
+    time.sleep(max(0, min(180, seconds - (time.time() - t0) - 60)))
+    p.picture("-after")
+    said = [line for line in text(p.serial).replace("\r", "").splitlines() if "HELIX-KERNEL: immune:" in line]
+    after = said[before:]
+    above_log = [line for line in after if re.search(r"→ (watch|limit|isolate)", line)]
+    for line in after:
+        print(f"[n14] {line.strip()}", flush=True)
+    p.check("N14.4 (development): nobody above log while ana uses the desktop", not above_log,
+            f"({len(after)} escalations, {len(above_log)} above log)")
+
+
+def main(boot, qmp, serial, folder, seconds):
+    p = Person(qmp, serial, folder, f"n14-{boot}")
+    (first if boot == "1" else second)(p, seconds)
+    p.q.call("quit")
+    print(f"[n14] boot {boot}: {p.passed} of {p.passed + len(p.failed)} checks passed", flush=True)
+    return 0 if not p.failed else 1
+
+
+if __name__ == "__main__":
+    if len(sys.argv) >= 5 and sys.argv[1] in ("1", "2"):
+        sys.exit(main(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]) if len(sys.argv) > 5 else 3600))
+    print(__doc__)
+    sys.exit(2)
