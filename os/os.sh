@@ -14,6 +14,9 @@
 #   BOOT_ONLY=1 bash os/os.sh boot-test the last image again
 #   UPDATE_AGAIN=1 bash os/os.sh  the update test again, on the disk as the first boots left it
 set -euo pipefail
+# On an ARM machine (an Apple Silicon Mac, AGENTS.md), the images are amd64: they install x86
+# packages and run x86 programs, by Rosetta.
+case "$(uname -m)" in arm64 | aarch64) export DOCKER_DEFAULT_PLATFORM="${DOCKER_DEFAULT_PLATFORM:-linux/amd64}" ;; esac
 cd "$(dirname "$0")/.."
 ROOT=$(pwd -W 2> /dev/null || pwd)
 
