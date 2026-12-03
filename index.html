@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hélix OS</title>
+<meta name="description" content="Hélix OS: un sistema operativo libre, unificado e inmune. Un núcleo propio en Rust, cero telemetría y un sistema inmune cuya IA solo puede endurecer, nunca conceder.">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#04070c">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2304070c'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%233df5c4'/%3E%3C/svg%3E">
+<link rel="canonical" href="https://llicklair.github.io/helix-os/">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="es_ES">
+<meta property="og:title" content="Hélix OS">
+<meta property="og:description" content="Hélix OS: un sistema operativo libre, unificado e inmune. Un núcleo propio en Rust, cero telemetría y un sistema inmune cuya IA solo puede endurecer, nunca conceder.">
+<meta property="og:url" content="https://llicklair.github.io/helix-os/">
+<meta property="og:image" content="https://llicklair.github.io/helix-os/img/escritorio.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="800">
+<meta property="og:image:alt" content="El escritorio de Hélix sobre su propio núcleo.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="fonts/barlow-latin-300-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+/* Fonts served from this site (SIL OFL 1.1, fonts/LICENSE-*.txt): no visitor's browser asks a third party for anything. */
+@font-face { font-family: "Barlow"; font-style: normal; font-weight: 300; font-display: swap; src: url("fonts/barlow-latin-300-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Barlow"; font-style: normal; font-weight: 400; font-display: swap; src: url("fonts/barlow-latin-400-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Barlow"; font-style: normal; font-weight: 500; font-display: swap; src: url("fonts/barlow-latin-500-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Barlow"; font-style: normal; font-weight: 600; font-display: swap; src: url("fonts/barlow-latin-600-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "IBM Plex Sans"; font-style: normal; font-weight: 400; font-display: swap; src: url("fonts/ibm-plex-sans-latin-400-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "IBM Plex Sans"; font-style: normal; font-weight: 500; font-display: swap; src: url("fonts/ibm-plex-sans-latin-500-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "IBM Plex Sans"; font-style: normal; font-weight: 600; font-display: swap; src: url("fonts/ibm-plex-sans-latin-600-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url("fonts/jetbrains-mono-latin-400-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 500; font-display: swap; src: url("fonts/jetbrains-mono-latin-500-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+html { -webkit-text-size-adjust: 100%; } body { margin: 0; } img { max-width: 100%; } [hidden] { display: none !important; }
+/* Layout: the desktop's own world ("Bioluz"): a near-black ground lit by auroras, the helix behind the
+   opening, then one column of sections, each carrying one exhibit (the ladder, the gates, the kernel strip). */
+:root {
+  color-scheme: dark;
+  --ground: #04070c;
+  --panel: #0b1119;
+  --edge: rgba(255, 255, 255, 0.09);
+  --edge-hi: rgba(255, 255, 255, 0.16);
+  --text: #eef3f8;
+  --muted: #9aa8b8;
+  --faint: #6b788a;
+  --accent: #3df5c4;       /* mint: the immune core */
+  --accent-ink: #3df5c4;   /* accent used as text */
+  --accent-2: #8b7bff;     /* violet strand */
+  --accent-3: #3aa0ff;     /* blue strand */
+  --log: #8796a8; --watch: #ffc35c; --limit: #ee8cff; --isolate: #ff5f7e; --learn: #8fb4ff;
+  --on-accent: #03130e;
+  --aurora: .9;
+  --helix-op: .8;
+  --display: "Barlow", Bahnschrift, "DIN Alternate", "Segoe UI", system-ui, sans-serif;
+  --body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", "Cascadia Mono", ui-monospace, Consolas, monospace;
+  --measure: 66ch;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+    --ground: #eef1f6; --panel: #ffffff;
+    --edge: rgba(10, 20, 40, 0.10); --edge-hi: rgba(10, 20, 40, 0.18);
+    --text: #0c1420; --muted: #4c5a6b; --faint: #6f7b8b;
+    --accent: #14b892; --accent-ink: #067a60; --accent-2: #6a5ae8; --accent-3: #2479d6;
+    --log: #5f6c7c; --watch: #9a6400; --limit: #9a2fae; --isolate: #c8264a; --learn: #3a62c8;
+    --on-accent: #ffffff;
+    --aurora: .45; --helix-op: .55;
+  }
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --ground: #eef1f6; --panel: #ffffff;
+  --edge: rgba(10, 20, 40, 0.10); --edge-hi: rgba(10, 20, 40, 0.18);
+  --text: #0c1420; --muted: #4c5a6b; --faint: #6f7b8b;
+  --accent: #14b892; --accent-ink: #067a60; --accent-2: #6a5ae8; --accent-3: #2479d6;
+  --log: #5f6c7c; --watch: #9a6400; --limit: #9a2fae; --isolate: #c8264a; --learn: #3a62c8;
+  --on-accent: #ffffff;
+  --aurora: .45; --helix-op: .55;
+}
+
+* { box-sizing: border-box; }
+body { background: var(--ground); color: var(--text); font: 400 16px/1.6 var(--body); -webkit-font-smoothing: antialiased; }
+a { color: var(--accent-ink); text-underline-offset: 3px; }
+a:focus-visible, .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 10px; }
+code, .mono { font-family: var(--mono); font-size: .88em; }
+::selection { background: color-mix(in srgb, var(--accent) 35%, transparent); }
+
+.wrap { max-width: 1080px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+
+/* --- Opening ------------------------------------------------------------------------- */
+.hero { position: relative; overflow: hidden; overflow: clip; isolation: isolate; }
+.hero::before { content: ""; position: absolute; inset: -20%; z-index: -2; pointer-events: none; opacity: var(--aurora);
+  background:
+    radial-gradient(38% 42% at 18% 26%, color-mix(in srgb, var(--accent) 24%, transparent), transparent 70%),
+    radial-gradient(34% 40% at 82% 18%, color-mix(in srgb, var(--accent-2) 26%, transparent), transparent 70%),
+    radial-gradient(40% 46% at 60% 92%, color-mix(in srgb, var(--accent-3) 18%, transparent), transparent 70%); }
+.hero .strand { position: absolute; z-index: -1; left: 50%; top: 40px; width: max(1600px, 140%); max-width: none; transform: translateX(-50%); opacity: var(--helix-op); pointer-events: none; }
+.hero .wrap { padding-block: 28px 56px; }
+.brand { display: inline-flex; align-items: center; gap: 10px; font: 600 13px var(--display); letter-spacing: 4px; text-transform: uppercase; }
+.pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); animation: breathe 4.5s ease-in-out infinite; }
+@keyframes breathe { 0%, 100% { transform: scale(.8); opacity: .65; } 50% { transform: scale(1.15); opacity: 1; } }
+.topline { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.tag { font: 500 12px var(--mono); color: var(--muted); letter-spacing: .5px; }
+
+.hero h1 { font: 300 clamp(2.4rem, 6.4vw, 4.6rem)/1.02 var(--display); letter-spacing: -.01em; margin: 96px 0 0; max-width: 15ch; text-wrap: balance; }
+.hero h1 b { font-weight: 600; background: linear-gradient(100deg, var(--accent), var(--accent-3) 55%, var(--accent-2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.lead { font-size: 1.15rem; color: var(--muted); max-width: 58ch; margin: 22px 0 0; }
+.lead strong { color: var(--text); font-weight: 500; }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 30px; }
+.btn { display: inline-flex; align-items: center; gap: 8px; padding: 11px 18px; border-radius: 12px; font: 600 15px var(--display); letter-spacing: .3px; text-decoration: none; color: var(--text); border: 1px solid var(--edge-hi); background: color-mix(in srgb, var(--panel) 70%, transparent); backdrop-filter: blur(8px); transition: border-color .15s, background .15s; }
+.btn:hover { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.btn.primary { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+.btn.primary:hover { background: color-mix(in srgb, var(--accent) 86%, var(--text)); }
+.btn svg { width: 18px; height: 18px; flex: none; }
+
+.shot { margin: 56px 0 0; }
+.shot img { display: block; width: 100%; height: auto; border-radius: 14px; border: 1px solid var(--edge-hi); box-shadow: 0 30px 80px rgba(0, 0, 0, .45); }
+figcaption { font-size: .86rem; color: var(--faint); margin-top: 12px; max-width: var(--measure); }
+
+/* --- Sections ------------------------------------------------------------------------ */
+section { padding-block: 72px 8px; }
+.eyebrow { font: 600 12px var(--display); letter-spacing: 3px; text-transform: uppercase; color: var(--accent-ink); margin: 0; }
+h2 { font: 400 clamp(1.8rem, 3.6vw, 2.5rem)/1.12 var(--display); margin: 10px 0 0; max-width: 24ch; text-wrap: balance; }
+.prose { max-width: var(--measure); color: var(--muted); }
+.prose p { margin: 16px 0 0; }
+.prose strong { color: var(--text); font-weight: 500; }
+
+/* Two layers */
+.layers { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin-top: 32px; }
+.layer { padding: 22px; border-radius: 16px; border: 1px solid var(--edge); background: color-mix(in srgb, var(--panel) 80%, transparent); min-width: 0; }
+.layer h3 { font: 600 1.15rem var(--display); margin: 0; letter-spacing: .2px; }
+.layer .kind { font: 500 12px var(--mono); color: var(--faint); }
+.layer p { color: var(--muted); margin: 10px 0 0; }
+.rule { margin-top: 14px; padding: 10px 12px; border-radius: 10px; background: var(--ground); border: 1px solid var(--edge); font: 13px/1.5 var(--mono); color: var(--text); overflow-x: auto; white-space: nowrap; }
+.rule.wrap-rule { white-space: normal; overflow-wrap: anywhere; }
+
+/* The ladder: only up */
+.ladder { margin-top: 28px; padding: 24px; border-radius: 16px; border: 1px solid var(--edge); background: color-mix(in srgb, var(--panel) 80%, transparent); }
+.steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; align-items: end; list-style: none; margin: 0; padding: 0; }
+.step { --c: var(--log); display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.step .bar { border-radius: 8px 8px 3px 3px; background: linear-gradient(to top, color-mix(in srgb, var(--c) 55%, transparent), color-mix(in srgb, var(--c) 14%, transparent)); border-top: 2px solid var(--c); }
+.step:nth-child(1) .bar { height: 34px; }
+.step:nth-child(2) { --c: var(--watch); } .step:nth-child(2) .bar { height: 62px; }
+.step:nth-child(3) { --c: var(--limit); } .step:nth-child(3) .bar { height: 90px; }
+.step:nth-child(4) { --c: var(--isolate); } .step:nth-child(4) .bar { height: 118px; }
+.step b { font: 600 1rem var(--display); color: var(--c); }
+.step span { font-size: .85rem; color: var(--muted); line-height: 1.4; }
+.ladder-notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px 28px; margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--edge); font-size: .92rem; color: var(--muted); }
+.ladder-notes p { margin: 0; }
+.ladder-notes .up { color: var(--accent-ink); font-weight: 600; }
+.ladder-notes .down { color: var(--text); font-weight: 600; }
+
+/* Gates table */
+.table-box { margin-top: 28px; overflow-x: auto; border-radius: 16px; border: 1px solid var(--edge); background: color-mix(in srgb, var(--panel) 80%, transparent); }
+table { width: 100%; border-collapse: collapse; min-width: 640px; font-size: .93rem; }
+th, td { text-align: left; vertical-align: top; padding: 14px 18px; border-bottom: 1px solid var(--edge); }
+tr:last-child td { border-bottom: 0; }
+th { font: 600 11px var(--display); letter-spacing: 2px; text-transform: uppercase; color: var(--faint); }
+td.gate { font: 500 .95rem var(--mono); white-space: nowrap; color: var(--text); }
+td .data { color: var(--muted); font-size: .86rem; display: block; margin-top: 2px; }
+td.res { color: var(--muted); font-variant-numeric: tabular-nums; }
+td.res strong { color: var(--text); font-weight: 500; }
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font: 600 12px var(--display); letter-spacing: .4px; white-space: nowrap; border: 1px solid; }
+.chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.chip.ok { color: var(--accent-ink); border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.chip.no { color: var(--isolate); border-color: color-mix(in srgb, var(--isolate) 45%, transparent); background: color-mix(in srgb, var(--isolate) 9%, transparent); }
+.chip.built { color: var(--accent-2); border-color: color-mix(in srgb, var(--accent-2) 45%, transparent); background: color-mix(in srgb, var(--accent-2) 10%, transparent); }
+.chip.todo { color: var(--faint); border-color: var(--edge-hi); background: transparent; }
+.note { font-size: .9rem; color: var(--faint); margin-top: 14px; max-width: var(--measure); }
+
+/* Kernel strip */
+.strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px; margin: 28px 0 0; padding: 0; list-style: none; }
+.m { --c: var(--accent); padding: 10px 12px 12px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--c) 40%, transparent); background: color-mix(in srgb, var(--c) 9%, transparent); min-width: 0; }
+.m.no { --c: var(--isolate); } .m.built { --c: var(--accent-2); }
+.m.todo { --c: var(--faint); background: transparent; border-style: dashed; }
+.m b { display: block; font: 600 .95rem var(--mono); color: var(--c); }
+.m span { display: block; font-size: .8rem; line-height: 1.3; color: var(--muted); margin-top: 3px; }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 10px; margin-top: 14px; }
+
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 24px; margin-top: 40px; }
+.fact { min-width: 0; border-top: 1px solid var(--edge-hi); padding-top: 14px; }
+.fact b { display: block; font: 500 1.6rem/1.1 var(--display); color: var(--text); font-variant-numeric: tabular-nums; }
+.fact span { display: block; color: var(--muted); font-size: .92rem; margin-top: 6px; }
+
+.pair { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 32px; align-items: center; margin-top: 48px; }
+.pair figure { margin: 0; }
+.pair img { display: block; width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--edge-hi); }
+
+/* Pieces */
+.groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 28px; margin-top: 30px; }
+.group h3 { font: 600 11px var(--display); letter-spacing: 2px; text-transform: uppercase; color: var(--faint); margin: 0 0 12px; }
+.group ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.group li { padding: 5px 10px; border-radius: 8px; border: 1px solid var(--edge); font-size: .88rem; color: var(--text); background: color-mix(in srgb, var(--panel) 70%, transparent); }
+
+/* Limits */
+.limits { list-style: none; margin: 26px 0 0; padding: 0; display: grid; gap: 0; max-width: 820px; }
+.limits li { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 12px; padding: 14px 0; border-bottom: 1px solid var(--edge); color: var(--muted); }
+.limits li::before { content: ""; width: 8px; height: 8px; margin-top: 9px; border-radius: 50%; background: var(--watch); }
+.limits strong { color: var(--text); font-weight: 500; }
+
+footer { margin-top: 80px; border-top: 1px solid var(--edge); }
+footer .wrap { padding-block: 28px 40px; display: grid; gap: 18px; }
+.lic { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px 28px; font-size: .88rem; color: var(--muted); }
+.lic b { display: block; color: var(--text); font: 500 .95rem var(--mono); }
+.foot { display: flex; flex-wrap: wrap; gap: 10px 24px; justify-content: space-between; font-size: .85rem; color: var(--faint); }
+
+@media (max-width: 720px) {
+  .hero h1 { margin-top: 64px; }
+  .pair { grid-template-columns: minmax(0, 1fr); }
+  .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .step:nth-child(n) .bar { height: 40px; }
+  .step:nth-child(3) .bar, .step:nth-child(4) .bar { height: 64px; }
+}
+@media (prefers-reduced-motion: reduce) { .pulse { animation: none; } .btn { transition: none; } }
+</style>
+</head>
+<body>
+
+<header class="hero">
+  <img class="strand" src="img/helix.svg" alt="" width="1600" height="900">
+  <div class="wrap">
+    <div class="topline">
+      <span class="brand"><span class="pulse" aria-hidden="true"></span>Hélix</span>
+      <span class="tag">v0.1.0 · GPL-3.0 · diciembre de 2026</span>
+    </div>
+    <h1>Un sistema operativo <b>libre, unificado e inmune</b>.</h1>
+    <p class="lead">Un núcleo propio en Rust, cero telemetría y un sistema inmune en dos capas: reglas que nunca se aprenden, y una IA que aprende lo propio de cada máquina y <strong>solo puede endurecer, nunca conceder</strong>.</p>
+    <div class="actions">
+      <a class="btn primary" href="https://github.com/Llicklair/helix-os">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></svg>
+        El código, en GitHub</a>
+      <a class="btn" href="https://github.com/Llicklair/helix-os/blob/main/docs/whitepaper.pdf">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h5"/></svg>
+        El whitepaper</a>
+      <a class="btn" href="https://github.com/Llicklair/helix-os/releases/tag/v0.1.0">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg>
+        Versión 0.1.0</a>
+    </div>
+    <figure class="shot">
+      <img src="img/escritorio.png" alt="El escritorio de Hélix: la barra superior, los iconos de Archivos, Notas, Seguridad y Papelera, la ventana de Archivos abierta sobre la de Seguridad, el reloj, el panel del núcleo inmune y el dock, sobre el fondo de la doble hélice." width="1280" height="800">
+      <figcaption>El escritorio de Hélix sobre su propio núcleo, en una máquina virtual (QEMU), el 2026-11-14. Lo dibujan el WebKit y el Python de Ubuntu, sin tocar, sobre la personalidad Linux del núcleo.</figcaption>
+    </figure>
+  </div>
+</header>
+
+<main>
+  <section id="inmune">
+    <div class="wrap">
+      <p class="eyebrow">El sistema inmune</p>
+      <h2>Una ley que no aprende y un motor que no concede</h2>
+      <div class="prose">
+        <p>Como un organismo, Hélix se defiende en dos capas. La innata es la ley: reglas fijas que se cumplen con IA o sin ella. La adaptativa aprende qué es normal en cada máquina y responde por grados ante lo que se aparta.</p>
+      </div>
+      <div class="layers">
+        <div class="layer">
+          <span class="kind">helix-policy · innata</span>
+          <h3>La ley</h3>
+          <p>Reglas legibles y deterministas. Las que el kernel puede expresar se bloquean con LSM-BPF antes de que la llamada surta efecto, solo en los procesos vigilados.</p>
+          <div class="rule">no process can read /etc/shadow</div>
+        </div>
+        <div class="layer">
+          <span class="kind">helix-immune · adaptativa</span>
+          <h3>El motor</h3>
+          <p>Aprende cada programa como un modelo de lenguaje de sus llamadas al sistema (n-gramas, Witten-Bell) y mide en bits cuánto se aparta cada proceso. Tiene memoria de amenazas ya vistas y tolerancia para lo que una persona confirma. Cada medida llega explicada:</p>
+          <div class="rule wrap-rule">strays from self: 7.9 bits of surprise per syscall … Last thing it did: socket → connect → dup2 → execve</div>
+        </div>
+      </div>
+
+      <div class="ladder" aria-label="La respuesta graduada">
+        <ol class="steps">
+          <li class="step"><div class="bar"></div><b>Registrar</b><span>Queda en la auditoría encadenada.</span></li>
+          <li class="step"><div class="bar"></div><b>Vigilar</b><span>Más atención a ese proceso.</span></li>
+          <li class="step"><div class="bar"></div><b>Limitar</b><span>Menos CPU, por su cgroup.</span></li>
+          <li class="step"><div class="bar"></div><b>Aislar</b><span>Congelado en cuarentena, con las pruebas guardadas.</span></li>
+        </ol>
+        <div class="ladder-notes">
+          <p><span class="up">Subir</span> lo puede hacer el motor, y solo con evidencia sostenida. Emite una <code>Escalation</code>, cuyo único constructor exige subir de nivel.</p>
+          <p><span class="down">Bajar</span> solo lo puede pedir una persona. Hace falta una <code>HumanAuthorization</code>, que solo crea el canal de órdenes de personas. Un ataque contra el modelo no abre ninguna puerta.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="medido">
+    <div class="wrap">
+      <p class="eyebrow">Medido</p>
+      <h2>Incluido lo que no salió</h2>
+      <div class="prose">
+        <p>Cada puerta tiene sus criterios escritos antes de medir, y no se mueven después. La fase 1 construyó el sistema inmune sobre Linux con eBPF y lo midió contra ataques reales.</p>
+      </div>
+      <div class="table-box">
+        <table>
+          <thead><tr><th>Puerta</th><th>Contra qué</th><th>Resultado</th><th>Estado</th></tr></thead>
+          <tbody>
+            <tr><td class="gate">1b′</td><td>Laboratorio ampliado<span class="data">nginx, un trabajador y copias de seguridad periódicas</span></td><td class="res"><strong>0 falsos positivos en 60 min</strong> de tráfico no visto (37 405 peticiones). Detecta 5 de 5 ataques y contiene 6 de 6.</td><td><span class="chip ok">Cruzada</span></td></tr>
+            <tr><td class="gate">1b</td><td>Laboratorio eBPF en vivo<span class="data">un servicio vulnerable y 5 ataques reales</span></td><td class="res"><strong>5 de 5 ataques</strong> detectados, 0 falsos positivos en 300 s de tráfico no visto.</td><td><span class="chip ok">Cruzada</span></td></tr>
+            <tr><td class="gate">1a″</td><td>LID-DS 2021<span class="data">un modelo por programa, como trabaja en vivo</span></td><td class="res"><strong>100 % de los ataques</strong> detectados, y como mucho un 0,45 % de falsas alarmas que frenan, en los tres escenarios.</td><td><span class="chip ok">Cumplida</span></td></tr>
+            <tr><td class="gate">1a′</td><td>PLAID<span class="data">datos nuevos, un único modelo general</span></td><td class="res">Pocos falsos positivos (0,35 %), pero solo el <strong>21,5 %</strong> de las trazas de ataque llega a limitar. AUC 0,926.</td><td><span class="chip no">No cruzada</span></td></tr>
+            <tr><td class="gate">1a</td><td>ADFA-LD<span class="data">ataques reales grabados en 2013, un único modelo general</span></td><td class="res">Detecta el 100 % de los ataques, pero los falsos positivos quedan en el <strong>1,05–1,19 %</strong> frente al ≤ 1 % pedido.</td><td><span class="chip no">No cruzada</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">La puerta 1 queda cruzada por cómo trabaja Hélix: offline con 1a″ y en vivo con 1b y 1b′. Con un único modelo general no se cruzó, y eso sigue dicho.</p>
+    </div>
+  </section>
+
+  <section id="nucleo">
+    <div class="wrap">
+      <p class="eyebrow">El núcleo</p>
+      <h2>Un núcleo propio que corre los programas de los demás</h2>
+      <div class="prose">
+        <p>Después de la fase 1 llegó un núcleo híbrido en Rust: los drivers, los ficheros y la pantalla van fuera, como procesos aislados, y la personalidad Linux va dentro. La ley y el sistema inmune corren en el propio núcleo. Su objetivo es <strong>la unificación</strong>: programas y drivers de Linux y de Windows bajo un solo modelo de seguridad, con las mejores ideas de macOS dentro.</p>
+      </div>
+      <ol class="strip" aria-label="Los hitos del núcleo, N1 a N17">
+        <li class="m"><b>N1</b><span>Arranca y se gobierna solo</span></li>
+        <li class="m"><b>N2</b><span>Tareas aisladas</span></li>
+        <li class="m"><b>N3</b><span>Capacidades y sistema inmune dentro</span></li>
+        <li class="m"><b>N4</b><span>Personalidad Linux</span></li>
+        <li class="m"><b>N5</b><span>El disco, fuera del núcleo</span></li>
+        <li class="m"><b>N6</b><span>Linux dinámico, la glibc</span></li>
+        <li class="m"><b>N7</b><span>Procesos, tuberías, señales</span></li>
+        <li class="m"><b>N8</b><span>Hilos y sockets</span></li>
+        <li class="m"><b>N9</b><span>Lo que Wine pide a Linux</span></li>
+        <li class="m"><b>N10</b><span>Programas de Windows</span></li>
+        <li class="m"><b>N11</b><span>El sistema sellado</span></li>
+        <li class="m no"><b>N12</b><span>Pantalla y Wayland propio</span></li>
+        <li class="m built"><b>N13</b><span>El escritorio</span></li>
+        <li class="m todo"><b>N14</b><span>Retirar el andamio Linux</span></li>
+        <li class="m"><b>N15</b><span>La red, fuera del núcleo</span></li>
+        <li class="m todo"><b>N16</b><span>Drivers de Linux y Windows</span></li>
+        <li class="m todo"><b>N17</b><span>La unificación</span></li>
+      </ol>
+      <div class="legend">
+        <span class="chip ok">Cumplido</span>
+        <span class="chip built">Construido, falta su tanda</span>
+        <span class="chip no">Tandas no cumplidas</span>
+        <span class="chip todo">Por hacer</span>
+      </div>
+
+      <div class="facts">
+        <div class="fact"><b>Byte a byte</b><span>El BusyBox de Ubuntu, sin tocar, da en Hélix la misma salida que en Linux 6.8.</span></div>
+        <div class="fact"><b>Windows 10</b><span>Programas de consola de Windows, sobre Wine, dan la misma salida que en Windows 10.</span></div>
+        <div class="fact"><b>Sellado</b><span>El núcleo lleva la raíz del árbol de Merkle de su disco: un byte cambiado da un error, no un dato.</span></div>
+        <div class="fact"><b>84 000 líneas</b><span>De Rust en <code>kernel/</code>, sin ningún paquete de fuera del repositorio.</span></div>
+      </div>
+
+      <div class="pair">
+        <figure>
+          <img src="img/gnome.png" alt="La calculadora de GNOME abierta en el escritorio de Hélix, con la operación 12×34 = 408." width="1280" height="800" loading="lazy">
+        </figure>
+        <div class="prose">
+          <p><strong>La calculadora de GNOME, sin tocar, sobre el núcleo de Hélix.</strong> Corre con su bus y su portapapeles dentro de las ventanas que compone el servidor de pantalla propio.</p>
+          <p>La prueba compara esta foto con la del mismo programa en Linux, con la misma entrada: el SHA-256 de las dos es el mismo.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="sistema">
+    <div class="wrap">
+      <p class="eyebrow">Un sistema de verdad</p>
+      <h2>Lo que se construyó en noviembre</h2>
+      <div class="prose">
+        <p>Cuatro tandas de piezas, cada una con su prueba escrita antes de construirla. Todas pasaron sus pruebas en la pasada final del 21 y 22 de noviembre. Ninguna cuenta como cumplida hasta su tanda medida, con el PC libre.</p>
+      </div>
+      <div class="groups">
+        <div class="group"><h3>Drivers</h3><ul><li>NVMe</li><li>SATA (AHCI)</li><li>e1000</li><li>USB: teclado y ratón</li><li>Memorias FAT32 y exFAT</li><li>PS/2</li><li>virtio-snd</li><li>Intel HD Audio</li></ul></div>
+        <div class="group"><h3>Sistema</h3><ul><li>Gestor de servicios</li><li>API local</li><li>Servidor MCP</li><li>Usuarios sin root</li><li>Pseudoterminales</li><li>Un /home que se guarda</li><li>Apagado por ACPI</li><li>Instalador</li></ul></div>
+        <div class="group"><h3>Escritorio</h3><ul><li>Pantalla de entrada</li><li>Ventanas</li><li>Terminal</li><li>Archivos y Notas</li><li>Ajustes</li><li>Red</li><li>Sonido</li></ul></div>
+        <div class="group"><h3>Programas</h3><ul><li>X11, por Xwayland</li><li>GNOME</li><li>Windows con ventana</li><li>Un navegador por HTTPS</li><li>Paquetes de Ubuntu, con su firma comprobada</li></ul></div>
+      </div>
+      <p class="note">Un agente de IA puede ver el sistema por la API y el servidor MCP, y proponer cambios. Solo una persona los aprueba, en una consola que abre el propio núcleo.</p>
+    </div>
+  </section>
+
+  <section id="limites">
+    <div class="wrap">
+      <p class="eyebrow">Límites</p>
+      <h2>Dichos de frente</h2>
+      <ul class="limits">
+        <li><span><strong>Nada está auditado por terceros.</strong> Las pruebas son las del repositorio.</span></li>
+        <li><span><strong>Todo corre en máquinas virtuales</strong> (QEMU, sin KVM). Llevar el núcleo a un PC de verdad está en marcha.</span></li>
+        <li><span><strong>El laboratorio es sintético:</strong> un servicio, tráfico generado y ataques con guion.</span></li>
+        <li><span><strong>El motor va en un solo hilo:</strong> puntúa unos 3 millones de llamadas por segundo. Por encima, la cola crece.</span></li>
+        <li><span><strong>El kernel bloquea solo lo que puede expresar.</strong> Rutas exactas, directorios y puertos se paran antes de la llamada; los comodines a mitad de ruta y <code>exec</code> siguen siendo reactivos.</span></li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="lic">
+      <div><b>GPL-3.0-or-later</b>El núcleo, el sistema, el escritorio y la documentación.</div>
+      <div><b>MIT o Apache-2.0</b>Las bibliotecas: el motor inmune, la ley y la auditoría.</div>
+      <div><b>GPL-2.0-only</b>El sensor y el enforcer eBPF, como exige el kernel de Linux.</div>
+    </div>
+    <div class="foot">
+      <span>Hélix OS · <a href="https://github.com/Llicklair">Marcos Recio</a> · 2026</span>
+      <a href="https://github.com/Llicklair/helix-os">github.com/Llicklair/helix-os</a>
+    </div>
+  </div>
+</footer>
+</body>
+</html>
