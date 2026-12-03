@@ -25,7 +25,7 @@ status=0
 for mode in online offline; do
   net=()
   [ "$mode" = offline ] && net=(--network none)
-  MSYS_NO_PATHCONV=1 docker run --rm "${net[@]}" -v "$OUT:/out" -v "$K:/k:ro" "$IMAGE" sh -c "
+  MSYS_NO_PATHCONV=1 docker run --rm ${net[@]+"${net[@]}"} -v "$OUT:/out" -v "$K:/k:ro" "$IMAGE" sh -c "
     gcc -O2 -Wall -Wextra -Werror -o /tmp/helix-web /k/helix-web/web.c \$(pkg-config --cflags --libs webkit2gtk-4.1 gtk+-3.0) &&
     python3 -u /k/j1-host.py /out/j1-host/helix-display /tmp/helix-web /out/j1/pki /out/j1-host/$mode $mode" || status=1
 done
