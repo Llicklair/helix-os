@@ -23,6 +23,7 @@ mod heap;
 mod immune;
 mod input;
 mod ipc;
+mod learning;
 mod linux;
 // ampliacion.md, D8: USB sticks.
 mod media;

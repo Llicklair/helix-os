@@ -3,7 +3,8 @@
 //! system calls of every task. No sensor and no bus: the kernel sees each call as it
 //! happens.
 //!
-//! - Learning: each task's calls are kept, by task, until it ends.
+//! - Learning: each task's calls are kept, by task, until it ends (N3, N4); or, for the first
+//!   boot's learning (N14.3, learning.rs), in segments and within a budget (`learn_within`).
 //! - Watching: the engine judges every call, and what it decides is done at once: a
 //!   limited task gets fewer turns, an isolated one none (sched.rs). It only ever tightens.
 //! - The law is checked before a message reaches its channel: sending to channel N is
@@ -19,7 +20,9 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use helix_immune::explain::explain;
-use helix_immune::{Abi, Engine, Escalation, Event, HumanAuthorization, Level, Memory, Settings, train_and_calibrate};
+use helix_immune::{
+    Abi, Engine, Escalation, Event, HumanAuthorization, Level, Memory, Recorder, Settings, codec, train_and_calibrate,
+};
 use helix_policy::{Fact, Policy};
 
 use crate::arch::{Global, without_interrupts};
@@ -27,7 +30,7 @@ use crate::sched::{self, Personality};
 
 enum Mode {
     Off,
-    Learning { open: BTreeMap<u64, (&'static str, Vec<u16>)>, done: Vec<(&'static str, Vec<u16>)> },
+    Learning(Recorder<'static>),
     Watching(Engine),
 }
 
@@ -61,23 +64,68 @@ pub fn set_law(text: &str) -> Result<usize, &'static str> {
 }
 
 /// From now on, the calls of every task of personality `p` are kept, to learn what is
-/// normal.
+/// normal: every call, each task's whole life (N3, N4).
 pub fn learn(p: Personality) {
-    without_interrupts(|| *mode(p) = Mode::Learning { open: BTreeMap::new(), done: Vec::new() });
+    learn_within(p, usize::MAX, usize::MAX);
+}
+
+/// `learn`, with each task's trace closed every `segment` calls and at most `budget` calls kept
+/// (helix-immune's `Recorder`; N14.3).
+pub fn learn_within(p: Personality, segment: usize, budget: usize) {
+    without_interrupts(|| *mode(p) = Mode::Learning(Recorder::new(segment, budget)));
 }
 
 /// Learns from what was kept (the tasks that ended) and calibrates, as `helix learn` does,
 /// then watches. Says how many traces it learned from.
 pub fn watch(p: Personality, settings: &Settings) -> Result<usize, &'static str> {
-    let done = without_interrupts(|| match core::mem::replace(mode(p), Mode::Off) {
-        Mode::Learning { done, .. } => Ok(done),
+    watch_from(p, settings, usize::MAX)
+}
+
+/// `watch`, learning also from the tasks still alive that made at least `min_open` calls (the
+/// first boot's learning: the desktop's tasks never end).
+pub fn watch_from(p: Personality, settings: &Settings, min_open: usize) -> Result<usize, &'static str> {
+    let recorder = without_interrupts(|| match core::mem::replace(mode(p), Mode::Off) {
+        Mode::Learning(recorder) => Ok(recorder),
         _ => Err("not learning"),
     })?;
-    let traces: Vec<(&str, &[u16])> = done.iter().map(|(name, trace)| (*name, trace.as_slice())).collect();
+    let kept = recorder.traces(min_open);
+    let traces: Vec<(&str, &[u16])> = kept.iter().map(|(name, trace)| (*name, trace.as_slice())).collect();
     let (profile, calibration) = train_and_calibrate(abi(p), settings, &traces, &[]);
+    drop(traces);
+    drop(kept);
     let engine = Engine::new(profile, calibration.thresholds, Memory::default(), settings.window);
+    let n = calibration.processes;
     without_interrupts(|| *mode(p) = Mode::Watching(engine));
-    Ok(traces.len())
+    Ok(n)
+}
+
+/// While learning: the calls kept, and whether the budget was reached.
+pub fn learning_kept(p: Personality) -> Option<(usize, bool)> {
+    without_interrupts(|| match mode(p) {
+        Mode::Learning(recorder) => Some((recorder.kept(), recorder.full())),
+        _ => None,
+    })
+}
+
+/// While watching: what the engine learned, as bytes to keep (helix-immune's codec).
+pub fn saved(p: Personality) -> Option<Vec<u8>> {
+    without_interrupts(|| match mode(p) {
+        Mode::Watching(engine) => Some(codec::encode(engine.profile(), engine.thresholds())),
+        _ => None,
+    })
+}
+
+/// Watches from now on with what an earlier boot learned (`saved`'s bytes). Says how many
+/// programs it knows.
+pub fn watch_saved(p: Personality, bytes: &[u8], window: usize) -> Result<usize, codec::Error> {
+    let (profile, thresholds) = codec::decode(bytes)?;
+    if profile.abi != abi(p) {
+        return Err(codec::Error::Invalid);
+    }
+    let programs = profile.programs().count();
+    let engine = Engine::new(profile, thresholds, Memory::default(), window);
+    without_interrupts(|| *mode(p) = Mode::Watching(engine));
+    Ok(programs)
 }
 
 /// The engine of personality `p` stops: it neither learns nor judges from now on.
@@ -116,7 +164,7 @@ fn observe_syscall(id: u64, name: &'static str, nr: u64, p: Personality) {
     let nr = nr.min(u16::MAX as u64) as u16;
     match mode(p) {
         Mode::Off => {}
-        Mode::Learning { open, .. } => open.entry(id).or_insert_with(|| (name, Vec::new())).1.push(nr),
+        Mode::Learning(recorder) => recorder.call(id, name, nr),
         Mode::Watching(engine) => {
             let e = engine.observe(Event::Syscall { pid: id as u32, nr });
             apply(e, p);
@@ -128,11 +176,7 @@ fn observe_syscall(id: u64, name: &'static str, nr: u64, p: Personality) {
 pub fn ended(id: u64, p: Personality) {
     without_interrupts(|| match mode(p) {
         Mode::Off => {}
-        Mode::Learning { open, done } => {
-            if let Some(trace) = open.remove(&id) {
-                done.push(trace);
-            }
-        }
+        Mode::Learning(recorder) => recorder.ended(id),
         Mode::Watching(engine) => {
             engine.observe(Event::Exit { pid: id as u32 });
         }
@@ -232,7 +276,7 @@ pub fn law_rules() -> Vec<alloc::string::String> {
 pub fn mode_name(p: Personality) -> &'static str {
     without_interrupts(|| match mode(p) {
         Mode::Off => "off",
-        Mode::Learning { .. } => "learning",
+        Mode::Learning(_) => "learning",
         Mode::Watching(_) => "watching",
     })
 }

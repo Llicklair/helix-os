@@ -1,0 +1,244 @@
+//! The first boot learns this machine's self (docs/nucleo.md, N14.3), as Hélix Live's hito C did
+//! on Linux: "cada máquina tiene que aprender lo suyo".
+//!
+//! In the boot a person uses (startup.rs, before the system's services start, so that their start
+//! is part of the self), `start` looks on the data volume for what an earlier boot learned:
+//! - there, in `/home/.helix/immune/{linux,helix}` (user 0, 0600): both engines watch with it from
+//!   the first call;
+//! - not there: both engines learn, within a budget (helix-immune's `Recorder`). A kernel thread
+//!   waits for the first person to enter (login.rs), counts `LEARN_SECS` of their use, then trains
+//!   and calibrates each engine, keeps what it learned on the data volume, and watches.
+//!
+//! The law needs no learning: it holds from the first moment either way. Without a data volume
+//! (a test's machine), what is learned holds for this boot only.
+
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+
+use helix_immune::Settings;
+
+use crate::immune;
+use crate::memory;
+use crate::sched::{self, Personality};
+use crate::storage;
+use crate::trap::TICKS;
+
+/// About a second, in timer ticks.
+const SECOND: u64 = 1_907;
+/// Seconds of a person's use learned after they first enter.
+pub const LEARN_SECS: u64 = 120;
+/// A long-lived task's trace closes every this many calls (recorder.rs).
+const SEGMENT: usize = 8_192;
+/// Calls kept by each engine while learning, at most: 2 MiB each, of a 16 MiB heap.
+const BUDGET: usize = 1 << 20;
+/// What a task that is still alive at the end must have done to be learned from.
+const MIN_OPEN: usize = 200;
+const DIR: &[u8] = b"/home/.helix/immune";
+const PERSONALITIES: [(Personality, &[u8]); 2] =
+    [(Personality::Linux, b"/home/.helix/immune/linux"), (Personality::Helix, b"/home/.helix/immune/helix")];
+
+/// Where the first boot's learning is (procfs.rs): off (not the person's boot), loaded (watching
+/// with what an earlier boot learned), waiting (for a person to enter), counting, training, done.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum State {
+    Off,
+    Loaded,
+    Waiting,
+    Counting,
+    Training,
+    Done,
+}
+
+static STATE: AtomicU8 = AtomicU8::new(State::Off as u8);
+/// The tick the learning ends at, once a person entered (0 before).
+static UNTIL: AtomicU64 = AtomicU64::new(0);
+static THREAD: AtomicU64 = AtomicU64::new(0);
+
+pub fn state() -> State {
+    match STATE.load(Ordering::SeqCst) {
+        1 => State::Loaded,
+        2 => State::Waiting,
+        3 => State::Counting,
+        4 => State::Training,
+        5 => State::Done,
+        _ => State::Off,
+    }
+}
+
+fn set(s: State) {
+    STATE.store(s as u8, Ordering::SeqCst);
+}
+
+pub fn name(s: State) -> &'static str {
+    match s {
+        State::Off => "off",
+        State::Loaded => "loaded",
+        State::Waiting => "waiting",
+        State::Counting => "counting",
+        State::Training => "training",
+        State::Done => "done",
+    }
+}
+
+/// Seconds of learning left, while counting.
+pub fn left() -> u64 {
+    let until = UNTIL.load(Ordering::SeqCst);
+    if state() != State::Counting || until == 0 {
+        return 0;
+    }
+    until.saturating_sub(TICKS.load(Ordering::Relaxed)).div_ceil(SECOND)
+}
+
+/// The settings both engines learn and watch with.
+fn settings() -> Settings {
+    Settings::default()
+}
+
+/// In the person's boot, before the system's services: watch with what was learned, or learn.
+pub fn start() {
+    let mut loaded = 0;
+    for (p, path) in PERSONALITIES {
+        match read(path).map(|bytes| immune::watch_saved(p, &bytes, settings().window)) {
+            Some(Ok(programs)) => {
+                loaded += 1;
+                kprintln!("HELIX-IMMUNE: {p:?}: watching with what this machine learned ({programs} programs)");
+            }
+            Some(Err(why)) => kprintln!("HELIX-IMMUNE: {p:?}: what was kept cannot be read ({why:?}): learning again"),
+            None => {}
+        }
+    }
+    if loaded == PERSONALITIES.len() {
+        set(State::Loaded);
+        return;
+    }
+    // Both learn again, together: one engine's self without the other's would be half a machine.
+    for (p, _) in PERSONALITIES {
+        immune::learn_within(p, SEGMENT, BUDGET);
+    }
+    set(State::Waiting);
+    kprintln!("HELIX-IMMUNE: the first boot: learning this machine's self, {LEARN_SECS} s after a person enters");
+    if let Some(t) = sched::spawn_kernel("learning", keeper, 0, false) {
+        THREAD.store(t, Ordering::SeqCst);
+    }
+}
+
+/// A person (`uid` 1000 or above) entered (login.rs): the count starts, the first time.
+pub fn entered(uid: u32) {
+    if uid >= 1000 && state() == State::Waiting {
+        UNTIL.store(TICKS.load(Ordering::Relaxed) + LEARN_SECS * SECOND, Ordering::SeqCst);
+        set(State::Counting);
+        if let t @ 1.. = THREAD.load(Ordering::SeqCst) {
+            sched::wake_thread(t);
+        }
+    }
+}
+
+extern "sysv64" fn keeper(_: u64) -> ! {
+    while state() == State::Waiting {
+        sched::nap(10 * SECOND, || state() != State::Waiting);
+    }
+    while TICKS.load(Ordering::Relaxed) < UNTIL.load(Ordering::SeqCst) {
+        sched::nap(SECOND, || false);
+    }
+    set(State::Training);
+    let heap = crate::heap::free_bytes();
+    let mut kept = Vec::new();
+    for (p, path) in PERSONALITIES {
+        let (calls, full) = immune::learning_kept(p).unwrap_or((0, false));
+        match immune::watch_from(p, &settings(), MIN_OPEN) {
+            Ok(traces) => {
+                kprintln!(
+                    "HELIX-IMMUNE: {p:?}: learned {calls} calls in {traces} traces{}; watching",
+                    if full { " (the budget was reached)" } else { "" }
+                );
+                if let Some(bytes) = immune::saved(p) {
+                    kept.push((path, bytes));
+                }
+            }
+            Err(why) => kprintln!("HELIX-IMMUNE: {p:?}: {why}"),
+        }
+    }
+    kprintln!(
+        "HELIX-IMMUNE: heap free {} KiB before training, {} KiB after",
+        heap / 1024,
+        crate::heap::free_bytes() / 1024
+    );
+    if storage::data_volume() {
+        mkdir(b"/home/.helix");
+        mkdir(DIR);
+        let mut all = true;
+        for (path, bytes) in &kept {
+            all &= write(path, bytes);
+        }
+        sync();
+        kprintln!(
+            "HELIX-IMMUNE: what was learned is kept in /home/.helix/immune{}",
+            if all { "" } else { " (not all of it)" }
+        );
+    } else {
+        kprintln!("HELIX-IMMUNE: no data volume: what was learned holds for this boot only");
+    }
+    set(State::Done);
+    loop {
+        sched::nap(3600 * SECOND, || false);
+    }
+}
+
+/// The whole file at `path` of the data volume, if there.
+fn read(path: &[u8]) -> Option<Vec<u8>> {
+    if !storage::data_volume() {
+        return None;
+    }
+    let (frames, attributes, _) = storage::read_file(path).ok()?;
+    let mut bytes = Vec::with_capacity(attributes.size as usize);
+    let mut left = attributes.size as usize;
+    for &frame in &frames {
+        let n = left.min(4096);
+        bytes.extend_from_slice(unsafe { core::slice::from_raw_parts(memory::virt(frame), n) });
+        left -= n;
+    }
+    storage::drop_file(frames);
+    (left == 0).then_some(bytes)
+}
+
+fn call(op: u8, handle: u64, position: u64, length: u64, path: Option<&[u8]>, data: &[u8]) -> i64 {
+    use storage::protocol::Request;
+    let r = Request { op, slot: 0, tag: 0, handle, position, length, path: 0, confined: 0, cred: 0 };
+    match storage::call_with(r, path, data) {
+        Ok((n, slot)) => {
+            storage::free(slot);
+            n
+        }
+        Err(_) => -5,
+    }
+}
+
+/// A folder of user 0, 0700 (as clock.rs and net.rs keep theirs).
+fn mkdir(path: &[u8]) {
+    use storage::protocol::op;
+    call(op::MKDIR, 0, 0o700, 0, Some(path), &[]);
+    call(op::CHOWN, 0, 0, 0, Some(path), &[]);
+}
+
+/// `bytes` as the whole file `path`, of user 0 and 0600, a slot's data at a time.
+fn write(path: &[u8], bytes: &[u8]) -> bool {
+    use storage::protocol::op;
+    let handle = call(op::CREATE, 0, 0o600, 1 | 0o100 | 0o1000, Some(path), &[]);
+    if handle < 0 {
+        return false;
+    }
+    let mut ok = true;
+    for (i, chunk) in bytes.chunks(storage::protocol::SLOT_DATA).enumerate() {
+        let at = (i * storage::protocol::SLOT_DATA) as u64;
+        ok &= call(op::WRITE, handle as u64, at, chunk.len() as u64, None, chunk) == chunk.len() as i64;
+    }
+    call(op::CLOSE, handle as u64, 0, 0, None, &[]);
+    call(op::CHOWN, 0, 0, 0, Some(path), &[]);
+    call(op::CHMOD, 0, 0o600, 0, Some(path), &[]);
+    ok
+}
+
+fn sync() {
+    call(storage::protocol::op::SYNC, 0, 0, 0, None, &[]);
+}

@@ -269,6 +269,14 @@ fn helix_file(file: &[u8]) -> Vec<u8> {
         b"immune" => {
             out += &format!("linux {}\n", crate::immune::mode_name(Personality::Linux));
             out += &format!("helix {}\n", crate::immune::mode_name(Personality::Helix));
+            // N14.3: the first boot's learning, and the seconds of it left; the calls kept so far.
+            let learning = crate::learning::state();
+            out += &format!("learn {} {}\n", crate::learning::name(learning), crate::learning::left());
+            for (name, p) in [("linux", Personality::Linux), ("helix", Personality::Helix)] {
+                if let Some((calls, full)) = crate::immune::learning_kept(p) {
+                    out += &format!("kept {name} {calls}{}\n", if full { " full" } else { "" });
+                }
+            }
             out += "# level id name level\n";
             for (id, level) in crate::immune::levels() {
                 let name = sched::name_of(id).unwrap_or("-");
