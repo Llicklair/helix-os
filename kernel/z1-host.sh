@@ -11,6 +11,9 @@
 #       mkdir -p kernel/out/z1-before && git archive <commit> ui | tar -x -C kernel/out/z1-before
 #   Z1_CPU=5 Z1_IDLE=60 bash kernel/z1-host.sh
 set -euo pipefail
+# On an ARM machine (an Apple Silicon Mac, AGENTS.md), the images are amd64: they install x86
+# packages and run x86 programs, by Rosetta.
+case "$(uname -m)" in arm64 | aarch64) export DOCKER_DEFAULT_PLATFORM="${DOCKER_DEFAULT_PLATFORM:-linux/amd64}" ;; esac
 # Z1_BEFORE: another ui/ folder (the one before a change), for the variants "before" and "calm-before".
 BEFORE=()
 [ -n "${Z1_BEFORE:-}" ] && BEFORE=(-v "$(cd "$Z1_BEFORE" && (pwd -W 2> /dev/null || pwd)):/before:ro")

@@ -6,6 +6,9 @@
 # one without (no default route: «Sin conexión»). The screenshots and logs go to out/j1-host/.
 #   bash kernel/j1-host.sh            (from the repository; Docker)
 set -euo pipefail
+# On an ARM machine (an Apple Silicon Mac, AGENTS.md), the images are amd64: they install x86
+# packages and run x86 programs, by Rosetta.
+case "$(uname -m)" in arm64 | aarch64) export DOCKER_DEFAULT_PLATFORM="${DOCKER_DEFAULT_PLATFORM:-linux/amd64}" ;; esac
 HERE=$(cd "$(dirname "$0")" && pwd)
 cd "$HERE"
 IMAGE=helix-c1-desktop

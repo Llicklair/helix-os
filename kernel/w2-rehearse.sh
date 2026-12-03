@@ -7,6 +7,9 @@
 # made the disk (kernel/out/n13-root and the packages).
 #   bash kernel/w2-rehearse.sh        (from the repository; Docker)
 set -euo pipefail
+# On an ARM machine (an Apple Silicon Mac, AGENTS.md), the images are amd64: they install x86
+# packages and run x86 programs, by Rosetta.
+case "$(uname -m)" in arm64 | aarch64) export DOCKER_DEFAULT_PLATFORM="${DOCKER_DEFAULT_PLATFORM:-linux/amd64}" ;; esac
 HERE=$(cd "$(dirname "$0")" && pwd)
 cd "$HERE"
 mkdir -p out/w2-rehearse

@@ -93,6 +93,20 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
 
 ## Cosas que no son obvias
 
+- **En un Mac con Apple Silicon** (el ordenador de desarrollo desde el 2026-12-03; antes, un PC con
+  Windows 10 y Git Bash):
+  - Los guiones del anfitrión que usan Docker (`kernel/run.sh`, `kernel/*-host.sh`, `os/os.sh`)
+    piden imágenes amd64 (`DOCKER_DEFAULT_PLATFORM=linux/amd64`), que corren con Rosetta: instalan
+    paquetes de x86 y ejecutan programas de x86.
+  - Donde los comandos de arriba dicen `$(pwd -W)`, en el Mac es `$(pwd)`, y `MSYS_NO_PATHCONV`
+    sobra.
+  - Lo que se compila en el anfitrión y se prueba en él tiene que compilar también en ARM: el código
+    de x86 va tras `#[cfg(target_arch = "x86_64")]` (como `sha_ni` en `helix-user/src/sha256.rs`).
+  - Una medida con tiempos (ciclos, segundos) hecha en el Mac no se compara con las del PC en el que
+    se fijó su criterio.
+  - El laboratorio eBPF (`lab/lab.sh`) no se ha probado en el Mac. El kernel de Docker es ARM, y
+    las llamadas al sistema de un programa x86 que corre con Rosetta le llegan ya traducidas a las
+    de ARM.
 - El núcleo de Hélix (`kernel/`):
   - Es un espacio de trabajo aparte: nada de ahí compila para el host. Se compila desde
     `kernel/` (su `.cargo/config.toml` pone el modelo de código del núcleo).

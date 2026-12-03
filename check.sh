@@ -85,7 +85,9 @@ reviewed="block-buffer cfg-if cpufeatures crypto-common digest generic-array hel
 helix-policy itoa libm memchr proc-macro2 quote serde serde_core serde_derive serde_json sha2 syn typenum
 unicode-ident zmij"
 bad=0
-for dep in $(cargo tree --workspace -e normal --prefix none --no-dedupe | sed 's/ (.*//; s/ v[0-9].*//' | sort -u); do
+# The binary that ships is x86_64 Linux (musl): its tree, whatever the host. On an ARM host,
+# cpufeatures pulls in libc for its own CPU detection, which no Hélix binary is built with.
+for dep in $(cargo tree --workspace -e normal --prefix none --no-dedupe --target x86_64-unknown-linux-musl | sed 's/ (.*//; s/ v[0-9].*//' | sort -u); do
   case " $(echo $reviewed) " in
     *" $dep "*) ;;
     *) echo "  dependency not reviewed for R9: $dep"; bad=1 ;;

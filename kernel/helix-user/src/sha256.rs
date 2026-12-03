@@ -134,6 +134,7 @@ impl Sha256 {
 /// answer (FIPS 180-4's "abc") is checked against the plain code; if it differs, the plain code
 /// is used. Ring 3 has the SSE registers as its own (the kernel gives them at first use), and no
 /// Rust code of this target uses them, so the assembly may.
+#[cfg(target_arch = "x86_64")]
 mod sha_ni {
     use core::sync::atomic::{AtomicU8, Ordering};
 
@@ -320,6 +321,21 @@ mod sha_ni {
                 options(nostack),
             );
         }
+    }
+}
+
+/// Off x86_64 there are no such instructions: the host tests of the programs that include this
+/// file (helix-get, helix-install, fat), on an ARM machine, always hash in plain Rust.
+#[cfg(not(target_arch = "x86_64"))]
+mod sha_ni {
+    pub fn refuse() {}
+
+    pub fn usable() -> bool {
+        false
+    }
+
+    pub unsafe fn compress(_: &mut [u32; 8], _: &[u8]) {
+        unreachable!("usable() is false off x86_64")
     }
 }
 
