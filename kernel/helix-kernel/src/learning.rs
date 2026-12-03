@@ -91,9 +91,14 @@ pub fn left() -> u64 {
     until.saturating_sub(TICKS.load(Ordering::Relaxed)).div_ceil(SECOND)
 }
 
-/// The settings both engines learn and watch with.
+/// The settings both engines learn and watch with: the lab's, stricter above `log` (N14.4: a
+/// person's desktop has no false alarm above it). The first development boot (2026-12-03) took
+/// WebKitNetworkProcess to `watch` for one call at 3.0 bits (threshold 2.9): with the lab's
+/// evidence, `watch` takes a single call, and 2 % of the normal traces may reach it. Here `watch`
+/// takes 10 calls in a row and 0.5 %, `limit` 30 and `isolate` 60: an attack is sustained (a
+/// reverse shell's sequence again and again), a desktop's blip is not.
 fn settings() -> Settings {
-    Settings::default()
+    Settings { evidence: [1, 10, 30, 60], false_rate: [0.05, 0.005, 0.001, 0.0005], ..Settings::default() }
 }
 
 /// In the person's boot, before the system's services: watch with what was learned, or learn.

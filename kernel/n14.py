@@ -35,6 +35,14 @@ def wait_for(p, what, seconds):
     return False
 
 
+def serial_text(p):
+    """The serial port as UTF-8 (the kernel's arrows, «→»; b1.text reads it as Latin-1)."""
+    try:
+        return open(p.serial, "rb").read().decode("utf-8", "replace").replace("\r", "")
+    except OSError:
+        return ""
+
+
 def greeter(p, seconds):
     end = time.time() + seconds
     while time.time() < end:
@@ -99,7 +107,7 @@ def second(p, seconds, image=False):
     p.check("the next boot watches with what was kept",
             wait_for(p, "HELIX-IMMUNE: Linux: watching with what this machine learned", 600))
     p.check("the greeter", greeter(p, 1800))
-    before = len(re.findall(r"HELIX-KERNEL: immune:", text(p.serial)))
+    before = len(re.findall(r"HELIX-KERNEL: immune:", serial_text(p)))
     (enter_as_marta if image else enter_as_ana)(p)
     press(p.q, "tab")
     press(p.q, "ret")
@@ -114,13 +122,38 @@ def second(p, seconds, image=False):
     time.sleep(5)
     time.sleep(max(0, min(180, seconds - (time.time() - t0) - 60)))
     p.picture("-after")
-    said = [line for line in text(p.serial).replace("\r", "").splitlines() if "HELIX-KERNEL: immune:" in line]
+    said = [line for line in serial_text(p).splitlines() if "HELIX-KERNEL: immune:" in line]
     after = said[before:]
     above_log = [line for line in after if re.search(r"→ (watch|limit|isolate)", line)]
     for line in after:
         print(f"[n14] {line.strip()}", flush=True)
-    p.check("N14.4 (development): nobody above log while ana uses the desktop", not above_log,
+    p.check("N14.4 (development): nobody above log while the person uses the desktop", not above_log,
             f"({len(after)} escalations, {len(above_log)} above log)")
+    # N14.5 (development): an intruder from the Terminal, in the background so that its shell
+    # stays free when the intruder is frozen.
+    marks = len(serial_text(p).splitlines())
+    press(p.q, "meta_l")
+    time.sleep(4)
+    type_text(p.q, "terminal\n")
+    time.sleep(30)
+    type_text(p.q, "linux-check intruso shell &\n")
+    time.sleep(60)
+    type_text(p.q, "linux-check intruso shadow &\n")
+    time.sleep(30)
+    p.picture("-intruder")
+    new = serial_text(p).splitlines()[marks:]
+    blocked = [line for line in new if "law: `linux-check` reading /etc/shadow BLOCKED" in line]
+    shell = [line for line in new if "HELIX-KERNEL: immune:" in line and "linux-check" in line
+             and re.search(r"→ (watch|limit|isolate)", line)]
+    for line in blocked + shell:
+        print(f"[n14] {line.strip()}", flush=True)
+    p.check("N14.5 (development): the law blocks reading /etc/shadow", bool(blocked))
+    p.check("N14.5 (development): the engine escalates the reverse shell", bool(shell))
+    # The desktop still answers: the start menu opens and closes.
+    press(p.q, "meta_l")
+    time.sleep(6)
+    p.picture("-still")
+    press(p.q, "esc")
 
 
 def main(boot, qmp, serial, folder, seconds):
