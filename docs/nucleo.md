@@ -3212,6 +3212,78 @@ Falta la tanda: E3, E7 y E8, con el PC libre. E7 no se cumple en esta pasada: en
 completo (`RUNS=1`), todo pasa menos M11.1, la medida de la mejora 11 (su nota, abajo), y M12.3, que
 cae con ella.
 
+## Hito N14 · se retira el andamio: Hélix, sin Linux debajo (fijado el 2026-12-03, antes de construirlo)
+
+El 2026-12-03, con Hélix ya público, Marcos pidió seguir por N14, y desde un Mac con Apple Silicon
+(QEMU sin KVM, con las imágenes amd64 de Docker por Rosetta: `AGENTS.md`). Hasta hoy, lo que una
+persona arranca es Hélix Live (`os/`), sobre el núcleo Linux de Ubuntu. N14 lo cambia por Hélix
+sobre su propio núcleo.
+
+**Lo que ya hay** (piezas construidas, sin su tanda): el arranque del sistema hasta la pantalla de
+entrada (B1), las sesiones (L1), el escritorio (N13), las cuentas (U1, U2), el instalador (I1), el
+apagado (E1) y los ajustes (S2).
+
+**Lo que falta**, mirado en el código antes de fijar esto:
+- **No hay una imagen que una persona arranque.** Las pruebas arrancan una carpeta de arranque
+  (`fat:rw` de QEMU) y un `disk.img` aparte, y solo `b1.sh` y `preview.sh` ponen `system.boot`.
+- **El sistema inmune está apagado en el arranque del sistema** (`startup.rs`, `immune::stop` de
+  las dos personalidades), y lo aprendido no se guarda en ningún sitio.
+- **El motor aprende de las tareas que terminan.** Los procesos del escritorio no terminan, así que
+  no enseñarían nada, y lo aprendido crece sin límite.
+- **El escritorio no está conectado.** `helix-session` arranca `serve.py` sin `--control`, y el panel
+  de Seguridad dice «No estoy conectado». `/proc/helix/immune` da el modo y el nivel de cada tarea;
+  las explicaciones solo salen por el puerto serie.
+- **Apagar no guarda.** Nada hace `sync` antes de S5: lo escrito desde el último commit de la capa se
+  pierde (E1 lo dejó fuera).
+- **Las cuentas de prueba** (`helix` y `ana`, con contraseñas conocidas) van en el disco que instala
+  I1.
+
+**Diseño**:
+- **Una imagen**, `kernel/n14-image.sh` → `out/helix.img`: una GPT con la partición de arranque (el
+  cargador, el núcleo con su sello y `system.boot`), el disco sellado y un volumen de datos vacío.
+  La hace `helix-install --image`, el mismo código que instala. Ni un núcleo Linux ni ningún
+  programa que el disco sellado no liste.
+- **El primer arranque, sin cuentas**: con el volumen de datos vacío, la pantalla de entrada abre el
+  asistente del primer arranque (hito I), que pide el nombre y la contraseña y crea la cuenta de la
+  persona (U2). La primera cuenta no necesita aprobación: no hay nadie más, y quien está delante es
+  quien la crea.
+- **El sistema inmune, encendido**: la ley bloquea desde el primer momento. En el primer arranque,
+  los dos motores aprenden durante una ventana fija de uso (como el hito C: 120 s desde que se abre
+  el escritorio). El motor aprende también de las tareas que siguen vivas, por ventanas de sus
+  llamadas, con un límite fijo de memoria. Después guarda lo aprendido en
+  `/home/.helix/immune` (del usuario 0, en un formato propio: el núcleo compila el motor sin
+  `serde`) y vigila. Los arranques siguientes cargan lo guardado y vigilan desde el principio.
+- **El escritorio, conectado**: un `serve_immune.py` lee `/proc/helix` y rellena `/state` con lo
+  que el panel ya sabe pintar. Las explicaciones de las escaladas pasan a `/proc/helix/immune` (líneas
+  nuevas en un fichero que ya existe: SYS.5 cuenta 8 ficheros). Relajar una medida sigue siendo solo
+  de la persona (R3): el panel propone y la consola de la persona aprueba (P1).
+- **Apagar guarda**: el gestor del sistema hace `sync` del volumen de datos antes de pedir S5 o el
+  reinicio.
+
+En QEMU con OVMF, sin KVM:
+
+| # | Criterio |
+|---|---|
+| N14.1 | **Una sola imagen, sin Linux.** QEMU arranca `helix.img` sin ningún otro disco ni carpeta. En la imagen no hay un núcleo Linux, ni una cuenta con contraseña conocida, ni un fichero de arranque de prueba. Hecha dos veces desde el mismo commit, es la misma byte a byte |
+| N14.2 | **El primer arranque.** Sin cuentas, sale el asistente. Con un nombre y una contraseña nuevos, crea la cuenta y abre su escritorio. Al arrancar otra vez sale la pantalla de entrada con esa persona, y entra con su contraseña |
+| N14.3 | **Aprende en su primer arranque.** Mientras aprende, `/proc/helix/immune` dice `learning` y cuánto le falta. Al acabar dice `watching`, y `/home/.helix/immune` existe. En el arranque siguiente vigila desde el principio, sin volver a aprender. La memoria de lo aprendido no pasa de su límite |
+| N14.4 | **Sin falsas alarmas.** Tras aprender, con la entrada de E2 de N13 (abrir Archivos, escribir «hola» en la nota), bloquear y desbloquear, y cerrar sesión y volver a entrar, en el primer arranque y en dos más: ningún proceso pasa de «registrar». Y hubo actividad: el proceso web y `serve.py` hicieron llamadas durante la prueba, y ninguno quedó congelado |
+| N14.5 | **Ve lo ajeno.** Mientras vigila, un programa del disco sellado hace lo que no hizo al aprender: leer `/etc/shadow` (la ley lo bloquea antes de la llamada) y, aparte, la secuencia de una shell inversa contra 127.0.0.1 (el motor la escala). Cada uno, con su explicación. El escritorio sigue respondiendo |
+| N14.6 | **El escritorio lo enseña.** El panel de Seguridad y el «Núcleo inmune» ya no dicen «No estoy conectado». Dicen si aprende o vigila, cuántas llamadas ha visto y cuántas ha bloqueado la ley. Tras N14.5 enseñan las dos medidas con la misma explicación que da el núcleo |
+| N14.7 | **Se instala desde el escritorio.** Desde la sesión de la persona, «Instalar Hélix» instala en un segundo disco vacío, con la aprobación de la persona en su consola (P1). Se apaga, se quita `helix.img`, y el disco instalado arranca solo, sin fichero de prueba, en la pantalla de entrada con la persona que dio el instalador. Su primer arranque aprende, como en N14.3 |
+| N14.8 | **Se apaga sin perder nada.** «Apagar» desde el menú de inicio, por el gestor de la sesión: QEMU termina con el evento `SHUTDOWN` de QMP, y lo escrito en la nota justo antes está en el arranque siguiente. Lo mismo con «Reiniciar» |
+| N14.9 | **Lo demás, igual.** N1 a N11, N15 y las mejoras 6 a 12 pasan en los arranques normales, y las pruebas de B1, L1, U2, I1, E1 y S2 siguen pasando |
+| N14.10 | **Medido**, en el Mac: lo que tarda el primer arranque hasta el asistente y hasta el escritorio; un arranque normal hasta la pantalla de entrada; la memoria de lo aprendido; y el coste de vigilar, con la carga del escritorio con y sin el sistema inmune. No se compara con medidas del PC |
+
+**Lo que N14 no cubre, y se dice**:
+- **Actualizar con dos ranuras y volver atrás, el arranque verificado con las claves de la persona y
+  el rescate** (los hitos J, K y M de Hélix Live). Son otros hitos, después de N14.
+- **Instalar en NVMe o SATA, y hardware de verdad** (mejora 14). Solo virtio, como I1.
+- **Varias CPUs** (mejora 13).
+- **Suspender y el botón de encendido.**
+- **Hélix Live y el laboratorio eBPF** (`os/`, `lab/`) se quedan en el repositorio como la fase 1,
+  pero dejan de ser el sistema que se arranca.
+
 ## Hito N15 · la red: un driver y una pila propios, fuera del núcleo (fijado el 2026-11-06, antes de construirlo)
 
 El 2026-11-06 Marcos pidió avanzar con lo que más le falta al núcleo para ser un sistema operativo
