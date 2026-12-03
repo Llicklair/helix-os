@@ -244,7 +244,7 @@ EOF
 docker build -q -t helix-os-builder -f ../os/Dockerfile.builder ../os > /dev/null
 # The disk first (hito N11): the kernel carries its seal.
 MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA256="$BUSYBOX_SHA256" \
-  -e LIBC_DEB="$LIBC_DEB" -e COREUTILS_DEB="$COREUTILS_DEB" -e LIBSSL_DEB="$LIBSSL_DEB" \
+  -e LIBC_DEB="$LIBC_DEB" -e COREUTILS_DEB="$COREUTILS_DEB" -e LIBSSL_DEB="$LIBSSL_DEB" -e IMAGE="${IMAGE:-0}" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" helix-os-builder bash -c '
   set -o pipefail
   dpkg-deb --fsys-tarfile "/out/busybox/$BUSYBOX_DEB" | tar -xO ./usr/bin/busybox > /out/esp/HELIX/PROGRAMS/busybox
@@ -337,6 +337,12 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   rm -rf /out/n13-root && cp -a /tmp/n13 /out/n13-root \
     && tar -C /out/n12-root -cf - . | tar -C /out/n13-root -xf - --keep-directory-symlink \
     && cp /tmp/wine/etc/passwd /tmp/wine/etc/group /out/n13-root/etc/ || exit 1
+  # N14.1 (IMAGE=1): the image a person boots has no account with a known password, only the
+  # system s own; its first boot makes the first person (N14.2).
+  if [ "$IMAGE" = 1 ]; then
+    python3 /k/accounts.py --system-only /tmp/wine/etc && cp /tmp/wine/etc/passwd /tmp/wine/etc/group /out/n13-root/etc/ || exit 1
+    echo "[kernel] the image: only the system s account"
+  fi
   # Hito N15: the tree of the network test (kernel/n15-tree.sh): Python, BusyBox, the steps, what
   # httpd serves and the names, on the disk only, as for N13. Its Linux (kernel/n15.sh) gets the
   # same tree.
@@ -374,12 +380,22 @@ HELIX_KERNEL_ELF="$HERE/target/unsealed/x86_64-unknown-none/release/helix-kernel
   cargo build -q --release -p helix-boot --target x86_64-unknown-uefi --target-dir target/unsealed
 mkdir -p out/unsealed
 cp target/unsealed/x86_64-unknown-uefi/release/helix-boot.efi out/unsealed/BOOTX64.EFI
+# N14.1 (IMAGE=1): the image a person boots, out/helix.img: a GPT with the boot partition (the loader
+# with the sealed kernel inside, and system.boot), the sealed disk and an empty data volume, made by
+# the installer's own code with nobody on it and a fixed seed (the same bytes every time).
+if [ "${IMAGE:-0}" = 1 ]; then
+  rm -f out/helix.img
+  MSYS_NO_PATHCONV=1 docker run --rm -v "$HERE/out:/out" helix-os-builder \
+    /out/helix-install --image /out/helix.img --size $((2 << 30)) --system-image /out/disk.img \
+      --loader /out/esp/EFI/BOOT/BOOTX64.EFI --no-person --seed 14 | grep -v "^I1 \(system\|verify\) " || exit 1
+  echo "[kernel] the image: out/helix.img, SHA-256 $(sha256sum < out/helix.img | cut -d" " -f1)"
+fi
 
 status=0
 # The preview (kernel/preview.sh): its page, on this machine only, and a name to stop it by.
 PREVIEW=()
 [ "${ONLY:-}" = PREVIEW ] && PREVIEW=(--name helix-os-preview -p 127.0.0.1:8080:8080)
-MSYS_NO_PATHCONV=1 docker run --rm ${PREVIEW[@]+"${PREVIEW[@]}"} -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D7_TIMEOUT="${D7_TIMEOUT:-1800}" -e D6_TIMEOUT="${D6_TIMEOUT:-1800}" -e D8_TIMEOUT="${D8_TIMEOUT:-1800}" -e V1_TIMEOUT="${V1_TIMEOUT:-1800}" -e U1_TIMEOUT="${U1_TIMEOUT:-1800}" -e A1_TIMEOUT="${A1_TIMEOUT:-1800}" -e A3_TIMEOUT="${A3_TIMEOUT:-3600}" -e R1_TIMEOUT="${R1_TIMEOUT:-1800}" -e R2_TIMEOUT="${R2_TIMEOUT:-1800}" -e S2_TIMEOUT="${S2_TIMEOUT:-1800}" -e B1_TIMEOUT="${B1_TIMEOUT:-3600}" -e L1_TIMEOUT="${L1_TIMEOUT:-7200}" -e U2_TIMEOUT="${U2_TIMEOUT:-7200}" -e F1_TIMEOUT="${F1_TIMEOUT:-7200}" -e I1_TIMEOUT="${I1_TIMEOUT:-3600}" -e C1_TIMEOUT="${C1_TIMEOUT:-7200}" -e C1_HELIX_ONLY="${C1_HELIX_ONLY:-0}" -e O1_TIMEOUT="${O1_TIMEOUT:-7200}" -e O1_HELIX_ONLY="${O1_HELIX_ONLY:-0}" -e O1_LINUX_ONLY="${O1_LINUX_ONLY:-0}" -e O1_MEMORY="${O1_MEMORY:-2048}" -e X1_TIMEOUT="${X1_TIMEOUT:-7200}" -e X1_HELIX_ONLY="${X1_HELIX_ONLY:-0}" -e PREVIEW_MODE="${PREVIEW_MODE:-system}" -e D5_TRACE="${D5_TRACE:-0}" -e D4_TIMEOUT="${D4_TIMEOUT:-1800}" -e H1_TIMEOUT="${H1_TIMEOUT:-1800}" -e P1_TIMEOUT="${P1_TIMEOUT:-1800}" -e PIECE="${PIECE:-}" -e RUN="${RUN:-}" -e K1_TIMEOUT="${K1_TIMEOUT:-1800}" -e E1_TIMEOUT="${E1_TIMEOUT:-1800}" -e W2_TIMEOUT="${W2_TIMEOUT:-7200}" -e W2_HELIX_ONLY="${W2_HELIX_ONLY:-0}" -e J1_TIMEOUT="${J1_TIMEOUT:-7200}" -e J1_HELIX_ONLY="${J1_HELIX_ONLY:-0}" -e SOUND_DEB="$SOUND_DEB" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
+MSYS_NO_PATHCONV=1 docker run --rm ${PREVIEW[@]+"${PREVIEW[@]}"} -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e IMAGE="${IMAGE:-0}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D7_TIMEOUT="${D7_TIMEOUT:-1800}" -e D6_TIMEOUT="${D6_TIMEOUT:-1800}" -e D8_TIMEOUT="${D8_TIMEOUT:-1800}" -e V1_TIMEOUT="${V1_TIMEOUT:-1800}" -e U1_TIMEOUT="${U1_TIMEOUT:-1800}" -e A1_TIMEOUT="${A1_TIMEOUT:-1800}" -e A3_TIMEOUT="${A3_TIMEOUT:-3600}" -e R1_TIMEOUT="${R1_TIMEOUT:-1800}" -e R2_TIMEOUT="${R2_TIMEOUT:-1800}" -e S2_TIMEOUT="${S2_TIMEOUT:-1800}" -e B1_TIMEOUT="${B1_TIMEOUT:-3600}" -e L1_TIMEOUT="${L1_TIMEOUT:-7200}" -e U2_TIMEOUT="${U2_TIMEOUT:-7200}" -e F1_TIMEOUT="${F1_TIMEOUT:-7200}" -e I1_TIMEOUT="${I1_TIMEOUT:-3600}" -e C1_TIMEOUT="${C1_TIMEOUT:-7200}" -e C1_HELIX_ONLY="${C1_HELIX_ONLY:-0}" -e O1_TIMEOUT="${O1_TIMEOUT:-7200}" -e O1_HELIX_ONLY="${O1_HELIX_ONLY:-0}" -e O1_LINUX_ONLY="${O1_LINUX_ONLY:-0}" -e O1_MEMORY="${O1_MEMORY:-2048}" -e X1_TIMEOUT="${X1_TIMEOUT:-7200}" -e X1_HELIX_ONLY="${X1_HELIX_ONLY:-0}" -e PREVIEW_MODE="${PREVIEW_MODE:-system}" -e D5_TRACE="${D5_TRACE:-0}" -e D4_TIMEOUT="${D4_TIMEOUT:-1800}" -e H1_TIMEOUT="${H1_TIMEOUT:-1800}" -e P1_TIMEOUT="${P1_TIMEOUT:-1800}" -e PIECE="${PIECE:-}" -e RUN="${RUN:-}" -e K1_TIMEOUT="${K1_TIMEOUT:-1800}" -e E1_TIMEOUT="${E1_TIMEOUT:-1800}" -e W2_TIMEOUT="${W2_TIMEOUT:-7200}" -e W2_HELIX_ONLY="${W2_HELIX_ONLY:-0}" -e J1_TIMEOUT="${J1_TIMEOUT:-7200}" -e J1_HELIX_ONLY="${J1_HELIX_ONLY:-0}" -e SOUND_DEB="$SOUND_DEB" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
   -e Z1_L1="${Z1_L1:-1}" -e WAKES_TIMEOUT="${WAKES_TIMEOUT:-3600}" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
   set -o pipefail

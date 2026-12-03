@@ -9,6 +9,9 @@
 #      use later the kernel trains, keeps what it learned in /home/.helix/immune and watches;
 #   2. the next boot watches from the start with what was kept; ana enters and uses the desktop,
 #      and every escalation is counted (N14.4: none above "log").
+# With IMAGE=1 (kernel/run.sh made out/helix.img), the two boots are of the image a person boots,
+# alone (N14.1): no boot folder beside it, nobody on it; the first boot makes the first person at
+# the greeter (N14.2), Marta, and the second enters as her.
 #   bash /k/n14.sh                    (N14_TIMEOUT: each boot cut at so many seconds, 3600)
 set -uo pipefail
 OUT=/out
@@ -22,25 +25,31 @@ bad() {
 }
 mkdir -p "$OUT/n14"
 rm -f "$OUT"/n14/*.ppm
-python3 /k/helixfs.py "$HOME_IMG" --empty --version 3 --free-mib 128 --folder /ana --owner /ana=1001:1001:0700 || exit 1
-rm -rf "$ESP" && cp -r "$OUT/esp" "$ESP" && rm -f "$ESP/HELIX/PROGRAMS/only"
-echo system > "$ESP/HELIX/PROGRAMS/system.boot"
+if [ "${IMAGE:-0}" = 1 ]; then
+  [ -f "$OUT/helix.img" ] || { echo "[n14] no out/helix.img: IMAGE=1 bash kernel/run.sh makes it"; exit 1; }
+  cp "$OUT/helix.img" /tmp/n14.img
+  echo "[n14] the image a person boots, alone: SHA-256 $(sha256sum < "$OUT/helix.img" | cut -d" " -f1)"
+  DRIVES="-drive if=none,id=disk,format=raw,file=/tmp/n14.img -device virtio-blk-pci,drive=disk,disable-legacy=on"
+  WHO=i
+else
+  python3 /k/helixfs.py "$HOME_IMG" --empty --version 3 --free-mib 128 --folder /ana --owner /ana=1001:1001:0700 || exit 1
+  rm -rf "$ESP" && cp -r "$OUT/esp" "$ESP" && rm -f "$ESP/HELIX/PROGRAMS/only"
+  echo system > "$ESP/HELIX/PROGRAMS/system.boot"
+  DRIVES="-drive format=raw,file=fat:rw:$ESP -drive if=none,id=disk,format=raw,readonly=on,file=$OUT/disk.img -device virtio-blk-pci,drive=disk,disable-legacy=on -drive if=none,id=home,format=raw,file=$HOME_IMG -device virtio-blk-pci,drive=home,disable-legacy=on"
+  WHO=
+fi
 for boot in 1 2; do
   serial="$OUT/n14-serial-$boot.log"
   cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/vars-n14.fd
   rm -f /tmp/qmp-n14.sock "$serial"
   timeout "$LIMIT" qemu-system-x86_64 -machine q35 -cpu max -m 2048 -no-reboot \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=/tmp/vars-n14.fd \
-    -drive format=raw,file=fat:rw:$ESP \
-    -drive if=none,id=disk,format=raw,readonly=on,file=$OUT/disk.img \
-    -device virtio-blk-pci,drive=disk,disable-legacy=on \
-    -drive if=none,id=home,format=raw,file=$HOME_IMG \
-    -device virtio-blk-pci,drive=home,disable-legacy=on \
+    $DRIVES \
     -device virtio-keyboard-pci,id=kbd0,disable-legacy=on \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
     -display none -vga std -serial file:$serial -qmp unix:/tmp/qmp-n14.sock,server=on,wait=off &
   qemu=$!
-  python3 /k/n14.py "$boot" /tmp/qmp-n14.sock "$serial" "$OUT/n14" "$LIMIT" || bad "boot $boot: the person could not do their part"
+  python3 /k/n14.py "$boot$WHO" /tmp/qmp-n14.sock "$serial" "$OUT/n14" "$LIMIT" || bad "boot $boot: the person could not do their part"
   wait $qemu
   echo "[n14] boot $boot: QEMU exit $?"
   grep -a "HELIX-IMMUNE\|HELIX-KERNEL: immune\|HELIX-KERNEL: law\|HELIX-KERNEL: PANIC\|panicked" "$serial" | sed "s/\r//; s/^/  /"

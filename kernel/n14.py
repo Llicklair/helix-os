@@ -9,6 +9,9 @@ and the desktop, for kernel/n14.sh, by QMP, with the standard library only.
       the next boot: the kernel must say it watches with what was kept, before ana enters; she
       enters, opens Archivos, writes in the quick note, waits, and QEMU quits; every escalation
       after she enters is counted
+  n14.py 1i | 2i ...
+      the same, of the image a person boots (IMAGE=1, N14.1): in the first, nobody is there, and
+      Marta makes her account at the greeter (N14.2); in the second, she is the one to choose
 """
 import os
 import re
@@ -52,10 +55,35 @@ def enter_as_ana(p):
     p.picture("-entered")
 
 
-def first(p, seconds):
+def enter_as_marta(p):
+    """The only one at the greeter: Enter on her, her password."""
+    press(p.q, "ret")
+    time.sleep(2)
+    type_text(p.q, "puerta-marta\n")
+    time.sleep(60)
+    p.picture("-entered")
+
+
+def first_person(p):
+    """N14.2: nobody yet; the greeter's form has the focus on «Tu nombre». The account's name comes
+    from it (marta), then the password twice, and Enter."""
+    p.picture("-nobody")
+    type_text(p.q, "Marta Ruiz")
+    press(p.q, "tab")
+    press(p.q, "tab")
+    type_text(p.q, "puerta-marta")
+    press(p.q, "tab")
+    type_text(p.q, "puerta-marta\n")
+    made = wait_for(p, "HELIX-KERNEL: accounts: the first person, marta, made at the first boot", 300)
+    p.check("N14.2 the first person is made at the greeter", made)
+    time.sleep(60)
+    p.picture("-entered")
+
+
+def first(p, seconds, image=False):
     p.check("the first boot learns", wait_for(p, "HELIX-IMMUNE: the first boot: learning", 600))
     p.check("the greeter", greeter(p, 1800))
-    enter_as_ana(p)
+    (first_person if image else enter_as_ana)(p)
     # The first boot's assistant: Tab to «Saltar», Enter.
     press(p.q, "tab")
     press(p.q, "ret")
@@ -66,13 +94,13 @@ def first(p, seconds):
     p.check("what was learned is kept", kept and "is kept in /home/.helix/immune" in text(p.serial))
 
 
-def second(p, seconds):
+def second(p, seconds, image=False):
     t0 = time.time()
     p.check("the next boot watches with what was kept",
             wait_for(p, "HELIX-IMMUNE: Linux: watching with what this machine learned", 600))
     p.check("the greeter", greeter(p, 1800))
     before = len(re.findall(r"HELIX-KERNEL: immune:", text(p.serial)))
-    enter_as_ana(p)
+    (enter_as_marta if image else enter_as_ana)(p)
     press(p.q, "tab")
     press(p.q, "ret")
     time.sleep(10)
@@ -97,14 +125,14 @@ def second(p, seconds):
 
 def main(boot, qmp, serial, folder, seconds):
     p = Person(qmp, serial, folder, f"n14-{boot}")
-    (first if boot == "1" else second)(p, seconds)
+    (first if boot.startswith("1") else second)(p, seconds, image=boot.endswith("i"))
     p.q.call("quit")
     print(f"[n14] boot {boot}: {p.passed} of {p.passed + len(p.failed)} checks passed", flush=True)
     return 0 if not p.failed else 1
 
 
 if __name__ == "__main__":
-    if len(sys.argv) >= 5 and sys.argv[1] in ("1", "2"):
+    if len(sys.argv) >= 5 and sys.argv[1] in ("1", "2", "1i", "2i"):
         sys.exit(main(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]) if len(sys.argv) > 5 else 3600))
     print(__doc__)
     sys.exit(2)
