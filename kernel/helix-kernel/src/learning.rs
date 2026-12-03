@@ -29,8 +29,9 @@ const SECOND: u64 = 1_907;
 pub const LEARN_SECS: u64 = 120;
 /// A long-lived task's trace closes every this many calls (recorder.rs).
 const SEGMENT: usize = 8_192;
-/// Calls kept by each engine while learning, at most: 2 MiB each, of a 16 MiB heap.
-const BUDGET: usize = 1 << 20;
+/// Calls kept by each engine while learning, at most: 1 MiB each, of a 64 MiB heap. The kernel
+/// also stops keeping them if its heap runs low (immune.rs, `HEAP_RESERVE`).
+const BUDGET: usize = 1 << 19;
 /// What a task that is still alive at the end must have done to be learned from.
 const MIN_OPEN: usize = 200;
 const DIR: &[u8] = b"/home/.helix/immune";

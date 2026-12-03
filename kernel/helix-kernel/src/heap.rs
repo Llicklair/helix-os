@@ -12,7 +12,9 @@ use crate::arch::{Global, without_interrupts};
 use crate::memory::{self, NO_EXECUTE, PAGE, WRITABLE};
 
 pub const HEAP_BASE: u64 = 0xffff_c000_0000_0000;
-pub const HEAP_SIZE: u64 = 16 << 20;
+/// 64 MiB since N14.3 (docs/nucleo.md): with the desktop up, the first boot's learning in 16 MiB
+/// left none for a block of 256 KiB, and the kernel stopped. Its frames are taken at boot.
+pub const HEAP_SIZE: u64 = 64 << 20;
 const UNIT: usize = 16;
 
 struct Block {

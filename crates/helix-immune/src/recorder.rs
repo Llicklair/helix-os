@@ -62,6 +62,12 @@ impl<'a> Recorder<'a> {
         self.kept >= self.budget
     }
 
+    /// Nothing more is kept from now on, as if the budget were reached (the kernel, when its heap
+    /// runs low): learning goes on with what it has.
+    pub fn stop(&mut self) {
+        self.budget = self.kept;
+    }
+
     /// Every trace: those closed, then what the tasks still alive did, if at least `min` calls
     /// (a task that just started says too little to learn from).
     pub fn traces(self, min: usize) -> Vec<(&'a str, Vec<u16>)> {
@@ -124,6 +130,17 @@ mod tests {
         assert_eq!(r.kept(), 5);
         let kept: usize = r.traces(1).iter().map(|(_, t)| t.len()).sum();
         assert_eq!(kept, 5);
+    }
+
+    #[test]
+    fn stopped_it_keeps_nothing_more() {
+        let mut r = Recorder::new(1000, 1000);
+        r.call(1, "p", 1);
+        r.call(1, "p", 2);
+        r.stop();
+        r.call(1, "p", 3);
+        assert!(r.full());
+        assert_eq!(r.traces(1), vec![("p", vec![1, 2])]);
     }
 
     #[test]

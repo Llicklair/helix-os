@@ -195,12 +195,23 @@ pub fn syscall(id: u64, name: &'static str, nr: u64, p: Personality) {
     }
 }
 
+/// While learning, below this much free heap nothing more is kept (N14.3): the rest of the kernel
+/// needs it more than the learning does.
+const HEAP_RESERVE: usize = 8 << 20;
+
 #[unsafe(link_section = ".text.hot")]
 fn observe_syscall(id: u64, name: &'static str, nr: u64, p: Personality) {
     let nr = nr.min(u16::MAX as u64) as u16;
     match mode(p) {
         Mode::Off => {}
-        Mode::Learning(recorder) => recorder.call(id, name, nr),
+        Mode::Learning(recorder) => {
+            recorder.call(id, name, nr);
+            // Every 4096 calls kept, a look at the heap (a load: interrupts are off here).
+            if recorder.kept() % 4096 == 0 && !recorder.full() && crate::heap::free_bytes() < HEAP_RESERVE {
+                recorder.stop();
+                kprintln!("HELIX-IMMUNE: {p:?}: the heap runs low; learning keeps no more calls");
+            }
+        }
         Mode::Watching(engine) => {
             let e = engine.observe(Event::Syscall { pid: id as u32, nr });
             apply(e, p);
