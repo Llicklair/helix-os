@@ -21,7 +21,8 @@ TOOLS=/tmp/d8-tools
 mkdir -p "$OUT/debs" "$TOOLS"
 grep -v '^#' /k/d8-tools.txt | grep . | while read -r sha pool; do
   file="$OUT/debs/$(basename "$pool")"
-  [ -f "$file" ] || wget -q -O "$file" "http://archive.ubuntu.com/ubuntu/$pool"
+  [ -f "$file" ] || wget -q -O "$file" "http://archive.ubuntu.com/ubuntu/$pool" \
+    || { rm -f "$file"; wget -q -O "$file" "https://launchpad.net/ubuntu/+archive/primary/+files/$(basename "$pool")"; }
   echo "$sha  $file" | sha256sum -c --quiet - || { rm -f "$file"; exit 1; }
   dpkg-deb -x "$file" "$TOOLS"
 done

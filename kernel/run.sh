@@ -67,6 +67,17 @@
 #   ONLY=Z1 RUNS=0 bash kernel/run.sh    kernel/z1.sh alone: the light desktop, Hélix and Linux, and L1 for Z1.2 (Z1_L1=0 leaves it out; ampliacion.md, Z1)
 #   bash kernel/run.sh        RUNS=1 bash kernel/run.sh        M7_ONLY=1 bash kernel/run.sh        M8_ONLY=1 bash kernel/run.sh
 set -euo pipefail
+# On an ARM machine (an Apple Silicon Mac, AGENTS.md), the images are amd64: they install x86
+# packages and run x86 programs, by Rosetta.
+case "$(uname -m)" in arm64 | aarch64) export DOCKER_DEFAULT_PLATFORM="${DOCKER_DEFAULT_PLATFORM:-linux/amd64}" ;; esac
+# A pinned package of Ubuntu: from the archive or, once an update took that version out of the
+# archive's pool, from Launchpad, which keeps every file Ubuntu published. The SHA-256 is checked
+# after, as always: the same bytes either way.
+fetch_deb() {
+  curl -fsSL -o "$1" "http://archive.ubuntu.com/ubuntu/$2" && return
+  rm -f "$1"
+  curl -fsSL -o "$1" "https://launchpad.net/ubuntu/+archive/primary/+files/$(basename "$2")"
+}
 cd "$(dirname "$0")"
 HERE=$(pwd -W 2> /dev/null || pwd)
 RUNS=${RUNS:-3}
@@ -109,14 +120,14 @@ git rev-parse --short HEAD > out/version 2> /dev/null || echo unknown > out/vers
 cp target/x86_64-unknown-linux-musl/release/helix-term out/
 cp target/x86_64-unknown-linux-musl/release/linux-check out/esp/HELIX/PROGRAMS/linux-check
 if [ ! -f "out/busybox/$BUSYBOX_DEB" ]; then
-  curl -fsSL -o "out/busybox/$BUSYBOX_DEB" "http://archive.ubuntu.com/ubuntu/pool/main/b/busybox/$BUSYBOX_DEB"
+  fetch_deb "out/busybox/$BUSYBOX_DEB" "pool/main/b/busybox/$BUSYBOX_DEB"
 fi
 echo "$BUSYBOX_DEB_SHA256  out/busybox/$BUSYBOX_DEB" | sha256sum -c --quiet -
 for deb in "glibc/$LIBC_DEB $LIBC_DEB_SHA256" "coreutils/$COREUTILS_DEB $COREUTILS_DEB_SHA256" \
   "openssl/$LIBSSL_DEB $LIBSSL_DEB_SHA256"; do
   read -r pool sha <<< "$deb"
   file=out/packages/$(basename "$pool")
-  [ -f "$file" ] || curl -fsSL -o "$file" "http://archive.ubuntu.com/ubuntu/pool/main/${pool:0:1}/$pool"
+  [ -f "$file" ] || fetch_deb "$file" "pool/main/${pool:0:1}/$pool"
   echo "$sha  $file" | sha256sum -c --quiet -
 done
 # Hito N10: Wine's packages (kernel/wine-debs.txt), busybox-w32, windows-check, and Wine's prefix,
@@ -127,13 +138,13 @@ BUSYBOX_W32_SHA256=95343c871869cc0ab57ecec26b2f9af0370eb9c954f7e5ddd017163e4e0d0
 mkdir -p out/wine
 grep -v '^#' wine-debs.txt | while read -r sha pool; do
   file=out/packages/$(basename "$pool")
-  [ -f "$file" ] || curl -fsSL -o "$file" "http://archive.ubuntu.com/ubuntu/$pool"
+  [ -f "$file" ] || fetch_deb "$file" "$pool"
   echo "$sha  $file" | sha256sum -c --quiet -
 done
 # Hito N12: the Wayland programs of Ubuntu and their libraries (kernel/n12-debs.txt).
 grep -v '^#' n12-debs.txt | while read -r sha pool; do
   file=out/packages/$(basename "$pool")
-  [ -f "$file" ] || curl -fsSL -o "$file" "http://archive.ubuntu.com/ubuntu/$pool"
+  [ -f "$file" ] || fetch_deb "$file" "$pool"
   echo "$sha  $file" | sha256sum -c --quiet -
 done
 # Hito N13: the desktop's packages of Ubuntu (kernel/n13-debs.txt); and, made once in a container
@@ -143,13 +154,13 @@ done
 # format), go to the same tree.
 { cat n13-debs.txt; cat apps/*.txt 2> /dev/null || true; } | grep -v '^#' | grep . | while read -r sha pool; do
   file=out/packages/$(basename "$pool")
-  [ -f "$file" ] || curl -fsSL -o "$file" "http://archive.ubuntu.com/ubuntu/$pool"
+  [ -f "$file" ] || fetch_deb "$file" "$pool"
   echo "$sha  $file" | sha256sum -c --quiet -
 done
 # Hito N15: Python 3.12 of Ubuntu, for the network's test (kernel/n15-debs.txt).
 grep -v '^#' n15-debs.txt | while read -r sha pool; do
   file=out/packages/$(basename "$pool")
-  [ -f "$file" ] || curl -fsSL -o "$file" "http://archive.ubuntu.com/ubuntu/$pool"
+  [ -f "$file" ] || fetch_deb "$file" "$pool"
   echo "$sha  $file" | sha256sum -c --quiet -
 done
 # ampliacion.md, D4: Linux's virtio_snd is in linux-modules-extra (113 MB), only for the boot of
@@ -159,7 +170,7 @@ SOUND_DEB_SHA256=0b890878fb95315151299fa4106f86be206ddd77a3116ffff18a02f01b83a5a
 # ampliacion.md, D8: the exfat module of Linux is in the same package.
 if [ "${ONLY:-}" = D4 ] || [ "${ONLY:-}" = H1 ] || [ "${ONLY:-}" = D8 ]; then
   mkdir -p out/sound
-  [ -f "out/sound/$SOUND_DEB" ] || curl -fsSL -o "out/sound/$SOUND_DEB" "http://archive.ubuntu.com/ubuntu/pool/main/l/linux/$SOUND_DEB"
+  [ -f "out/sound/$SOUND_DEB" ] || fetch_deb "out/sound/$SOUND_DEB" "pool/main/l/linux/$SOUND_DEB"
   echo "$SOUND_DEB_SHA256  out/sound/$SOUND_DEB" | sha256sum -c --quiet -
 fi
 # ampliacion.md, H1: aplay of Ubuntu for the Linux side of kernel/h1.sh (snd-hda-intel is in the
@@ -171,9 +182,9 @@ LIBASOUND_DEB_SHA256=5d17bfb5683eb99f1be951fe48e1be5bf3c52391913b6b74a8aecf9b4f5
 LIBASOUND_DATA_DEB=libasound2-data_1.2.11-1ubuntu0.3_all.deb
 LIBASOUND_DATA_DEB_SHA256=0c26896193480d9dbb055e85e8ddfb9c9f34cf19afee340987cd6311e2886fc1
 if [ "${ONLY:-}" = H1 ]; then
-  [ -f "out/sound/$ALSA_UTILS_DEB" ] || curl -fsSL -o "out/sound/$ALSA_UTILS_DEB" "http://archive.ubuntu.com/ubuntu/pool/main/a/alsa-utils/$ALSA_UTILS_DEB"
-  [ -f "out/sound/$LIBASOUND_DEB" ] || curl -fsSL -o "out/sound/$LIBASOUND_DEB" "http://archive.ubuntu.com/ubuntu/pool/main/a/alsa-lib/$LIBASOUND_DEB"
-  [ -f "out/sound/$LIBASOUND_DATA_DEB" ] || curl -fsSL -o "out/sound/$LIBASOUND_DATA_DEB" "http://archive.ubuntu.com/ubuntu/pool/main/a/alsa-lib/$LIBASOUND_DATA_DEB"
+  [ -f "out/sound/$ALSA_UTILS_DEB" ] || fetch_deb "out/sound/$ALSA_UTILS_DEB" "pool/main/a/alsa-utils/$ALSA_UTILS_DEB"
+  [ -f "out/sound/$LIBASOUND_DEB" ] || fetch_deb "out/sound/$LIBASOUND_DEB" "pool/main/a/alsa-lib/$LIBASOUND_DEB"
+  [ -f "out/sound/$LIBASOUND_DATA_DEB" ] || fetch_deb "out/sound/$LIBASOUND_DATA_DEB" "pool/main/a/alsa-lib/$LIBASOUND_DATA_DEB"
   echo "$ALSA_UTILS_DEB_SHA256  out/sound/$ALSA_UTILS_DEB" | sha256sum -c --quiet -
   echo "$LIBASOUND_DEB_SHA256  out/sound/$LIBASOUND_DEB" | sha256sum -c --quiet -
   echo "$LIBASOUND_DATA_DEB_SHA256  out/sound/$LIBASOUND_DATA_DEB" | sha256sum -c --quiet -

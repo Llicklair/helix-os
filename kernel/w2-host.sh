@@ -8,6 +8,17 @@
 #   STRACE=1 bash kernel/w2-host.sh        the same, serve.py and all it starts under strace -f,
 #                                          to kernel/out/w2-host/trace.txt (lab/wine/w2.sh reads it)
 set -euo pipefail
+# On an ARM machine (an Apple Silicon Mac, AGENTS.md), the images are amd64: they install x86
+# packages and run x86 programs, by Rosetta.
+case "$(uname -m)" in arm64 | aarch64) export DOCKER_DEFAULT_PLATFORM="${DOCKER_DEFAULT_PLATFORM:-linux/amd64}" ;; esac
+# A pinned package of Ubuntu: from the archive or, once an update took that version out of the
+# archive's pool, from Launchpad, which keeps every file Ubuntu published. The SHA-256 is checked
+# after, as always: the same bytes either way.
+fetch_deb() {
+  curl -fsSL -o "$1" "http://archive.ubuntu.com/ubuntu/$2" && return
+  rm -f "$1"
+  curl -fsSL -o "$1" "https://launchpad.net/ubuntu/+archive/primary/+files/$(basename "$2")"
+}
 HERE=$(cd "$(dirname "$0")" && pwd)
 cd "$HERE"
 IMAGE=helix-w2-ref
@@ -27,7 +38,7 @@ tests=$(cargo test -q -p helix-display --target x86_64-unknown-linux-musl --no-r
 cp "$tests" out/w2-host/unit-tests
 # BusyBox of Ubuntu, as on the disk (hito N4), for helix-wine.
 BUSYBOX_DEB=busybox-static_1.36.1-6ubuntu3.1_amd64.deb
-[ -f "out/busybox/$BUSYBOX_DEB" ] || curl -fsSL -o "out/busybox/$BUSYBOX_DEB" "http://archive.ubuntu.com/ubuntu/pool/main/b/busybox/$BUSYBOX_DEB"
+[ -f "out/busybox/$BUSYBOX_DEB" ] || fetch_deb "out/busybox/$BUSYBOX_DEB" "pool/main/b/busybox/$BUSYBOX_DEB"
 OUT=$(cd out && (pwd -W 2> /dev/null || pwd))
 K=$(pwd -W 2> /dev/null || pwd)
 UI=$(cd ../ui && (pwd -W 2> /dev/null || pwd))
