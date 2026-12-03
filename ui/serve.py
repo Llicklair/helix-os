@@ -43,6 +43,7 @@ import time
 
 import serve_network  # ampliacion.md, R2: GET and POST /network
 import serve_system  # ampliacion.md, S2: /sound, /time, /power, /system and /processes
+import serve_immune  # N14.6: the kernel's immune system, for /state
 import serve_files  # F1 (docs/ampliacion.md): /files, the person's own files
 import serve_guard  # F1 and T1: the session's key, which /files and /pty ask for
 import serve_pty    # T1: /pty, the person's shell on a pseudoterminal
@@ -413,8 +414,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/history":
             return self.reply(200, json.dumps(history()))
         if path == "/state":
-            return self.reply(200, json.dumps(live_state(self.run, self.status_path, self.audit_path,
-                                                         self.learning_path, self.learned_path)))
+            live = live_state(self.run, self.status_path, self.audit_path, self.learning_path, self.learned_path)
+            # N14.6: with no `helix watch` to read, on Hélix's own kernel the immune system is the
+            # kernel's (serve_immune.py, from /proc/helix).
+            if not live["connected"]:
+                live = serve_immune.state() or live
+            return self.reply(200, json.dumps(live))
         if path == "/vfs":
             text = read(VFS)
             return self.reply(200, text) if text else self.reply(404, json.dumps({"empty": True}))

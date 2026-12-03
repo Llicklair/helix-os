@@ -277,6 +277,11 @@ fn helix_file(file: &[u8]) -> Vec<u8> {
                     out += &format!("kept {name} {calls}{}\n", if full { " full" } else { "" });
                 }
             }
+            // N14.6: the last escalations and blocks, in the kernel's words.
+            out += "# said seq ms id what program text\n";
+            for d in crate::immune::said() {
+                out += &format!("said {} {} {} {} {} {}\n", d.seq, d.ms, d.id, d.what, d.program, d.text);
+            }
             out += "# level id name level\n";
             for (id, level) in crate::immune::levels() {
                 let name = sched::name_of(id).unwrap_or("-");

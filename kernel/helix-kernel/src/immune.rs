@@ -15,7 +15,9 @@
 //! Each personality has its own engine: a Hélix task's call 1 and a Linux task's are not
 //! the same call. They learn and watch apart, under the same law.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, VecDeque};
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -41,6 +43,40 @@ static LAW: Global<Option<Policy>> = Global::new(None);
 /// The highest level the engine took each task to.
 static LEVELS: Global<BTreeMap<u64, Level>> = Global::new(BTreeMap::new());
 pub static LAW_BLOCKS: AtomicU64 = AtomicU64::new(0);
+
+/// One of the last things the immune system did, in the words it told them on the serial port
+/// (N14.6: the desktop shows them as the kernel says them): an escalation, or a law's block.
+#[derive(Clone)]
+pub struct Said {
+    pub seq: u64,
+    pub ms: u64,
+    pub id: u64,
+    pub program: String,
+    /// The level taken to (`log` to `isolate`), or `blocked` for the law.
+    pub what: &'static str,
+    pub text: String,
+}
+static SAID: Global<VecDeque<Said>> = Global::new(VecDeque::new());
+static SAID_SEQ: AtomicU64 = AtomicU64::new(0);
+const SAID_KEPT: usize = 32;
+
+fn say(id: u64, program: &str, what: &'static str, text: String) {
+    let ms = crate::trap::TICKS.load(Ordering::Relaxed) * crate::linux::NS_PER_TICK / 1_000_000;
+    let one_line = |t: &str| t.replace(['\n', '\r'], " ");
+    let said = Said { seq: 0, ms, id, program: program.replace(char::is_whitespace, "_"), what, text: one_line(&text) };
+    without_interrupts(|| {
+        let kept = unsafe { &mut *SAID.get() };
+        if kept.len() == SAID_KEPT {
+            kept.pop_front();
+        }
+        kept.push_back(Said { seq: SAID_SEQ.fetch_add(1, Ordering::Relaxed) + 1, ..said });
+    });
+}
+
+/// The last things the immune system did, oldest first.
+pub fn said() -> Vec<Said> {
+    without_interrupts(|| unsafe { (*SAID.get()).iter().cloned().collect() })
+}
 
 #[inline(always)]
 fn mode(p: Personality) -> &'static mut Mode {
@@ -190,6 +226,15 @@ fn law(id: u64, fact: &Fact, p: Personality, what: core::fmt::Arguments) -> bool
     let Some(rule) = policy.check(fact) else { return true };
     LAW_BLOCKS.fetch_add(1, Ordering::Relaxed);
     kprintln!("HELIX-KERNEL: law: `{}` {what} BLOCKED in the kernel by \"{}\"", fact.program(), rule.text);
+    // In the words `helix watch` wrote on Hélix Live, which the desktop reads (ui/apps.js, plain).
+    let (kind, object) = match fact {
+        Fact::Read { path, .. } => ("read", String::from(*path)),
+        Fact::Write { path, .. } => ("write", String::from(*path)),
+        Fact::Exec { path, .. } => ("exec", String::from(*path)),
+        Fact::Connect { port, .. } => ("connect", format!("{port}")),
+    };
+    let told = format!("`{}` tried to {kind} {object} — BLOCKED in the kernel by \"{}\"", fact.program(), rule.text);
+    say(id, fact.program(), "blocked", told);
     if let Mode::Watching(engine) = mode(p) {
         let e = engine.impose_policy(id as u32, &rule.text, true);
         apply(e, p);
@@ -230,7 +275,9 @@ pub fn law_allows_file(id: u64, name: &'static str, path: &str, write: bool) -> 
 fn apply(e: Option<Escalation>, p: Personality) {
     let Some(e) = e else { return };
     let id = e.pid as u64;
-    kprintln!("HELIX-KERNEL: immune: {}", explain(&e, abi(p)));
+    let text = explain(&e, abi(p));
+    kprintln!("HELIX-KERNEL: immune: {text}");
+    say(id, &e.program, e.to.name(), text);
     let levels = unsafe { &mut *LEVELS.get() };
     let level = levels.entry(id).or_insert(Level::Normal);
     *level = (*level).max(e.to);
