@@ -100,6 +100,9 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     paquetes de x86 y ejecutan programas de x86.
   - Donde los comandos de arriba dicen `$(pwd -W)`, en el Mac es `$(pwd)`, y `MSYS_NO_PATHCONV`
     sobra.
+  - `windows-check` (N10) se compila para `x86_64-pc-windows-gnu`: en el Mac hace falta ese target
+    (`rustup target add x86_64-pc-windows-gnu`) y su enlazador, `brew install mingw-w64`. En Windows
+    los traía el propio Rust.
   - Lo que se compila en el anfitrión y se prueba en él tiene que compilar también en ARM: el código
     de x86 va tras `#[cfg(target_arch = "x86_64")]` (como `sha_ni` en `helix-user/src/sha256.rs`).
   - Una medida con tiempos (ciclos, segundos) hecha en el Mac no se compara con las del PC en el que
