@@ -12,7 +12,8 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 publish = false
-# License still to be decided (whitepaper, "Privacidad, licencia y gobernanza").
+# The system is GPL-3.0-or-later; the three libraries set their own license (README, «Licencia»).
+license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 helix-immune = { path = "crates/helix-immune" }
