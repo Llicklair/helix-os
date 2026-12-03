@@ -48,6 +48,8 @@ export function askPower(action) {
       el("button", { class: "btn primary", type: "button", "data-confirm": action, text: word,
         on: { click: () => { $("dialog").hidden = true; power(action); } } }))));
   $("dialog").hidden = false;
+  // The person chose it from the menu: Enter confirms it, as a system's own dialog (N14.8).
+  $("dialog").querySelector("[data-confirm]")?.focus();
 }
 
 async function power(action) {

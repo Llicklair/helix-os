@@ -88,6 +88,39 @@ def first_person(p):
     p.picture("-entered")
 
 
+def write_note_and_power_off(p):
+    """N14.8: «hola-n14» in the quick note (N13's way: the tablet on it, a click, the keys), then
+    «Apagar» from the start menu, confirmed with Enter; the machine must go by itself."""
+    w, h = 1280, 800
+    at = (w - 160, 420)
+    p.q.events("tab0", [{"type": "abs", "data": {"axis": "x", "value": -(-at[0] * 32768 // w)}},
+                        {"type": "abs", "data": {"axis": "y", "value": -(-at[1] * 32768 // h)}}])
+    time.sleep(1)
+    for down in (True, False):
+        p.q.events("tab0", [{"type": "btn", "data": {"down": down, "button": "left"}}])
+        time.sleep(0.1)
+    time.sleep(4)
+    type_text(p.q, "hola-n14")
+    time.sleep(15)
+    p.picture("-note")
+    press(p.q, "meta_l")
+    time.sleep(4)
+    type_text(p.q, "apagar\n")
+    time.sleep(4)
+    p.picture("-asked")
+    press(p.q, "ret")
+    end = time.time() + 300
+    while time.time() < end:
+        try:
+            p.q.call("query-status")
+        except Exception:
+            p.check("N14.8 (development): the machine powers off from the start menu", True)
+            p.off = True
+            return
+        time.sleep(3)
+    p.check("N14.8 (development): the machine powers off from the start menu", False)
+
+
 def first(p, seconds, image=False):
     p.check("the first boot learns", wait_for(p, "HELIX-IMMUNE: the first boot: learning", 600))
     p.check("the greeter", greeter(p, 1800))
@@ -100,6 +133,7 @@ def first(p, seconds, image=False):
     kept = wait_for(p, ("is kept in /home/.helix/immune", "holds for this boot only"), seconds)
     p.picture("-learned")
     p.check("what was learned is kept", kept and "is kept in /home/.helix/immune" in text(p.serial))
+    write_note_and_power_off(p)
 
 
 def second(p, seconds, image=False):
@@ -158,8 +192,10 @@ def second(p, seconds, image=False):
 
 def main(boot, qmp, serial, folder, seconds):
     p = Person(qmp, serial, folder, f"n14-{boot}")
+    p.off = False
     (first if boot.startswith("1") else second)(p, seconds, image=boot.endswith("i"))
-    p.q.call("quit")
+    if not p.off:
+        p.q.call("quit")
     print(f"[n14] boot {boot}: {p.passed} of {p.passed + len(p.failed)} checks passed", flush=True)
     return 0 if not p.failed else 1
 

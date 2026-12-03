@@ -45,13 +45,20 @@ for boot in 1 2; do
   timeout "$LIMIT" qemu-system-x86_64 -machine q35 -cpu max -m 2048 -no-reboot \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=/tmp/vars-n14.fd \
     $DRIVES \
-    -device virtio-keyboard-pci,id=kbd0,disable-legacy=on \
+    -device virtio-keyboard-pci,id=kbd0,disable-legacy=on -device virtio-tablet-pci,id=tab0,disable-legacy=on \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
     -display none -vga std -serial file:$serial -qmp unix:/tmp/qmp-n14.sock,server=on,wait=off &
   qemu=$!
   python3 /k/n14.py "$boot$WHO" /tmp/qmp-n14.sock "$serial" "$OUT/n14" "$LIMIT" || bad "boot $boot: the person could not do their part"
   wait $qemu
   echo "[n14] boot $boot: QEMU exit $?"
+  if [ "$boot" = 1 ]; then
+    # N14.8: what the note said just before powering off, on the data volume afterwards.
+    if [ -n "$WHO" ]; then img=/tmp/n14.img; note="/marta/Documentos/Nota rápida.txt"; else img=$HOME_IMG; note="/ana/Documentos/Nota rápida.txt"; fi
+    kept=$(python3 /k/n14-read.py "$img" "$note")
+    echo "[n14] N14.8 (development): the note on the data volume after powering off: $kept"
+    case "$kept" in *hola-n14*) ;; *) bad "N14.8: the note was lost when powering off" ;; esac
+  fi
   grep -a "HELIX-IMMUNE\|HELIX-KERNEL: immune\|HELIX-KERNEL: law\|HELIX-KERNEL: PANIC\|panicked" "$serial" | sed "s/\r//; s/^/  /"
 done
 [ "$fail" = 0 ]

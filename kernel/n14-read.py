@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""docs/nucleo.md, N14.8: a file of a data volume, read by the host after a boot, with
+helixfs.py's own check (nothing of the file server's), standard library only.
+
+    n14-read.py IMAGE PATH
+
+IMAGE is a helixfs data volume, or a whole disk with a GPT (out/helix.img, N14.1): then each
+partition is tried, and the one that is helixfs and has PATH gives it. Prints its content, or says
+why not (exit 1).
+"""
+import os
+import struct
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import helixfs  # noqa: E402
+
+SECTOR = 512
+
+
+def partitions(disk):
+    """(first byte, bytes) of each partition of a GPT, or [] if there is none."""
+    if disk[SECTOR:SECTOR + 8] != b"EFI PART":
+        return []
+    entries_lba, count, size = struct.unpack_from("<QII", disk, SECTOR + 72)
+    out = []
+    for i in range(count):
+        e = disk[entries_lba * SECTOR + i * size:entries_lba * SECTOR + (i + 1) * size]
+        if e[:16] == bytes(16):
+            continue
+        first, last = struct.unpack_from("<QQ", e, 32)
+        out.append((first * SECTOR, (last - first + 1) * SECTOR))
+    return out
+
+
+def read(img, path):
+    place = helixfs.check(img)["where"].get(path)
+    if place is None:
+        return None
+    _, first_block, size = place
+    return img[first_block * helixfs.BLOCK:first_block * helixfs.BLOCK + size]
+
+
+def main(image, path):
+    disk = open(image, "rb").read()
+    volumes = [disk[a:a + n] for a, n in partitions(disk)] or [disk]
+    for v in volumes:
+        try:
+            content = read(v, path)
+        except helixfs.Bad:
+            continue
+        if content is not None:
+            sys.stdout.write(content.decode("utf-8", "replace"))
+            return 0
+    print(f"n14-read: {path} is in no helixfs volume of {image}")
+    return 1
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        print(__doc__)
+        sys.exit(2)
+    sys.exit(main(sys.argv[1], sys.argv[2]))
