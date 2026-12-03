@@ -105,7 +105,9 @@ pub struct Plan<'a> {
     pub image_bytes: u64,
     pub loader: &'a [u8],
     pub boot_files: Vec<(String, Vec<u8>)>,
-    pub person: Person,
+    /// None: a data volume with nobody (N14.1, the image a person boots: its first boot makes the
+    /// first person, N14.2).
+    pub person: Option<Person>,
     pub random: [u8; 68],
 }
 
@@ -169,16 +171,21 @@ pub fn install(
     let image_sha256 = sha.finish();
 
     // 3. The data volume.
-    let (passwd, group, shadow) = accounts(&plan.person);
     let blocks = l.data.bytes() / helixfs::BLOCK;
-    let data = helixfs::data_volume(
-        &plan.person.user,
-        plan.person.uid,
-        passwd.as_bytes(),
-        group.as_bytes(),
-        shadow.as_bytes(),
-        blocks,
-    )?;
+    let data = match &plan.person {
+        Some(person) => {
+            let (passwd, group, shadow) = accounts(person);
+            helixfs::data_volume(
+                &person.user,
+                person.uid,
+                passwd.as_bytes(),
+                group.as_bytes(),
+                shadow.as_bytes(),
+                blocks,
+            )?
+        }
+        None => helixfs::empty_data_volume(blocks)?,
+    };
     let mut data_bytes = 0;
     for (block, bytes) in &data.regions {
         write_all(disk, l.data.offset() + block * helixfs::BLOCK, bytes)?;
@@ -282,7 +289,7 @@ mod tests {
             image_bytes: image.len() as u64,
             loader: b"MZ loader",
             boot_files: vec![(SYSTEM_BOOT.to_string(), b"installed\n".to_vec())],
-            person,
+            person: Some(person),
             random: [0x5a; 68],
         };
         let mut disk = Memory(vec![0u8; 300 << 20]);

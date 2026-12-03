@@ -316,13 +316,13 @@ mod tests {
             image_bytes: image.len() as u64,
             loader: &loader,
             boot_files: vec![(SYSTEM_BOOT.to_string(), b"installed\n".to_vec())],
-            person: Person {
+            person: Some(Person {
                 user: "marcos".into(),
                 full_name: "Marcos".into(),
                 uid: 1002,
                 entry: "$e$".into(),
                 day: 1,
-            },
+            }),
             random: [7; 68],
         };
         let mut disk = Memory(vec![0u8; 300 << 20]);

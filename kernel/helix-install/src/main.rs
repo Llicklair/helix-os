@@ -6,6 +6,7 @@
 //! helix-install --serve                                  the on-demand service `instalar` (fd 3)
 //! helix-install --image FILE --size BYTES --system-image IMAGE --loader EFI --user NAME
 //!               [--full-name TEXT] [--uid N] --password-stdin [--seed N] [--boot-file NAME=PATH ...]
+//! helix-install --image FILE --size BYTES --system-image IMAGE --loader EFI --no-person [--seed N]
 //! helix-install --check FILE [--system-image IMAGE] [--loader EFI]
 //! helix-install --data-volume FILE --blocks N --user NAME --uid N --accounts FOLDER
 //! ```
@@ -18,7 +19,9 @@
 //! only its entry is written, and nothing logs it.
 //!
 //! `--image` does the same in a file, with no proposal: for the host's tests, or to make an
-//! installed disk without booting. `--check` reads an installed disk with the library's own code.
+//! installed disk without booting. With `--no-person` its data volume has nobody: the image a
+//! person boots (docs/nucleo.md, N14.1), whose first boot makes the first person (N14.2); with
+//! `--seed` too, the same bytes every time. `--check` reads an installed disk with the library's own code.
 //! `--data-volume` writes only a data volume of N blocks, with FOLDER's passwd, group and shadow,
 //! for the host to set beside what kernel/helixfs.py makes of the same.
 
@@ -221,7 +224,7 @@ fn prepare_and_install(
         image_bytes,
         loader: &loader,
         boot_files: vec![(SYSTEM_BOOT.to_string(), SYSTEM_BOOT_TEXT.to_vec())],
-        person: Person { user: user.into(), full_name: full_name.into(), uid, entry, day: today() },
+        person: Some(Person { user: user.into(), full_name: full_name.into(), uid, entry, day: today() }),
         random: randomness,
     };
     let done = install::install(&plan, &mut disk, &mut system, say)?;
@@ -473,23 +476,28 @@ fn make_image(args: &[String]) -> Result<(), Fail> {
     let need = |name: &str| opt(args, name).ok_or_else(|| format!("{name} is needed"));
     let path = need("--image")?;
     let size: u64 = need("--size")?.parse().map_err(|_| "--size is a number of bytes")?;
-    let user = need("--user")?;
-    if !install::valid_user(&user) {
-        return Err(format!("{user:?}: a name is [a-z_][a-z0-9_-]*, 32 letters at most"));
-    }
-    let full_name = opt(args, "--full-name").unwrap_or_else(|| user.clone());
-    let uid: u32 = opt(args, "--uid").map_or(Ok(1002), |u| u.parse()).map_err(|_| "--uid is a number")?;
-    if !has(args, "--password-stdin") {
-        return Err("--password-stdin is needed".into());
-    }
-    let password = password_from_stdin()?;
     let mut randomness = [0u8; 68 + pbkdf2::SALT];
     match opt(args, "--seed") {
         Some(seed) => Seeded(seed.parse::<u64>().map_err(|_| "--seed is a number")?.max(1)).fill(&mut randomness),
         None => random(&mut randomness)?,
     }
-    let salt: [u8; pbkdf2::SALT] = randomness[68..].try_into().unwrap();
-    let entry = pbkdf2::entry(password.as_bytes(), &salt);
+    let person = if has(args, "--no-person") {
+        None
+    } else {
+        let user = need("--user")?;
+        if !install::valid_user(&user) {
+            return Err(format!("{user:?}: a name is [a-z_][a-z0-9_-]*, 32 letters at most"));
+        }
+        let full_name = opt(args, "--full-name").unwrap_or_else(|| user.clone());
+        let uid: u32 = opt(args, "--uid").map_or(Ok(1002), |u| u.parse()).map_err(|_| "--uid is a number")?;
+        if !has(args, "--password-stdin") {
+            return Err("--password-stdin is needed".into());
+        }
+        let password = password_from_stdin()?;
+        let salt: [u8; pbkdf2::SALT] = randomness[68..].try_into().unwrap();
+        let entry = pbkdf2::entry(password.as_bytes(), &salt);
+        Some(Person { user, full_name, uid, entry, day: today() })
+    };
     let loader = fs::read(need("--loader")?).map_err(|e| format!("the loader: {e}"))?;
     let mut boot_files = vec![(SYSTEM_BOOT.to_string(), SYSTEM_BOOT_TEXT.to_vec())];
     for (i, a) in args.iter().enumerate() {
@@ -516,7 +524,7 @@ fn make_image(args: &[String]) -> Result<(), Fail> {
         image_bytes,
         loader: &loader,
         boot_files,
-        person: Person { user: user.clone(), full_name, uid, entry, day: today() },
+        person,
         random: randomness[..68].try_into().unwrap(),
     };
     let mut say = |line: &str| println!("{line}");
