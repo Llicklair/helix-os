@@ -97,6 +97,7 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
     radial-gradient(34% 40% at 82% 18%, color-mix(in srgb, var(--accent-2) 26%, transparent), transparent 70%),
     radial-gradient(40% 46% at 60% 92%, color-mix(in srgb, var(--accent-3) 18%, transparent), transparent 70%); }
 .hero .strand { position: absolute; z-index: -1; left: 50%; top: 40px; width: max(1600px, 140%); max-width: none; transform: translateX(-50%); opacity: var(--helix-op); pointer-events: none; }
+.hero .strand { -webkit-mask-image: linear-gradient(90deg, rgba(0,0,0,.18) 22%, #000 68%); mask-image: linear-gradient(90deg, rgba(0,0,0,.18) 22%, #000 68%); }
 .hero .wrap { padding-block: 28px 56px; }
 .brand { display: inline-flex; align-items: center; gap: 10px; font: 600 13px var(--display); letter-spacing: 4px; text-transform: uppercase; }
 .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); animation: breathe 4.5s ease-in-out infinite; }
@@ -106,7 +107,7 @@ code, .mono { font-family: var(--mono); font-size: .88em; }
 
 .hero h1 { font: 300 clamp(2.4rem, 6.4vw, 4.6rem)/1.02 var(--display); letter-spacing: -.01em; margin: 96px 0 0; max-width: 15ch; text-wrap: balance; }
 .hero h1 b { font-weight: 600; background: linear-gradient(100deg, var(--accent), var(--accent-3) 55%, var(--accent-2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
-.lead { font-size: 1.15rem; color: var(--muted); max-width: 58ch; margin: 22px 0 0; }
+.lead { font-size: 1.15rem; color: var(--muted); max-width: 58ch; margin: 22px 0 0; text-shadow: 0 0 6px var(--ground), 0 0 18px var(--ground); }
 .lead strong { color: var(--text); font-weight: 500; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 30px; }
 .btn { display: inline-flex; align-items: center; gap: 8px; padding: 11px 18px; border-radius: 12px; font: 600 15px var(--display); letter-spacing: .3px; text-decoration: none; color: var(--text); border: 1px solid var(--edge-hi); background: color-mix(in srgb, var(--panel) 70%, transparent); backdrop-filter: blur(8px); transition: border-color .15s, background .15s; }
@@ -208,6 +209,7 @@ footer .wrap { padding-block: 28px 40px; display: grid; gap: 18px; }
 
 @media (max-width: 720px) {
   .hero h1 { margin-top: 64px; }
+  .hero .strand { top: 200px; opacity: calc(var(--helix-op) * .6); }
   .pair { grid-template-columns: minmax(0, 1fr); }
   .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .step:nth-child(n) .bar { height: 40px; }
