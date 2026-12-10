@@ -3739,8 +3739,19 @@ Ubuntu). Su `NetKVM/w10/amd64/netkvm.sys`, para Windows 10 de 64 bits:
   por nombre), las 100 funciones, y NDIS 6 lo justo para un miniport: llama a su `DriverEntry`, le
   da la tarjeta por `MiniportInitializeEx`, le pasa las OID que pide `net`, y traduce entre los
   `NET_BUFFER_LIST` del driver y los búferes de `net`.
-- **Las estructuras de NDIS 6** salen de cabeceras públicas (las de mingw-w64), generadas como
-  `layout.rs` en N16, no escritas a mano.
+- **Las estructuras de NDIS 6** salen de fuentes públicas, generadas como `layout.rs` en N16, no
+  escritas a mano. (Corregido al construirlo, el 2026-12-10: se fijó «las cabeceras de mingw-w64»,
+  pero su `ndis.h` es de NDIS 5, y el de ReactOS también; ni `NET_BUFFER_LIST` ni las
+  características de un miniport de NDIS 6 están en ninguna cabecera abierta. Lo que sí es público
+  es la documentación de Microsoft del WDK, bajo CC-BY-4.0, que da la definición de cada
+  estructura. `kernel/ndiskpi/layout.py fetch` copia de cada página la suya, tal cual, a
+  `ndis6.h`, con su dirección; `layout.sh` la compila con clang para x86-64 de Windows sobre las
+  cabeceras de NT de mingw-w64, del paquete de Ubuntu 24.04 con su SHA-256, y saca de lo que
+  dispone clang cada desplazamiento. Lo que no está en ninguna página son seis tipos de NDIS 5
+  (un *handle*, una cadena, un enum) y dos números, escritos en `layout.py` con su porqué, y tres
+  errores de una página (la de `NDIS_OID_REQUEST`), arreglados en `layout.py` con el suyo. Las
+  cuatro estructuras que también tiene mingw-w64 dan lo mismo, y el tamaño que NetKVM escribe en
+  la cabecera de cada estructura que da a NDIS, en las nueve que lo tienen, es el de `layout.rs`.)
 - **Sin interrupciones**, como N15 y N16: `ndiskpi` llama al ISR y al DPC del driver en su bucle.
 - **Para `net`, una tarjeta más**, por el mismo protocolo que `linuxkpi`.
 - **Su licencia**, la del sistema (GPL-3.0-or-later): NetKVM es BSD y no obliga a otra cosa.
