@@ -61,7 +61,13 @@ const NONE: u64 = u64::MAX;
 pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     let f = unsafe { &mut *frame };
     // A receive that waited and runs again is not a new call: not counted twice.
-    if sched::count_syscall() {
+    // A run of waits (yield, or sleep, the same one again and again) is told to the immune engine
+    // as one: a driver that polls waits so by the hundred thousand, as many as the time it waits,
+    // which says nothing of what it does (docs/nucleo.md, N14: they filled what the first boot
+    // keeps, and virtio-blk was limited for a yield more). A cycle of different calls, as N3.4's
+    // rogue service spinning on time, nothing and yield, is told whole. All are counted as the
+    // task's calls.
+    if sched::count_syscall() && sched::told(f.rax, matches!(f.rax, YIELD | SLEEP)) {
         let (id, name) = sched::current_task();
         immune::syscall(id, name, f.rax, Personality::Helix);
     }

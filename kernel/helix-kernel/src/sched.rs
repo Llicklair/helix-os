@@ -84,6 +84,8 @@ struct Thread {
     may_overflow: bool,
     ending: Option<Ending>,
     syscalls: u64,
+    /// The last of Hélix's own calls told to the immune engine (`told`): a run of waits is one.
+    last_told: u64,
     /// It sleeps until this tick.
     wake_at: u64,
     /// The CPU it runs on (its number), or NOWHERE (mejora 13).
@@ -145,6 +147,7 @@ impl Thread {
             may_overflow: false,
             ending: None,
             syscalls: 0,
+            last_told: u64::MAX,
             wake_at: 0,
             cpu: NOWHERE,
             ran_on: 0,
@@ -1000,6 +1003,17 @@ pub fn keep(id: u64, keeper: u64) {
             t.keeper = keeper;
         }
     })
+}
+
+/// Whether Hélix's own call `nr` of the running thread is told to the immune engine: a call to
+/// wait (`waits`: yield, sleep) right after the same one is not, as a run of waits is one wait,
+/// however long (docs/nucleo.md, N14). Anything else is, and ends the run.
+#[inline(always)]
+pub fn told(nr: u64, waits: bool) -> bool {
+    let Some(t) = current() else { return true };
+    let again = waits && t.last_told == nr;
+    t.last_told = nr;
+    !again
 }
 
 /// Counts a system call of the running thread; false if it is a receive made again after

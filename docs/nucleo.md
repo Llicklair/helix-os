@@ -3319,6 +3319,14 @@ apagado (E1) y los ajustes (S2).
   (`Thresholds::calibrate_with`, `widen_when_few`, que el laboratorio no usa). Lo que cuesta, y se
   dice: con lo poco que aprende un primer arranque, el motor vigila más de lo que frena; frenar y
   aislar quedan para lo que se sale mucho, y para la ley, que no depende de aprender.
+- **Una racha de esperas es una espera** (decidido el 2026-12-10, después del ensanchado, que no
+  bastó: en la tanda siguiente `fs` llegó a «aislar» en el segundo arranque, con 4,9 bits contra
+  umbrales de 1,9 a 4,0). `virtio-blk` espera su disco sondeando, con rachas de `yield` cuyo largo
+  es el tiempo que espera; son cientos de miles de llamadas que se comían el presupuesto de lo
+  aprendido, también su primera mitad, y el arranque de `fs` no cabía en él. Ahora una llamada de
+  esperar (`yield`, `sleep`) justo después de la misma no se le cuenta al motor: la racha cuenta
+  como una. No se quitan del todo: el servicio torcido de N3.4 gira con `time`, `nothing` y
+  `yield`, un ciclo de llamadas distintas, y el motor lo tiene que seguir viendo entero.
 - **Lo aprendido se guarda antes de vigilar** (decidido el 2026-12-10): el primer arranque
   entrenaba un motor, lo ponía a vigilar y luego guardaba lo aprendido en `/home/.helix/immune`;
   el motor de Hélix juzgaba así a `fs` escribiendo ese fichero, algo que nunca hizo mientras
