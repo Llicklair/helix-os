@@ -178,7 +178,7 @@ derecho.
 | N14 | **Se retira el andamio**: Hélix Live sobre su núcleo, sin Linux debajo: arranca en el escritorio, se instala, se apaga, aprende en su primer arranque, y el escritorio enseña el sistema inmune del núcleo | — |
 | N15 | La red: un driver de red fuera del núcleo, y los programas de Linux hablan por ella | **cumplido** (2026-11-10) |
 | N16 | Un driver de Linux, sin tocar, como proceso aislado bajo la ley y el sistema inmune (`8139cp.ko` de Ubuntu, con `linuxkpi`) | — |
-| N17 | Un driver de Windows, sin tocar, como proceso aislado bajo la ley y el sistema inmune (NDIS, como ndiswrapper) | — |
+| N17 | Un driver de Windows, sin tocar, como proceso aislado bajo la ley y el sistema inmune (NetKVM de `virtio-win`, con `ndiskpi`) | — |
 | N18 | **La unificación**: un programa de Linux y uno de Windows, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, en el sistema sellado, y medidos frente a cada sistema original | — |
 
 Desde el 2026-11-07, a petición de Marcos, se construye primero y las tandas medidas se pasan
@@ -3714,11 +3714,11 @@ la vez en el Mac).**
   medio minuto más lo deja en «normal»). QEMU salió con 33.
 - **Falta**: los arranques normales con todo esto (D6) y la tanda medida, con el Mac libre.
 
-## Hito N17 · un driver de Windows, sin tocar, como proceso aislado (propuesta del 2026-12-10, sin fijar)
+## Hito N17 · un driver de Windows, sin tocar, como proceso aislado (fijado el 2026-12-10, antes de construirlo)
 
-**Propuesta, pendiente de que Marcos la acuerde.** Nada de esto se construye hasta entonces.
+Marcos acordó la propuesta tal cual el 2026-12-10, criterios incluidos.
 
-**Antes de proponer esto se miró lo que pide un driver de Windows** (2026-12-10). El candidato es
+**Antes de fijar esto se miró lo que pide un driver de Windows** (2026-12-10). El candidato es
 **NetKVM**, el driver de Windows de la `virtio-net` de QEMU: de código abierto (BSD-3-Clause, el
 proyecto `virtio-win`), con binarios firmados públicos (la ISO `virtio-win-0.1.302`, 877 MB,
 SHA-256 `303f7ae4…`, que se descarga en la prueba con su SHA-256 fijado, como los paquetes de
@@ -3731,7 +3731,7 @@ Ubuntu). Su `NetKVM/w10/amd64/netkvm.sys`, para Windows 10 de 64 bits:
   el IRQL lo cambia llamando a `KfRaiseIrql` y `KeLowerIrql`, que la capa da. Las instrucciones de
   puertos son las de la virtio antigua; con `disable-legacy=on` va por memoria mapeada.
 
-**Diseño propuesto**, como N16:
+**Diseño**, como N16:
 - **El driver es el `.sys` de la ISO, sin tocar.** Lo carga **`ndiskpi`**, un programa del anillo 3
   escrito aquí: un cargador de PE (sus secciones, sus reubicaciones `.reloc` y sus importaciones
   por nombre), las 101 funciones, y NDIS 6 lo justo para un miniport: llama a su `DriverEntry`, le
@@ -3743,7 +3743,7 @@ Ubuntu). Su `NetKVM/w10/amd64/netkvm.sys`, para Windows 10 de 64 bits:
 - **Para `net`, una tarjeta más**, por el mismo protocolo que `linuxkpi`.
 - **Su licencia**, la del sistema (GPL-3.0-or-later): NetKVM es BSD y no obliga a otra cosa.
 
-Los criterios que se proponen, en QEMU con OVMF y la `virtio-net` moderna:
+En QEMU con OVMF y la `virtio-net` moderna:
 
 | # | Criterio |
 |---|---|
@@ -3755,7 +3755,7 @@ Los criterios que se proponen, en QEMU con OVMF y la `virtio-net` moderna:
 | W6 | **Lo demás, igual**: N1 a N11, N15 con el `virtio-net` de Hélix, N16 y las mejoras 6 a 14 |
 | W7 | **Medido**, en la misma máquina emulada: lo de R8 de N15 con NetKVM, frente al `virtio-net` propio de Hélix y frente al `virtio_net` de Linux. **No frente a Windows**: no hay un Windows que arrancar aquí, y se dice |
 
-**Lo que N17 no cubriría, y se dice**: otros drivers de Windows (cada uno dirá lo que le falta,
+**Lo que N17 no cubre, y se dice**: otros drivers de Windows (cada uno dirá lo que le falta,
 W2); NDIS 5 y anteriores; la parte de protocolo de NetKVM (`NdisRegisterProtocolDriver`, su modo
 de reserva para la conmutación), que se le da para que cargue pero no se usa; el hardware de
 verdad.
