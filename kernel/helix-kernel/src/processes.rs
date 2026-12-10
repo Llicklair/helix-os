@@ -399,6 +399,7 @@ pub fn execve(frame: *mut TrapFrame) -> *mut TrapFrame {
     };
     let old = p.root;
     p.root = image.root;
+    let before = sched::current_task().1;
     sched::replace_image(image.root, image.name);
     // A child of CLONE_VFORK ran in its parent's memory: that stays, and the parent goes on.
     if p.borrowed_root {
@@ -418,8 +419,7 @@ pub fn execve(frame: *mut TrapFrame) -> *mut TrapFrame {
     p.confinement = image.confinement; // mejora 10: its profiles, and the new program's
     p.exec_path = Vec::new();
     p.clear_tid = 0;
-    immune::ended(id, Personality::Linux);
-    immune::appears(id, image.name, Personality::Linux);
+    immune::exec(id, before, image.name, Personality::Linux);
     *f = TrapFrame {
         rip: image.start,
         rsp: image.sp,

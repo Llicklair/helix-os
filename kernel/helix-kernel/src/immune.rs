@@ -141,9 +141,9 @@ pub fn trained(p: Personality, settings: &Settings, min_open: usize) -> Result<(
         Mode::Learning(recorder) => Ok(recorder),
         _ => Err("not learning"),
     })?;
-    let kept = recorder.traces(min_open);
+    let (kept, lineages) = recorder.into_parts(min_open);
     let traces: Vec<(&str, &[u16])> = kept.iter().map(|(name, trace)| (*name, trace.as_slice())).collect();
-    let (profile, calibration) = train_and_calibrate(abi(p), settings, &traces, &[]);
+    let (profile, calibration) = train_and_calibrate(abi(p), settings, &traces, &lineages);
     drop(traces);
     drop(kept);
     let engine = Engine::new(profile, calibration.thresholds, Memory::default(), settings.window);
@@ -256,6 +256,20 @@ fn observe_syscall(id: u64, name: &'static str, nr: u64, p: Personality) {
             apply(e, p);
         }
     }
+}
+
+/// Task `id` runs another program (execve): `before` was its program, `program` is. While learning,
+/// its trace so far closes and the pair is kept; while watching, the engine is told (Exec), and a
+/// pair it never learned is a novel lineage (docs/nucleo.md, N14: a reverse shell is one).
+pub fn exec(id: u64, before: &'static str, program: &'static str, p: Personality) {
+    without_interrupts(|| match mode(p) {
+        Mode::Off => {}
+        Mode::Learning(recorder) => recorder.exec(id, before, program),
+        Mode::Watching(engine) => {
+            let e = engine.observe(Event::Exec { pid: id as u32, program });
+            apply(e, p);
+        }
+    })
 }
 
 /// Task `id` ended (and was freed).

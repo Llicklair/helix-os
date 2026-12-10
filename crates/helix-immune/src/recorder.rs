@@ -27,7 +27,7 @@
 //! A new segment starts with no context, as a new process does: the model learns a start that the
 //! task did not really make. That is a few calls in thousands.
 
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec::Vec;
 
 /// A task's closed segments: those kept as they came, and the ring of the most recent.
@@ -53,13 +53,28 @@ pub struct Recorder<'a> {
     kept: usize,
     /// `stop`: nothing more is kept, not even by letting something go.
     stopped: bool,
+    /// Which program started which (execve: the program before, the program after), each pair
+    /// once, at most LINEAGES of them (docs/nucleo.md, N14: the engine's novel lineage).
+    lineages: BTreeSet<(&'a str, &'a str)>,
 }
+
+/// The most pairs of programs kept: a machine has some tens; a few bytes each.
+const LINEAGES: usize = 4096;
 
 impl<'a> Recorder<'a> {
     /// Traces of at most `segment` calls, and at most `budget` calls kept in all.
     pub fn new(segment: usize, budget: usize) -> Self {
         assert!(segment > 0);
-        Self { open: BTreeMap::new(), done: BTreeMap::new(), pinned: 0, segment, budget, kept: 0, stopped: false }
+        Self {
+            open: BTreeMap::new(),
+            done: BTreeMap::new(),
+            pinned: 0,
+            segment,
+            budget,
+            kept: 0,
+            stopped: false,
+            lineages: BTreeSet::new(),
+        }
     }
 
     /// Task `id`, of `program`, made call `nr`.
@@ -99,6 +114,14 @@ impl<'a> Recorder<'a> {
                 true
             }
             None => false,
+        }
+    }
+
+    /// Task `id` ran another program (execve): its trace so far is closed, and the pair is kept.
+    pub fn exec(&mut self, id: u64, before: &'a str, program: &'a str) {
+        self.ended(id);
+        if !self.stopped && self.lineages.len() < LINEAGES {
+            self.lineages.insert((before, program));
         }
     }
 
@@ -146,12 +169,19 @@ impl<'a> Recorder<'a> {
     /// fold `i % folds`, so segments of the same task, which are next to each other here, fall in
     /// different folds, and every fold sees every task.
     pub fn traces(self, min: usize) -> Vec<(&'a str, Vec<u16>)> {
+        self.into_parts(min).0
+    }
+
+    /// `traces`, and the pairs of programs (`exec`).
+    #[allow(clippy::type_complexity)]
+    pub fn into_parts(self, min: usize) -> (Vec<(&'a str, Vec<u16>)>, Vec<(&'a str, &'a str)>) {
+        let lineages = self.lineages.into_iter().collect();
         let mut all: Vec<(&'a str, Vec<u16>)> = Vec::new();
         for ((_, name), kept) in self.done {
             all.extend(kept.first.into_iter().chain(kept.ring).map(|trace| (name, trace)));
         }
         all.extend(self.open.into_values().filter(|(_, t)| t.len() >= min.max(1)));
-        all
+        (all, lineages)
     }
 }
 
@@ -266,6 +296,18 @@ mod tests {
             |who: &str| -> Vec<u16> { traces.iter().filter(|(n, _)| *n == who).flat_map(|(_, t)| t.clone()).collect() };
         assert_eq!(of("helix-kiosk"), vec![0, 1, 2, 3], "{traces:?}");
         assert_eq!(of("WebKitWebProcess"), vec![10, 11, 12, 13], "{traces:?}");
+    }
+
+    #[test]
+    fn it_keeps_which_program_started_which_once() {
+        let mut r = Recorder::new(100, 1000);
+        r.call(1, "sh", 1);
+        r.exec(1, "sh", "linux-check");
+        r.call(1, "linux-check", 2);
+        r.exec(1, "sh", "linux-check");
+        let (traces, lineages) = r.into_parts(1);
+        assert_eq!(lineages, vec![("sh", "linux-check")]);
+        assert_eq!(traces.len(), 2, "the trace before the exec closed: {traces:?}");
     }
 
     #[test]
