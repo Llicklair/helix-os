@@ -578,6 +578,17 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     enciende la persona (`network on`) o lo que recuerda `/home/.helix/network`. Lo que ven los
     programas (`/sys/class/net`, `/proc/net`, `/etc/resolv.conf`, `SIOCGIF*` y netlink) sale de lo
     último que dijo la pila (`net::state`, `netif.rs`), sin preguntarle: nada de eso espera.
+  - N18, dos tarjetas: `net.rs` lleva una lista de `Card` (cada una con su driver, su canal de
+    control y su cuenta de arranques); el driver de la segunda habla con `net` por su ranura 4, y la
+    pila (`helix-net`) elige la tarjeta de cada paquete por la subred de su destino. Lo que ven los
+    programas (R1: `/sys/class/net`, `netif.rs`) es solo la primera. Una prueba que necesite la
+    dirección de otra la pide con `net::config_on(i)`.
+  - `MSG_PEEK` en un socket de red va a la pila como `PEEK`/`PEEK_FROM` y deja los bytes donde están:
+    el servidor de Wine mira un byte de cada socket que se puede leer, y hasta N18 cada vistazo se
+    comía uno (una descarga de `curl.exe` acababa con «~200 bytes missing»).
+  - La ley mira la ruta resuelta de un `OPEN` aunque los permisos o un perfil lo nieguen (`fs` la
+    escribe antes de mirarlos): Wine abre por `dosdevices/z:`, y sin eso un `/etc/shadow` negado por
+    sus permisos no contaba como bloqueo de la ley (N18.3).
   - A1, los programas aprobados: con sello, un fichero que no está en el disco sellado es
     código si la persona aprobó su SHA-256 (`approvals.rs`). La lista está en
     `/home/.helix/programs` del volumen de datos, del usuario 0. Una prueba que copia un programa

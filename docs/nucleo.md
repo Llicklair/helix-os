@@ -3911,6 +3911,34 @@ Windows con ventana sobre la red (W2 y J1 van aparte); el hardware de verdad.
   (`lab/wine/n18.sh`, `lab/wine/opened.py`). En Ubuntu, con su Wine, `curl.exe` baja entero, el
   puerto 25 le da «Failed to connect» (7) y `/etc/shadow` «Could not open file» (37).
 
+**Arranques de desarrollo** (2026-12-10, en el Mac; no cuentan como pasada):
+- El primero: **N18.1 pasa**. NetKVM (Windows) con `ndiskpi` y `8139cp.ko` (Linux) con `linuxkpi`
+  llevan cada uno su tarjeta a la vez, en el anillo 3, y cada tarjeta tiene su dirección de su
+  DHCP (10.0.3.15 y 10.0.2.15). `wget` baja cinco veces 64 MiB enteros por la RTL8139, y su
+  captura lleva 320 MiB y ni un paquete de la otra red. Con un byte de `8139cp.ko` cambiado, el
+  sello no deja leerlo, esa tarjeta se queda fuera y la de NetKVM tiene su dirección (N18.5, salvo
+  la descarga). `curl.exe` acababa con 53: los seis DLL nuevos tienen también su marcador en el
+  `system32` del prefijo, sin el que Wine no los encuentra (`STATUS_DLL_NOT_FOUND`, 0xC0000135,
+  cuyo último byte es 53). `kernel/n18-prefix.txt`.
+- El segundo: `curl.exe` corre en Wine sobre Hélix y baja por NetKVM (320 MiB en el cable de la
+  virtio-net), pero acaba con 18, «end of response with ~200 bytes missing». **El servidor de Wine
+  mira un byte con `MSG_PEEK`** de cada socket que se puede leer, para distinguir datos del final, y
+  los sockets de red de la personalidad lo ignoraban: cada vistazo se comía un byte. Los locales sí
+  lo hacían bien. Ahora `PEEK` y `PEEK_FROM` del protocolo de `net` dejan los bytes en la pila
+  (`tests/tcp.rs`, `a_peek_takes_nothing`).
+- El tercero: **N18.1, N18.2 y N18.5 pasan**. `curl.exe` y `wget` bajan los 64 MiB enteros, una
+  tras otra y a la vez, cada uno por su tarjeta, y el anfitrión lo ve igual en las dos capturas. En
+  N18.4 todo se cumple (los dos programas y los dos drivers juzgados mientras bajan, nadie por
+  encima de «log»; NetKVM parado a mitad de su descarga y arrancado de nuevo, y la de `wget` entera
+  mientras) salvo que el motor no conocía `busybox`: el `sh` de BusyBox corre `busybox wget` por
+  `/proc/self/exe`, que Hélix nombra como el `sh`; ahora va por su ruta. En N18.3 la ley bloqueó el
+  puerto 25 de los dos (`sh`, el `nc` de BusyBox por lo mismo, y `wineserver64`, que hace las
+  conexiones de Wine), pero no el `/etc/shadow` de `curl.exe`: Wine lo abre por `dosdevices/z:` y
+  los permisos lo negaban antes de que la ley viera la ruta resuelta. Ahora `fs` dice la ruta
+  resuelta antes de mirar perfiles y permisos, y si `OPEN` da `EACCES` el núcleo pregunta igual a
+  la ley: el bloqueo es suyo, y se dice. El Linux de N18.7 no arrancaba (los archivos de su
+  `initramfs`, en mal orden) y luego no corría sus pasos (su BusyBox no tiene `chpst`: `su`).
+
 ## Mejora 13 · varios núcleos de la CPU, con un cerrojo grande (fijada el 2026-11-06, antes de escribir el código)
 
 Hoy el núcleo corre en una sola CPU, y está hecho para eso:
