@@ -12,6 +12,8 @@
 //!   names, through Linux's inline helpers (`netdev_priv` is the end of `net_device`, the queues
 //!   are behind `_tx`, `skb_reserve` moves `data` and `tail`), so each structure is whole.
 //!
+//! - [`printf`]: Linux's printk formats, for what the driver says (`%pM`, its MAC address).
+//!
 //! What the module asks for and is not given, it is told by name, and it does not load (D2).
 #![cfg_attr(not(test), no_std)]
 
@@ -19,3 +21,4 @@ extern crate alloc;
 
 pub mod elf;
 pub mod layout;
+pub mod printf;
