@@ -3584,6 +3584,18 @@ los módulos del paquete `linux-modules-6.8.0-155-generic` de Ubuntu 24.04):
   tarea (de `memory`): ni los registros de un dispositivo, ni las de un programa del disco, ni
   memoria compartida con otra tarea o recibida de ella, que otro podría seguir escribiendo. Es lo
   que N9 da a Linux con `mprotect`, para las tareas propias.
+- **Dos cosas más del núcleo para un driver de Linux** (decididas el 2026-12-10, al construirlo):
+  - **Memoria DMA contigua**: hasta hoy `dma` daba páginas sueltas, y la RTL8139 recibe en un anillo
+    de más de 32 KiB que lee por su dirección física, sin lista, y solo con 32 bits de dirección.
+    Con `CONTIGUOUS` en el número de páginas, `dma` da una tira de marcos seguidos por debajo de
+    4 GiB (`memory::alloc_run`). Sin él, todo sigue como estaba.
+  - **`GS`**: la base de GS del hilo, como el `arch_prctl ARCH_SET_GS` que Linux da a sus tareas
+    (N9). El driver lee el canario de su pila en `%gs:0x28`.
+- **La configuración de Ubuntu que el `.ko` lleva compilada** (`/boot/config-6.8.0-155-generic`):
+  `HZ=1000` (un jiffy es un milisegundo) y `CONFIG_8139TOO_PIO=y` (por omisión, el driver usa los
+  puertos de E/S de la tarjeta). `linuxkpi` le da `use_io=0`, el parámetro del módulo que Linux
+  admite igual (`modprobe 8139too use_io=0`), y el driver usa la ventana de memoria de la tarjeta,
+  que el núcleo ya sabe mapear a un driver. Dar un parámetro no toca el módulo.
 - **El núcleo no cambia de modelo**: `linuxkpi` es una tarea con solo su dispositivo (sus
   registros y su memoria DMA), como `virtio-net` en N15, y la ley y el sistema inmune ven sus
   llamadas como las de cualquier otra.

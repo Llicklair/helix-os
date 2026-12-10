@@ -194,6 +194,32 @@ pub fn alloc_frame() -> Option<u64> {
     })
 }
 
+/// Hito N16: `n` free frames one after the other, below 4 GiB, now used: the physical address of
+/// the first. For a device that reads and writes a buffer longer than a page by its physical
+/// address and cannot be given a list (the RTL8139's receive ring, 32 KiB and more), and that
+/// only has 32 bits of address. `None` if there is no such run.
+pub fn alloc_run(n: usize) -> Option<u64> {
+    without_interrupts(|| {
+        let frames = unsafe { &mut *FRAMES.get() };
+        let below_4g = ((1u64 << 32) / PAGE) as usize;
+        let last = (frames.words * 64).min(below_4g);
+        let mut start = 0;
+        while start + n <= last {
+            match (start..start + n).find(|&f| frames.get(f)) {
+                Some(used) => start = used + 1,
+                None => {
+                    for f in start..start + n {
+                        frames.set(f, true);
+                    }
+                    frames.free -= n as u64;
+                    return Some(start as u64 * PAGE);
+                }
+            }
+        }
+        None
+    })
+}
+
 pub fn free_frame(phys: u64) {
     without_interrupts(|| {
         let frames = unsafe { &mut *FRAMES.get() };

@@ -37,6 +37,9 @@ const PORT_IN: u64 = 15;
 const PORT_OUT: u64 = 16;
 /// Hito N16: pages of the task's own memory become its code (`code_call`).
 const CODE: u64 = 17;
+/// Hito N16: the thread's GS base, as Linux's arch_prctl ARCH_SET_GS gives its own tasks (N9). A
+/// driver of Linux reads its stack canary at %gs:0x28 (linuxkpi).
+const GS: u64 = 18;
 
 const NO_RIGHT: i64 = -1;
 const BAD_CAP: i64 = -9;
@@ -84,6 +87,11 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         UNMAP => unmap(f.rdi, f.rsi),
         MEMORY => memory_call(f.rdi, f.rsi),
         CODE => code_call(f.rdi, f.rsi),
+        GS if f.rdi < USER_END => {
+            sched::set_gs_base(f.rdi);
+            0
+        }
+        GS => INVALID,
         PORT_IN => match legacy_port(f.rdi, f.rsi) {
             Some(port) => crate::arch::inb(port) as i64,
             None => NO_RIGHT,
@@ -325,20 +333,22 @@ fn map_device(slot: u64, bar: u64, at: u64) -> i64 {
 }
 
 /// dma(slot, at, pages, addresses): fresh pages for the device's DMA at `at`, and their
-/// physical addresses written to `addresses` (8 bytes each).
+/// physical addresses written to `addresses` (8 bytes each). With pci::CONTIGUOUS in `pages`
+/// (hito N16), they are one run of frames, below 4 GiB.
 #[inline(never)]
 fn dma(slot: u64, at: u64, pages: u64, out: u64) -> i64 {
     let Some(n) = device(slot) else { return BAD_CAP };
-    if pages == 0 || pages > pci::MAX_DMA_PAGES || !copy_user(out, pages * 8, true, |_, _, _| {}) {
+    let count = pages & !pci::CONTIGUOUS;
+    if count == 0 || count > pci::MAX_DMA_PAGES || !copy_user(out, count * 8, true, |_, _, _| {}) {
         return INVALID;
     }
-    let mut phys = Vec::with_capacity(pages as usize);
+    let mut phys = Vec::with_capacity(count as usize);
     if !pci::dma(n, sched::current_task().0, sched::current_root(), at, pages, &mut phys) {
         return NO_ROOM;
     }
     let bytes: Vec<u8> = phys.iter().flat_map(|p| p.to_le_bytes()).collect();
     copy_to_user(out, &bytes);
-    pages as i64
+    count as i64
 }
 
 /// share(slot, data, length, at, pages, writable): a message, as `send`, that brings

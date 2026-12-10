@@ -27,6 +27,8 @@ const BUS_MASTER: u32 = 1 << 2;
 const MAX_BAR: u64 = 16 << 20;
 /// The most pages for DMA one call gives.
 pub const MAX_DMA_PAGES: u64 = 64;
+/// Hito N16: in `dma`'s count of pages, asks for them as one run of frames, below 4 GiB.
+pub const CONTIGUOUS: u64 = 1 << 63;
 /// ampliacion.md, D7: the PC's i8042 keyboard controller, not a PCI device: a device
 /// capability with this number gives its two ports (syscall.rs, PORT_IN and PORT_OUT), and
 /// nothing else (no registers to map, no DMA).
@@ -216,6 +218,9 @@ pub fn map_bar(n: u16, bar: u64, root: u64, at: u64) -> Option<u64> {
 /// `owner`, their physical addresses in `phys`. The frames given to earlier holders of the
 /// device that have ended are let go first.
 pub fn dma(n: u16, owner: u64, root: u64, at: u64, pages: u64, phys: &mut Vec<u64>) -> bool {
+    // Hito N16: with CONTIGUOUS, the pages are one run of frames, below 4 GiB (memory::alloc_run).
+    let contiguous = pages & CONTIGUOUS != 0;
+    let pages = pages & !CONTIGUOUS;
     let Some(d) = devices().get_mut(n as usize) else { return false };
     if pages == 0 || pages > MAX_DMA_PAGES || at % PAGE != 0 || at < PAGE {
         return false;
@@ -234,8 +239,19 @@ pub fn dma(n: u16, owner: u64, root: u64, at: u64, pages: u64, phys: &mut Vec<u6
     if memory::frame_counts().0 < pages + 256 {
         return false;
     }
+    let run = if contiguous {
+        match memory::alloc_run(pages as usize) {
+            Some(first) => Some(first),
+            None => return false,
+        }
+    } else {
+        None
+    };
     for p in 0..pages {
-        let frame = memory::alloc_frame().expect("frames were counted");
+        let frame = match run {
+            Some(first) => first + p * PAGE,
+            None => memory::alloc_frame().expect("frames were counted"),
+        };
         unsafe { core::ptr::write_bytes(memory::virt(frame), 0, PAGE as usize) };
         // Two holders: the driver's page, and the device.
         memory::map(root, at + p * PAGE, frame, USER | WRITABLE | NO_EXECUTE | SHARED);
