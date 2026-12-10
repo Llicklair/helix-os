@@ -3562,6 +3562,201 @@ En QEMU con OVMF, sin KVM (cada CPU emulada es un hilo de QEMU):
   poner CPUs en marcha.
 - **Hélix Live** no cambia: corre sobre Linux, que ya usa todas las CPUs.
 
+### Fase 2: lo que se encontró, como pasó (2026-11-06 a 2026-11-10)
+
+La fase 2 es el cerrojo grande, `swapgs` en cada entrada y salida, un planificador con el hilo de
+cada CPU y la FPU guardada y recuperada en cada cambio de hilo. Todo con `kernel/m13.sh`, sobre un
+disco de un `kernel/run.sh` anterior, y nunca como pasada.
+
+- **El primer arranque con `-smp 4` se paró en N8**: un `iretq` con un marco a cero. La CPU cargaba
+  CR3 en `switch_once` y seguía en la pila del hilo que dejaba, así que volvía a tomar entradas de
+  esa pila. Cuando la ranura de la pila se daba a un hilo nuevo, su primer marco iba a parar al marco
+  viejo, y el nuevo se quedaba a cero. Ahora CR3 se carga en `trap_common`, ya en la pila siguiente.
+- **Un `WAKE` en cada despertar** hacía que una petición y su respuesta fueran de una CPU a otra, con
+  una interrupción en cada sentido: N3.6 pasó de unos 91 000 ciclos a 551 275. Ahora un hilo
+  despertado espera al siguiente cambio de la CPU que lo despertó, como con una sola CPU.
+- **M11.1** (como mucho 450 000 ciclos por apertura de `abre`) falló en los arranques de la fase 2
+  con `-smp 4`, entre 454 215 y 566 903 ciclos. El informe de la fase 2 lo achacó a la carga del
+  ordenador, porque el núcleo sin cambiar, arrancado la misma tarde con otro QEMU al lado, dio 569 081.
+  **Eso era falso.** Tras unir main (9c32dc3) el 2026-11-10, con un disco nuevo, el núcleo de main dio
+  432 142 con `-smp 1`. El de la mejora 13 dio 555 149 con `-smp 1` y 511 656 con `-smp 4`: el coste
+  era de la fase 2, también con una sola CPU.
+- **De dónde salía.** Un núcleo de prueba que no guardaba ni recuperaba la FPU (nunca subido) dio
+  N3.6 en 98 041 ciclos, frente a 127 269. En QEMU (TCG), XSAVE y XRSTOR con AVX son bucles de unas
+  90 lecturas o escrituras cada uno: unos 15 000 ciclos por cambio de hilo. Las dos tareas de N3.6 no
+  tocan la FPU y en main no pagaban nada. Lo demás era la entrada al núcleo: N2.6 pasó de 613 a 1 056
+  ciclos por el cerrojo, `swapgs` y lo de cada CPU.
+- **Marcos decidió mantener la FPU en cada cambio**, nunca al primer uso, porque así se evita LazyFP
+  (CVE-2018-3665), que afecta al i7-8700 de este PC, y abaratarla:
+  - **Paso 1** (e1c3d91). XSAVEOPT donde lo hay: QEMU `-cpu max` tiene XSAVEOPT y XGETBV con ECX
+    1, no XSAVEC ni XSAVES. Además, cada parte que queda como al arrancar se marca así en la cabecera
+    del área, y XRSTOR la deja como al arrancar en vez de leerla. TCG no lleva la cuenta de las partes
+    en uso: XSAVEOPT las escribe todas, y XINUSE dice que todas se usan. Lo que ahorra allí es esa
+    marca. La recuperación sigue pidiendo todas las partes: una que no pidiera conservaría la del hilo
+    anterior, que es LazyFP otra vez. Resultado: N3.6 119 785 con `-smp 1` y 131 032 con `-smp 4`;
+    M11.1 486 237 y 502 628.
+  - **Paso 2** (54efe16). Mientras la CPU de arranque es la única, el cerrojo no se toma ni se suelta.
+    Lo que hace `trap_common` a la salida va en una sola palabra. Lo que obliga a una tarea a dejar su
+    CPU se mira solo cuando algo lo marca. Resultado: N2.6 881 con `-smp 1` y 1 002 con `-smp 4`;
+    N3.6 122 309 y 127 195; M11.1 474 117 y 506 435.
+- **El núcleo de main, arrancado justo después de los del paso 2**, con el mismo QEMU ajeno al lado,
+  dio M11.1 467 088 (dos horas antes, 432 142), N2.6 582 y N3.6 87 530. Con carga, el margen de
+  M11.1 cae dentro del ruido. Aun así, **S5 no se cumple**: M11.1 no pasa con `-smp 4` ni con
+  `-smp 1`, y no se ha cambiado nada más para esconderlo.
+- **M13.3-dev**, una línea de desarrollo y no un criterio: ocho tareas `fpu-wide` a la vez, cuatro
+  con valores propios de x87, SSE y AVX y cuatro con ellos como al arrancar. En 10 000 turnos cada
+  una, ninguna encontró nada distinto de lo que dejó, y con `-smp 4` cada una pasó por las cuatro
+  CPUs.
+
+### Fase 3: la TLB de las demás CPUs, la afinidad y lo medido (2026-11-10)
+
+La fase 3 deja que los hilos de un mismo proceso corran a la vez en varias CPUs, y añade las
+pruebas de S2, S3 y S4 (`tests_m13.rs`, al final del arranque normal, con al menos 4 CPUs). Los
+criterios no se han movido.
+
+**El diseño de la invalidación (S3)**. Cuando una entrada al núcleo quita una página (`munmap`) o le
+quita derechos (`mprotect`, la alternancia W^X) en un espacio que otra CPU tiene en CR3, el núcleo lo
+apunta. El marco de la página no se suelta todavía. Al final de esa entrada, antes de soltar el
+cerrojo grande, pide a cada una de esas CPUs que vacíe su TLB y espera a que lo haga; luego suelta
+los marcos (`tlb.rs`). Así `munmap` y `mprotect` no vuelven al anillo 3 hasta que ninguna CPU puede
+traducir con lo de antes.
+
+Para pedirlo había dos caminos: esperar el cerrojo con las interrupciones encendidas, o mirar la
+petición mientras se espera. **Se eligió mirarla mientras se espera**: cada CPU tiene un contador de
+peticiones y otro de respuestas (`flush_wanted` y `flush_done`, en su bloque). La CPU que pide suma
+uno al primero y le manda un IPI `FLUSH`. La otra puede estar:
+- **En el anillo 3 o en su bucle ocioso**: toma el IPI, que no necesita el cerrojo, vacía su TLB y
+  contesta.
+- **Esperando el cerrojo**, con las interrupciones apagadas: no puede tomar el IPI, pero su bucle de
+  espera mira su contador en cada vuelta (`bkl::wait_for`) y contesta desde ahí.
+- **Saliendo del núcleo**, ya sin el cerrojo y antes de `iretq`: toma el IPI en cuanto vuelve al
+  anillo 3.
+
+Con las interrupciones encendidas mientras se espera, una interrupción llegaría a una CPU que aún no
+tiene el cerrojo y que, para atenderla, tendría que tomarlo. Todo el camino de entrada, que hoy corre
+con las interrupciones apagadas hasta tener el cerrojo, tendría que poder interrumpirse. Mirar la
+petición son unas líneas en el bucle de espera y no cambia nada más. Con solo el IPI y las
+interrupciones apagadas, la CPU que pide y la que espera el cerrojo se esperarían la una a la otra
+para siempre.
+
+Lo que no hace falta pedir:
+- **Las CPUs que corren otro espacio**: cada cambio de hilo ya carga CR3 (`trap_common`), así que una
+  CPU solo guarda en su TLB entradas del espacio que corre ahora (`PerCpu::root`).
+- **Dar más derechos**: una entrada vieja solo hace fallar el acceso, y el fallo encuentra la página
+  como está.
+
+Lo que la fase 3 encontró al quitar `busy_elsewhere`, antes de arrancar, y arregló:
+- **Dos hilos que fallan a la vez en la misma página**: el segundo, al tomar el cerrojo, la
+  encuentra ya puesta, y la habría puesto otra vez. Ahora `linux::fault` mira primero si la página ya
+  permite el acceso.
+- **`execve` en un proceso con más hilos**: soltaba el espacio viejo mientras otro hilo, en otra
+  CPU, aún no lo había dejado. Ahora espera a que ninguna CPU lo tenga (salvo el que presta `vfork`).
+  Además, si algo llegara a soltar un espacio que otra CPU aún tiene, el núcleo se para
+  (`memory::destroy_address_space`).
+- **Una llamada al sistema que se queda sin hacer**, porque el hilo deja su CPU en la entrada (lo
+  terminan, lo congelan o ya no es de su afinidad), volvía con lo que hubiera en `rax`. Ahora se
+  repite cuando el hilo vuelve a correr.
+
+**La afinidad (S4)**. Cada hilo tiene sus CPUs (`sched_setaffinity` y `sched_getaffinity`, que las
+cuentan entre las que hay), y un hilo o proceso nuevo hereda las de quien lo crea, como en Linux. Una
+CPU solo toma hilos de su afinidad; uno que se queda sin CPU porque su afinidad no la incluye
+despierta a una de las suyas. `/sys/devices/system/cpu/online` y `possible` dicen las CPUs en marcha
+(`0-3`).
+
+**Para la mejora 14**: una línea de arranque dice lo que dejó el firmware. Dice `IA32_APIC_BASE` y si
+tiene el modo x2APIC (EXTD), cuántas entradas de cada tipo tiene la MADT y cuántas CPUs arrancaron.
+Con x2APIC encendido, el núcleo usa el APIC por sus MSR en vez de por la ventana de memoria, y las
+demás CPUs se ponen en el mismo modo al arrancar. La MADT da CPUs también por sus entradas de tipo
+9. En QEMU, un fichero de arranque `x2apic` (`X2APIC=1 bash kernel/m13.sh`) enciende el modo para
+probarlo. Esto va más allá de lo que la mejora 13 dijo cubrir («sin x2APIC»), y no cambia sus
+criterios. **El camino por los MSR no se ha probado**: el QEMU del constructor (8.2) no tiene x2APIC
+sin KVM. Con `-cpu max,+x2apic` dice «TCG doesn't support requested feature», y el núcleo dice que
+la CPU no lo tiene y sigue con la ventana de memoria.
+
+**Cómo se mide S2**: «con 4 CPUs y con 1» es el mismo programa en el mismo arranque con `-smp 4`,
+una vez solo en la CPU 0 (`sched_setaffinity`, con `linux-check calc` y `linux-check pin`) y otra en
+las cuatro. Así es la misma máquina, a la misma hora y con la misma carga en el PC. En Linux se hace
+igual (`kernel/m13-linux.sh`). El arranque con `-smp 1` dice también, en una línea de desarrollo, lo
+que tardan allí.
+
+**Lo que dieron los arranques de desarrollo**, como pasó (`kernel/m13.sh`, nunca una pasada):
+- **Primero, con `-smp 4`** (con otro QEMU del constructor corriendo al lado). M13.1 a M13.4
+  pasaron a la primera. Fallaron:
+  - N8.5: los marcos libres pasaron de 246 967 a 246 968. Se encontró por qué en `tlb.rs`. Con la
+    tabla de marcos por soltar llena, la invalidación se hacía allí mismo, pero el marco que no
+    cabía se guardaba después, sin nada pendiente que lo soltara. Se soltaba en la invalidación de
+    una entrada posterior. El `sort` de N8 suelta 64 MiB de golpe mientras sus otros hilos corren
+    en otras CPUs, y la tabla tenía 64 huecos. Ahora ese marco se suelta en el acto, y la tabla
+    tiene 512.
+  - M10.5 y M12.3, porque fallaba algo anterior.
+  - M11.1, con 499 331 ciclos.
+- **Después, con `-smp 4` y con `-smp 1`** (con otro QEMU del constructor al lado al empezar):
+  - Con `-smp 4` pasaron 91 comprobaciones. Fallaron M11.1 (497 839) y M12.3, por M11.1.
+  - Con `-smp 1` pasaron 88. Fallaron M11.1 (476 620) y M12.3.
+  - N2.6 dio 857 y 735 ciclos; N3.6, 128 505 y 114 662.
+- **Tercero, con `X2APIC=1` y `-smp 4`** (sin x2APIC, como se ha dicho; con otro QEMU del
+  constructor al lado), **el arranque se paró en N8.5**: un fallo de protección general en el `iretq`
+  de `trap_common`, en el anillo 0. En el `-smp 1` que siguió pasaron 88 comprobaciones, y fallaron
+  M11.1 (458 153) y M12.3.
+  - Para verlo de cerca: `ONLY=M13 SMP=4 bash kernel/m13.sh` (el disco, N8 cuatro veces y luego S2
+    a S4), y una línea más en el pánico: la CPU, su hilo, su CR3 y las cinco palabras a las que
+    volvía `iretq`. Se repitió en la tercera vuelta de N8: la CPU 1 volvía a un hilo nuevo con su
+    primer marco todo a cero.
+  - **Por qué**: la CPU que crea un hilo escribe su primer marco en la pila del núcleo del hilo, y
+    guarda esa pila en su TLB hasta su siguiente cambio de hilo. Con los hilos de un proceso en
+    varias CPUs, esa CPU puede seguir con su propio hilo mientras el nuevo corre en otra, termina y
+    suelta su pila. La ranura se da a otro hilo nuevo, y su primer marco, escrito por la entrada
+    vieja, iba al marco físico viejo: ya libre, y quizá de otro. El marco nuevo se quedaba a cero.
+    En la fase 2 no podía pasar, porque el hilo nuevo no corría hasta que su creador dejaba la CPU,
+    y eso carga CR3.
+  - **Arreglo** (646bac1): los marcos de una pila del núcleo se sueltan solo cuando todas las demás
+    CPUs que no están en su bucle ocioso han vaciado su TLB. Una ronda de `FLUSH` al soltarla. Una
+    CPU en su bucle ocioso cargó CR3 al entrar en él y no ha tocado ninguna pila desde entonces.
+  - Después, dos arranques de `ONLY=M13` (ocho vueltas de N8) pasaron enteros.
+- **Cuarto, con el arreglo, con `-smp 4` y con `-smp 1`** (sin otro QEMU al lado):
+  - Con `-smp 4` pasaron 91 comprobaciones. Fallaron M11.1 (487 190) y M12.3.
+  - Con `-smp 1` pasaron 88. Fallaron M11.1 (461 907) y M12.3.
+  - N2.6 dio 907 y 747 ciclos; N3.6, 125 978 y 115 592.
+  - `calc 4` con 1, 2 y 4 CPUs: 140, 72 y 39 ms (2,95 veces menos). `sort`: 1 217, 911 y 789 ms.
+  - En el arranque con `-smp 1`, `calc 4` tardó 141 ms, lo mismo que en la CPU 0 sola del
+    arranque con `-smp 4`. El `sort`, 3 838 millones de ciclos, frente a 4 298 millones en la CPU 0
+    sola con `-smp 4`.
+
+**S2 y S6**, del segundo arranque con `-smp 4`, y de Linux el mismo día en la misma máquina
+emulada (`kernel/m13-linux.sh`, sin otro QEMU al lado):
+
+| | 1 CPU | 2 CPUs | 4 CPUs | 1 / 4 |
+|---|---|---|---|---|
+| `linux-check calc 4`, Hélix | 139 ms | 72 ms | 38 ms | 2,82 (el primero, 2,79) |
+| `linux-check calc 4`, Linux | 167 ms | 83 ms | 58 ms | 2,88 |
+| `sort --parallel=4`, Hélix | 1 232 ms | 941 ms | 794 ms | 1,55 |
+| `sort --parallel=4`, Linux | 1 259 ms | 812 ms | 675 ms | 1,87 |
+
+El `sort` escribe lo mismo en todos los casos, en Hélix y en Linux: `a74b0b7f…a731b`. En Hélix,
+`calc 4` en las cuatro CPUs tarda un tercio menos que en Linux, y en una sola, algo menos también.
+
+**Las esperas por el cerrojo grande** (S6), en el segundo arranque:
+- **Con los 4 hilos de `calc` en las 4 CPUs**: entre 7 y 11 esperas por CPU, de 1,2 a 2 millones de
+  ciclos en total cada una.
+- **Durante la prueba de N4** (sus casos y lo demás de esa prueba):
+  - CPU 0: 9 729 esperas, 1 378 millones de ciclos.
+  - CPU 1: 9 618 esperas, 254 millones.
+  - CPU 2: 84 esperas, 748 millones.
+  - CPU 3: 3 esperas, 0,7 millones.
+- **La CPU 0 durante N4, en los otros arranques**: 11 280 esperas y 12 093 millones de ciclos en el
+  primero, 11 150 y 4 619 millones en el tercero, 11 061 y 4 289 millones en el cuarto. Varía mucho
+  entre arranques, y no se ha mirado de dónde sale.
+- **Con `-smp 1`**: ninguna espera. La CPU de arranque es la única y el cerrojo no se toma.
+
+**Dónde quedan los criterios** tras la fase 3, por los arranques de desarrollo (no es la pasada):
+- **S1, S2, S3 y S4** pasan en todos los arranques con `-smp 4` que llegaron hasta ellos. S1 pasa
+  también con `-smp 1`.
+- **S5 no se cumple**: M11.1 falla en todos, entre 458 153 y 499 331 ciclos, y M12.3 por él. Lo demás
+  de N1 a N11 y de las mejoras 6 a 12 pasa. N15 (`kernel/n15.sh`) y los tres arranques normales de
+  la pasada no se han corrido.
+- **S6**: las cifras están, en líneas de desarrollo. Las que cuentan saldrán de la pasada medida.
+  La espera de N4 se mide en toda su prueba, no solo en sus casos.
+
 ## Mejora 14 · el núcleo en un PC de verdad: este (fijada el 2026-11-10, antes de escribir el código)
 
 Hasta hoy el núcleo solo ha corrido en QEMU, y está hecho para eso:
@@ -3639,3 +3834,117 @@ apunta como pasó.
 - **Las interrupciones**: los drivers sondean, como hoy. Lo que eso cuesta, se mide en P8.
 - **Otros PCs**: solo este. Otro PC puede necesitar otros drivers.
 - **Hélix Live** no cambia: su Linux ya tiene todos estos drivers.
+
+**Al escribir el código: lo que ya había en `main` (2026-11-10).** Los criterios se fijaron sin
+mirar `main`. Allí, desde el 7 y el 8 de noviembre, ya había drivers que la mejora 14 iba a escribir
+([`ampliacion.md`](ampliacion.md)):
+- D1, `nvme`; D2, `e1000`, que ya conoce el 82574L; D5, `xhci`, para teclados y ratones; D6, `ahci`;
+- D7, el teclado PS/2; E1, apagar y reiniciar por ACPI.
+
+El código que se había empezado los repetía, y no se llegó a guardar. Marcos decidió el mismo día
+usar los de `main`. Los criterios no se mueven; el diseño cambia así:
+- **`xhci` es el de D5**, una tarea por controladora, y se le añade el pendrive: almacenamiento
+  masivo (Bulk-Only y SCSI) y su GPT. Tiene que ser el mismo driver: en el PC, el teclado y el
+  pendrive van por la misma controladora. El teclado va por el HID de D5, con el protocolo de
+  informes, como en Linux, y no por el de arranque. P4 pide lo mismo.
+- **Los discos internos no los leen `nvme` ni `ahci`.** Los de D1 y D6 escriben, y P5 pide que en el
+  código no haya ninguna orden de escritura. Los leen otros dos drivers, `nvme-read` y `ahci-read`,
+  que solo leen, y `check.sh` lo comprueba en ellos.
+- **`e1000e` es el `e1000` de D2**, y se le añade el I219-V.
+- **El reinicio** al acabar es el de E1.
+- **La letra**: la consola de P1 ([`ampliacion.md`](ampliacion.md)) ya tiene una, de 5×7 puntos
+  (`font.txt`). Las líneas de las pruebas van con la de 8×16 (`font.rs`), como dice el diseño.
+- **En el PC, el disco del sistema es el pendrive.** Hoy, sin `virtio-blk`, el núcleo toma como disco
+  del sistema el NVMe o el SATA (D1 y D6). En el PC son los discos de Windows: allí el disco del
+  sistema es la segunda partición del pendrive, y a los discos internos solo llegan `nvme-read` y
+  `ahci-read`.
+
+**Cómo se hace, lo que los criterios dejaban abierto** (2026-11-10, antes de probarlo):
+- **El disco del sistema desde el pendrive**: un fichero de arranque, `stick.boot`, se lo dice al
+  núcleo. Entonces el núcleo arranca `xhci` una sola vez por la controladora, con lo de los dos:
+  - el canal de su teclado (lo que `input.rs` daba a D5);
+  - los tres canales de un driver de disco.
+  `xhci` sirve la segunda partición a `fs` como `virtio-blk` sirve su disco, de solo lectura,
+  porque está sellado. Con `stick.boot`, ningún disco de dentro del PC es nunca el del sistema.
+- **La tercera partición es FAT**, para que Windows la monte y `kernel/real.sh` lea un fichero sin
+  ser administrador. Lleva un solo fichero, `RESULTS.LOG` (`kernel/results-image.sh`), hecho de
+  una vez cuando la FAT está vacía, así que sus bloques van seguidos. Su primer bloque empieza por
+  «HELIX-RESULTS 1 CAPACIDAD»: así lo encuentra `xhci`, sin leer la FAT.
+- **El registro**: el núcleo le presta a `xhci` sus páginas, de solo lectura. La primera dice
+  cuántos bytes hay y si ya es el final.
+  - `xhci` lo escribe en el fichero mientras crece, como mucho cada medio segundo.
+  - Al final, el núcleo dice el veredicto, pide que se guarde todo y espera a que `xhci` diga que
+    está guardado. Después, QEMU acaba; en el PC, que no tiene `isa-debug-exit`, se reinicia (E1).
+  - Lo que dice el núcleo después de guardar no empieza por `HELIX-`, así que la pantalla se queda
+    con lo guardado.
+- **«El driver se niega»** (P2): `xhci` solo escribe en los bloques del fichero (`write_blocks`).
+  - El núcleo le pide escribir en el MBR protector, en la cabecera de la GPT, en el primer bloque
+    de la partición de arranque y más allá del final del pendrive, y cada vez tiene que oír que no.
+  - El host comprueba que el pendrive no ha cambiado fuera del fichero.
+- **La frase de P4** es «hola desde helix»: solo letras y espacios, que están en el mismo sitio en
+  un teclado español y en uno inglés. Lee la frase `linux-check frase`, por `/dev/input` (el de
+  D5). En QEMU la teclea `kernel/m14.py` por QMP, en el teclado USB.
+
+**Los primeros arranques de desarrollo en QEMU** (2026-11-10, `ONLY=M14 RUNS=0 bash kernel/run.sh`;
+no cuentan, y el PC corría a la vez otras pruebas):
+- **El tiempo**: contra el PIT, el temporizador del APIC cuenta a unos 1 000 300 000 por segundo (QEMU
+  usa 1 GHz) y el TSC a 3,19 GHz. Un minuto del núcleo son 60 s del RTC.
+- **P5**: `nvme-read` lee los dos NVMe, uno con bloques de 512 bytes y otro de 4096, y `ahci-read`
+  los tres SATA. El host encuentra los SHA-256 del primer MiB de sus 4 imágenes, y ninguna
+  cambió.
+- **P3**: desde el pendrive, por `xhci`, pasan las 16 pruebas de N5, N6 y N11, también la de N5.5,
+  que para el driver a mitad de una lectura y lo arranca otra vez.
+- **P2**: `xhci` dijo que no a las 4 escrituras de fuera, y el pendrive no cambió fuera del
+  fichero. El fichero tenía lo que había dicho el núcleo, hasta su veredicto: 72 820 bytes y 365
+  líneas `HELIX-`, igual que el puerto serie. Leído por la FAT, el fichero es esos mismos bloques.
+- **P4**: `linux-check` recibió «hola desde helix».
+- **Lo que fallaba en el arranque desde el pendrive**, ninguna de P2 a P5:
+  - **M11.1**, que también falla en `main` sin el pendrive (473 675 ciclos el 2026-11-08), en uno
+    de los arranques.
+  - **M9.5 (c)**, que vio un fichero abierto de más en `fs`. Es la fuga que la mejora 13 arregla
+    en su rama (`11b5a23`); el orden en que llegan las cosas la destapa, y por USB llega más
+    lento.
+- Una prueba rota se arregló por el camino. `input-send-event` de QMP con `device` nombra una
+  pantalla, no un teclado, y QEMU abortaba. Ahora va sin `device`, como `d5.py`.
+
+**La arrancada del PC** (escrita el 2026-11-10, antes de probarla en el PC):
+- **El pendrive lo hace `kernel/real-stick.sh`**, el mismo para el PC y para QEMU:
+  - la ESP de verdad (`out/esp` en FAT, con el cargador);
+  - los ficheros de arranque `stick.boot` y `real.boot`;
+  - el disco y la partición de resultados.
+- **`real.boot` hace en una sola arrancada lo que piden P1 a P6**, y nada más: N1 a N3, N5, N6 y
+  N11 sobre el pendrive, los discos internos (M14.5), las escrituras rechazadas (M14.2), la red
+  (M14.6) y, al final, el teclado (M14.4), que espera a una persona. Luego guarda el registro y
+  reinicia.
+  - Después de N3 apaga el motor del sistema inmune para las tareas de Hélix, como hace N4 al
+    empezar en una arrancada normal. En la primera prueba no lo hacía, y el motor aisló a `xhci`
+    por no parecerse al único servicio que había aprendido. El disco no llegó a servirse.
+  - Un vigilante la acaba si a los 30 minutos no ha terminado: dice FAIL, guarda el registro si
+    el pendrive aún responde y reinicia. En el PC, una arrancada colgada no guardaría nada y
+    dejaría el PC encendido.
+- **En QEMU, la tercera arrancada de `kernel/m14.sh` arranca solo desde ese pendrive**: es lo que
+  hará el PC, con los mismos discos internos, la e1000e de q35 y la red de QEMU.
+- **La red (P6)**: el disco sellado es el mismo en todas partes, así que no puede traer el DNS de
+  la red de casa. La prueba pregunta el nombre al DNS que da DHCP (`nslookup`) y `wget` baja de
+  esa dirección con el nombre en la cabecera `Host`. En QEMU, el paquete se sirve desde el
+  contenedor (10.0.2.2:8000), por su dirección.
+- **El I219-V** va en el `e1000` de D2 (`e1000/pch.rs`). Lo que cambia frente al 82574L, como en el
+  `e1000e` de Linux:
+  - el PHY sale del modo de muy bajo consumo (ULP), en el que Windows puede haberlo dejado;
+  - se resetea solo el MAC, con la bandera de software;
+  - la MAC se toma de RAR0, porque no hay EERD.
+
+  Solo se puede probar en el PC. Dice en el registro lo que encuentra en cada paso.
+- **`kernel/real.sh stick`** escribe el pendrive (`kernel/real-write.ps1`):
+  - solo en un disco que Windows dice que es USB;
+  - después de enseñar su modelo y su tamaño, y de que Marcos teclee otra vez su número;
+  - con permiso de administrador.
+
+  Comprueba otra vez el disco antes de escribir, pone la copia de la GPT al final del pendrive y
+  lo lee todo para comparar.
+- **`kernel/real.sh judge`** lee el fichero de resultados desde Windows, lo guarda en
+  `kernel/out/real/` y dice qué encontró cada criterio.
+- **Lo que falta para la primera arrancada que cuente en el PC**:
+  - las 12 CPUs de P1 (mejora 13);
+  - Hélix Live antes y después, para P5;
+  - las medidas de P8 en Linux.

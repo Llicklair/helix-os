@@ -370,6 +370,25 @@ pub fn execve(frame: *mut TrapFrame) -> *mut TrapFrame {
         p.execing = true;
         return signals::wait(frame, false);
     }
+    let Some(loaded_well) = without_interrupts(|| unsafe { (*LOADED.get()).get(&id).map(|l| l.is_ok()) }) else {
+        return signals::wait(frame, false);
+    };
+    // From here on there is no going back: the other threads end, and the old program goes.
+    // Mejora 13: another CPU may still run one of them, on the old address space, until its next
+    // entry to the kernel (the end sent it a WAKE): the call is made again until none does.
+    let pid = p.pid;
+    if loaded_well {
+        for other in threads(pid) {
+            if other != id {
+                sched::end_thread(other, Ending::Ended);
+            }
+        }
+        // (A child of CLONE_VFORK runs in its parent's memory, which stays: the parent's own
+        // threads may run it elsewhere.)
+        if !p.borrowed_root && crate::tlb::remote(p.root) {
+            return sched::retry_later(frame);
+        }
+    }
     let Some(loaded) = without_interrupts(|| unsafe { (*LOADED.get()).remove(&id) }) else {
         return signals::wait(frame, false);
     };
@@ -378,13 +397,6 @@ pub fn execve(frame: *mut TrapFrame) -> *mut TrapFrame {
         Ok(image) => image,
         Err(errno) => return signals::done(frame, -errno),
     };
-    // From here on there is no going back: the other threads end, and the old program goes.
-    let pid = p.pid;
-    for other in threads(pid) {
-        if other != id {
-            sched::end_thread(other, Ending::Ended);
-        }
-    }
     let old = p.root;
     p.root = image.root;
     sched::replace_image(image.root, image.name);

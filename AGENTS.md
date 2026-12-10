@@ -82,6 +82,12 @@ rustc --edition 2024 --test kernel/helix-user/src/bin/fat/tests.rs -o target/fat
 (cd kernel && cargo test -q -p helix-install)   # I1: GPT, CRC32, FAT32, el volumen de datos, PBKDF2
 (cd kernel && cargo test -q -p helix-get)       # A3: versiones y dependencias de Debian, índices, ar, tar, gzip, zstd y xz
 ONLY=A3 RUNS=0 bash kernel/run.sh               # A3: helix-get instala, con el espejo de prueba (kernel/a3-archive.sh) y QMP de persona
+ONLY=M14 RUNS=0 bash kernel/run.sh              # mejora 14 en QEMU (kernel/m14.sh): los discos internos solo leídos, el arranque desde el pendrive y el del PC
+bash kernel/real.sh stick                       # mejora 14: escribe el pendrive del PC (solo en un disco USB, con confirmación y permiso de administrador)
+bash kernel/real.sh judge                       # mejora 14: de vuelta en Windows, juzga lo que el PC guardó en el pendrive
+bash kernel/m13.sh                              # mejora 13 mientras se hace: el núcleo nuevo, con el disco y la partición de arranque de un kernel/run.sh anterior, un arranque con -smp 4 y otro con -smp 1 (nunca cuenta como pasada)
+ONLY=M13 SMP=4 bash kernel/m13.sh               # mejora 13: el disco, N8 cuatro veces y S2 a S4 (para buscar carreras entre CPUs; nunca cuenta como pasada)
+bash kernel/m13-linux.sh                        # mejora 13, S6: lo de S2 en el Linux de Ubuntu, con -smp 4, con el disco de un kernel/run.sh anterior (nunca cuenta como pasada)
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" ubuntu:24.04 bash /src/kernel/n13-debs.sh > kernel/n13-debs.txt   # rehace la lista de paquetes de N13
 MSYS_NO_PATHCONV=1 python kernel/helixfs.py disk.img --tree out/   # la imagen helixfs (docs/helixfs.md) y su árbol; con --file DESTINO=ORIGEN, programas (N6)
 
@@ -151,11 +157,15 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     directamente desde `target/<triple>/release`, que cargo deja como enlace duro. Hay que
     copiarlo antes a otra carpeta (`kernel/run.sh` lo copia a `kernel/out/`).
   - Los registros de coma flotante y SSE son de la tarea, nunca del núcleo, que se compila
-    sin SSE. Una tarea los recibe la primera vez que los usa (#NM con CR0.TS,
-    `sched::fpu_first_use`); desde entonces `sched::switch` se los guarda y repone. Una
-    tarea que no los usa corre con ellos limpios, nunca con los de otra (LazyFP). El
-    ensamblador acepta instrucciones SSE en `asm!` aunque el target no las tenga
-    (`helix-user/src/bin/fpu.rs`).
+    sin SSE. Desde la mejora 13, `sched::switch_once` se los guarda cada vez que la tarea deja
+    una CPU y se los repone cada vez que la toma (no al primer uso: con varias CPUs, los de una
+    tarea podían seguir en la FPU de otra). CR0.TS no se pone nunca. Una tarea nueva empieza con
+    ellos como al arrancar, nunca con los de otra (LazyFP). Se guardan con XSAVEOPT si la CPU lo
+    tiene, y `arch::save_registers` marca en la cabecera las partes que quedan como al arrancar:
+    XRSTOR las deja así sin leerlas (en QEMU, XSAVE y XRSTOR cuestan unos 15 000 ciclos por cambio
+    de hilo, docs/nucleo.md, mejora 13). La recuperación pide siempre todas las partes: una que no
+    pidiera conservaría la del hilo anterior. El ensamblador acepta instrucciones SSE y AVX en
+    `asm!` aunque el target no las tenga (`helix-user/src/bin/fpu.rs`, `fpu-wide.rs`).
   - En la máquina emulada, cada llamada y cada retorno del camino de una interrupción o
     de una llamada al sistema cuestan una búsqueda en la caché de traducción de QEMU. Por
     eso los ayudantes pequeños de ese camino llevan `#[inline(always)]`, y el camino va
@@ -672,6 +682,92 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).
+  - Mejora 13, fase 1 (S1): el cargador pasa una página por debajo de 1 MiB (`MEMORY_TRAMPOLINE`,
+    `BootInfo::trampoline`), y la MADT se lee por la RSDP de E1 (`BootInfo::acpi`). Las demás CPUs
+    arrancan en `smp::start`, antes de las pruebas, y dicen que
+    están. Desde la fase 2 entran luego en el planificador: esperan en su bucle ocioso, en la pila con
+    la que arrancaron, hasta que otra las despierta (un `WAKE`, `smp::wake_one`), y desde entonces
+    corren hilos como la de arranque.
+  - El trampolín (`smp.rs`) está en `.rodata` y se copia a esa página; el núcleo escribe en la copia
+    lo que solo se sabe al arrancar. Corre sobre unas tablas de páginas suyas (la mitad del núcleo y
+    la página uno a uno: las del núcleo no mapean la mitad baja), que se sueltan cuando han llegado
+    todas.
+  - Dentro del núcleo, GS es el bloque de la CPU (`smp::PerCpu`): `swapgs` al entrar desde el anillo 3
+    y antes de volver (`trap_common`, `syscall_entry`). Mientras, el GS de la tarea (el de Wine) está
+    en `KERNEL_GS_BASE`, y es ahí donde lo escribe `sched`. Cargar un selector en GS (`gdt::load`) pone
+    su base a cero: el bloque se escribe después. Las pilas de cada CPU van en ranuras propias, después
+    de las de los hilos (`memory::alloc_cpu_stack`): un caso de N8 corre 48 hilos, de 64 ranuras.
+  - `serial::print` toma un cerrojo por línea (el id de APIC de quien escribe). Una CPU que falla a mitad
+    de su propia línea sigue escribiendo, para decir por qué.
+  - Mejora 13, fase 2: el cerrojo grande (`bkl.rs`, de turnos). Lo toma toda entrada al núcleo de una
+    CPU que no lo tiene ya, y lo suelta `trap_common` al volver al anillo 3 o al bucle ocioso, ya en la
+    pila de lo que retoma (`PerCpu::exit`, una palabra con todo lo que hace la salida, casi siempre 0).
+    Mientras la CPU de arranque es la única en el planificador (`bkl::SOLO`, siempre con `-smp 1`), lo
+    tiene para siempre y ninguna entrada paga por él. Un hilo del núcleo lo tiene mientras corre: con hilos del
+    núcleo listos, las demás CPUs esperan a la entrada, con las interrupciones apagadas. Por eso un hilo
+    del núcleo que espera algo de otra CPU duerme al menos un tic (`sched::sleep`), nunca cede en bucle.
+  - Solo la CPU de arranque cuenta `TICKS`, y antes de tomar el cerrojo: una CPU que lo espera no para
+    el tiempo. Las demás, sin nada que hacer, paran su temporizador (`apic::timer`: en la máquina
+    emulada cada interrupción y su fin toman el cerrojo global de QEMU, que necesitan también las CPUs
+    que corren) y esperan un `WAKE`. Un hilo que se despierta espera al siguiente cambio de la CPU que
+    lo despertó (como con una CPU; como mucho un tic), y `switch_once` despierta otra CPU con un `WAKE`
+    cuando deja un hilo que aún podría correr (se le acabó el turno o lo cedió) y hay alguno que otra
+    CPU podría tomar. Con un `WAKE` en cada despertar, una petición y su respuesta (N3.6) iban de una
+    CPU a otra con una interrupción en cada sentido: 551 275 ciclos la ida y vuelta, en vez de unos
+    91 000. Mirar los 64 huecos en cada cambio también se notaba en cada ida y vuelta (M11.1).
+  - Cada CPU tiene su hilo en marcha (`PerCpu::current`, que `smp::current` lee de una vez: vale en un
+    hilo del núcleo con interrupciones, que puede seguir en otra CPU) y su bucle ocioso, que no es una
+    ranura (la CPU de arranque lo tiene en su pila de CPU). `smp::this()` solo con las interrupciones
+    apagadas. Un hilo corre en una sola CPU a la vez (`Thread::cpu`).
+  - Al cambiar de hilo `trap_common` carga CR3 (toda la TLB, también con el mismo espacio) ya fuera de
+    la pila del que deja: cargado antes en `switch_once`, la CPU volvía a tomar entradas de esa pila, y
+    escribir luego el primer marco de un hilo nuevo en la ranura reutilizada iba a parar al marco
+    viejo. Entre medias nada necesita el espacio siguiente: el núcleo llega a la memoria de una tarea
+    recorriendo él sus tablas (`syscall::copy_user`), nunca por CR3. El bucle ocioso corre sobre las
+    tablas del núcleo.
+  - Mejora 13, fase 3 (S3): los hilos de un mismo proceso corren a la vez en varias CPUs (ya no hay
+    `busy_elsewhere`). Cuando una entrada al núcleo quita o rebaja una página de un espacio que otra
+    CPU tiene en CR3 (`PerCpu::root`), `memory` lo apunta en `tlb.rs`, y la página física se suelta
+    después. Antes de soltar el cerrojo, `tlb::finish` pide a cada una de esas CPUs que vacíe su TLB
+    (`PerCpu::flush_wanted` y un IPI `FLUSH`) y espera a que lo haga (`flush_done`). Una CPU contesta
+    en la interrupción `FLUSH`, que no toma el cerrojo, o, si espera el cerrojo con las interrupciones
+    apagadas, en su bucle de espera (`bkl::wait_for`, `smp::flush_if_asked`): si no, las dos se
+    esperarían para siempre. Así `munmap` y `mprotect` no vuelven antes, y nada se suelta antes.
+    `memory::destroy_address_space` se para si otra CPU aún tiene ese espacio.
+  - La mitad del núcleo también: la CPU que crea un hilo escribe su primer marco en la pila del hilo
+    y la guarda en su TLB hasta su siguiente cambio. Por eso `memory::free_kernel_stack` suelta los
+    marcos solo tras una ronda de `FLUSH` a todas las CPUs que no están en su bucle ocioso
+    (`tlb::kernel_stack_gone`). Sin eso, el primer marco de un hilo nuevo en una ranura reusada iba
+    al marco viejo, y el hilo arrancaba de ceros (un `#GP` en el `iretq` de `trap_common`). Código
+    nuevo que toque la pila de un hilo que no corre en esa CPU tiene el mismo problema.
+  - Dos hilos que fallan a la vez en la misma página sin tocar: el segundo la encuentra ya puesta.
+    `linux::fault` mira primero si la página ya permite el acceso (`allows_now`), y entonces solo
+    invalida su entrada y vuelve. `execve` espera (`sched::retry_later`) hasta que ninguna otra CPU
+    corre el espacio viejo, salvo el prestado de `vfork`.
+  - La afinidad (S4): `Thread::affinity`, que heredan los hilos y procesos nuevos. `can_run` la mira, y
+    `must_leave` saca a un hilo de una CPU que ya no le toca. Una llamada al sistema que se queda sin
+    hacer porque el hilo deja su CPU a la entrada se repite (`rip -= 2`) cuando vuelve a correr.
+    `/sys/devices/system/cpu/online` y `possible` dicen las CPUs en marcha (`smp::online_mask`).
+  - El APIC (para la mejora 14): `apic.rs` va por la ventana de memoria o, si el firmware dejó el modo
+    x2APIC (`IA32_APIC_BASE`, EXTD), por los MSR. La CPU de arranque mira el modo (`apic::learn_mode`)
+    antes de tocar su APIC, y las demás se ponen en el mismo al arrancar (`apic::match_mode`). La MADT
+    da CPUs con entradas de tipo 0 y de tipo 9. Una línea de arranque (`smp::tell_firmware`) dice lo
+    que dejó el firmware. `X2APIC=1 SMP=4 bash kernel/m13.sh` lo prueba en QEMU (un fichero de arranque
+    `x2apic`).
+  - S6: `bkl::wait_for` cuenta las esperas de cada CPU (`PerCpu::lock_waits` y `lock_cycles`), y
+    `tests_m13.rs` las dice en líneas de desarrollo. `kernel/m13-linux.sh` corre lo de S2 en el Linux
+    de Ubuntu, en la misma máquina emulada.
+  - Una tarea que otra CPU termina, congela o para (G1, `sched::set_stopped`) mientras corre, o una de
+    Linux cuando se abre la consola de la persona (P1, `sched::PERSON`), deja su CPU en su siguiente
+    entrada al núcleo (`sched::must_leave`, y un `WAKE` para que sea ya): no hace ni una llamada más.
+    Solo se mira cuando `sched::leave_now` lo marca (`PerCpu::leave`): quien termine, congele o pare
+    un hilo, o cierre el paso a las tareas de Linux, pasa por ahí.
+    Apagar, reiniciar o parar (E1, `power.rs`) para antes las demás CPUs con un `STOP`
+    (`smp::stop_others`): ningún programa sigue corriendo en ellas. Si se recoge
+    (`reap`) antes, desde una llamada al sistema, queda libre para todos (`Thread::reaped`) y su pila, el
+    espacio de una tarea de Hélix y su `linux::Task` (que puede soltar el del proceso) los suelta
+    `sched::bury` en una entrada al núcleo, cuando ninguna CPU está ya en ella. Un hilo del núcleo que
+    recoge espera un tic.
 - El escritorio (`ui/`):
   - El servidor de la shell (`ui/serve.py`) ejecuta programas en dos sitios, y en ninguno más:
     el intérprete de la persona por un pseudoterminal (T1, `serve_pty.py`, solo con `--terminal`)

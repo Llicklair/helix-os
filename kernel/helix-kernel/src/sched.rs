@@ -6,16 +6,28 @@
 //!
 //! A thread that waits sleeps (`sleep`), or waits on a channel (`block_on`): it gets no
 //! turn until its tick comes or a message does, and when no thread has anything to do the
-//! idle thread waits for the next interrupt. The immune system can limit a task (it gets
+//! CPU's idle loop waits for the next interrupt. The immune system can limit a task (it gets
 //! one turn in four) or freeze it (none), never the other way round. There is a fixed
 //! number of slots, made at boot: making and ending threads never grows the heap (N2.5).
 //!
 //! A task runs as a Hélix program or as a Linux one (its personality, hito N4). Either way
-//! its floating point and SSE registers and its FS base are its own. A task that has never
-//! used those registers runs with CR0.TS set and the registers clean: its first use traps
-//! (#NM, `fpu_first_use`), and from then on they are kept and put back whenever it gets
-//! the CPU. A task never runs with another's registers in the CPU, not even ones it cannot
-//! read yet (the LazyFP leak, CVE-2018-3665): that is why they are cleaned, not left.
+//! its floating point and SSE registers and its FS base are its own. Since mejora 13 they go
+//! into its area whenever it leaves a CPU and come back from it whenever it gets one (eager):
+//! a task never runs with another's registers in the CPU, not even ones it cannot read yet
+//! (the LazyFP leak, CVE-2018-3665), and a new one starts with them as at reset.
+//!
+//! Mejora 13: every CPU runs threads, from the same slots. Each CPU has its own running thread
+//! (`smp::PerCpu::current`) and its own idle loop, on its own stack (not a slot); a thread runs
+//! on one CPU at a time (`Thread::cpu`). A CPU with nothing to run waits in its idle loop,
+//! without the big kernel lock (bkl.rs). A thread that is woken waits for the next switch of
+//! the CPU that woke it (that CPU blocks, gives its turn up or takes its tick: at most one tick),
+//! as on one CPU, and a CPU that switches and leaves a thread that can run behind wakes a CPU
+//! that waits (`switch_once`): a request and its answer stay on one CPU, not two with an
+//! interrupt between them each way. Only one CPU is in the kernel at a time, so the rest of this
+//! file is as it was on one CPU. Threads of one address space run on several CPUs at once
+//! (phase 3): a mapping that goes or loses rights is flushed on the others before the call
+//! returns (tlb.rs), and every switch loads CR3, flushing the whole TLB, once off the old
+//! thread's stack (trap_common). A thread runs only on the CPUs of its affinity (S4).
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -27,7 +39,8 @@ use crate::gdt::{self, KERNEL_CS, KERNEL_DS};
 use crate::ipc::{self, Cap};
 use crate::linux::{Output, Task};
 use crate::memory;
-use crate::trap::{NAMES, SYSCALL_KERNEL_RSP, TICKS, TrapFrame};
+use crate::smp::{self, IDLE};
+use crate::trap::{NAMES, TICKS, TrapFrame};
 
 /// The threads the scheduler holds at once, of the kernel and of every task. 64 was enough for
 /// the boot tests; a person's session is not: WebKit's three processes alone have about 40, and
@@ -73,8 +86,17 @@ struct Thread {
     syscalls: u64,
     /// It sleeps until this tick.
     wake_at: u64,
-    /// The idle thread: it runs only when no other thread can.
-    idle: bool,
+    /// The CPU it runs on (its number), or NOWHERE (mejora 13).
+    cpu: u32,
+    /// The CPUs it has run on, one bit each (the boot test).
+    ran_on: u16,
+    /// The CPUs it may run on, one bit each (S4, sched_setaffinity): all of them unless told,
+    /// and a new thread or process gets its maker's.
+    affinity: u64,
+    /// `reap` freed it while it was still on a CPU that had not left it yet (another CPU ended
+    /// it): to everyone it is gone, and its stack and what else it ran on go when that CPU has
+    /// left it (`bury`).
+    reaped: bool,
     /// What it may reach (ipc.rs).
     caps: [Option<Cap>; ipc::SLOTS],
     /// It waits for a message on this channel.
@@ -93,8 +115,6 @@ struct Thread {
     fs_base: u64,
     /// Its GS base (arch_prctl ARCH_SET_GS, hito N9).
     gs_base: u64,
-    /// It has used the floating point or SSE registers: they are kept for it.
-    fpu_user: bool,
     /// What a Linux task has besides (linux.rs): one thread of a process.
     linux: Option<Box<Task>>,
     /// Where the next pages shared with it go (syscall.rs, receive).
@@ -110,6 +130,8 @@ struct Thread {
 
 /// Pages shared with a task are mapped from here up, never twice at the same place.
 const RECEIVED_BASE: u64 = 0x0000_4000_0000_0000;
+/// `Thread::cpu` of a thread no CPU runs.
+const NOWHERE: u32 = u32::MAX;
 
 impl Thread {
     fn new(name: &'static str, frame: *mut TrapFrame, root: u64, stack: Option<(usize, u64)>) -> Self {
@@ -124,7 +146,10 @@ impl Thread {
             ending: None,
             syscalls: 0,
             wake_at: 0,
-            idle: false,
+            cpu: NOWHERE,
+            ran_on: 0,
+            affinity: u64::MAX,
+            reaped: false,
             caps: [None; ipc::SLOTS],
             blocked_on: None,
             restarting: false,
@@ -135,7 +160,6 @@ impl Thread {
             personality: Personality::Helix,
             fs_base: 0,
             gs_base: 0,
-            fpu_user: false,
             linux: None,
             received_at: RECEIVED_BASE,
             keeper: 0,
@@ -150,21 +174,6 @@ impl Thread {
 #[repr(C, align(64))]
 struct FpuArea([u8; arch::REGISTERS]);
 static FPU: Global<[FpuArea; MAX_THREADS]> = Global::new([const { FpuArea([0; arch::REGISTERS]) }; MAX_THREADS]);
-/// Registers as at reset: all zero, the x87 control word and MXCSR as the CPU starts them.
-static FPU_CLEAN: Global<FpuArea> = Global::new(FpuArea([0; arch::REGISTERS]));
-/// The slot whose registers are the ones in the CPU now; NOBODY when they are clean.
-#[unsafe(link_section = ".data.hot")]
-static FPU_OWNER: Global<usize> = Global::new(NOBODY);
-const NOBODY: usize = usize::MAX;
-/// CR0.TS as the kernel last set it.
-#[unsafe(link_section = ".data.hot")]
-static FPU_TRAPS: Global<bool> = Global::new(false);
-/// The FS base last written (sched::switch writes it only when it has to change).
-#[unsafe(link_section = ".data.hot")]
-static FS_NOW: Global<u64> = Global::new(0);
-/// The GS base last written, as FS_NOW.
-static GS_NOW: Global<u64> = Global::new(0);
-
 /// Registers as at reset (XSAVE's header all zero: every part as at reset, MXCSR as written).
 fn reset_area(area: &mut [u8; arch::REGISTERS]) {
     area.fill(0);
@@ -177,48 +186,17 @@ fn fpu_reset(slot: usize) {
     reset_area(unsafe { &mut (*FPU.get())[slot].0 });
 }
 
-/// CR0.TS on (a use of the registers traps) or off; written only when it changes.
-fn fpu_traps(on: bool) {
-    let traps = unsafe { &mut *FPU_TRAPS.get() };
-    if *traps != on {
-        unsafe { arch::set_cr0(if on { arch::cr0() | 1 << 3 } else { arch::cr0() & !(1 << 3) }) };
-        *traps = on;
-    }
+/// The registers in this CPU go into slot `slot`'s area: they are its task's (it ran here
+/// last, and kernel threads never touch them). Interrupts are off.
+#[inline(always)]
+fn fpu_save(slot: usize) {
+    unsafe { arch::save_registers((*FPU.get())[slot].0.as_mut_ptr()) };
 }
 
-/// The registers in the CPU become slot `next`'s (or clean, for NOBODY): the owner's are
-/// kept first. Interrupts are off.
-#[unsafe(link_section = ".text.hot")]
-fn fpu_hand_over(next: usize) {
-    let owner = unsafe { &mut *FPU_OWNER.get() };
-    if *owner == next {
-        return;
-    }
-    fpu_traps(false); // saving and restoring trap too with TS on
-    unsafe {
-        let areas = &mut *FPU.get();
-        if *owner != NOBODY {
-            arch::save_registers(areas[*owner].0.as_mut_ptr());
-        }
-        if next == NOBODY {
-            arch::restore_registers((*FPU_CLEAN.get()).0.as_ptr());
-        } else {
-            arch::restore_registers(areas[next].0.as_ptr());
-        }
-    }
-    *owner = next;
-}
-
-/// A task used the floating point or SSE registers for the first time (#NM with CR0.TS
-/// on): from now on they are its own, and the instruction runs again.
-pub fn fpu_first_use() -> bool {
-    let s = sched();
-    let i = s.current;
-    let Some(t) = s.slots[i].as_mut().filter(|t| t.user && !t.fpu_user) else { return false };
-    t.fpu_user = true;
-    fpu_hand_over(i);
-    fpu_traps(false);
-    true
+/// The registers in this CPU become slot `slot`'s, from its area.
+#[inline(always)]
+fn fpu_load(slot: usize) {
+    unsafe { arch::restore_registers((*FPU.get())[slot].0.as_ptr()) };
 }
 
 /// The MXCSR bits this CPU has (fxrstor faults on any other): from `fxsave`, at boot.
@@ -232,31 +210,23 @@ pub fn fpu_state(out: &mut [u8; 512]) {
     out.copy_from_slice(&all[..512]);
 }
 
-/// The running task's registers, the whole area (fork and clone, hito N13: AVX's too).
+/// The running task's registers, the whole area (fork and clone, hito N13: AVX's too): the
+/// ones in the CPU, which are its own while it runs.
 fn fpu_registers(out: &mut [u8; arch::REGISTERS]) {
-    let s = sched();
-    let i = s.current;
-    let Some(t) = s.slots[i].as_ref() else { return };
-    if !t.fpu_user {
-        out.copy_from_slice(unsafe { &(*FPU_CLEAN.get()).0 });
+    let i = smp::current();
+    if current().is_none_or(|t| !t.user) {
         return;
     }
-    let areas = unsafe { &mut *FPU.get() };
-    if unsafe { *FPU_OWNER.get() } == i {
-        fpu_traps(false);
-        unsafe { arch::save_registers(areas[i].0.as_mut_ptr()) };
-    }
-    out.copy_from_slice(&areas[i].0);
+    fpu_save(i);
+    out.copy_from_slice(unsafe { &(*FPU.get())[i].0 });
 }
 
 /// The running task's floating point and SSE registers become `state` (with only the MXCSR
 /// bits the CPU has), or clean with `None`, at once.
 pub fn set_fpu_state(state: Option<&[u8; 512]>) {
-    let s = sched();
-    let i = s.current;
-    let Some(t) = s.slots[i].as_mut() else { return };
-    if state.is_none() && !t.fpu_user {
-        return; // clean already
+    let i = smp::current();
+    if current().is_none_or(|t| !t.user) {
+        return;
     }
     let area = unsafe { &mut (*FPU.get())[i].0 };
     match state {
@@ -271,16 +241,7 @@ pub fn set_fpu_state(state: Option<&[u8; 512]>) {
         }
         None => reset_area(area),
     }
-    t.fpu_user = true;
-    let owner = unsafe { &mut *FPU_OWNER.get() };
-    fpu_traps(false);
-    unsafe {
-        if *owner != i && *owner != NOBODY {
-            arch::save_registers((*FPU.get())[*owner].0.as_mut_ptr());
-        }
-        arch::restore_registers(area.as_ptr());
-    }
-    *owner = i;
+    fpu_load(i);
 }
 
 struct Scheduler {
@@ -289,7 +250,6 @@ struct Scheduler {
     /// round, and every search, looks at `slots[..top]` and not at all 512 (with 512, a switch
     /// with little to run walked 448 empty slots more than with 64: M11.1 went up).
     top: usize,
-    current: usize,
     next_id: u64,
 }
 
@@ -299,7 +259,18 @@ impl Scheduler {
     fn used(&mut self) -> &mut [Option<Thread>] {
         &mut self.slots[..self.top]
     }
+
+    /// A slot was let go: `top` comes down past the free slots at the end.
+    fn freed(&mut self) {
+        while self.top > 1 && self.slots[self.top - 1].is_none() {
+            self.top -= 1;
+        }
+    }
 }
+
+/// Slots `reap` left for `bury` (Thread::reaped): one load on every entry to the kernel.
+#[unsafe(link_section = ".data.hot")]
+static UNBURIED: Global<usize> = Global::new(0);
 
 #[unsafe(link_section = ".data.hot")]
 static SCHED: Global<Option<Scheduler>> = Global::new(None);
@@ -312,14 +283,14 @@ fn sched() -> &'static mut Scheduler {
     unsafe { (*SCHED.get()).as_mut().expect("scheduler not started") }
 }
 
+/// The thread this CPU runs; none in its idle loop.
 #[inline(always)]
 fn current() -> Option<&'static mut Thread> {
-    let s = sched();
-    s.slots[s.current].as_mut()
+    sched().slots.get_mut(smp::current())?.as_mut()
 }
 
 fn find(id: u64) -> Option<&'static mut Thread> {
-    sched().used().iter_mut().flatten().find(|t| t.id == id)
+    sched().used().iter_mut().flatten().find(|t| t.id == id && !t.reaped)
 }
 
 /// What a task is, as /proc/helix/tasks says it (ampliacion.md, A1).
@@ -334,14 +305,15 @@ pub struct TaskInfo {
     pub syscalls: u64,
 }
 
-/// Every task there is now (not the idle thread), in the order of the slots.
+/// Every task there is now (not the CPUs' idle loops, which are no slots since mejora 13, nor
+/// one `reap` freed already), in the order of the slots.
 pub fn tasks() -> Vec<TaskInfo> {
     without_interrupts(|| {
         sched()
             .used()
             .iter()
             .flatten()
-            .filter(|t| !t.idle)
+            .filter(|t| !t.reaped)
             .map(|t| TaskInfo {
                 id: t.id,
                 name: t.name,
@@ -361,26 +333,30 @@ pub fn name_of(id: u64) -> Option<&'static str> {
     without_interrupts(|| find(id).map(|t| t.name))
 }
 
-/// The code running now becomes thread 0, the boot thread.
+/// The code running now becomes thread 0, the boot thread, on the boot CPU, which gets its
+/// idle loop (the other CPUs idle on the stack they started on, smp.rs).
 pub fn init() {
+    // Its own stack: the boot thread's is the loader's, and its frame stays there.
+    let top = memory::alloc_cpu_stack(0, 0).expect("no stack for the boot CPU's idle loop");
     without_interrupts(|| {
         let mut slots: Vec<Option<Thread>> = (0..MAX_THREADS).map(|_| None).collect();
-        slots[0] = Some(Thread::new("boot", core::ptr::null_mut(), memory::root(), None));
-        unsafe { *SCHED.get() = Some(Scheduler { slots, top: 1, current: 0, next_id: 1 }) };
-        reset_area(unsafe { &mut (*FPU_CLEAN.get()).0 });
+        let mut boot = Thread::new("boot", core::ptr::null_mut(), memory::root(), None);
+        boot.cpu = 0;
+        slots[0] = Some(boot);
+        // Thread 1 was the idle thread until mejora 13: the numbers stay as they were.
+        unsafe { *SCHED.get() = Some(Scheduler { slots, top: 1, next_id: 2 }) };
+        let cpu = smp::this();
+        cpu.root = memory::root();
+        cpu.idle_frame = first_frame(top, idle as extern "sysv64" fn(u64) -> ! as usize as u64, None, 0);
         // What MXCSR may hold here: the mask fxsave writes (0 means the old default).
         let mut probe = FpuArea([0; arch::REGISTERS]);
-        let traps = unsafe { *FPU_TRAPS.get() };
-        fpu_traps(false);
         unsafe { arch::fxsave(probe.0.as_mut_ptr()) };
-        fpu_traps(traps);
         let mask = u32::from_le_bytes(probe.0[28..32].try_into().unwrap());
         unsafe { *MXCSR_MASK.get() = if mask == 0 { 0xffbf } else { mask } };
     });
-    new_kernel_thread("idle", idle, 0, false, true).expect("no kernel stack for the idle thread");
 }
 
-/// What runs when nothing else can: it waits for the next interrupt.
+/// What the boot CPU runs when nothing else can: it waits for the next interrupt.
 extern "sysv64" fn idle(_: u64) -> ! {
     loop {
         arch::halt();
@@ -440,21 +416,10 @@ pub fn spawn_kernel(
     arg: u64,
     may_overflow: bool,
 ) -> Option<u64> {
-    new_kernel_thread(name, entry, arg, may_overflow, false)
-}
-
-fn new_kernel_thread(
-    name: &'static str,
-    entry: extern "sysv64" fn(u64) -> !,
-    arg: u64,
-    may_overflow: bool,
-    idle: bool,
-) -> Option<u64> {
     let (slot, top) = memory::alloc_kernel_stack()?;
     let mut thread =
         Thread::new(name, first_frame(top, entry as usize as u64, None, arg), memory::root(), Some((slot, top)));
     thread.may_overflow = may_overflow;
-    thread.idle = idle;
     let id = insert(thread);
     if id.is_none() {
         memory::free_kernel_stack(slot);
@@ -535,7 +500,7 @@ fn new_linux_thread(frame: &TrapFrame, root: u64, fs_base: u64, linux: Box<Task>
     // As on Linux, a new thread or process starts with the GS base of the one that made it.
     thread.gs_base = current().map_or(0, |t| t.gs_base);
     thread.limited = limited;
-    thread.fpu_user = current().is_some_and(|t| t.fpu_user);
+    thread.affinity = current().map_or(u64::MAX, |t| t.affinity); // as on Linux
     let Some((id, i)) = insert_at(thread) else {
         memory::free_kernel_stack(slot);
         return None;
@@ -548,64 +513,107 @@ fn new_linux_thread(frame: &TrapFrame, root: u64, fs_base: u64, linux: Box<Task>
 /// `root` instead of its own (its process frees the old one); its name, `name`; no thread
 /// pointer, and clean floating point registers.
 pub fn replace_image(root: u64, name: &'static str) {
-    let s = sched();
-    let i = s.current;
-    let t = s.slots[i].as_mut().expect("a task runs another program");
+    let i = smp::current();
+    let t = current().expect("a task runs another program");
     t.root = root;
     t.name = name;
     t.fs_base = 0;
     t.gs_base = 0;
+    let cpu = smp::this();
     unsafe { arch::set_cr3(root) };
+    cpu.root = root;
     arch::wrmsr(arch::FS_BASE, 0);
-    arch::wrmsr(arch::GS_BASE, 0);
-    unsafe {
-        *FS_NOW.get() = 0;
-        *GS_NOW.get() = 0;
-    }
-    t.fpu_user = false;
-    fpu_hand_over(NOBODY);
+    arch::wrmsr(arch::KERNEL_GS_BASE, 0); // the task's GS, inside the kernel
+    cpu.fs_now = 0;
+    cpu.gs_now = 0;
     fpu_reset(i);
-    fpu_traps(true);
+    fpu_load(i);
 }
 
-/// Gives the CPU to the next thread that can run (not ended, asleep, waiting on a channel
-/// or frozen; a limited one only on its turn), or to the idle thread if none can, and
-/// says which frame to resume.
+/// Gives the CPU to the next thread that can run (not ended, asleep, waiting on a channel,
+/// frozen or running on another CPU; a limited one only on its turn), or to its idle loop if
+/// none can, and says which frame to resume.
 #[unsafe(link_section = ".text.hot")]
 fn switch() -> *mut TrapFrame {
+    switch_after(smp::this().turn)
+}
+
+/// As `switch`, with the round going on after slot `start`.
+fn switch_after(start: usize) -> *mut TrapFrame {
+    let mut start = start;
     loop {
-        let frame = switch_once();
+        let frame = switch_once(start);
         // A Linux task with a signal to take, not in the middle of a call it makes again: it
         // takes it now (signals.rs). If that ended it, the next one runs instead.
-        let t = current().expect("a thread was chosen");
+        let Some(t) = current() else { return frame };
         if !t.signal_ready || t.restarting {
             return frame;
         }
         if crate::signals::on_resume(frame) {
             return frame;
         }
+        start = smp::current();
+    }
+}
+
+/// Whether `t` may run now (`now`) somewhere, but for a limited one's turn; `held`: the person's
+/// console is open (PERSON), and no Linux task runs.
+#[inline(always)]
+fn ready(t: &Thread, now: u64, held: bool) -> bool {
+    t.ending.is_none()
+        && t.wake_at <= now
+        && !t.frozen
+        && !t.stopped
+        && !(held && t.linux.is_some())
+        && (t.blocked_on.is_none() || (t.deadline != 0 && t.deadline <= now))
+}
+
+/// Whether `t` may run now on this CPU (`me`): ready, on no other CPU, and one of its own (S4,
+/// sched_setaffinity). Since phase 3 (tlb.rs), threads of one address space run on several CPUs
+/// at once.
+#[inline(always)]
+fn can_run(t: &Thread, me: u32, now: u64, held: bool) -> bool {
+    ready(t, now, held) && (t.cpu == NOWHERE || t.cpu == me) && t.affinity & 1 << me != 0
+}
+
+/// A CPU that waits with nothing to run is woken when a thread that it could run is left for no
+/// CPU (smp::wake_one, among the thread's own CPUs). Not for a limited thread: it takes its turn
+/// when it comes.
+fn wake_for_left(s: &Scheduler, now: u64, held: bool) {
+    let idle = smp::idle_mask();
+    if idle == 0 {
+        return;
+    }
+    let found = s.slots[..s.top].iter().flatten().find_map(|t| {
+        let mask = t.affinity & idle;
+        (t.cpu == NOWHERE && !t.limited && mask != 0 && ready(t, now, held)).then_some(mask)
+    });
+    if let Some(mask) = found {
+        smp::wake_one(mask);
     }
 }
 
 #[inline(always)]
-fn switch_once() -> *mut TrapFrame {
+fn switch_once(start: usize) -> *mut TrapFrame {
     let s = sched();
-    let from = s.current;
+    let cpu = smp::this();
+    let me = cpu.index;
+    let from = cpu.current;
     let now = TICKS.load(Ordering::Relaxed);
     let held = PERSON.load(Ordering::Relaxed);
     let mut next = None;
+    // A thread ready for no CPU but others (S4, its affinity): one of them is woken below.
+    let mut not_mine = false;
     let top = s.top;
     for step in 1..=top {
-        let i = (from + step) % top;
+        let i = (start % top + step) % top;
         let Some(t) = s.slots[i].as_mut() else { continue };
-        if t.ending.is_some() || t.idle || t.wake_at > now || t.frozen || t.stopped || (held && t.linux.is_some()) {
+        if !can_run(t, me, now, held) {
+            not_mine |= t.cpu == NOWHERE && t.affinity & 1 << me == 0 && ready(t, now, held);
             continue;
         }
         if t.blocked_on.is_some() {
-            // Waiting, unless its time limit has come.
-            if t.deadline == 0 || t.deadline > now {
-                continue;
-            }
+            // Its time limit has come.
             t.blocked_on = None;
             t.deadline = 0;
         }
@@ -619,46 +627,93 @@ fn switch_once() -> *mut TrapFrame {
         next = Some(i);
         break;
     }
-    let next = next.or_else(|| s.used().iter().position(|t| t.as_ref().is_some_and(|t| t.idle)));
-    let Some(i) = next else { panic!("no thread left to run") };
-    let t = s.slots[i].as_ref().unwrap();
-    if i != from {
-        SWITCHES.fetch_add(1, Ordering::Relaxed);
-    }
-    s.current = i;
-    if let Some((_, top)) = t.stack {
-        // Where the CPU lands on an interrupt, and a system call, while it runs.
-        gdt::set_kernel_stack(top);
-        SYSCALL_KERNEL_RSP.store(top, Ordering::Relaxed);
-    }
-    if arch::cr3() != t.root {
-        unsafe { arch::set_cr3(t.root) };
-    }
-    if t.user {
-        // Its own floating point and SSE registers (kernel threads never use them): put back
-        // if it uses them; clean, and trapping, if it never has.
-        if t.fpu_user {
-            fpu_hand_over(i);
-            fpu_traps(false);
-        } else {
-            fpu_hand_over(NOBODY);
-            fpu_traps(true);
+    let next = next.unwrap_or(IDLE);
+    if next == from {
+        // The same thread (or the idle loop) goes on: nothing to change, but a thread that only
+        // other CPUs may run gets one of them.
+        if not_mine && !s.slots.get(next).and_then(Option::as_ref).is_some_and(|t| !t.user) {
+            wake_for_left(s, now, held);
         }
-        // Its own thread pointer. Ring 3 can only ever put 0 there (no FSGSBASE, and every
-        // segment of the GDT has base 0), so 0 after 0 needs no writing.
-        let fs = unsafe { &mut *FS_NOW.get() };
-        if t.fs_base != 0 || *fs != 0 {
-            arch::wrmsr(arch::FS_BASE, t.fs_base);
-            *fs = t.fs_base;
-        }
-        // GS the same way: ring 3 can only ever put 0 there too.
-        let gs = unsafe { &mut *GS_NOW.get() };
-        if t.gs_base != 0 || *gs != 0 {
-            arch::wrmsr(arch::GS_BASE, t.gs_base);
-            *gs = t.gs_base;
-        }
+        return match s.slots.get(next).and_then(Option::as_ref) {
+            Some(t) => t.frame,
+            None => cpu.idle_frame,
+        };
     }
-    t.frame
+    SWITCHES.fetch_add(1, Ordering::Relaxed);
+    let mut left_ready = false;
+    if let Some(t) = s.slots.get_mut(from).and_then(Option::as_mut) {
+        // It leaves this CPU: its registers go into its area, and another CPU may run it as
+        // soon as this one is out of the kernel (its stack is still in use until trap_common
+        // is on the next one, `PerCpu::leaving`).
+        left_ready = can_run(t, me, now, held);
+        if t.user {
+            fpu_save(from);
+        }
+        t.cpu = NOWHERE;
+        cpu.leaving = from;
+    }
+    cpu.current = next;
+    // What made the old thread leave (`leave_now`) is not the new one's.
+    cpu.leave = false;
+    // Its address space goes into CR3 in trap_common, once off the stack of the thread it
+    // leaves: that flushes the whole TLB, also when the space is the same (another CPU may have
+    // changed the kernel's half, a stack freed and handed out again, while this one kept
+    // entries for it).
+    cpu.exit |= smp::EXIT_SWITCHED;
+    // A CPU other than the boot one has its timer only while it runs a thread (apic::timer).
+    if me != 0 && (from == IDLE || next == IDLE) {
+        crate::apic::timer(next != IDLE);
+    }
+    let frame = match s.slots.get_mut(next).and_then(Option::as_mut) {
+        Some(t) => {
+            t.cpu = me;
+            t.ran_on |= 1 << me;
+            cpu.turn = next;
+            if let Some((_, top)) = t.stack {
+                // Where the CPU lands on an interrupt, and a system call, while it runs.
+                gdt::set_kernel_stack(me as usize, top);
+                cpu.kernel_rsp = top;
+            }
+            cpu.root = t.root;
+            if t.user {
+                cpu.to_task += 1;
+                // Its own floating point and SSE registers (kernel threads never use them).
+                fpu_load(next);
+                // Its own thread pointer. Ring 3 can only ever put 0 there (no FSGSBASE, and
+                // every segment of the GDT has base 0), so 0 after 0 needs no writing.
+                if t.fs_base != 0 || cpu.fs_now != 0 {
+                    arch::wrmsr(arch::FS_BASE, t.fs_base);
+                    cpu.fs_now = t.fs_base;
+                }
+                // GS the same way (ring 3 can only ever put 0 there too): inside the kernel the
+                // task's GS base is in KERNEL_GS_BASE, until the swapgs on the way back.
+                if t.gs_base != 0 || cpu.gs_now != 0 {
+                    arch::wrmsr(arch::KERNEL_GS_BASE, t.gs_base);
+                    cpu.gs_now = t.gs_base;
+                }
+            }
+            t.frame
+        }
+        None => {
+            // The idle loop touches nothing of a task's: on the kernel's own tables, so that no
+            // CPU ever runs on those of an address space that is freed.
+            cpu.root = memory::root();
+            cpu.idle_frame
+        }
+    };
+    // A CPU that waits with nothing to run is woken when this one leaves a thread that can still
+    // run (its turn ended, or it gave it up), or passed over one that only other CPUs may run:
+    // that one, or another left ready meanwhile, can go there. Not after a switch because the
+    // thread waits: this CPU took the next one, and any other woken meanwhile it takes at its
+    // next tick, at most one away, as on one CPU (looking every time cost every message's round
+    // trip, N3.6 and M11.1). Not while this CPU goes on with a kernel thread: it keeps the big
+    // lock, and the other would only wait for it at the entry (the switch that lets the lock go
+    // looks again).
+    let keeps_lock = s.slots.get(next).and_then(Option::as_ref).is_some_and(|t| !t.user);
+    if (left_ready || not_mine) && !keeps_lock {
+        wake_for_left(s, now, held);
+    }
+    frame
 }
 
 /// The running kernel thread sleeps for `ticks` timer ticks: the others run meanwhile.
@@ -678,14 +733,17 @@ pub fn tick(frame: *mut TrapFrame) -> *mut TrapFrame {
     if unsafe { (*SCHED.get()).is_none() } {
         return frame;
     }
-    if let Some(t) = current() {
-        t.frame = frame;
-        // Development (wakes.rs): who had the CPU at each timer tick, and where.
-        if SAMPLING.load(Ordering::Relaxed) && unsafe { (*frame).vector } == crate::trap::TIMER {
-            let f = unsafe { &*frame };
-            let at = SAMPLED.fetch_add(1, Ordering::Relaxed) as usize % SAMPLES;
-            unsafe { (*SAMPLE.get())[at] = (t.id, if f.cs & 3 == 3 { f.rip } else { 0 }) };
+    match current() {
+        Some(t) => {
+            t.frame = frame;
+            // Development (wakes.rs): who had the CPU at each timer tick, and where.
+            if SAMPLING.load(Ordering::Relaxed) && unsafe { (*frame).vector } == crate::trap::TIMER {
+                let f = unsafe { &*frame };
+                let at = SAMPLED.fetch_add(1, Ordering::Relaxed) as usize % SAMPLES;
+                unsafe { (*SAMPLE.get())[at] = (t.id, if f.cs & 3 == 3 { f.rip } else { 0 }) };
+            }
         }
+        None => smp::this().idle_frame = frame,
     }
     switch()
 }
@@ -718,17 +776,19 @@ pub fn yield_now(frame: *mut TrapFrame) -> *mut TrapFrame {
 }
 
 /// The running task gives the CPU to task `id`, which runs next if it can (one a signal woke,
-/// signals.rs); the running one goes on at its next turn, from `frame`.
+/// signals.rs: not if another CPU runs it); the running one goes on at its next turn, from
+/// `frame`.
 pub fn yield_to(id: u64, frame: *mut TrapFrame) -> *mut TrapFrame {
     if let Some(t) = current() {
         t.frame = frame;
     }
     let s = sched();
-    if let Some(i) = s.used().iter().position(|t| t.as_ref().is_some_and(|t| t.id == id)) {
+    let start = match s.used().iter().position(|t| t.as_ref().is_some_and(|t| t.id == id && !t.reaped)) {
         // The round goes on from the one before it.
-        s.current = (i + s.top - 1) % s.top;
-    }
-    switch()
+        Some(i) => (i + s.top - 1) % s.top,
+        None => smp::this().turn,
+    };
+    switch_after(start)
 }
 
 /// The running task waits for a message on `channel`: when one comes (`wake`), it makes
@@ -822,13 +882,69 @@ pub fn wake_thread(id: u64) {
 }
 
 /// Linux task `id` has a signal to take: it runs, whatever it waited for (it finds the same
-/// wait again if the signal does not cut it short).
+/// wait again if the signal does not cut it short). If another CPU runs it, that CPU looks at
+/// once (it takes the signal there).
 pub fn interrupt(id: u64) {
     if let Some(t) = find(id) {
         t.signal_ready = true;
         t.blocked_on = None;
         t.deadline = 0;
         t.wake_at = 0;
+        if t.cpu != NOWHERE {
+            smp::wake(t.cpu as usize);
+        }
+    }
+}
+
+/// Mejora 13: whether the task this CPU runs must leave it at once: another CPU ended, froze or
+/// stopped it while it ran here, the person's console opened and it is a Linux task, or this
+/// CPU is no longer one of its own (S4) (trap.rs, on an entry from ring 3).
+#[inline(always)]
+pub fn must_leave() -> bool {
+    let me = smp::this().index;
+    current().is_some_and(|t| {
+        t.ending.is_some()
+            || t.frozen
+            || t.stopped
+            || (t.linux.is_some() && PERSON.load(Ordering::Relaxed))
+            || t.affinity & 1 << me == 0
+    })
+}
+
+/// S4: the CPUs thread `id` (0: the running one) may run on, one bit each, of those there are.
+pub fn affinity(id: u64) -> Option<u64> {
+    without_interrupts(|| {
+        let t = if id == 0 { current()? } else { find(id)? };
+        Some(t.affinity & smp::online_mask())
+    })
+}
+
+/// S4: thread `id` (0: the running one) runs only on the CPUs of `mask` from now on, of those
+/// there are; false if that leaves none. One that runs elsewhere now leaves its CPU at once.
+pub fn set_affinity(id: u64, mask: u64) -> bool {
+    without_interrupts(|| {
+        let mask = mask & smp::online_mask();
+        let t = if id == 0 { current() } else { find(id) };
+        let Some(t) = t.filter(|_| mask != 0) else { return false };
+        t.affinity = mask;
+        // What it ran on from here (`ran_on`, the boot test of S4): the CPU it is on, if that is
+        // one of its own; if not, it leaves it at once.
+        let here = t.cpu != NOWHERE && mask & 1 << t.cpu != 0;
+        t.ran_on = if here { 1 << t.cpu } else { 0 };
+        if t.cpu != NOWHERE && !here {
+            leave_now(t);
+        }
+        true
+    })
+}
+
+/// Mejora 13: the person's console opened (PERSON): every other CPU looks at what it runs at
+/// once, so that no Linux task goes on running there (it leaves at its next entry, must_leave).
+pub fn person_holds() {
+    for t in sched().used().iter().flatten() {
+        if t.linux.is_some() {
+            leave_now(t);
+        }
     }
 }
 
@@ -846,7 +962,7 @@ pub fn linux_of(id: u64) -> Option<&'static mut Task> {
 
 /// Each Linux task that is not freed: its id, whether it ended, and what it has.
 pub fn each_linux(mut f: impl FnMut(u64, bool, &mut Task)) {
-    for t in sched().used().iter_mut().flatten() {
+    for t in sched().used().iter_mut().flatten().filter(|t| !t.reaped) {
         let ended = t.ending.is_some();
         if let Some(p) = t.linux.as_deref_mut() {
             f(t.id, ended, p);
@@ -858,7 +974,7 @@ pub fn each_linux(mut f: impl FnMut(u64, bool, &mut Task)) {
 /// (`wait_for_answer`, `wait_until`): its id, its name, how many calls it has made (the same
 /// number while it waits in the same one), its frame and what it has.
 pub fn each_waiting_linux(mut f: impl FnMut(u64, &'static str, u64, &TrapFrame, &mut Task)) {
-    for t in sched().used().iter_mut().flatten() {
+    for t in sched().used().iter_mut().flatten().filter(|t| !t.reaped) {
         if t.ending.is_some() || t.blocked_on != Some(u16::MAX) {
             continue;
         }
@@ -902,7 +1018,7 @@ pub fn count_syscall() -> bool {
 /// The running thread: its id and name.
 #[inline(always)]
 pub fn current_task() -> (u64, &'static str) {
-    sched().slots[sched().current].as_ref().map_or((0, "?"), |t| (t.id, t.name))
+    current().map_or((0, "?"), |t| (t.id, t.name))
 }
 
 pub fn current_name() -> &'static str {
@@ -919,12 +1035,12 @@ pub fn linux_task() -> Option<&'static mut Task> {
     current()?.linux.as_deref_mut()
 }
 
-/// The running task's thread pointer, from now on.
+/// The running task's thread pointer, from now on (in a system call: interrupts are off).
 pub fn set_fs_base(base: u64) {
     if let Some(t) = current() {
         t.fs_base = base;
         arch::wrmsr(arch::FS_BASE, base);
-        unsafe { *FS_NOW.get() = base };
+        smp::this().fs_now = base;
     }
 }
 
@@ -932,12 +1048,13 @@ pub fn fs_base() -> u64 {
     current().map_or(0, |t| t.fs_base)
 }
 
-/// The running task's GS base, from now on (hito N9).
+/// The running task's GS base, from now on (hito N9): inside the kernel it waits in
+/// KERNEL_GS_BASE, for the swapgs on the way back to ring 3.
 pub fn set_gs_base(base: u64) {
     if let Some(t) = current() {
         t.gs_base = base;
-        arch::wrmsr(arch::GS_BASE, base);
-        unsafe { *GS_NOW.get() = base };
+        arch::wrmsr(arch::KERNEL_GS_BASE, base);
+        smp::this().gs_now = base;
     }
 }
 
@@ -947,7 +1064,7 @@ pub fn gs_base() -> u64 {
 
 /// The address space of the running thread.
 pub fn current_root() -> u64 {
-    sched().slots[sched().current].as_ref().map_or(memory::root(), |t| t.root)
+    current().map_or(memory::root(), |t| t.root)
 }
 
 /// The capability in slot `slot` of the running task, if any.
@@ -975,7 +1092,23 @@ pub fn limit(id: u64) {
 }
 
 pub fn freeze(id: u64) {
-    without_interrupts(|| each_of_process(id, |t| t.frozen = true))
+    without_interrupts(|| {
+        each_of_process(id, |t| {
+            t.frozen = true;
+            leave_now(t);
+        })
+    })
+}
+
+/// Mejora 13: thread `t` ended, was frozen or stopped, or may not run while the person's
+/// console is open: the CPU that runs it (this one too) looks at its next entry from ring 3
+/// (`PerCpu::leave`, `must_leave`), and another one at once (a WAKE: it makes no more calls,
+/// trap.rs).
+fn leave_now(t: &Thread) {
+    if t.cpu != NOWHERE {
+        smp::cpu(t.cpu as usize).leave = true;
+        smp::wake(t.cpu as usize);
+    }
 }
 
 /// Only a person undoes them (R3; docs/ampliacion.md, P1): task `id`, and every thread of its
@@ -996,7 +1129,7 @@ pub static PERSON: AtomicBool = AtomicBool::new(false);
 /// `f` for thread `id`, and for every other thread of its process if it is a Linux task.
 fn each_of_process(id: u64, mut f: impl FnMut(&mut Thread)) {
     let pid = find(id).and_then(|t| t.linux.as_deref().map(|l| l.pid));
-    for t in sched().used().iter_mut().flatten() {
+    for t in sched().used().iter_mut().flatten().filter(|t| !t.reaped) {
         let same = match (pid, t.linux.as_deref()) {
             (Some(pid), Some(l)) => l.pid == pid,
             _ => t.id == id,
@@ -1012,6 +1145,9 @@ pub fn set_stopped(id: u64, stopped: bool) {
     without_interrupts(|| {
         if let Some(t) = find(id) {
             t.stopped = stopped;
+            if stopped {
+                leave_now(t);
+            }
         }
     })
 }
@@ -1029,6 +1165,7 @@ static WAITED: AtomicU64 = AtomicU64::new(0);
 /// personality closes what it had open and tells its parent (processes.rs).
 fn mark_ended(t: &mut Thread, ending: Ending) {
     t.ending = Some(ending);
+    leave_now(t);
     let id = t.id;
     if id == WAITED.load(Ordering::Relaxed)
         && let Some(boot) = sched().slots[0].as_mut()
@@ -1156,7 +1293,8 @@ pub fn wait_full(id: u64) -> Option<(Ending, Option<Output>)> {
 }
 
 /// Frees thread `id` if it has ended, and says how; `None` if it is still running or there
-/// is no such thread. From any kernel thread, or a system call: it never waits.
+/// is no such thread. From any kernel thread, or a system call: it never waits for the thread
+/// to end (a kernel thread may wait a tick for another CPU to leave one it ended, mejora 13).
 pub fn reap(id: u64) -> Option<Ending> {
     reap_or_wait(id, false).map(|(ending, _)| ending)
 }
@@ -1179,7 +1317,7 @@ fn reap_or_wait(id: u64, wait: bool) -> Option<(Ending, Option<Output>)> {
     loop {
         let done = without_interrupts(|| {
             let s = sched();
-            let Some(i) = s.used().iter().position(|t| t.as_ref().is_some_and(|t| t.id == id)) else {
+            let Some(i) = s.used().iter().position(|t| t.as_ref().is_some_and(|t| t.id == id && !t.reaped)) else {
                 return Some(None);
             };
             // A Linux process's first thread is freed with the process: once every other
@@ -1198,28 +1336,28 @@ fn reap_or_wait(id: u64, wait: bool) -> Option<(Ending, Option<Output>)> {
                 }
                 return None;
             };
+            if on_a_cpu(i) {
+                // Mejora 13: another CPU ended it while it ran there, and that CPU has not left
+                // it yet (it does at its next entry, which the end sent it an interrupt for):
+                // its stack is still in use. A kernel thread waits a tick; a system call cannot
+                // wait, so the thread is gone to everyone from now on, and what it ran on goes
+                // once that CPU has left it (`bury`).
+                if let Some(me) = current().filter(|t| !t.user) {
+                    me.wake_at = TICKS.load(Ordering::Relaxed) + 1;
+                    return None;
+                }
+                let t = s.slots[i].as_mut()?;
+                t.reaped = true;
+                unsafe { *UNBURIED.get() += 1 };
+                return Some(Some((ending, t.personality, t.linux.take(), Some(i))));
+            }
             let t = s.slots[i].take()?;
-            while s.top > 1 && s.slots[s.top - 1].is_none() {
-                s.top -= 1;
-            }
-            if let Some((slot, _)) = t.stack {
-                memory::free_kernel_stack(slot);
-            }
-            if t.user && t.linux.is_none() {
-                memory::destroy_address_space(t.root); // a Linux process frees its own
-            }
-            // Its registers do not stay in the CPU for the next one.
-            if unsafe { *FPU_OWNER.get() } == i {
-                unsafe { *FPU_OWNER.get() = NOBODY };
-                let traps = unsafe { *FPU_TRAPS.get() };
-                fpu_traps(false);
-                unsafe { arch::restore_registers((*FPU_CLEAN.get()).0.as_ptr()) };
-                fpu_traps(traps);
-            }
-            Some(Some((ending, t.personality, t.linux)))
+            s.freed();
+            let (personality, linux) = (t.personality, free(t));
+            Some(Some((ending, personality, linux, None)))
         });
         match done {
-            Some(Some((ending, personality, mut linux))) => {
+            Some(Some((ending, personality, mut linux, unburied))) => {
                 crate::immune::ended(id, personality);
                 let mut output = None;
                 let mut ending = ending;
@@ -1229,13 +1367,64 @@ fn reap_or_wait(id: u64, wait: bool) -> Option<(Ending, Option<Output>)> {
                     ending = crate::processes::status(id, l).unwrap_or(ending);
                     output = crate::processes::reaped(id, l);
                 }
-                drop(linux);
+                match unburied {
+                    // Its process may be freed with it, address space and all: not while a CPU
+                    // still runs on that.
+                    Some(i) => without_interrupts(|| {
+                        if let Some(t) = sched().slots[i].as_mut() {
+                            t.linux = linux;
+                        }
+                    }),
+                    None => drop(linux),
+                }
                 return Some((ending, output));
             }
             Some(None) => return None,
             None => unsafe { core::arch::asm!("int 0x81") },
         }
     }
+}
+
+/// Whether a CPU still runs on slot `i`'s thread: it is that CPU's thread, or the CPU is leaving
+/// it and still on its stack.
+fn on_a_cpu(i: usize) -> bool {
+    sched().slots[i].as_ref().is_some_and(|t| t.cpu != NOWHERE) || smp::on_stack_of(i)
+}
+
+/// What a thread that is freed ran on: its kernel stack and, for a Hélix task, its address
+/// space (a Linux process frees its own, with its last thread); what it had as a Linux task, for
+/// whoever frees it.
+fn free(t: Thread) -> Option<Box<Task>> {
+    if let Some((slot, _)) = t.stack {
+        memory::free_kernel_stack(slot);
+    }
+    if t.user && t.linux.is_none() {
+        memory::destroy_address_space(t.root);
+    }
+    t.linux
+}
+
+/// Mejora 13: frees what the threads `reap` left behind (`Thread::reaped`) once no CPU runs on
+/// them. On every entry to the kernel (trap.rs), and so soon after.
+#[inline(always)]
+pub fn bury() {
+    if unsafe { *UNBURIED.get() } > 0 {
+        bury_now();
+    }
+}
+
+/// `bury`'s work, out of the entry's way (it is rare).
+#[inline(never)]
+fn bury_now() {
+    let s = sched();
+    for i in 0..s.top {
+        if s.slots[i].as_ref().is_some_and(|t| t.reaped) && !on_a_cpu(i) {
+            let t = s.slots[i].take().unwrap();
+            unsafe { *UNBURIED.get() -= 1 };
+            drop(free(t));
+        }
+    }
+    s.freed();
 }
 
 /// System calls thread `id` has made so far.
@@ -1261,4 +1450,9 @@ pub fn root_of(id: u64) -> Option<u64> {
 /// Context switches so far.
 pub fn switches() -> u64 {
     SWITCHES.load(Ordering::Relaxed)
+}
+
+/// The CPUs thread `id` has run on, one bit each (mejora 13, M13.3-dev); 0 if it is not there.
+pub fn ran_on(id: u64) -> u16 {
+    without_interrupts(|| find(id).map_or(0, |t| t.ran_on))
 }

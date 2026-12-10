@@ -70,6 +70,7 @@
 #   ONLY=K1 RUNS=0 bash kernel/run.sh    kernel/k1.sh alone: helix-term on the screen, QMP as the person (ampliacion.md, K1)
 #   ONLY=E1 RUNS=0 bash kernel/run.sh    kernel/e1.sh alone: powering off and rebooting (ampliacion.md, E1)
 #   ONLY=Z1 RUNS=0 bash kernel/run.sh    kernel/z1.sh alone: the light desktop, Hélix and Linux, and L1 for Z1.2 (Z1_L1=0 leaves it out; ampliacion.md, Z1)
+#   ONLY=M14 RUNS=0 bash kernel/run.sh   kernel/m14.sh alone: the internal disks, only read, and the stick (docs/nucleo.md, mejora 14)
 #   bash kernel/run.sh        RUNS=1 bash kernel/run.sh        M7_ONLY=1 bash kernel/run.sh        M8_ONLY=1 bash kernel/run.sh
 set -euo pipefail
 # On an ARM machine (an Apple Silicon Mac, AGENTS.md), the images are amd64: they install x86
@@ -476,6 +477,7 @@ MSYS_NO_PATHCONV=1 docker run --rm ${PREVIEW[@]+"${PREVIEW[@]}"} -e RUNS="$RUNS"
     [ "$ONLY" = BOTH ] && bash /k/both.sh
     [ "$ONLY" = K1 ] && bash /k/k1.sh
     [ "$ONLY" = E1 ] && bash /k/e1.sh
+    [ "$ONLY" = M14 ] && bash /k/m14.sh
     [ "$ONLY" = Z1 ] && { bash /k/z1.sh; exit; }
     exit 1
   fi

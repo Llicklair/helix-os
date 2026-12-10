@@ -10,6 +10,12 @@
 pub const WINDOW_PAGES: u64 = 32;
 pub const SECTOR: u64 = 512;
 pub const WINDOW_SECTORS: u64 = WINDOW_PAGES * 4096 / SECTOR;
+/// Mejora 14, P2: where `xhci` finds the kernel's log, lent read only (log.rs): a page that
+/// says how much is kept and whether the end has come, then the bytes.
+pub const LOG_AT: u64 = 0x70_0000_0000;
+/// Mejora 14, P2's test: a WRITE the kernel itself asks of `xhci`, at a block of the whole
+/// stick, has this bit in its tag; the driver answers it on the kernel's report channel.
+pub const KERNEL_TAG: u64 = 1 << 63;
 
 /// What the driver is started with, as its argument: bits, and its start number in the rest.
 pub mod start {
@@ -26,6 +32,9 @@ pub mod start {
     /// I1: wait for the kernel's LAYOUT before serving (a driver started again on a disk with
     /// Hélix's partitions).
     pub const LAYOUT: u64 = 1 << 58;
+    /// `xhci` only (mejora 14): besides its input devices, the USB stick, whose second
+    /// partition it serves as the disk (its slots: xhci/stick.rs).
+    pub const STICK: u64 = 1 << 60;
     pub const NUMBER: u64 = (1 << 32) - 1;
 }
 
@@ -48,6 +57,9 @@ pub mod kind {
     /// Served to driver (mejora 7): what was written is on the disk itself, not in a cache
     /// of the device's, once this is done.
     pub const FLUSH: u8 = 7;
+    /// `xhci` to the kernel (mejora 14, P2): what the kernel said, up to its end, is on the
+    /// stick's third partition: so many bytes of it.
+    pub const LOG_SAVED: u8 = 8;
     /// Driver to the kernel (ampliacion.md, I1): what its probe found at the start of the disk.
     pub const PROBED: u8 = 9;
     /// The kernel to the driver (I1): whom it serves, each in its part of the disk.
@@ -139,6 +151,14 @@ pub fn read_layout(b: &[u8]) -> Option<([Client; 2], usize)> {
     Some((clients, b[1] as usize))
 }
 
+/// A DONE's status besides 0 (done) and the device's own (as the drivers say them).
+pub mod status {
+    /// Out of the disk, or more than the window.
+    pub const BAD_REQUEST: u8 = 0xfe;
+    /// A write, and the driver does not write there.
+    pub const READ_ONLY: u8 = 0xfd;
+}
+
 /// What a READY says the disk can do (its second byte).
 pub mod ready {
     /// The device cannot be written (VIRTIO_BLK_F_RO).
@@ -218,6 +238,17 @@ pub fn fail_after(count: u64) -> [u8; 16] {
 
 pub fn read_fail_after(b: &[u8]) -> Option<u64> {
     (b.len() >= 16 && b[0] == kind::FAIL_AFTER).then(|| word(b, 8))
+}
+
+pub fn log_saved(bytes: u64) -> [u8; 16] {
+    let mut b = [0u8; 16];
+    b[0] = kind::LOG_SAVED;
+    put(&mut b, 8, bytes);
+    b
+}
+
+pub fn read_log_saved(b: &[u8]) -> Option<u64> {
+    (b.len() >= 16 && b[0] == kind::LOG_SAVED).then(|| word(b, 8))
 }
 
 /// The self-test's report: the SHA-256 of the whole disk, its size in bytes, the cycles it

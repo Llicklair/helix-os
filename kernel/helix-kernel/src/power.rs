@@ -113,9 +113,11 @@ fn stop() -> ! {
     }
 }
 
-/// The machine powers off (ACPI S5); if it cannot, the kernel stops here.
+/// The machine powers off (ACPI S5); if it cannot, the kernel stops here. The other CPUs stop
+/// first (mejora 13), here and in `reboot` and `halt`.
 pub fn power_off() -> ! {
     arch::disable_interrupts();
+    crate::smp::stop_others();
     let p = power().unwrap_or_default();
     match p.slp {
         Some((a, b)) if p.pm1a != 0 => {
@@ -134,6 +136,7 @@ pub fn power_off() -> ! {
 /// controller's reset line.
 pub fn reboot() -> ! {
     arch::disable_interrupts();
+    crate::smp::stop_others();
     let p = power().unwrap_or_default();
     kprintln!("HELIX-KERNEL: power: reboot (reset register {:?})", p.reset);
     match p.reset {
@@ -148,6 +151,8 @@ pub fn reboot() -> ! {
 
 /// The kernel stops (LINUX_REBOOT_CMD_HALT): the machine stays on.
 pub fn halt() -> ! {
+    arch::disable_interrupts();
+    crate::smp::stop_others();
     kprintln!("HELIX-KERNEL: power: halted");
     stop()
 }

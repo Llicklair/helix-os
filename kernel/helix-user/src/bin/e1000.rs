@@ -15,12 +15,22 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+#[path = "e1000/pch.rs"]
+mod pch;
+
 use core::sync::atomic::{Ordering, fence};
+
+use helix_user::heap::Heap;
 
 use helix_user::net::{self, FRAME_MAX, HEADER, RX_BUFFERS, SHARED_PAGES, TX_BUFFERS, control, start};
 use helix_user::{
     device_config, dma, error, exit, map_device, share, sleep_until, time, try_receive, write, yield_now,
 };
+
+#[global_allocator]
+static HEAP: Heap = Heap::new(0x1000_0000_0000);
 
 const NET: u64 = 0;
 const DEVICE: u64 = 1;
@@ -139,22 +149,24 @@ fn trespass(beyond: u64) -> ! {
     exit(byte as u64)
 }
 
-/// The card's registers, mapped: where they are, and the first byte after them.
-fn registers() -> (u64, u64) {
+/// The card's registers, mapped: where they are, the first byte after them, and whether it is an
+/// I219 (mejora 14, e1000/pch.rs).
+fn registers() -> (u64, u64, bool) {
     let mut config = [0u8; 256];
     if device_config(DEVICE, &mut config) != 256 {
         fail("e1000: no card");
     }
     let vendor = u16::from_le_bytes([config[0], config[1]]);
     let device = u16::from_le_bytes([config[2], config[3]]);
-    if vendor != INTEL || !CARDS.contains(&device) {
+    let i219 = pch::CARDS.contains(&device);
+    if vendor != INTEL || !(CARDS.contains(&device) || i219) {
         fail("e1000: the device is not a card of the e1000 family it knows");
     }
     let size = map_device(DEVICE, 0, DEVICE_AT);
     if size <= 0 {
         fail("e1000: cannot map the card's registers");
     }
-    (DEVICE_AT, DEVICE_AT + size as u64)
+    (DEVICE_AT, DEVICE_AT + size as u64, i219)
 }
 
 /// One ring of descriptors: its page here, its tail register, and which buffer each descriptor
@@ -246,9 +258,19 @@ fn mac_address(registers: u64) -> [u8; 6] {
 impl Driver {
     /// Resets the card, takes its MAC address, sets up both rings on fresh DMA pages, gives the
     /// card every receive buffer and turns receiving and sending on (8254x manual, 14).
-    fn start(registers: u64, beyond: u64, fail_after: u64) -> (Driver, [u8; 6]) {
+    fn start(registers: u64, beyond: u64, fail_after: u64, i219: bool) -> (Driver, [u8; 6]) {
         write32(registers + IMC, u32::MAX);
-        write32(registers + CTRL, read32(registers + CTRL) | CTRL_RST);
+        // Mejora 14: an I219 gets its PHY out of ULP and its MAC reset its own way (e1000/pch.rs).
+        let before = if i219 {
+            pch::reset(registers, |s| {
+                write(s);
+            })
+        } else {
+            None
+        };
+        if !i219 {
+            write32(registers + CTRL, read32(registers + CTRL) | CTRL_RST);
+        }
         let mut turns = 0u32;
         while read32(registers + CTRL) & CTRL_RST != 0 {
             turns += 1;
@@ -272,7 +294,12 @@ impl Driver {
         }
         let ctrl = read32(registers + CTRL) & !(CTRL_LRST | CTRL_PHY_RST | CTRL_ILOS | CTRL_VME);
         write32(registers + CTRL, ctrl | CTRL_SLU | CTRL_ASDE);
-        let mac = mac_address(registers);
+        // An I219 has no EERD: RAR0, else what RAR0 held before its reset.
+        let mac = if i219 && read32(registers + RAH0) & RAH_AV == 0 {
+            before.unwrap_or_else(|| fail("e1000: the I219 has no MAC address in RAR0"))
+        } else {
+            mac_address(registers)
+        };
         // The card takes its own address, broadcasts, and no multicast.
         let l = u32::from_le_bytes([mac[0], mac[1], mac[2], mac[3]]);
         let h = u16::from_le_bytes([mac[4], mac[5]]) as u32;
@@ -499,14 +526,14 @@ fn say_ready(mac: &[u8; 6], up: bool, number: u32) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn _start(arg: u64) -> ! {
-    let (registers, beyond) = registers();
+    let (registers, beyond, i219) = registers();
     if arg & start::ROGUE != 0 {
         // Not its own, and not its card's: it is stopped here.
         trespass(beyond);
     }
     let number = (arg & start::NUMBER) as u32;
     let fail_after = (arg & start::FAIL_AFTER) >> start::FAIL_AFTER_SHIFT;
-    let (mut driver, mac) = Driver::start(registers, beyond, fail_after);
+    let (mut driver, mac) = Driver::start(registers, beyond, fail_after, i219);
     let shared = driver.shared;
     for (i, &b) in mac.iter().enumerate() {
         write8(shared + control::MAC as u64 + i as u64, b);

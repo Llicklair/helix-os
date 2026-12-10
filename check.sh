@@ -73,6 +73,35 @@ while IFS=: read -r file line _; do
 done < <(grep -rn "HumanAuthorization::from_person" crates kernel --include=*.rs --exclude-dir=target --exclude-dir=out || true)
 if [ "$bad" = 0 ]; then echo "  ok"; else exit 1; fi
 
+step "mejora 14, P5: the internal disks' drivers have no command that writes (docs/nucleo.md)"
+# Each driver's commands are in its `mod command`, and only those listed here are there.
+commands() { awk '/^mod command \{/ { on = 1; next } on && /^\}/ { on = 0 } on && /pub const/ { sub(/^ +/, ""); print }' "$1"; }
+nvme=kernel/helix-user/src/bin/nvme-read.rs
+ahci=kernel/helix-user/src/bin/ahci-read.rs
+bad=0
+if [ "$(commands $nvme)" != "$(printf '%s\n' 'pub const IDENTIFY: u8 = 0x06;' 'pub const CREATE_IO_CQ: u8 = 0x05;' \
+  'pub const CREATE_IO_SQ: u8 = 0x01;' 'pub const READ: u8 = 0x02;')" ]; then
+  echo "  $nvme: its commands are not just IDENTIFY, CREATE I/O CQ, CREATE I/O SQ and READ"
+  bad=1
+fi
+if [ "$(commands $ahci)" != "$(printf '%s\n' 'pub const IDENTIFY_DEVICE: u8 = 0xec;' 'pub const READ_DMA_EXT: u8 = 0x25;')" ]; then
+  echo "  $ahci: its commands are not just IDENTIFY DEVICE and READ DMA EXT"
+  bad=1
+fi
+# nvme: every command is one of those, and the I/O queue gets one, READ.
+if grep 'words\[0\] =' $nvme | grep -qv 'command::' || [ "$(grep -c 'self\.io\.run(' $nvme)" != 1 ] ||
+  ! grep -B40 'self\.io\.run(' $nvme | grep 'words\[0\] =' | tail -1 | grep -q 'command::READ as u32'; then
+  echo "  $nvme: something other than its READ goes on the I/O queue"
+  bad=1
+fi
+# ahci: every command issued is one of those, and the one command header never has the write bit.
+if grep '\.run(dma, ' $ahci | grep -qv 'command::' || [ "$(grep -c 'write32(header,' $ahci)" != 1 ] ||
+  ! grep -q '^ *write32(header, (pages as u32) << 16 | 5);$' $ahci; then
+  echo "  $ahci: a command it issues is not its own, or its header could say write"
+  bad=1
+fi
+if [ "$bad" = 0 ]; then echo "  ok"; else exit 1; fi
+
 step "LF line endings (a CR breaks the lab scripts inside Linux)"
 crlf=$(git ls-files --eol --cached --others --exclude-standard | grep -E "w/(crlf|mixed)" || true)
 if [ -n "$crlf" ]; then echo "  CRLF in:"; echo "$crlf"; exit 1; fi

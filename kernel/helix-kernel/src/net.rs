@@ -55,7 +55,8 @@ const VIRTIO_NET: u16 = 0x1041;
 /// ampliacion.md, D2: Intel's e1000 family, the cards its driver knows (82540EM, 82545EM and
 /// 82574L).
 const INTEL: u16 = 0x8086;
-const E1000_CARDS: [u16; 3] = [0x100e, 0x100f, 0x10d3];
+/// Mejora 14: and the I219s of the 300 series (Cannon Point), the Z390's (e1000/pch.rs).
+const E1000_CARDS: [u16; 7] = [0x100e, 0x100f, 0x10d3, 0x15bb, 0x15bc, 0x15bd, 0x15be];
 
 /// The driver of network card `device`: its task's name and its program.
 fn driver_program(device: u16) -> (&'static str, &'static [u8]) {

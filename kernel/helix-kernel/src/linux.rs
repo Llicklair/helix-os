@@ -1413,17 +1413,30 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
             0 | 3 | 5 => 0,
             _ => -EINVAL,
         },
-        SCHED_SETAFFINITY => 0,
-        SCHED_GETAFFINITY => {
-            // One CPU, the first.
-            if b < 8 {
+        // Mejora 13, S4: the CPUs there are, one bit each in a long, and those a thread (0: the
+        // caller) may run on, kept and respected (sched.rs). One that may not run where it is
+        // leaves that CPU at its next entry to the kernel.
+        SCHED_SETAFFINITY => {
+            let mut bytes = [0u8; 8];
+            let n = (b as usize).min(8);
+            if n == 0 {
                 -EINVAL
-            } else if !copy_to_user(c, &1u64.to_le_bytes()) {
+            } else if !copy_from_user(c, &mut bytes[..n]) {
                 -EFAULT
+            } else if sched::affinity(a).is_none() {
+                -ESRCH
+            } else if !sched::set_affinity(a, u64::from_le_bytes(bytes)) {
+                -EINVAL // none of the CPUs there are
             } else {
-                8
+                0
             }
         }
+        SCHED_GETAFFINITY => match sched::affinity(a) {
+            None => -ESRCH,
+            Some(_) if b < 8 => -EINVAL,
+            Some(mask) if copy_to_user(c, &mask.to_le_bytes()) => 8,
+            Some(_) => -EFAULT,
+        },
         _ => not_here(name, nr),
     };
     signals::done(frame, result)
@@ -2736,7 +2749,7 @@ fn open_path(p: &mut Task, id: u64, program: &'static str, full: Vec<u8>, folder
         }
         let Some(fd) = p.free_fd(0) else { return Step::Done(-EMFILE) };
         if matches!(what, What::Framebuffer) {
-            screen::give_away(); // the kernel's bars end: the screen is the program's now
+            screen::give_away(); // the kernel's text ends: the screen is the program's now
         }
         let open = Open::new(what);
         open.nonblocking.set(flags & O_NONBLOCK != 0);
@@ -5084,6 +5097,13 @@ pub fn demand(at: u64, write: bool) -> bool {
 /// A page fault of the running task at `address` (`error` as the CPU gave it): a Linux task's
 /// page that is not there yet but may be (`demand`). Whether it goes on.
 pub fn fault(address: u64, error: u64) -> bool {
+    // Mejora 13: two threads of a process can fault on the same page at once, on two CPUs. The
+    // first makes it (a fresh page, the stack growing, W^X's alternation) and the second finds it
+    // made: if the page now lets what the access wanted, the instruction runs again.
+    if allows_now(address, error) {
+        crate::arch::invlpg(address);
+        return true;
+    }
     if error & 1 != 0 {
         return alternate(address, error); // the page is there: only one that may alternate goes on
     }
@@ -5094,6 +5114,16 @@ pub fn fault(address: u64, error: u64) -> bool {
         return false; // running what is not code
     }
     demand(address, error & 2 != 0)
+}
+
+/// Whether the running task's page at `address` lets now what a fault with `error` wanted: to
+/// read, to write (bit 1) or to run (bit 4), from ring 3.
+fn allows_now(address: u64, error: u64) -> bool {
+    if address >= USER_END {
+        return false;
+    }
+    let Some((_, flags)) = memory::lookup(sched::current_root(), address) else { return false };
+    flags & USER != 0 && (error & 2 == 0 || flags & WRITABLE != 0) && (error & 0x10 == 0 || flags & NO_EXECUTE == 0)
 }
 
 /// Page-aligned [start, end) of a call's address and length, inside the task's half.
@@ -5497,7 +5527,9 @@ fn mprotect(p: &mut Task, at: u64, len: u64, prot: u64) -> i64 {
                 unsafe { core::ptr::copy_nonoverlapping(memory::virt(frame), memory::virt(copy), PAGE as usize) };
                 memory::remap(root, a, copy, flags);
                 if old & memory::SHARED != 0 {
-                    memory::let_go(frame); // a kept page of a file: this task holds it no more
+                    // A kept page of a file: this task holds it no more (once no CPU of it can
+                    // reach it, mejora 13).
+                    memory::let_go_unmapped(root, frame);
                 }
             }
             Some((frame, old)) => {

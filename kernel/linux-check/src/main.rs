@@ -43,6 +43,10 @@
 //! - ampliacion.md, P1 (p1.rs): `reloj <file>`, `pulsadas <device> <file>` and `intenta`.
 //! - ampliacion.md, G1 (g1.rs): `grupos`, process groups, sessions, stop and continue (said the same
 //!   on Hélix and Linux).
+//! - nucleo.md, mejora 14, P4 (m14.rs): `frase [seconds]`, what is typed on a USB keyboard until
+//!   Enter.
+//! - mejora 13 (m13.rs), several CPUs: `calc <threads> <cpus>` and `pin <cpus> <program>...`
+//!   (S2 and S6, on Hélix and Linux), `tlb munmap|mprotect` (S3) and `shadow <cpu>` (S4).
 
 mod d4;
 mod d5;
@@ -51,6 +55,8 @@ mod e1;
 mod g1;
 mod m10;
 mod m11;
+mod m13;
+mod m14;
 mod m7;
 mod m9;
 mod n13;
@@ -160,6 +166,7 @@ fn main() {
         ),
         Some("reescribe") => m11::reescribe(args.get(2).map_or("/tmp/m11.txt", |s| s)),
         Some("modulo") => modulo(args.get(2).map_or("", |s| s)),
+        Some("frase") => m14::frase(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(600)),
         Some("teclas") => d5::teclas(
             args.get(2).and_then(|n| n.parse().ok()).unwrap_or(3),
             args.get(3).and_then(|n| n.parse().ok()).unwrap_or(3),
@@ -173,6 +180,17 @@ fn main() {
         }
         Some("intenta") => p1::intenta(),
         Some("grupos") => g1::grupos(),
+        Some("calc") => m13::calc(
+            args.get(2).and_then(|n| n.parse().ok()).unwrap_or(4),
+            args.get(3).and_then(|n| n.parse().ok()).unwrap_or(4),
+        ),
+        Some("pin") => m13::pin(
+            args.get(2).and_then(|n| n.parse().ok()).unwrap_or(1),
+            args.get(3).map_or("", |s| s),
+            &args[4.min(args.len())..],
+        ),
+        Some("tlb") => m13::tlb(args.get(2).map_or("munmap", |s| s)),
+        Some("shadow") => m13::shadow(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(0)),
         Some("tty") => y1::tty(),
         Some("apaga") => e1::apaga(),
         Some("casa") => v1::casa(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(1)),
