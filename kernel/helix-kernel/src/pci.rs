@@ -206,6 +206,24 @@ pub fn map_bar(n: u16, bar: u64, root: u64, at: u64) -> Option<u64> {
     if (0..pages).any(|p| memory::page(root, at + p * PAGE).is_some()) {
         return None;
     }
+    // Hito N16: a window is mapped by whole pages, so a window of less than a page brings the rest
+    // of its page with it. If another device has registers there, its driver would reach them
+    // (the RTL8139's window is 256 bytes): refused, and said, rather than given.
+    let (first, end) = (phys & !(PAGE - 1), (phys + size).next_multiple_of(PAGE));
+    let shared =
+        devices().iter().enumerate().filter(|&(m, _)| m != n as usize).find_map(|(_, other)| {
+            other.bars.iter().find(|&&(b, s)| s != 0 && b < end && b + s > first).map(|_| other)
+        });
+    if let Some(other) = shared {
+        kprintln!(
+            "HELIX-KERNEL: pci: {:04x}:{:04x}'s BAR {bar} ({phys:#x}, {size} bytes) shares its page with {:04x}:{:04x}'s registers: not mapped",
+            d.vendor,
+            d.device,
+            other.vendor,
+            other.device
+        );
+        return None;
+    }
     for p in 0..pages {
         memory::map(root, at + p * PAGE, phys + p * PAGE, USER | WRITABLE | NO_EXECUTE | UNCACHED | BORROWED);
     }

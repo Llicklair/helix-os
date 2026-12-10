@@ -3591,6 +3591,15 @@ los módulos del paquete `linux-modules-6.8.0-155-generic` de Ubuntu 24.04):
     4 GiB (`memory::alloc_run`). Sin él, todo sigue como estaba.
   - **`GS`**: la base de GS del hilo, como el `arch_prctl ARCH_SET_GS` que Linux da a sus tareas
     (N9). El driver lee el canario de su pila en `%gs:0x28`.
+- **Las ventanas de registros de menos de una página** (encontrado el 2026-12-10, al preparar D3):
+  el núcleo mapea los registros de un dispositivo por páginas enteras, y la ventana de memoria de
+  la RTL8139 mide 256 bytes. Con ella, el driver ve también los 3 840 bytes de memoria física que
+  la siguen en su página, donde el firmware puede haber puesto los registros de otro dispositivo:
+  D3 («con solo los registros de la RTL8139») no se cumpliría, y R1 de N15 no lo vio porque las
+  ventanas de `virtio-net` son de páginas enteras. El núcleo tiene que negarse a mapear una
+  ventana cuya página comparte otro dispositivo, o moverla antes a una página suya, como hace
+  Linux con `pci=resource_alignment`. Y la prueba de D3 toca el primer byte después de la página,
+  no después de la ventana.
 - **La configuración de Ubuntu que el `.ko` lleva compilada** (`/boot/config-6.8.0-155-generic`):
   `HZ=1000` (un jiffy es un milisegundo) y `CONFIG_8139TOO_PIO=y` (por omisión, el driver usa los
   puertos de E/S de la tarjeta). `linuxkpi` le da `use_io=0`, el parámetro del módulo que Linux
