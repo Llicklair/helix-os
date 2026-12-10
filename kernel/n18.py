@@ -9,6 +9,9 @@ boot and the capture of each card (QEMU's filter-dump, headers only).
                                  RTL8139's 10.0.2.0/24, the virtio-net's 10.0.3.0/24), with its own
                                  program's downloads in it; and the two at once overlapped in time.
                                  0 if all of it holds
+    n18.py compare HELIX.log LINUX.log
+                                 N18.7: each download's time on Hélix and on Linux, one after the
+                                 other and at once
 """
 
 import hashlib
@@ -101,8 +104,26 @@ def judge(serial, sha, rtl, virtio):
     return 1 if bad else 0
 
 
+def measured(path):
+    text = open(path, "rb").read().decode("utf-8", "replace").replace("\r", "")
+    return {(label, who): float(end) - float(start)
+            for label, who, start, end in re.findall(r"^N18-MEASURED (\w+) (wget|curl\.exe) ([\d.]+) ([\d.]+)", text, re.M)}
+
+
+def compare(helix, linux):
+    h, l = measured(helix), measured(linux)
+    print("[n18] N18.7, the same machine, seconds for 64 MiB (Hélix | Linux 6.8.0-155):")
+    for key in (("each", "wget"), ("each", "curl.exe"), ("both", "wget"), ("both", "curl.exe")):
+        a, b = h.get(key), l.get(key)
+        cell = lambda t: f"{t:.2f} s ({64 / t:.1f} MiB/s)" if t else "-"  # noqa: E731
+        print(f"[n18]   {key[0]:5} {key[1]:9} {cell(a):22} | {cell(b)}")
+    return 0
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "file":
         make(sys.argv[2])
     elif sys.argv[1] == "judge":
         sys.exit(judge(*sys.argv[2:6]))
+    elif sys.argv[1] == "compare":
+        sys.exit(compare(sys.argv[2], sys.argv[3]))

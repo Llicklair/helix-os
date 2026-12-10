@@ -10,6 +10,8 @@
 #    download the file served, each by its own card's wire; the two at once overlapping).
 # 2. N18.5: the same disk with a byte of 8139cp.ko changed (helixfs.py --tamper, as N11's T1),
 #    n18.boot `sealed`: that driver does not load and the virtio-net's card works.
+# 3. N18.7: Linux, Ubuntu's 6.8.0-155 (the package of kernel/run.sh's N16), in the same machine with
+#    the same two cards and the same steps (kernel/n18-init.sh): the times side by side.
 #   bash /k/n18.sh                    (N18_TIMEOUT: each boot cut at so many seconds, 5400)
 set -uo pipefail
 OUT=/out
@@ -71,6 +73,42 @@ else
   bad "N18.5: no disk with 8139cp.ko changed"
 fi
 rm -f /tmp/n18-sealed.img
+
+# 3. N18.7: Linux. Its tree: the disk's (disk.cpio) and, over it, n18-init.sh, curl.exe, the steps,
+# 8139cp.ko and mii.ko out of the same package Hélix's comes from, and the Kerberos libraries.
+if [ -f "$OUT/n16/${N16_IMAGE_DEB:-none}" ] && [ -f "$OUT/n16/${N16_DEB:-none}" ] && [ -f "$OUT/disk.cpio" ]; then
+  R=/tmp/n18-linux
+  rm -rf "$R" && mkdir -p "$R/lib/n18-modules" "$R/usr/share/helix/n18" "$R/usr/lib/x86_64-linux-gnu"
+  dpkg-deb --fsys-tarfile "$OUT/n16/$N16_IMAGE_DEB" | tar -xO ./boot/vmlinuz-6.8.0-155-generic > /tmp/vmlinuz-155
+  for m in net/mii net/ethernet/realtek/8139cp; do
+    dpkg-deb --fsys-tarfile "$OUT/n16/$N16_DEB" | tar -xO "./lib/modules/6.8.0-155-generic/kernel/drivers/$m.ko.zst" \
+      | zstd -dc > "$R/lib/n18-modules/$(basename $m).ko"
+  done
+  cp "$OUT/n18/curl.exe" "$R/usr/share/helix/n18/curl.exe"
+  cp /k/n18-steps.sh "$R/usr/share/helix/n18-steps.sh"
+  cp -a "$OUT"/n13-root/usr/lib/x86_64-linux-gnu/lib{gssapi_krb5,krb5,k5crypto,krb5support,com_err,keyutils}.so* \
+    "$R/usr/lib/x86_64-linux-gnu/"
+  python3 /k/n15.py cpio "$R" /k/n18-init.sh /tmp/n18-extra.cpio > /dev/null
+  { gzip -1 -c "$OUT/disk.cpio"; cat /tmp/n18-extra.cpio; } > /tmp/n18-linux.cpio
+  cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/vars-n18-linux.fd
+  timeout "$LIMIT" qemu-system-x86_64 -machine q35 -cpu max,-smap -m 2048 -no-reboot \
+    -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+    -drive if=pflash,format=raw,file=/tmp/vars-n18-linux.fd \
+    -kernel /tmp/vmlinuz-155 -initrd /tmp/n18-linux.cpio -append "console=ttyS0 quiet loglevel=1 panic=-1 ipv6.disable=1" \
+    -netdev user,id=n0,net=10.0.2.0/24 -device rtl8139,netdev=n0,mac=52:54:00:12:34:56 \
+    -object "filter-dump,id=f0,netdev=n0,file=/tmp/n18-linux-rtl8139.pcap,maxlen=128" \
+    -netdev user,id=n1,net=10.0.3.0/24 \
+    -device virtio-net-pci,netdev=n1,disable-legacy=on,romfile=,guest_tso4=off,guest_tso6=off,mac=52:54:00:12:34:57 \
+    -object "filter-dump,id=f1,netdev=n1,file=/tmp/n18-linux-virtio.pcap,maxlen=128" \
+    -display none -vga std -serial "file:$OUT/n18-linux-serial.log" -monitor none
+  echo "[n18] Linux's boot: QEMU exit $?"
+  grep -a "HELIX-N18-LINUX\|^N18" "$OUT/n18-linux-serial.log" | sed "s/\r//; s/^/  /"
+  python3 /k/n18.py judge "$OUT/n18-linux-serial.log" "$SUM" /tmp/n18-linux-rtl8139.pcap /tmp/n18-linux-virtio.pcap \
+    || bad "N18.7: Linux's downloads are not right"
+  python3 /k/n18.py compare "$OUT/n18-unified-serial.log" "$OUT/n18-linux-serial.log"
+else
+  bad "N18.7: no Linux 6.8.0-155 or no disk.cpio: not compared"
+fi
 kill "$server" 2> /dev/null
 [ "$fail" = 0 ] && echo "[n18] the unification: two foreign drivers and two programs at once, each by its own card"
 [ "$fail" = 0 ]
