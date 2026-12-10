@@ -202,11 +202,12 @@ N16_DEB_SHA256=724188657b98fa17f6d7119d19bacdc51128865e01434a7578255f8a92d0fee8
 # both machines have the same 8139cp.ko (kernel/n15.sh with NIC=rtl8139).
 N16_IMAGE_DEB=linux-image-unsigned-6.8.0-155-generic_6.8.0-155.155_amd64.deb
 N16_IMAGE_DEB_SHA256=37142e8a90eeaca30d0b1c8ffe53ea6996be0d676772e9b618da7a4adb18262f
-if [ "${ONLY:-}" = N16 ] || [ "${NIC:-}" = rtl8139 ]; then
+# N17, W4: with NIC=netkvm, the Linux of the yardstick is the same kernel (its virtio_net is built in).
+if [ "${ONLY:-}" = N16 ] || [ "${NIC:-}" = rtl8139 ] || [ "${NIC:-}" = netkvm ]; then
   mkdir -p out/n16
   [ -f "out/n16/$N16_DEB" ] || fetch_deb "out/n16/$N16_DEB" "pool/main/l/linux/$N16_DEB"
   echo "$N16_DEB_SHA256  out/n16/$N16_DEB" | sha256sum -c --quiet - || exit 1
-  if [ "${NIC:-}" = rtl8139 ]; then
+  if [ "${NIC:-}" = rtl8139 ] || [ "${NIC:-}" = netkvm ]; then
     [ -f "out/n16/$N16_IMAGE_DEB" ] || fetch_deb "out/n16/$N16_IMAGE_DEB" "pool/main/l/linux/$N16_IMAGE_DEB"
     echo "$N16_IMAGE_DEB_SHA256  out/n16/$N16_IMAGE_DEB" | sha256sum -c --quiet - || exit 1
   fi
