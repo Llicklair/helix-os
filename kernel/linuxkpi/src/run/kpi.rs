@@ -50,6 +50,8 @@ pub struct State {
     /// Delayed works queued, and the jiffy each is due at.
     pub works: Vec<(u64, u64)>,
     pub next_dma: u64,
+    /// The register windows the driver mapped: where, and their size.
+    pub windows: Vec<(u64, u64)>,
     pub frames_in: u64,
 }
 
@@ -67,6 +69,7 @@ pub fn state() -> &'static mut State {
             polls: Vec::new(),
             works: Vec::new(),
             next_dma: DMA_AT,
+            windows: Vec::new(),
             frames_in: 0,
         })
     }
@@ -383,6 +386,7 @@ extern "C" fn pci_iomap(_pdev: u64, bar: i32, _max: u64) -> u64 {
         return 0;
     }
     sys::say(&format!("linuxkpi: BAR {bar}, {size} bytes of registers, at {at:#x}"));
+    state().windows.push((at, size as u64));
     at
 }
 extern "C" fn pci_read_config_word(_pdev: u64, at: i32, out: u64) -> i32 {
