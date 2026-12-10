@@ -3804,6 +3804,42 @@ verdad.
   página. `layout.py` lo arregla, con su porqué, y una prueba comprueba los desplazamientos que
   usa NetKVM.
 
+**Arranques de desarrollo** (2026-12-10, en el Mac; no cuentan como pasada):
+- El primero (`ONLY=N17`): el driver se carga, `DriverEntry` da 0, registra su miniport de NDIS
+  6.30, su dispositivo de control y su protocolo, y W1 y W2 pasan (el `netkvm.sys` del disco es el
+  de `virtio-win`; uno con `NdisMSleep` cambiado por `NdisMSleeq` no carga, y `ndiskpi` dice
+  «NDIS.SYS!NdisMSleeq»). `MiniportInitializeEx` falló: `ndiskpi` daba el espacio de configuración
+  de la tarjeta con `PCI_WHICHSPACE_CONFIG` = 4, y es 0.
+- El segundo: `MiniportInitializeEx`, `MiniportRestart` y el filtro de paquetes dan 0; el driver da
+  la dirección de la tarjeta (52:54:00:12:34:56) y su enlace arriba. Pasan W1, W2, W3 (con ROGUE,
+  el núcleo lo para por un fallo de página al leer después de sus registros; y sigue en marcha
+  después de un minuto) y W5 (el motor lo aprende, lo juzga con su propio modelo, y lo deja en
+  «normal»).
+- W4 (`NIC=netkvm ONLY=N15`): en el lado de Hélix, con NetKVM, pasa todo lo que juzga el núcleo
+  (R1: el driver con ROGUE parado, y parado a mitad de una descarga, arrancado de nuevo y la
+  descarga siguiente bien; R3; R6; R7). El volumen `helix-os-work` del Mac está vacío (`os/os.sh`
+  no se ha corrido aquí), y el Linux de la comparación es el mismo de N16, el 6.8.0-155 de Ubuntu,
+  cuyo `virtio_net` va dentro del núcleo. Con él pasan R2, R3 (las 15 líneas iguales), R4, R7 y R8.
+  R5 vio un segundo DHCP después del reinicio de R1: `ndiskpi` escribía el enlace en la página de
+  control después de READY, y `net` lo vio caído un momento. Arreglado (lo escribe antes, como
+  `linuxkpi`).
+- R8 de ese arranque, en la misma máquina emulada (no es la tanda medida):
+
+| | Hélix con NetKVM | Linux 6.8.0-155 con `virtio_net` |
+|---|---|---|
+| `urllib`, 64 MiB, el reloj del invitado | 3,86 s (16,6 MiB/s) | 2,02 s (31,6 MiB/s) |
+| `wget`, 64 MiB, el reloj del servidor | 3,67 s (17,5 MiB/s) | 2,91 s (22,0 MiB/s) |
+| `ping` 10.0.2.2, mín/media/máx | 3,7 / 6,8 / 9,4 ms | 4,0 / 8,0 / 11,2 ms |
+| `httpd`, peticiones pequeñas, una conexión cada una | 22,5 por segundo | 270,5 por segundo |
+| `httpd`, 1 MiB a tres clientes a la vez | 0,43 s | 0,18 s |
+
+  NetKVM baja a la mitad de velocidad que Linux: cada trama de `net` va a NetKVM en una lista de una
+  sola, y cada vuelta llama a su ISR y a su DPC sondeando, sin interrupciones. Las conexiones cortas
+  van diez veces más despacio, como con `linuxkpi` en N16: cada conexión nueva cruza el núcleo y
+  `net`.
+- **Falta**: la tanda (W6, todo lo demás igual) y la medida de W7 frente al `virtio-net` propio de
+  Hélix, con el Mac libre.
+
 ## Mejora 13 · varios núcleos de la CPU, con un cerrojo grande (fijada el 2026-11-06, antes de escribir el código)
 
 Hoy el núcleo corre en una sola CPU, y está hecho para eso:
