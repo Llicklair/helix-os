@@ -3293,6 +3293,21 @@ apagado (E1) y los ajustes (S2).
   quedaba en «registrar». Con `IMAGE=1` no entran (`kernel/services-person.txt`), como no entran
   las cuentas de prueba, y `n141.py` comprueba que ningún servicio del disco sellado ejecuta
   `linux-check`.
+- **El motor sabe qué programa lanzó cada programa** (decidido el 2026-12-10, al ver que la shell
+  inversa de N14.5 se quedaba en «registrar»): `helix-immune` reconoce un **linaje nuevo** —un
+  programa que ejecuta otro que nunca se le vio ejecutar, como `linux-check` lanzando `sh`, que es
+  justo lo que hace una shell inversa— y lo sube a «vigilar» (`Reason::NovelLineage`, el motor de la
+  fase 1). Pero el núcleo nunca se lo decía: en `execve` le mandaba «terminó» y «aparece otro», y
+  aprendía sin linajes. La shell inversa, un programa sin experiencia en esta máquina, se juzgaba
+  solo por el modelo general, con los umbrales del primer arranque, y no pasaba de «registrar».
+  Ahora:
+  - **Al aprender**, cada `execve` cierra la traza de la tarea y apunta el par (programa de antes,
+    programa nuevo); los pares van a `train_and_calibrate` y se guardan con lo aprendido (el formato
+    ya los llevaba).
+  - **Al vigilar**, `execve` es el evento `Exec` del motor: el linaje se mira contra lo aprendido.
+  - Lo que se gana: la shell inversa es un linaje que la máquina nunca tuvo. Lo que cuesta, y se
+    dice: un programa que la persona lanza por primera vez después de aprender desde otro (la
+    primera Terminal: `python3.12` → `sh`) sube a «vigilar» —guarda su traza, no se le frena—.
 - **Lo aprendido se guarda antes de vigilar** (decidido el 2026-12-10): el primer arranque
   entrenaba un motor, lo ponía a vigilar y luego guardaba lo aprendido en `/home/.helix/immune`;
   el motor de Hélix juzgaba así a `fs` escribiendo ese fichero, algo que nunca hizo mientras
