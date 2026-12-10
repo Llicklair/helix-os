@@ -318,9 +318,16 @@ def second(p, seconds, image=False, restart=False):
     # N14.5: an intruder, in the background so that its shell stays free when the intruder is frozen.
     type_text(p.q, "linux-check intruso shell &\n")
     # Each one is waited for by what the kernel says, not for a fixed time (on 2026-12-10 the
-    # machine was slow, and the block came after the test had looked).
-    shell_seen = re.compile(r"HELIX-KERNEL: immune: pid \d+ \(`linux-check`\) \w+ → (watch|limit|isolate)")
-    end = time.time() + 120
+    # machine was slow, and the block came after the test had looked). The reverse shell is its
+    # own process, the first linux-check the kernel names after the order: the engine must
+    # escalate that one (on 2026-12-10 the test took the second intruder's isolation for it).
+    first = re.compile(r"HELIX-KERNEL: immune: pid (\d+) \(`linux-check`\)")
+    end, shell_pid = time.time() + 120, None
+    while time.time() < end and shell_pid is None:
+        found = first.search("\n".join(serial_text(p).splitlines()[marks:]))
+        shell_pid = found.group(1) if found else None
+        time.sleep(3)
+    shell_seen = re.compile(rf"HELIX-KERNEL: immune: pid {shell_pid} \(`[^`]*`\) \w+ → (watch|limit|isolate)")
     while time.time() < end and not shell_seen.search("\n".join(serial_text(p).splitlines()[marks:])):
         time.sleep(5)
     type_text(p.q, "linux-check intruso shadow &\n")
@@ -329,8 +336,8 @@ def second(p, seconds, image=False, restart=False):
     p.picture("-intruder")
     new = serial_text(p).splitlines()[marks:]
     blocked = [line for line in new if "law: `linux-check` reading /etc/shadow BLOCKED" in line]
-    shell = [line for line in new if "HELIX-KERNEL: immune:" in line and "linux-check" in line
-             and "immune: not done" not in line and re.search(r"→ (watch|limit|isolate)", line)]
+    shell = [line for line in new if shell_pid is not None and shell_seen.search(line)
+             and "immune: not done" not in line]
     for line in blocked + shell:
         print(f"[n14] {line.strip()}", flush=True)
     p.check("N14.5: the law blocks reading /etc/shadow", bool(blocked))
