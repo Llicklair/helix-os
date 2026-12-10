@@ -34,7 +34,7 @@ PY
 mkdir -p p
 for s in net_device netdev_queue sk_buff pci_dev device napi_struct pci_driver pci_device_id \
          net_device_ops ethtool_ops rtnl_link_stats64 net_device_stats work_struct delayed_work \
-         timer_list skb_shared_info; do
+         timer_list skb_shared_info dql resource; do
   pahole -F btf -C $s vmlinux > p/pahole-$s.txt
 done
 # Of the mii module, not the kernel: from the driver'"'"'s own BTF.

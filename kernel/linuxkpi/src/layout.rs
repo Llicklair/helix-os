@@ -70,6 +70,23 @@ pub mod device {
     pub const FLAGS: usize = 784;
 }
 
+pub mod dql {
+    pub const SIZE: usize = 128;
+    pub const NUM_QUEUED: usize = 0;
+    pub const ADJ_LIMIT: usize = 4;
+    pub const LAST_OBJ_CNT: usize = 8;
+    pub const LIMIT: usize = 64;
+    pub const NUM_COMPLETED: usize = 68;
+    pub const PREV_OVLIMIT: usize = 72;
+    pub const PREV_NUM_QUEUED: usize = 76;
+    pub const PREV_LAST_OBJ_CNT: usize = 80;
+    pub const LOWEST_SLACK: usize = 84;
+    pub const SLACK_START_TIME: usize = 88;
+    pub const MAX_LIMIT: usize = 96;
+    pub const MIN_LIMIT: usize = 100;
+    pub const SLACK_HOLD_TIME: usize = 104;
+}
+
 pub mod ethtool_ops {
     pub const SIZE: usize = 592;
     pub const SUPPORTED_INPUT_XFRM: usize = 0;
@@ -543,9 +560,11 @@ pub mod netdev_queue {
     pub const SB_DEV: usize = 112;
     pub const POOL: usize = 120;
     pub const NAPI: usize = 128;
+    pub const _XMIT_LOCK: usize = 192;
     pub const XMIT_LOCK_OWNER: usize = 196;
     pub const TRANS_START: usize = 200;
     pub const STATE: usize = 208;
+    pub const DQL: usize = 256;
 }
 
 pub mod pci_dev {
@@ -788,6 +807,18 @@ pub mod pci_driver {
     pub const DRIVER: usize = 104;
     pub const DYNIDS: usize = 248;
     pub const DRIVER_MANAGED_DMA: usize = 272;
+}
+
+pub mod resource {
+    pub const SIZE: usize = 64;
+    pub const START: usize = 0;
+    pub const END: usize = 8;
+    pub const NAME: usize = 16;
+    pub const FLAGS: usize = 24;
+    pub const DESC: usize = 32;
+    pub const PARENT: usize = 40;
+    pub const SIBLING: usize = 48;
+    pub const CHILD: usize = 56;
 }
 
 pub mod rtnl_link_stats64 {

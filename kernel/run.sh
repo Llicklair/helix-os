@@ -50,7 +50,7 @@
 #   ONLY=N14 RUNS=0 bash kernel/run.sh   kernel/n14.sh alone: the person's boot learns, keeps it, and the next boot watches with it (nucleo.md, N14)
 #   ONLY=N141 RUNS=0 bash kernel/run.sh  kernel/n141.py alone: the image a person boots, read by the host (nucleo.md, N14.1): no Linux
 #                                     kernel, no account with a password, no test file; run twice, the second says whether it is the same bytes
-#   ONLY=N16 RUNS=0 bash kernel/run.sh   kernel/n16.sh alone: Ubuntu's 8139too.ko, untouched, run by linuxkpi with QEMU's RTL8139 (nucleo.md, N16)
+#   ONLY=N16 RUNS=0 bash kernel/run.sh   kernel/n16.sh alone: Ubuntu's 8139cp.ko, untouched, run by linuxkpi with QEMU's RTL8139 (nucleo.md, N16)
 #   ONLY=N147 RUNS=0 bash kernel/run.sh  kernel/n147.sh alone: «Instalar Hélix» from the person's session, and the installed disk booting alone
 #                                     (nucleo.md, N14.7; it makes out/helix.img itself, N147_TIMEOUT=5400 s a boot)
 #   ONLY=U2 RUNS=0 bash kernel/run.sh    kernel/u2.sh alone: passwords and new accounts (ampliacion.md, U2)
@@ -189,7 +189,7 @@ if [ "${ONLY:-}" = D4 ] || [ "${ONLY:-}" = H1 ] || [ "${ONLY:-}" = D8 ]; then
   [ -f "out/sound/$SOUND_DEB" ] || fetch_deb "out/sound/$SOUND_DEB" "pool/main/l/linux/$SOUND_DEB"
   echo "$SOUND_DEB_SHA256  out/sound/$SOUND_DEB" | sha256sum -c --quiet -
 fi
-# Hito N16: Ubuntu's 8139too.ko, untouched, is in linux-modules (39 MB), only for the boot of a
+# Hito N16: Ubuntu's 8139cp.ko, untouched, is in linux-modules (39 MB), only for the boot of a
 # driver of Linux, kernel/n16.sh; the disk carries it then (tests_n16.rs checks its SHA-256).
 N16_DEB=linux-modules-6.8.0-155-generic_6.8.0-155.155_amd64.deb
 N16_DEB_SHA256=724188657b98fa17f6d7119d19bacdc51128865e01434a7578255f8a92d0fee8
@@ -348,8 +348,8 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   files+=(--file /usr/lib/helix/linuxkpi=/out/linuxkpi)
   if [ -f "/out/n16/$N16_DEB" ]; then
     dpkg-deb --fsys-tarfile "/out/n16/$N16_DEB" \
-      | tar -xO ./lib/modules/6.8.0-155-generic/kernel/drivers/net/ethernet/realtek/8139too.ko.zst | zstd -dc > /tmp/8139too.ko || exit 1
-    files+=(--file /usr/lib/helix/linux/8139too.ko=/tmp/8139too.ko)
+      | tar -xO ./lib/modules/6.8.0-155-generic/kernel/drivers/net/ethernet/realtek/8139cp.ko.zst | zstd -dc > /tmp/8139cp.ko || exit 1
+    files+=(--file /usr/lib/helix/linux/8139cp.ko=/tmp/8139cp.ko)
   fi
   # ampliacion.md, I1: the installer (its service is in services.d).
   files+=(--file /usr/bin/helix-install=/out/helix-install)

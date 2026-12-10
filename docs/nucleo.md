@@ -177,7 +177,7 @@ derecho.
 | N13 | El escritorio de Hélix sobre el núcleo propio: el `ui/` de hoy y su servidor, en el WebKit y el Python de Ubuntu sin tocar, sobre ese servidor de pantalla, igual que en Linux | — |
 | N14 | **Se retira el andamio**: Hélix Live sobre su núcleo, sin Linux debajo: arranca en el escritorio, se instala, se apaga, aprende en su primer arranque, y el escritorio enseña el sistema inmune del núcleo | — |
 | N15 | La red: un driver de red fuera del núcleo, y los programas de Linux hablan por ella | **cumplido** (2026-11-10) |
-| N16 | Un driver de Linux, sin tocar, como proceso aislado bajo la ley y el sistema inmune (`8139too.ko` de Ubuntu, con `linuxkpi`) | — |
+| N16 | Un driver de Linux, sin tocar, como proceso aislado bajo la ley y el sistema inmune (`8139cp.ko` de Ubuntu, con `linuxkpi`) | — |
 | N17 | Un driver de Windows, sin tocar, como proceso aislado bajo la ley y el sistema inmune (NDIS, como ndiswrapper) | — |
 | N18 | **La unificación**: un programa de Linux y uno de Windows, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, en el sistema sellado, y medidos frente a cada sistema original | — |
 
@@ -3615,13 +3615,28 @@ En QEMU con OVMF:
 
 | # | Criterio |
 |---|---|
-| D1 | **El driver, sin tocar.** El `8139too.ko` que corre en Hélix es, byte a byte, el del paquete de Ubuntu: su SHA-256 es el del fichero dentro del `.deb` |
-| D2 | **Pide solo lo que se le da.** `linuxkpi` dice cada función que el driver pide y la resuelve, o se niega a cargarlo diciendo cuál falta: un `8139too.ko` con un símbolo cambiado no carga |
+| D1 | **El driver, sin tocar.** El `8139cp.ko` (era `8139too.ko`: abajo, por qué) que corre en Hélix es, byte a byte, el del paquete de Ubuntu: su SHA-256 es el del fichero dentro del `.deb` |
+| D2 | **Pide solo lo que se le da.** `linuxkpi` dice cada función que el driver pide y la resuelve, o se niega a cargarlo diciendo cuál falta: un `8139cp.ko` con un símbolo cambiado no carga |
 | D3 | **Aislado.** Corre en el anillo 3, en su tarea, con solo los registros y la memoria DMA de la RTL8139. Si lee fuera, se para; si se para a mitad de una descarga, el núcleo lo arranca de nuevo y la red vuelve, como R1 de N15 |
 | D4 | **Programas de Linux, sin tocar, hablan por él.** R2, R3 y R4 de N15 con la RTL8139: DHCP, `wget` y `urllib` bajan los 64 MiB con su SHA-256, `nslookup`, `ping` 3 de 3 y el `httpd` con tres clientes |
 | D5 | **Bajo la ley y el sistema inmune.** R6 de N15 con la RTL8139. Y `linuxkpi` es una tarea como las demás: el sistema inmune la aprende y la juzga |
 | D6 | **Lo demás, igual.** N1 a N11, N15 con `virtio-net`, y las mejoras 6 a 14 pasan en los arranques normales |
 | D7 | **Medido**, en la misma máquina emulada, frente a Linux con el mismo `.ko`: lo que tarda en bajar los 64 MiB, el tiempo de ida y vuelta de `ping` y las peticiones pequeñas por segundo de `httpd` |
+
+**El driver es `8139cp.ko`, no `8139too.ko`** (corregido el 2026-12-10, en el primer arranque de
+N16, antes de cumplirse nada): el `8139too.ko` de Ubuntu corrió en Hélix sin tocar —pidió sus 93
+funciones, escribió su cabecera con `printk`, aceptó la tarjeta y ejecutó su `probe`—, y su `probe`
+la rechazó con su propia lógica: la RTL8139 de QEMU es la revisión 0x20, una 8139C+, y `8139too`
+deja esas a `8139cp` («This (id 10ec:8139 rev 20) is an enhanced 8139C+ chip, use 8139cp»;
+`8139too.c`, línea 969, sin parámetro que lo cambie). En Linux, con esta tarjeta, el driver es
+`8139cp.ko`, así que es también el de D7. La intención del hito no cambia —un driver de Linux sin
+tocar, para la tarjeta de red de QEMU, aislado— y los criterios son los mismos con ese módulo:
+`8139cp.ko` pide 96 funciones (35 que `8139too.ko` no pedía: el DMA de los paquetes,
+`dma_map_page_attrs`, con la cuenta de `struct page` en línea; BQL; GRO; `ioremap` sobre
+`pdev->resource`), no tiene instrucciones privilegiadas y de `%gs` solo lee el canario. Para su DMA,
+los datos de los `sk_buff` de `linuxkpi` viven en páginas DMA cuya dirección física conoce, y con
+`page_offset_base` a 0 la cuenta del driver se deshace en `dma_map_page_attrs`. Donde arriba dice
+`8139too.ko`, es ahora `8139cp.ko`.
 
 **Lo que N16 no cubre, y se dice**:
 - **Un driver de Windows**: N17, con su propia capa (NDIS, como ndiswrapper).

@@ -1,6 +1,6 @@
 //! The boot test of hito N16 (docs/nucleo.md), in the boots kernel/n16.sh makes with the test file
 //! n16.boot: a driver of Linux, untouched, as a task. The kernel reads from the sealed disk Ubuntu's
-//! 8139too.ko (D1: its SHA-256, the one in the package) and linuxkpi, and starts linuxkpi with the
+//! 8139cp.ko (D1: its SHA-256, the one in the package) and linuxkpi, and starts linuxkpi with the
 //! RTL8139 of QEMU in slot 0 and the module mapped read-only at KO_AT (kernel/linuxkpi/src/main.rs;
 //! above OWNER_PAGE, where the pages a task is started with go).
 //! What the driver says (its card, its address, its link) is on the serial port, for n16.sh; here,
@@ -16,12 +16,12 @@ use crate::tests_m7::ok;
 use crate::{files, immune, pci, storage, task};
 
 const SECOND: u64 = 1_907;
-const MODULE: &[u8] = b"/usr/lib/helix/linux/8139too.ko";
+const MODULE: &[u8] = b"/usr/lib/helix/linux/8139cp.ko";
 const PROGRAM: &[u8] = b"/usr/lib/helix/linuxkpi";
 /// Where linuxkpi finds the module (its main.rs): 128 GiB.
 const KO_AT: u64 = 0x20_0000_0000;
-/// Ubuntu's 8139too.ko, out of linux-modules-6.8.0-155-generic (kernel/run.sh checks the package's).
-const MODULE_SHA256: &[u8; 64] = b"70b5a58a994f2cb0c961b19703f949b9d8f551e065abb48d1e674d9f44de478c";
+/// Ubuntu's 8139cp.ko, out of linux-modules-6.8.0-155-generic (kernel/run.sh checks the package's).
+const MODULE_SHA256: &[u8; 64] = b"401769e31a6ae9a9d4aadfeafefb620cb3be3d33bc2e737db8efd45565e6e489";
 /// In linuxkpi's first argument (its main.rs): D3's trespass.
 const ROGUE: u64 = 1 << 63;
 const REALTEK: u16 = 0x10ec;
@@ -83,7 +83,7 @@ pub fn run(r: &mut Report) {
         return;
     };
     let Some((module, module_frames)) = read(MODULE) else {
-        r.check("N16", 1, "the driver, untouched", false, format_args!("no {} on the sealed disk", "8139too.ko"));
+        r.check("N16", 1, "the driver, untouched", false, format_args!("no {} on the sealed disk", "8139cp.ko"));
         return;
     };
     let digest = crate::sha256::hex(&crate::sha256::hash(&module));
@@ -94,7 +94,7 @@ pub fn run(r: &mut Report) {
         "the driver, untouched",
         same,
         format_args!(
-            "/usr/lib/helix/linux/8139too.ko, {} bytes, SHA-256 {}: Ubuntu's ({})",
+            "/usr/lib/helix/linux/8139cp.ko, {} bytes, SHA-256 {}: Ubuntu's ({})",
             module.len(),
             core::str::from_utf8(&digest).unwrap_or("?"),
             ok(same)

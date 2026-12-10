@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # docs/nucleo.md, N16: a driver of Linux, untouched, as a task. Runs inside the Hélix Live builder
 # container, with kernel/out at /out and the kernel folder at /k, after kernel/run.sh made the disk
-# with Ubuntu's 8139too.ko (ONLY=N16 fetches its package) and linuxkpi. One boot of the sealed disk
+# with Ubuntu's 8139cp.ko (ONLY=N16 fetches its package) and linuxkpi. One boot of the sealed disk
 # with the boot file n16.boot (tests_n16.rs) and QEMU's RTL8139 on its user network: the kernel
 # starts linuxkpi with the card and the module, and what the driver does is on the serial port.
 #   bash /k/n16.sh                    (N16_TIMEOUT: the boot cut at so many seconds, 1800)
@@ -32,8 +32,8 @@ code=$?
 grep -a "HELIX-KERNEL: N16\|linuxkpi\|linux: \|PANIC\|panicked" "$serial" | sed "s/\r//; s/^/  /"
 echo "[n16] QEMU exit $code"
 said() { grep -aq "$1" "$serial"; }
-said "N16.1 the driver, untouched: PASS" || bad "D1: the module on the disk is not Ubuntu's 8139too.ko"
-said "asks for 93 functions of Linux" || bad "D2: linuxkpi did not read what the module asks for"
+said "N16.1 the driver, untouched: PASS" || bad "D1: the module on the disk is not Ubuntu's 8139cp.ko"
+said "asks for 96 functions of Linux" || bad "D2: linuxkpi did not read what the module asks for"
 said "init_module gave 0" || bad "the module's init_module failed, or never ran"
 said "the driver takes the card 10ec:8139" || bad "the driver did not take the RTL8139"
 said "probe gave 0" || bad "the driver's probe failed"

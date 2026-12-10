@@ -17,6 +17,8 @@ SIZE = re.compile(r"/\*\s*size:\s*(\d+),")
 
 
 def name_of(decl):
+    # What comes after the name and is not part of it: GCC's attributes (an aligned member).
+    decl = re.sub(r"__attribute__\s*\(\(.*\)\)", "", decl).strip()
     m = re.search(r"\(\s*\*\s*(\w+)\s*\)\s*\(", decl)  # a pointer to a function
     if m:
         return m.group(1)

@@ -170,14 +170,16 @@ fn not_a_module() {
     assert!(matches!(Object::read(&f), Err(Error::Bad(_))));
 }
 
-/// Ubuntu's 8139too.ko itself, if LINUXKPI_KO names it (docs/nucleo.md, N16: it is not in the
-/// repository). It asks for 93 functions, and every relocation it has is one of the five.
+/// A module of Ubuntu itself, if LINUXKPI_KO names it (docs/nucleo.md, N16: it is not in the
+/// repository): 8139cp.ko asks for 96 functions, 8139too.ko for 93; every relocation either has is
+/// one of the five.
 #[test]
 fn the_real_8139too() {
     let Some(path) = std::env::var_os("LINUXKPI_KO") else { return };
     let f = std::fs::read(path).unwrap();
     let o = Object::read(&f).unwrap();
-    assert_eq!(o.wants().len(), 93, "{:?}", o.wants());
+    let wants = o.wants().len();
+    assert!(wants == 96 || wants == 93, "{:?}", o.wants());
     let l = o.layout(BASE);
     assert!(o.address(&l, "init_module").is_some());
     // Each name its own address, the same each time it is asked.
@@ -185,5 +187,5 @@ fn the_real_8139too() {
         Some(0x4800_0000 + n.bytes().fold(0u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64)) % 0x10_0000 * 16)
     });
     assert!(image.is_ok(), "{:?}", image.err());
-    println!("8139too.ko: {} pages, {} of code", l.pages, l.code_pages);
+    println!("{wants} asked for; {} pages, {} of code", l.pages, l.code_pages);
 }

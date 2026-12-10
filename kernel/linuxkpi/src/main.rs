@@ -96,7 +96,9 @@ fn main(ko_len: u64, rogue: bool) -> ! {
     sys::say(&format!("linuxkpi: init_module gave {r}"));
     if rogue {
         // D3: the byte after the page of the driver's registers, which is nobody's.
-        let Some(&(at, size)) = kpi::state().windows.first() else { kpi::fail("ROGUE, and no registers were mapped") };
+        let Some(&(_, _, at, size)) = kpi::state().windows.first() else {
+            kpi::fail("ROGUE, and no registers were mapped")
+        };
         let beyond = at + size.next_multiple_of(4096);
         sys::say(&format!("linuxkpi: ROGUE: reading {beyond:#x}, after the card's registers"));
         let _ = kpi::r8(beyond);

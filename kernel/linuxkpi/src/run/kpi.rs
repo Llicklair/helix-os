@@ -16,8 +16,8 @@ use core::arch::naked_asm;
 use core::cell::UnsafeCell;
 
 use linuxkpi::layout::{
-    delayed_work, device, napi_struct, net_device, netdev_queue, pci_dev, pci_device_id, pci_driver, sk_buff,
-    skb_shared_info, timer_list, work_struct,
+    delayed_work, device, dql, napi_struct, net_device, netdev_queue, pci_dev, pci_device_id, pci_driver, resource,
+    sk_buff, skb_shared_info, timer_list, work_struct,
 };
 use linuxkpi::printf;
 
@@ -28,6 +28,14 @@ use super::sys;
 pub const DEVICE: u64 = 0;
 const MMIO_AT: u64 = 0x5000_0000;
 const DMA_AT: u64 = 0x6000_0000;
+/// The packets' memory: DMA pages, in slots of 2 KiB (`pool_slot`).
+const POOL_AT: u64 = 0x7000_0000;
+const SLOT: u64 = 2048;
+/// Where the driver's inline virt_to_page puts its `struct page`s (64 bytes each): linuxkpi gives
+/// vmemmap_base this, and page_offset_base 0, so that a page's address says the address it was
+/// computed from (`dma_map_page`), and nothing is ever there to read.
+const VMEMMAP: u64 = 0x0000_7000_0000_0000;
+const PAGE_STRUCT: u64 = 64;
 /// Linux's NETDEV_ALIGN: the driver's private part starts here after the net_device.
 const NETDEV_ALIGN: usize = 32;
 /// NET_SKB_PAD (max(32, L1_CACHE_BYTES)) and NET_IP_ALIGN (0 on x86).
@@ -50,8 +58,18 @@ pub struct State {
     /// Delayed works queued, and the jiffy each is due at.
     pub works: Vec<(u64, u64)>,
     pub next_dma: u64,
-    /// The register windows the driver mapped: where, and their size.
-    pub windows: Vec<(u64, u64)>,
+    /// The register windows mapped for the driver: the BAR, its physical address, where it is, and
+    /// its size.
+    pub windows: Vec<(u64, u64, u64, u64)>,
+    /// The DMA pages of the packets' pool (where, and their physical address), the free slots, and
+    /// where the next page goes.
+    pub pool: Vec<(u64, u64)>,
+    pub free_slots: Vec<u64>,
+    pub next_pool: u64,
+    /// The driver's name (its pci_driver's), for dev_driver_string.
+    pub driver_name: u64,
+    /// The stack asked to send again (netif_schedule_queue).
+    pub wake_tx: bool,
     pub frames_in: u64,
 }
 
@@ -70,6 +88,11 @@ pub fn state() -> &'static mut State {
             works: Vec::new(),
             next_dma: DMA_AT,
             windows: Vec::new(),
+            pool: Vec::new(),
+            free_slots: Vec::new(),
+            next_pool: POOL_AT,
+            driver_name: 0,
+            wake_tx: false,
             frames_in: 0,
         })
     }
@@ -215,7 +238,12 @@ extern "C" fn netdev_say(regs: *const u64, stack: *const u64) -> i64 {
     let mut args = Args { regs, stack, at: 2 };
     speak(&format!("{name}: "), unsafe { *regs.add(1) }, &mut args)
 }
+extern "C" fn warn_(regs: *const u64, stack: *const u64) -> i64 {
+    let mut args = Args { regs, stack, at: 1 };
+    speak("WARNING: ", unsafe { *regs }, &mut args)
+}
 trampoline!(printk, printk_);
+trampoline!(warn_printk, warn_);
 trampoline!(dev_message, dev_say);
 trampoline!(netdev_message, netdev_say);
 
@@ -368,6 +396,30 @@ extern "C" fn pci_register_driver(drv: u64, _owner: u64, _name: u64) -> i32 {
     w64(dev + device::KOBJ as u64, leak_c("0000:00:03.0")); // kobject.name, its first member
     w64(dev + device::DMA_MASK as u64, pdev + pci_dev::DMA_MASK as u64);
     w64(dev + device::COHERENT_DMA_MASK as u64, 0xffff_ffff);
+    s.driver_name = r64(drv + pci_driver::NAME as u64);
+    // Its resources, as Linux fills them from the BARs (pci_resource_start and _len are inline):
+    // each memory BAR mapped now, as the kernel gives it, and kept for pci_iomap and ioremap.
+    for bar in 0..6u64 {
+        let raw = u32::from_le_bytes(c[0x10 + 4 * bar as usize..0x14 + 4 * bar as usize].try_into().unwrap());
+        let res = pdev + pci_dev::RESOURCE as u64 + bar * resource::SIZE as u64;
+        if raw & 1 != 0 {
+            let port = (raw & !3) as u64;
+            w64(res + resource::START as u64, port);
+            w64(res + resource::END as u64, port + 0xff);
+            w64(res + resource::FLAGS as u64, 0x100); // IORESOURCE_IO
+            continue;
+        }
+        let at = MMIO_AT + bar * 0x10_0000;
+        let size = sys::map_device(DEVICE, bar, at);
+        if size > 0 {
+            let phys = (raw & !0xf) as u64;
+            w64(res + resource::START as u64, phys);
+            w64(res + resource::END as u64, phys + size as u64 - 1);
+            w64(res + resource::FLAGS as u64, 0x200); // IORESOURCE_MEM
+            s.windows.push((bar, phys, at, size as u64));
+            sys::say(&format!("linuxkpi: BAR {bar}, {size} bytes of registers at {phys:#x}, mapped at {at:#x}"));
+        }
+    }
     s.pdev = pdev;
     sys::say(&format!("linuxkpi: the driver takes the card {vendor:04x}:{dev_id:04x}, revision {:#x}: probe", c[8]));
     let probe: extern "C" fn(u64, u64) -> i32 = unsafe { core::mem::transmute(r64(drv + pci_driver::PROBE as u64)) };
@@ -379,15 +431,22 @@ extern "C" fn zero_ok() -> i32 {
     0
 }
 extern "C" fn pci_iomap(_pdev: u64, bar: i32, _max: u64) -> u64 {
-    let at = MMIO_AT + bar as u64 * 0x10_0000;
-    let size = sys::map_device(DEVICE, bar as u64, at);
-    if size <= 0 {
-        sys::say(&format!("linuxkpi: BAR {bar} cannot be mapped ({size})"));
-        return 0;
+    match state().windows.iter().find(|w| w.0 == bar as u64) {
+        Some(&(_, _, at, _)) => at,
+        None => {
+            sys::say(&format!("linuxkpi: BAR {bar} is not a memory window that could be mapped"));
+            0
+        }
     }
-    sys::say(&format!("linuxkpi: BAR {bar}, {size} bytes of registers, at {at:#x}"));
-    state().windows.push((at, size as u64));
-    at
+}
+extern "C" fn ioremap(phys: u64, size: u64) -> u64 {
+    match state().windows.iter().find(|w| phys >= w.1 && phys + size <= w.1 + w.3) {
+        Some(&(_, start, at, _)) => at + (phys - start),
+        None => {
+            sys::say(&format!("linuxkpi: ioremap of {phys:#x}, {size} bytes: not a window of its card"));
+            0
+        }
+    }
 }
 extern "C" fn pci_read_config_word(_pdev: u64, at: i32, out: u64) -> i32 {
     let c = &state().config;
@@ -435,6 +494,47 @@ extern "C" fn dma_alloc(_dev: u64, size: u64, handle: u64, _gfp: u32, _attrs: u6
     w64(handle, phys[0]);
     at
 }
+
+/// A slot of 2 KiB of DMA memory for a packet, zeroed, from the pool.
+fn pool_slot() -> u64 {
+    let s = state();
+    if let Some(slot) = s.free_slots.pop() {
+        unsafe { core::ptr::write_bytes(slot as *mut u8, 0, SLOT as usize) };
+        return slot;
+    }
+    let mut phys = [0u64; 1];
+    if sys::dma(DEVICE, s.next_pool, 0, &mut phys) != 1 {
+        fail("no more DMA memory for packets");
+    }
+    let page = s.next_pool;
+    s.pool.push((page, phys[0]));
+    s.next_pool += 4096;
+    s.free_slots.push(page + SLOT);
+    page
+}
+/// The physical address of an address of the pool, if it is one.
+fn pool_phys(virt: u64) -> Option<u64> {
+    let page = virt & !0xfff;
+    state().pool.iter().find(|&&(at, _)| at == page).map(|&(_, phys)| phys + (virt & 0xfff))
+}
+extern "C" fn dma_map_page(_dev: u64, page: u64, offset: u64, size: u64, _dir: u32, _attrs: u64) -> u64 {
+    // The driver's inline virt_to_page, undone: page_offset_base is 0, vmemmap_base VMEMMAP.
+    let virt = (page.wrapping_sub(VMEMMAP) / PAGE_STRUCT) * 4096 + offset;
+    let last = virt + size.max(1) - 1;
+    match (pool_phys(virt), pool_phys(last)) {
+        (Some(phys), Some(end)) if end == phys + size.max(1) - 1 => phys,
+        _ => {
+            sys::say(&format!("linuxkpi: dma_map of {virt:#x}, {size} bytes: not in one DMA page of its own"));
+            u64::MAX // DMA_MAPPING_ERROR
+        }
+    }
+}
+extern "C" fn no_vmalloc(_at: u64) -> bool {
+    false
+}
+static PAGE_OFFSET_BASE: Data<8> = Data(UnsafeCell::new([0; 8]));
+static PHYS_BASE: Data<8> = Data(UnsafeCell::new([0; 8]));
+static VMEMMAP_BASE: Data<8> = Data(UnsafeCell::new(VMEMMAP.to_le_bytes()));
 
 // ---- The network device ------------------------------------------------------------------------
 
@@ -608,7 +708,11 @@ extern "C" fn napi_complete_done(napi: u64, _work: i32) -> bool {
 pub fn new_skb(len: usize) -> u64 {
     let skb = zalloc(sk_buff::SIZE);
     let room = SKB_PAD + len;
-    let head = zalloc(room + skb_shared_info::SIZE);
+    if (room + skb_shared_info::SIZE) as u64 > SLOT {
+        fail(&format!("an sk_buff of {len} bytes, more than a slot of the pool"));
+    }
+    // Its data in DMA memory, so that the driver can give it to the card (dma_map_single).
+    let head = pool_slot();
     w64(skb + sk_buff::HEAD as u64, head);
     w64(skb + sk_buff::DATA as u64, head + SKB_PAD as u64);
     w32(skb + sk_buff::TAIL as u64, SKB_PAD as u32);
@@ -618,8 +722,7 @@ pub fn new_skb(len: usize) -> u64 {
     skb
 }
 pub fn free_skb(skb: u64) {
-    let room = r32(skb + sk_buff::END as u64) as usize;
-    free(r64(skb + sk_buff::HEAD as u64), room + skb_shared_info::SIZE);
+    state().free_slots.push(r64(skb + sk_buff::HEAD as u64));
     free(skb, sk_buff::SIZE);
 }
 extern "C" fn napi_alloc_skb(_napi: u64, len: u32, _gfp: u32) -> u64 {
@@ -669,6 +772,74 @@ extern "C" fn netif_receive_skb(skb: u64) -> i32 {
 extern "C" fn skb_copy_and_csum_dev(skb: u64, to: u64) {
     // A linear sk_buff with no checksum to fill in (linuxkpi gives the driver only those).
     memcpy_(to, r64(skb + sk_buff::DATA as u64), r32(skb + sk_buff::LEN as u64) as u64);
+}
+
+extern "C" fn netdev_alloc_skb(dev: u64, len: u32, _gfp: u32) -> u64 {
+    let skb = new_skb(len as usize);
+    w64(skb + sk_buff::DEV as u64, dev);
+    skb
+}
+extern "C" fn napi_gro_receive(_napi: u64, skb: u64) -> u32 {
+    super::received(skb);
+    3 // GRO_NORMAL
+}
+extern "C" fn pskb_pull_tail(skb: u64, _delta: i32) -> u64 {
+    // linuxkpi's sk_buffs are linear: nothing to bring into the head.
+    r64(skb + sk_buff::HEAD as u64) + r32(skb + sk_buff::TAIL as u64) as u64
+}
+extern "C" fn netif_carrier_off(dev: u64) {
+    set_bit(dev + net_device::STATE as u64, LINK_NOCARRIER, true);
+}
+extern "C" fn ethtool_get_link(dev: u64) -> u32 {
+    carrier(dev) as u32
+}
+extern "C" fn netif_schedule_queue(_txq: u64) {
+    state().wake_tx = true;
+}
+/// Byte queue limits (lib/dynamic_queue_limits.c), with no limit to find: linuxkpi keeps no queue
+/// of its own short, so the limit is high, and never moves.
+const DQL_LIMIT: u32 = 1 << 28;
+extern "C" fn dql_reset(q: u64) {
+    for at in [
+        dql::NUM_QUEUED,
+        dql::LAST_OBJ_CNT,
+        dql::NUM_COMPLETED,
+        dql::PREV_OVLIMIT,
+        dql::PREV_NUM_QUEUED,
+        dql::PREV_LAST_OBJ_CNT,
+        dql::MIN_LIMIT,
+    ] {
+        w32(q + at as u64, 0);
+    }
+    w32(q + dql::LIMIT as u64, DQL_LIMIT);
+    w32(q + dql::MAX_LIMIT as u64, DQL_LIMIT);
+    w32(q + dql::ADJ_LIMIT as u64, DQL_LIMIT);
+}
+extern "C" fn dql_completed(q: u64, count: u32) {
+    let done = r32(q + dql::NUM_COMPLETED as u64).wrapping_add(count);
+    w32(q + dql::NUM_COMPLETED as u64, done);
+    w32(q + dql::ADJ_LIMIT as u64, r32(q + dql::LIMIT as u64).wrapping_add(done));
+}
+extern "C" fn schedule_timeout(timeout: i64) -> i64 {
+    let ticks = (timeout.max(0) as u64 * 1_000_000).div_ceil(sys::NS_PER_TICK);
+    sys::sleep_until(sys::time() + ticks);
+    0
+}
+extern "C" fn strchr(s: u64, c: i32) -> u64 {
+    let mut a = s;
+    loop {
+        let b = r8(a);
+        if b == c as u8 {
+            return a;
+        }
+        if b == 0 {
+            return 0;
+        }
+        a += 1;
+    }
+}
+extern "C" fn dev_driver_string(_dev: u64) -> u64 {
+    state().driver_name
 }
 
 // ---- Time: delayed work ------------------------------------------------------------------------
@@ -782,7 +953,8 @@ pub fn symbol(name: &str) -> Option<u64> {
     match name {
         "_printk" => f(printk as *const () as u64),
         "_dev_err" | "_dev_info" => f(dev_message as *const () as u64),
-        "netdev_err" | "netdev_info" => f(netdev_message as *const () as u64),
+        "netdev_err" | "netdev_info" | "netdev_warn" => f(netdev_message as *const () as u64),
+        "__warn_printk" => f(warn_printk as *const () as u64),
         "__dynamic_pr_debug" | "__dynamic_dev_dbg" | "__dynamic_netdev_dbg" => f(quiet as *const () as u64),
         "__fentry__" | "__x86_return_thunk" => f(just_return as *const () as u64),
         "__stack_chk_fail" => f(stack_chk_fail as *const () as u64),
@@ -820,11 +992,37 @@ pub fn symbol(name: &str) -> Option<u64> {
         | "pci_set_master"
         | "pci_unregister_driver"
         | "pci_iounmap"
-        | "dma_free_attrs" => f(nothing as *const () as u64),
+        | "dma_free_attrs"
+        | "dma_unmap_page_attrs"
+        | "iounmap"
+        | "pci_clear_mwi" => f(nothing as *const () as u64),
+        "pci_set_mwi"
+        | "pci_enable_wake"
+        | "pci_set_power_state"
+        | "device_set_wakeup_enable"
+        | "dma_set_mask"
+        | "dma_set_coherent_mask" => f(zero_ok as *const () as u64),
         "_raw_spin_lock_irqsave" => f(lock_irqsave as *const () as u64),
         "__pci_register_driver" => f(pci_register_driver as *const () as u64),
         "pci_enable_device" | "pci_request_regions" => f(zero_ok as *const () as u64),
         "pci_iomap" => f(pci_iomap as *const () as u64),
+        "ioremap" => f(ioremap as *const () as u64),
+        "dma_map_page_attrs" => f(dma_map_page as *const () as u64),
+        "is_vmalloc_addr" => f(no_vmalloc as *const () as u64),
+        "page_offset_base" => f(PAGE_OFFSET_BASE.at()),
+        "phys_base" => f(PHYS_BASE.at()),
+        "vmemmap_base" => f(VMEMMAP_BASE.at()),
+        "__netdev_alloc_skb" => f(netdev_alloc_skb as *const () as u64),
+        "napi_gro_receive" => f(napi_gro_receive as *const () as u64),
+        "__pskb_pull_tail" => f(pskb_pull_tail as *const () as u64),
+        "netif_carrier_off" => f(netif_carrier_off as *const () as u64),
+        "ethtool_op_get_link" => f(ethtool_get_link as *const () as u64),
+        "netif_schedule_queue" => f(netif_schedule_queue as *const () as u64),
+        "dql_reset" => f(dql_reset as *const () as u64),
+        "dql_completed" => f(dql_completed as *const () as u64),
+        "schedule_timeout_uninterruptible" => f(schedule_timeout as *const () as u64),
+        "strchr" => f(strchr as *const () as u64),
+        "dev_driver_string" => f(dev_driver_string as *const () as u64),
         "pci_read_config_word" => f(pci_read_config_word as *const () as u64),
         "pci_write_config_word" => f(pci_write_config_word as *const () as u64),
         "ioread8" => f(ioread8 as *const () as u64),
@@ -846,17 +1044,19 @@ pub fn symbol(name: &str) -> Option<u64> {
         "netdev_stats_to_stats64" => f(stats_to_stats64 as *const () as u64),
         "request_threaded_irq" => f(request_irq as *const () as u64),
         "free_irq" => f(free_irq as *const () as u64),
-        "disable_irq_nosync" => f(disable_irq as *const () as u64),
+        "disable_irq_nosync" | "disable_irq" => f(disable_irq as *const () as u64),
         "enable_irq" => f(enable_irq as *const () as u64),
         "netif_napi_add_weight" => f(napi_add as *const () as u64),
         "napi_enable" => f(napi_enable as *const () as u64),
         "napi_disable" => f(napi_disable as *const () as u64),
         "napi_schedule_prep" => f(napi_schedule_prep as *const () as u64),
-        "__napi_schedule" => f(napi_schedule as *const () as u64),
+        "__napi_schedule" | "__napi_schedule_irqoff" => f(napi_schedule as *const () as u64),
         "napi_complete_done" => f(napi_complete_done as *const () as u64),
         "__napi_alloc_skb" => f(napi_alloc_skb as *const () as u64),
         "skb_put" => f(skb_put as *const () as u64),
-        "dev_kfree_skb_any_reason" => f(kfree_skb_reason as *const () as u64),
+        "dev_kfree_skb_any_reason" | "dev_kfree_skb_irq_reason" | "kfree_skb_reason" => {
+            f(kfree_skb_reason as *const () as u64)
+        }
         "eth_type_trans" => f(eth_type_trans as *const () as u64),
         "netif_receive_skb" => f(netif_receive_skb as *const () as u64),
         "skb_copy_and_csum_dev" => f(skb_copy_and_csum_dev as *const () as u64),
