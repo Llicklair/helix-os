@@ -3823,20 +3823,22 @@ verdad.
   R5 vio un segundo DHCP después del reinicio de R1: `ndiskpi` escribía el enlace en la página de
   control después de READY, y `net` lo vio caído un momento. Arreglado (lo escribe antes, como
   `linuxkpi`).
-- R8 de ese arranque, en la misma máquina emulada (no es la tanda medida):
+- Con eso, el tercero pasa entero: los 6 criterios que juzga el anfitrión (R2, R3, R4, R5, R7 y R8)
+  y los 4 que juzga el núcleo (R1, R3, R6 y R7); un solo DHCP. R8 de ese arranque, en la misma
+  máquina emulada (no es la tanda medida; de un arranque al otro, `urllib` fue de 3,86 a 2,52 s):
 
 | | Hélix con NetKVM | Linux 6.8.0-155 con `virtio_net` |
 |---|---|---|
-| `urllib`, 64 MiB, el reloj del invitado | 3,86 s (16,6 MiB/s) | 2,02 s (31,6 MiB/s) |
-| `wget`, 64 MiB, el reloj del servidor | 3,67 s (17,5 MiB/s) | 2,91 s (22,0 MiB/s) |
-| `ping` 10.0.2.2, mín/media/máx | 3,7 / 6,8 / 9,4 ms | 4,0 / 8,0 / 11,2 ms |
-| `httpd`, peticiones pequeñas, una conexión cada una | 22,5 por segundo | 270,5 por segundo |
-| `httpd`, 1 MiB a tres clientes a la vez | 0,43 s | 0,18 s |
+| `urllib`, 64 MiB, el reloj del invitado | 2,52 s (25,4 MiB/s) | 2,08 s (30,7 MiB/s) |
+| `wget`, 64 MiB, el reloj del servidor | 3,32 s (19,3 MiB/s) | 2,84 s (22,5 MiB/s) |
+| `ping` 10.0.2.2, mín/media/máx | 3,7 / 5,9 / 7,3 ms | 4,0 / 7,8 / 10,8 ms |
+| `httpd`, peticiones pequeñas, una conexión cada una | 22,3 por segundo | 261,8 por segundo |
+| `httpd`, 1 MiB a tres clientes a la vez | 0,29 s | 0,18 s |
 
-  NetKVM baja a la mitad de velocidad que Linux: cada trama de `net` va a NetKVM en una lista de una
-  sola, y cada vuelta llama a su ISR y a su DPC sondeando, sin interrupciones. Las conexiones cortas
-  van diez veces más despacio, como con `linuxkpi` en N16: cada conexión nueva cruza el núcleo y
-  `net`.
+  Las descargas van algo más despacio que en Linux: cada trama de `net` va a NetKVM en una lista de
+  una sola, y cada vuelta llama a su ISR y a su DPC sondeando, sin interrupciones. Las conexiones
+  cortas van diez veces más despacio, como con `linuxkpi` en N16: cada conexión nueva cruza el
+  núcleo y `net`.
 - **Falta**: la tanda (W6, todo lo demás igual) y la medida de W7 frente al `virtio-net` propio de
   Hélix, con el Mac libre.
 
