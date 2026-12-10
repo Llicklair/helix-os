@@ -55,8 +55,8 @@ const RESOURCE_INTERRUPT: u8 = 2;
 const RESOURCE_MEMORY: u8 = 3;
 /// NDIS_CONNECT_LINE_BASED: the interrupt ndiskpi gives the driver.
 const LINE_BASED: u32 = 1;
-/// The PCI configuration space, for NdisMGetBusData (PCI_WHICHSPACE_CONFIG).
-const PCI_WHICHSPACE_CONFIG: u32 = 4;
+/// The PCI configuration space, for NdisMGetBusData (PCI_WHICHSPACE_CONFIG, wdm.h's 0).
+const PCI_WHICHSPACE_CONFIG: u32 = 0;
 /// The entries of a scatter-gather list ndiskpi makes: as many as 64 KiB in pages, and one.
 const SG_ELEMENTS: u64 = 18;
 /// The page Windows shares with drivers (memory::WINDOWS_SHARED_PAGE), and its SystemTime.
@@ -182,7 +182,7 @@ extern "win64" fn register_miniport_driver(_object: u64, _path: u64, _context: u
     for (i, word) in n.chars.iter_mut().enumerate() {
         *word = r64(chars + i as u64 * 8);
     }
-    let size = r16(chars + oh::SIZE as u64) as usize;
+    let size = r16(chars + oh::SIZE_FIELD as u64) as usize;
     n.driver_handle = handle("the driver's handle");
     w64(out, n.driver_handle);
     say(&format!(
@@ -690,7 +690,7 @@ fn halves(at: u64, v: u64) {
 fn header(at: u64, kind: u8, revision: u8, size: u16) {
     w8(at + oh::TYPE as u64, kind);
     w8(at + oh::REVISION as u64, revision);
-    w16(at + oh::SIZE as u64, size);
+    w16(at + oh::SIZE_FIELD as u64, size);
 }
 
 /// The card, from MiniportInitializeEx on, and the loop: never returns.
