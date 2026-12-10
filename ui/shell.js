@@ -225,6 +225,10 @@ function askGrant(id, then) {
       el("button", { class: "btn", type: "button", text: "Ahora no", on: { click: () => { $("dialog").hidden = true; } } })));
   $("dialog").replaceChildren(box);
   $("dialog").hidden = false;
+  // The keyboard reaches it: the focus on «Ahora no», the answer that grants nothing, so that an
+  // Enter meant for something else never gives a permission; Shift+Tab is «Permitir». Without a
+  // focus here, the dialog could only be answered with the pointer (seen on 2026-12-10, N14).
+  box.querySelector(".row .btn:not(.primary)").focus();
 }
 
 function openApp(id, geom, arg) {

@@ -187,16 +187,18 @@ def first(p, seconds, image=False):
 
 
 def lock_and_unlock(p, password, desktop):
-    """N14.4: Super+L locks; the person's password opens it again (L1's way)."""
+    """N14.4: Super+L locks; the person's password opens it again (L1's way). Unlocking draws the
+    desktop again, which under emulation takes a while: the picture is taken once it is still
+    (until_desktop), and only the clock, the counts and the note's focus may differ."""
     press(p.q, "meta_l", "l")
     time.sleep(8)
     locked = p.picture("-locked")
     hidden = different(desktop, locked)
     p.check("N14.4: Super+L locks the desktop", hidden > 0.1, f"({hidden * 100:.0f} % of the screen is not what it was)")
     type_text(p.q, password + "\n")
-    time.sleep(8)
+    until_desktop(p, 180)
     back = different(desktop, p.picture("-unlocked"))
-    p.check("N14.4: her password unlocks it", back < hidden / 2,
+    p.check("N14.4: her password unlocks it", back < 0.1,
             f"({back * 100:.0f} % of the screen is not what it was before locking)")
 
 
@@ -241,13 +243,27 @@ def second(p, seconds, image=False, restart=False):
     time.sleep(4)
     type_text(p.q, "archivos\n")
     time.sleep(20)
-    p.picture("-archivos")
-    press(p.q, "esc")
+    # The first time, Archivos asks for her documents (a small card, not its window): the focus is
+    # on «Ahora no», and Shift+Tab, Enter is «Permitir». With the grant kept, the next boots open
+    # it at once.
+    asked = p.picture("-archivos")
+    if different(desktop, asked) < 0.1:
+        press(p.q, "shift", "tab")
+        press(p.q, "ret")
+        time.sleep(20)
+        p.picture("-archivos-allowed")
     time.sleep(5)
     with_archivos = p.picture("-with-archivos")
     changed = different(desktop, with_archivos)
     p.check("E2 of N13: Archivos opens from the start menu", changed > 0.1,
             f"({changed * 100:.0f} % of the screen is not what it was)")
+    # Closed again, by the start menu's agent, so that the desktop she locks is the one she had.
+    press(p.q, "meta_l")
+    time.sleep(4)
+    type_text(p.q, "cierra archivos\n")
+    time.sleep(8)
+    press(p.q, "esc")
+    time.sleep(3)
     write_note(p, "hola")
     lock_and_unlock(p, password, p.picture("-before-locking"))
     logout_and_enter(p, enter)

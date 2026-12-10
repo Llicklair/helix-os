@@ -57,7 +57,7 @@ for boot in 1 2 3; do
   # N14.8: what the note said just before powering off, on the data volume afterwards: «hola-n14»
   # from the first boot, and E2's «hola» after it from each of the others.
   if [ -n "$WHO" ]; then img=/tmp/n14.img; home=/marta; else img=$HOME_IMG; home=/ana; fi
-  kept=$(python3 /k/n14-read.py "$img" "$home/Documentos/Nota rápida.txt")
+  kept=$(python3 /k/n14-read.py "$img" --note "$home")
   echo "[n14] N14.8: the note on the data volume after powering off: $kept"
   want=hola-n14; [ "$boot" = 1 ] || want="hola-n14*hola"
   # shellcheck disable=SC2254
@@ -73,7 +73,7 @@ for boot in 1 2 3; do
   if [ "$boot" = 1 ]; then
     # N14.10: the memory of what was learned: what is kept on the data volume, and what the trained
     # engines took of the kernel's heap (the kernel says it before and after training).
-    echo "[n14] N14.10: what was learned, kept in /home/.helix/immune: $(python3 /k/n14-read.py "$img" /.helix/immune --size) bytes"
+    echo "[n14] N14.10: what was learned, kept in /home/.helix/immune: linux $(python3 /k/n14-read.py "$img" /.helix/immune/linux --size) bytes, helix $(python3 /k/n14-read.py "$img" /.helix/immune/helix --size) bytes"
     grep -a "HELIX-IMMUNE: heap free" "$serial" | sed "s/\r//; s/^/[n14] N14.10: /"
   fi
   grep -a "HELIX-IMMUNE\|HELIX-KERNEL: immune\|HELIX-KERNEL: law\|HELIX-KERNEL: PANIC\|panicked" "$serial" | sed "s/\r//; s/^/  /"
