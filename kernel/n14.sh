@@ -3,12 +3,14 @@
 # are built: a development boot, never a batch). Runs inside the Hélix Live builder container,
 # with kernel/out at /out and the kernel folder at /k, after the disk is made.
 #
-# Two system boots (`system.boot`, and no test file: startup::run, as a person's) of the sealed
+# Three system boots (`system.boot`, and no test file: startup::run, as a person's) of the sealed
 # disk with the same data volume, empty at first (with /ana, 1001, 0700, as L1's):
 #   1. the first boot learns: ana enters, skips the first boot's assistant and stays; 120 s of her
 #      use later the kernel trains, keeps what it learned in /home/.helix/immune and watches;
-#   2. the next boot watches from the start with what was kept; ana enters and uses the desktop,
-#      and every escalation is counted (N14.4: none above "log").
+#   2. the next boot watches from the start with what was kept; ana enters and uses the desktop
+#      (E2 of N13, lock and unlock, log out and in again), and every escalation is counted (N14.4:
+#      none above "log"); then an intruder from the Terminal (N14.5), and «Apagar»;
+#   3. the same again (N14.4 asks for two boots after the first).
 # With IMAGE=1 (kernel/run.sh made out/helix.img), the two boots are of the image a person boots,
 # alone (N14.1): no boot folder beside it, nobody on it; the first boot makes the first person at
 # the greeter (N14.2), Marta, and the second enters as her.
@@ -38,7 +40,7 @@ else
   DRIVES="-drive format=raw,file=fat:rw:$ESP -drive if=none,id=disk,format=raw,readonly=on,file=$OUT/disk.img -device virtio-blk-pci,drive=disk,disable-legacy=on -drive if=none,id=home,format=raw,file=$HOME_IMG -device virtio-blk-pci,drive=home,disable-legacy=on"
   WHO=
 fi
-for boot in 1 2; do
+for boot in 1 2 3; do
   serial="$OUT/n14-serial-$boot.log"
   cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/vars-n14.fd
   rm -f /tmp/qmp-n14.sock "$serial"
@@ -52,12 +54,18 @@ for boot in 1 2; do
   python3 /k/n14.py "$boot$WHO" /tmp/qmp-n14.sock "$serial" "$OUT/n14" "$LIMIT" || bad "boot $boot: the person could not do their part"
   wait $qemu
   echo "[n14] boot $boot: QEMU exit $?"
-  if [ "$boot" = 1 ]; then
-    # N14.8: what the note said just before powering off, on the data volume afterwards.
-    if [ -n "$WHO" ]; then img=/tmp/n14.img; note="/marta/Documentos/Nota rápida.txt"; else img=$HOME_IMG; note="/ana/Documentos/Nota rápida.txt"; fi
-    kept=$(python3 /k/n14-read.py "$img" "$note")
-    echo "[n14] N14.8 (development): the note on the data volume after powering off: $kept"
-    case "$kept" in *hola-n14*) ;; *) bad "N14.8: the note was lost when powering off" ;; esac
+  # N14.8: what the note said just before powering off, on the data volume afterwards: «hola-n14»
+  # from the first boot, and E2's «hola» after it from each of the others.
+  if [ -n "$WHO" ]; then img=/tmp/n14.img; home=/marta; else img=$HOME_IMG; home=/ana; fi
+  kept=$(python3 /k/n14-read.py "$img" "$home/Documentos/Nota rápida.txt")
+  echo "[n14] N14.8: the note on the data volume after powering off: $kept"
+  want=hola-n14; [ "$boot" = 1 ] || want="hola-n14*hola"
+  # shellcheck disable=SC2254
+  case "$kept" in *$want*) ;; *) bad "N14.8: boot $boot: the note was lost when powering off" ;; esac
+  if [ "$boot" != 1 ]; then
+    # N14.4: there was activity, and nobody restrained, from what the Terminal kept before the intruder.
+    python3 /k/n14-read.py "$img" "$home/n14-tareas.txt" > /tmp/n14-tareas.txt &&
+      python3 /k/n14.py activity /tmp/n14-tareas.txt || bad "N14.4: boot $boot: no activity to show, or somebody restrained"
   fi
   grep -a "HELIX-IMMUNE\|HELIX-KERNEL: immune\|HELIX-KERNEL: law\|HELIX-KERNEL: PANIC\|panicked" "$serial" | sed "s/\r//; s/^/  /"
 done

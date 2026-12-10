@@ -152,20 +152,55 @@ def first(p, seconds, image=False):
     write_note_and_power_off(p)
 
 
+def lock_and_unlock(p, password, desktop):
+    """N14.4: Super+L locks; the person's password opens it again (L1's way)."""
+    press(p.q, "meta_l", "l")
+    time.sleep(8)
+    locked = p.picture("-locked")
+    hidden = different(desktop, locked)
+    p.check("N14.4: Super+L locks the desktop", hidden > 0.1, f"({hidden * 100:.0f} % of the screen is not what it was)")
+    type_text(p.q, password + "\n")
+    time.sleep(8)
+    back = different(desktop, p.picture("-unlocked"))
+    p.check("N14.4: her password unlocks it", back < hidden / 2,
+            f"({back * 100:.0f} % of the screen is not what it was before locking)")
+
+
+def logout_and_enter(p, enter):
+    """N14.4: «cerrar sesión» from the start menu, confirmed with Enter; the login screen comes
+    back, and she enters again."""
+    press(p.q, "meta_l")
+    time.sleep(4)
+    type_text(p.q, "cerrar sesion\n")
+    time.sleep(4)
+    p.picture("-logout-asked")
+    press(p.q, "ret")
+    p.check("N14.4: closing the session brings the login screen back", greeter(p, 600))
+    enter(p)
+    p.check("N14.4: she enters again", kind(p.picture("-entered-again")) != "greeter")
+
+
+# Where the Terminal leaves /proc/helix/tasks for the host to read after the boot (N14.4's
+# activity): in the person's home, on the data volume.
+TASKS = "n14-tareas.txt"
+
+
 def second(p, seconds, image=False):
+    """A boot that watches from the start with what the first one kept: N14.4's use of the desktop
+    (E2 of N13, lock and unlock, log out and in again) with nobody above "log", then N14.5's
+    intruder, and the machine powered off from the start menu."""
     t0 = time.time()
     p.check("the next boot watches with what was kept",
             wait_for(p, "HELIX-IMMUNE: Linux: watching with what this machine learned", 600))
     p.check("the greeter", greeter(p, 1800))
-    before = len(re.findall(r"HELIX-KERNEL: immune:", serial_text(p)))
-    (enter_as_marta if image else enter_as_ana)(p)
-    press(p.q, "tab")
-    press(p.q, "ret")
+    said_before = len(re.findall(r"HELIX-KERNEL: immune:", serial_text(p)))
+    enter, password = (enter_as_marta, "puerta-marta") if image else (enter_as_ana, "puerta-ana")
+    enter(p)
     time.sleep(10)
     # E2 of N13: Archivos, then «hola» in the quick note. That the window opened is checked, and
     # not taken for granted: until 2026-12-07 the start menu's Enter went to the agent, Archivos
     # never opened, and this step passed all the same because only the escalations were counted.
-    before = p.picture("-desktop")
+    desktop = p.picture("-desktop")
     press(p.q, "meta_l")
     time.sleep(4)
     type_text(p.q, "archivos\n")
@@ -173,28 +208,36 @@ def second(p, seconds, image=False):
     p.picture("-archivos")
     press(p.q, "esc")
     time.sleep(5)
-    changed = different(before, p.picture("-with-archivos"))
+    with_archivos = p.picture("-with-archivos")
+    changed = different(desktop, with_archivos)
     p.check("E2 of N13: Archivos opens from the start menu", changed > 0.1,
             f"({changed * 100:.0f} % of the screen is not what it was)")
-    time.sleep(max(0, min(180, seconds - (time.time() - t0) - 60)))
+    write_note(p, "hola")
+    lock_and_unlock(p, password, p.picture("-before-locking"))
+    logout_and_enter(p, enter)
+    time.sleep(max(0, min(120, seconds - (time.time() - t0) - 600)))
     p.picture("-after")
     said = [line for line in serial_text(p).splitlines() if "HELIX-KERNEL: immune:" in line]
-    after = said[before:]
+    after = said[said_before:]
     # A registration the person's approval kept from being a measure ("immune: not done", P1 and
     # R3) says the level the engine asked for: it is not a measure, and does not count as one.
     above_log = [line for line in after
                  if "immune: not done" not in line and re.search(r"→ (watch|limit|isolate)", line)]
     for line in after:
         print(f"[n14] {line.strip()}", flush=True)
-    p.check("N14.4 (development): nobody above log while the person uses the desktop", not above_log,
+    p.check("N14.4: nobody above log while the person uses the desktop", not above_log,
             f"({len(after)} escalations, {len(above_log)} above log)")
-    # N14.5 (development): an intruder from the Terminal, in the background so that its shell
-    # stays free when the intruder is frozen.
+    # The Terminal: what every task has done so far, kept in her home for the host (N14.4: there
+    # was activity, and nobody is frozen). The session's processes were born when she entered
+    # again, so every call they show was made during this test.
     marks = len(serial_text(p).splitlines())
     press(p.q, "meta_l")
     time.sleep(4)
     type_text(p.q, "terminal\n")
     time.sleep(30)
+    type_text(p.q, f"cat /proc/helix/tasks > $HOME/{TASKS}\n")
+    time.sleep(10)
+    # N14.5: an intruder, in the background so that its shell stays free when the intruder is frozen.
     type_text(p.q, "linux-check intruso shell &\n")
     time.sleep(60)
     type_text(p.q, "linux-check intruso shadow &\n")
@@ -206,13 +249,40 @@ def second(p, seconds, image=False):
              and "immune: not done" not in line and re.search(r"→ (watch|limit|isolate)", line)]
     for line in blocked + shell:
         print(f"[n14] {line.strip()}", flush=True)
-    p.check("N14.5 (development): the law blocks reading /etc/shadow", bool(blocked))
-    p.check("N14.5 (development): the engine escalates the reverse shell", bool(shell))
-    # The desktop still answers: the start menu opens and closes.
+    p.check("N14.5: the law blocks reading /etc/shadow", bool(blocked))
+    p.check("N14.5: the engine escalates the reverse shell", bool(shell))
+    # The desktop still answers: the start menu opens (the screen changes) and closes.
+    quiet = p.picture("-quiet")
     press(p.q, "meta_l")
     time.sleep(6)
-    p.picture("-still")
+    opened = different(quiet, p.picture("-still"))
+    p.check("N14.5: the desktop still answers", opened > 0.02, f"({opened * 100:.0f} % of the screen changed with the start menu)")
     press(p.q, "esc")
+    time.sleep(3)
+    power_off(p, "N14.8: the machine powers off from the start menu")
+
+
+def activity(path):
+    """N14.4, from what the Terminal kept of /proc/helix/tasks: the web process and the desktop's
+    server made calls during the test, and no task is frozen or limited but the intruder's."""
+    rows = [line.split() for line in open(path, encoding="utf-8", errors="replace").read().splitlines()
+            if line and not line.startswith("#")]
+    rows = [r for r in rows if len(r) == 6 and r[5].isdigit()]
+    bad = []
+    if not rows:
+        bad.append("no task is listed")
+    for what, mine in (("the web process", lambda n: n.startswith("WebKitWebProc")),
+                       ("the desktop's server", lambda n: n.startswith("python"))):
+        tasks = [r for r in rows if mine(r[1]) and r[4] != "ended"]
+        calls = sum(int(r[5]) for r in tasks)
+        print(f"[n14] N14.4: {what}: {len(tasks)} tasks, {calls} calls, {sorted(set(r[4] for r in tasks))}")
+        if not tasks or calls == 0:
+            bad.append(f"{what} made no call")
+    held = [f"{r[0]} {r[1]} {r[4]}" for r in rows if r[4] in ("frozen", "limited")]
+    if held:
+        bad.append(f"tasks restrained before the intruder: {', '.join(held)}")
+    print(f"[n14] N14.4: there was activity, and nobody restrained: {'yes' if not bad else 'NO (' + '; '.join(bad) + ')'}")
+    return 0 if not bad else 1
 
 
 def main(boot, qmp, serial, folder, seconds):
@@ -226,7 +296,9 @@ def main(boot, qmp, serial, folder, seconds):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) >= 5 and sys.argv[1] in ("1", "2", "1i", "2i"):
+    if len(sys.argv) == 3 and sys.argv[1] == "activity":
+        sys.exit(activity(sys.argv[2]))
+    if len(sys.argv) >= 5 and sys.argv[1] in ("1", "2", "3", "1i", "2i", "3i"):
         sys.exit(main(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]) if len(sys.argv) > 5 else 3600))
     print(__doc__)
     sys.exit(2)
