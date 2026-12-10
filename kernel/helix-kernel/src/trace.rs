@@ -222,5 +222,9 @@ pub fn time_called(f: &TrapFrame) {
     } else {
         alloc::vec::Vec::new()
     };
-    kprintln!("T {id} {name} time() number {run} of a burst, rip {:#x} callers {callers:x?} stack {words:x?} @{}ms", f.rip, ms());
+    kprintln!(
+        "T {id} {name} time() number {run} of a burst, rip {:#x} callers {callers:x?} stack {words:x?} @{}ms",
+        f.rip,
+        ms()
+    );
 }
