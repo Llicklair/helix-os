@@ -52,6 +52,11 @@ step "the Hélix kernel, its UEFI loader and its test programs build, with no pa
     cargo clippy -q -p linuxkpi --features ring3 --target x86_64-unknown-none --target-dir target/user -- -D warnings
   cargo test -q -p linuxkpi 2>&1 | grep -E '^test result|FAILED|panicked' | grep -v ' 0 passed' | sed 's/^/  /'
   cargo test -q -p linuxkpi > /dev/null 2>&1
+  # Hito N17: ndiskpi's loader of Windows's drivers (virtio-win's netkvm.sys too if NDISKPI_SYS
+  # names it), on the host, and its lints.
+  cargo clippy -q -p ndiskpi --all-targets -- -D warnings
+  cargo test -q -p ndiskpi 2>&1 | grep -E '^test result|FAILED|panicked' | grep -v ' 0 passed' | sed 's/^/  /'
+  cargo test -q -p ndiskpi > /dev/null 2>&1
 )
 # H1's codec logic and U2's merge of the accounts, which touch no hardware: plain rustc tests.
 mkdir -p target/hda-tests target/accounts-tests

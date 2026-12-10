@@ -3723,10 +3723,12 @@ Marcos acordó la propuesta tal cual el 2026-12-10, criterios incluidos.
 proyecto `virtio-win`), con binarios firmados públicos (la ISO `virtio-win-0.1.302`, 877 MB,
 SHA-256 `303f7ae4…`, que se descarga en la prueba con su SHA-256 fijado, como los paquetes de
 Ubuntu). Su `NetKVM/w10/amd64/netkvm.sys`, para Windows 10 de 64 bits:
-- 195 224 bytes, un PE32+ de modo núcleo, y **101 funciones** de Windows: 70 de `NDIS.SYS` (NDIS 6:
+- 195 224 bytes, un PE32+ de modo núcleo, y **100 funciones** de Windows: 69 de `NDIS.SYS` (NDIS 6:
   registrarse como miniport, `NET_BUFFER_LIST`, DMA de dispersión, interrupciones, OID, memoria
   compartida, configuración), 30 de `ntoskrnl.exe` (cerrojos, IRQL, DPC, eventos, `MmMapLockedPages…`,
-  `PsCreateSystemThread`, `_vsnprintf`) y 1 de `HAL.dll` (`KeStallExecutionProcessor`).
+  `PsCreateSystemThread`, `_vsnprintf`) y 1 de `HAL.dll` (`KeStallExecutionProcessor`). (Al
+  fijarlo se contaron 101 y 70 de `NDIS.SYS`: la lista de `objdump` traía su entrada final, a cero,
+  como si fuera otra. El cargador de `ndiskpi`, leyendo la tabla él mismo, cuenta 100.)
 - **Ninguna instrucción privilegiada en su código** (ni `cli`, ni `sti`, ni escrituras en `cr8`):
   el IRQL lo cambia llamando a `KfRaiseIrql` y `KeLowerIrql`, que la capa da. Las instrucciones de
   puertos son las de la virtio antigua; con `disable-legacy=on` va por memoria mapeada.
@@ -3734,7 +3736,7 @@ Ubuntu). Su `NetKVM/w10/amd64/netkvm.sys`, para Windows 10 de 64 bits:
 **Diseño**, como N16:
 - **El driver es el `.sys` de la ISO, sin tocar.** Lo carga **`ndiskpi`**, un programa del anillo 3
   escrito aquí: un cargador de PE (sus secciones, sus reubicaciones `.reloc` y sus importaciones
-  por nombre), las 101 funciones, y NDIS 6 lo justo para un miniport: llama a su `DriverEntry`, le
+  por nombre), las 100 funciones, y NDIS 6 lo justo para un miniport: llama a su `DriverEntry`, le
   da la tarjeta por `MiniportInitializeEx`, le pasa las OID que pide `net`, y traduce entre los
   `NET_BUFFER_LIST` del driver y los búferes de `net`.
 - **Las estructuras de NDIS 6** salen de cabeceras públicas (las de mingw-w64), generadas como

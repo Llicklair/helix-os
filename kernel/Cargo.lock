@@ -90,5 +90,9 @@ name = "linuxkpi"
 version = "0.1.0"
 
 [[package]]
+name = "ndiskpi"
+version = "0.1.0"
+
+[[package]]
 name = "windows-check"
 version = "0.1.0"

@@ -1,0 +1,10 @@
+[package]
+name = "ndiskpi"
+version.workspace = true
+edition.workspace = true
+# Hito N17 (docs/nucleo.md): a driver of Windows, untouched (NetKVM, BSD-3-Clause), in ring 3. The
+# system's own license: NetKVM's asks for no other.
+license.workspace = true
+
+# The loader of Windows drivers and the rest that can be tested on the host (cargo test -p ndiskpi).
+[dependencies]
