@@ -34,6 +34,8 @@ echo "[n16] QEMU exit $code"
 said() { grep -aq "$1" "$serial"; }
 said "N16.1 the driver, untouched: PASS" || bad "D1: the module on the disk is not Ubuntu's 8139cp.ko"
 said "asks for 96 functions of Linux" || bad "D2: linuxkpi did not read what the module asks for"
+said "N16.2 it asks only for what it is given: PASS" || bad "D2: a module with a changed name was not refused"
+said "asks for what linuxkpi does not give: jiffiez" || bad "D2: linuxkpi did not say which name it does not give"
 said "init_module gave 0" || bad "the module's init_module failed, or never ran"
 said "the driver takes the card 10ec:8139" || bad "the driver did not take the RTL8139"
 said "probe gave 0" || bad "the driver's probe failed"

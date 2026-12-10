@@ -359,6 +359,10 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
     dpkg-deb --fsys-tarfile "/out/n16/$N16_DEB" \
       | tar -xO ./lib/modules/6.8.0-155-generic/kernel/drivers/net/ethernet/realtek/8139cp.ko.zst | zstd -dc > /tmp/8139cp.ko || exit 1
     files+=(--file /usr/lib/helix/linux/8139cp.ko=/tmp/8139cp.ko)
+    # D2: the same module with one name it asks for changed (jiffies, the clock of Linux: jiffiez),
+    # which linuxkpi must refuse to load.
+    python3 -c "import sys; d = open(sys.argv[1], \"rb\").read(); assert d.count(b\"\\0jiffies\\0\") == 1; open(sys.argv[2], \"wb\").write(d.replace(b\"\\0jiffies\\0\", b\"\\0jiffiez\\0\"))" /tmp/8139cp.ko /tmp/8139cp-changed.ko || exit 1
+    files+=(--file /usr/lib/helix/linux/8139cp-changed.ko=/tmp/8139cp-changed.ko)
   fi
   # ampliacion.md, I1: the installer (its service is in services.d).
   files+=(--file /usr/bin/helix-install=/out/helix-install)

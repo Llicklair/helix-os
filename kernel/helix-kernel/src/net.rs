@@ -179,8 +179,22 @@ pub fn spawn_driver_with(to_stack: u16, device: u16, control: u16, arg: u64) -> 
         return task::spawn(name, program, arg, false, &caps);
     }
     let linux = linux_driver()?;
-    let pages: Vec<(u64, u64, u64)> = linux
-        .module
+    spawn_linuxkpi(&linux.program, &linux.module, &caps, arg)
+}
+
+/// Hito N16, D2: linuxkpi as the RTL8139's driver, with another module (its frames, as read from
+/// the disk): the test of one whose symbol was changed.
+pub fn spawn_linuxkpi_with(module: &[u64], to_stack: u16, device: u16, control: u16, arg: u64) -> Result<u64, &'static str> {
+    let caps = [
+        Cap { channel: to_stack, rights: SEND | GRANT },
+        Cap { channel: device, rights: DEVICE },
+        Cap { channel: control, rights: RECEIVE },
+    ];
+    spawn_linuxkpi(&linux_driver()?.program, module, &caps, arg)
+}
+
+fn spawn_linuxkpi(program: &[u8], module: &[u64], caps: &[Cap], arg: u64) -> Result<u64, &'static str> {
+    let pages: Vec<(u64, u64, u64)> = module
         .iter()
         .enumerate()
         .map(|(i, &frame)| {
@@ -188,7 +202,7 @@ pub fn spawn_driver_with(to_stack: u16, device: u16, control: u16, arg: u64) -> 
             (KO_AT + i as u64 * PAGE, frame, USER | NO_EXECUTE | SHARED)
         })
         .collect();
-    let spawned = task::spawn_with("linuxkpi", &linux.program, arg, false, &caps, &pages);
+    let spawned = task::spawn_with("linuxkpi", program, arg, false, caps, &pages);
     if spawned.is_err() {
         for &(_, frame, _) in &pages {
             memory::let_go(frame);

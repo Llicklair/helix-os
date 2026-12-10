@@ -16,6 +16,8 @@ use crate::{files, immune, net, storage};
 
 const SECOND: u64 = 1_907;
 const MODULE: &[u8] = b"/usr/lib/helix/linux/8139cp.ko";
+/// D2: the same module with one name it asks for changed (jiffies, jiffiez: kernel/run.sh).
+const CHANGED: &[u8] = b"/usr/lib/helix/linux/8139cp-changed.ko";
 /// Ubuntu's 8139cp.ko, out of linux-modules-6.8.0-155-generic (kernel/run.sh checks the package's).
 const MODULE_SHA256: &[u8; 64] = b"401769e31a6ae9a9d4aadfeafefb620cb3be3d33bc2e737db8efd45565e6e489";
 /// In linuxkpi's first argument, as in every network driver's (net-protocol.rs): D3's trespass.
@@ -81,6 +83,26 @@ pub fn run(r: &mut Report) {
         return;
     };
     let start = |arg: u64| net::spawn_driver_with(scratch, device, scratch, arg);
+    // D2: the module with a name changed does not load: linuxkpi says what it does not give, and
+    // ends by itself (exit 1), the driver never run.
+    match read(CHANGED) {
+        Some((_, frames)) => {
+            let ending = net::spawn_linuxkpi_with(&frames, scratch, device, scratch, 0).map(sched::wait);
+            storage::drop_file(frames);
+            let refused = matches!(ending, Ok(Some(Ending::Exited(1))));
+            r.check("N16", 2, "it asks only for what it is given", refused, format_args!(
+                "8139cp.ko with jiffies named jiffiez: {} ({})",
+                match &ending {
+                    Ok(Some(Ending::Exited(code))) => alloc::format!("linuxkpi exited with {code}"),
+                    Ok(Some(_)) => alloc::format!("linuxkpi ended otherwise"),
+                    Ok(None) => alloc::format!("did not end"),
+                    Err(why) => alloc::format!("not started: {why}"),
+                },
+                ok(refused)
+            ));
+        }
+        None => r.check("N16", 2, "it asks only for what it is given", false, format_args!("no 8139cp-changed.ko on the disk")),
+    }
     // D3 first: started with ROGUE, once the driver has its registers it reads the byte after their
     // page, and the kernel must stop it there (a page fault), as R1 of N15.
     let rogue = start(ROGUE).map(sched::wait);
