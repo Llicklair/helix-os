@@ -738,8 +738,7 @@ pub fn start_the_card(number: u32, fail_after: u64, rogue: bool) -> ! {
     say(&format!("the packet filter set to {FILTER:#x}: {r:#x}"));
     let n = ndis();
     n.started = true;
-    n.bridge = Some(Bridge::start(n.mac, number, fail_after, n.source));
-    n.bridge.as_ref().unwrap().link(n.link);
+    n.bridge = Some(Bridge::start(n.mac, n.link, number, fail_after, n.source));
     say(&format!("ready, MAC {}, start {number}", mac(&n.mac)));
     let mut look = 0;
     let mut message = [0u8; 64];

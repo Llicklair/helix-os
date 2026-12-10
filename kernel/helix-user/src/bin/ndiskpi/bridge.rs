@@ -53,9 +53,9 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    /// The shared pages made (DMA memory: the driver's card reads the send buffers in place) and
-    /// given to `net` with READY and the start's number.
-    pub fn start(mac: [u8; 6], number: u32, fail_after: u64, source: u64) -> Bridge {
+    /// The shared pages made (DMA memory: the driver's card reads the send buffers in place), the
+    /// card's address and link on them, and given to `net` with READY and the start's number.
+    pub fn start(mac: [u8; 6], link: bool, number: u32, fail_after: u64, source: u64) -> Bridge {
         let Some((shared, _)) = world::dma(SHARED_PAGES * world::PAGE) else {
             fail("no memory for the pages shared with net");
         };
@@ -97,6 +97,9 @@ impl Bridge {
         }
         // The fourth counter, restarts seen: the keeper counts this driver's starts.
         w64(shared + control::COUNTERS as u64 + 24, number as u64);
+        // The link before READY: `net` reads it as soon as it has the pages, and a link that seems
+        // to go and come back makes it ask DHCP again (N15's R5 saw that, after R1's restart).
+        b.link(link);
         for buffer in 0..TX_BUFFERS {
             net::TX_FREE.push(shared as usize, buffer);
         }
