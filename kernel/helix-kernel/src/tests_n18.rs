@@ -219,6 +219,7 @@ pub fn run(r: &mut Report) {
     .iter()
     .map(|&(p, name)| (name, immune::knows(p, name)))
     .collect();
+    kprintln!("HELIX-N18: what Linux's engine learned, program by program: {:?}", immune::programs(Personality::Linux));
     let (watched, _) = step("both watched");
     let watched = Round::of(&watched, "watched");
     let above: Vec<(u64, Level)> = immune::levels().into_iter().filter(|&(_, l)| l > Level::Log).collect();

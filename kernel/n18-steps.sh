@@ -36,10 +36,12 @@ stderr() {
   sed "s/^/N18-STDERR $1: /" "$2"
 }
 
-# wget's download by the RTL8139: its SHA-256, and its start and end in /tmp/n18-wget.times.
+# wget's download by the RTL8139: its SHA-256, and its start and end in /tmp/n18-wget.times. By
+# its path: BusyBox's sh runs `busybox wget` as /proc/self/exe, which Hélix names after the shell
+# (`sh`, AGENTS.md); /usr/bin/busybox is a program of its own to the immune system (N18.4).
 linux_download() {
   start=$(now)
-  sum=$( { busybox wget -q -O - "$LINUX_URL" 2> /tmp/n18-wget.err; echo $? > /tmp/n18-wget.code; } | busybox sha256sum)
+  sum=$( { /usr/bin/busybox wget -q -O - "$LINUX_URL" 2> /tmp/n18-wget.err; echo $? > /tmp/n18-wget.code; } | busybox sha256sum)
   echo "$start $(now)" > /tmp/n18-wget.times
   echo "${sum%% *}" > /tmp/n18-wget.sum
 }

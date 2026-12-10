@@ -412,6 +412,17 @@ pub fn knows(p: Personality, program: &str) -> bool {
     })
 }
 
+/// The programs the engine of `p`, watching, has a model of, with how many calls each model saw
+/// (hito N18: which name a program was learned by).
+pub fn programs(p: Personality) -> Vec<(String, u64)> {
+    without_interrupts(|| match mode(p) {
+        Mode::Watching(engine) => {
+            engine.profile().programs().map(|(name, m)| (String::from(name), m.syscalls())).collect()
+        }
+        _ => Vec::new(),
+    })
+}
+
 pub fn level(id: u64) -> Level {
     without_interrupts(|| unsafe { (*LEVELS.get()).get(&id).copied().unwrap_or(Level::Normal) })
 }
