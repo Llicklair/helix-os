@@ -156,12 +156,12 @@ def main(path, first_file):
     # No test's service: every service of /etc/helix/services and services.d is the system's own,
     # and none runs linux-check, the tests' program (mejora 9's, S1's).
     services = []
-    for path, data in sealed["files"].items():
-        if path == "/etc/helix/services" or path.startswith("/etc/helix/services.d/"):
+    for name, data in sealed["files"].items():
+        if name == "/etc/helix/services" or name.startswith("/etc/helix/services.d/"):
             for line in data.decode("utf-8", "replace").splitlines():
                 words = line.split()
                 if words and not words[0].startswith("#"):
-                    services.append((path, words))
+                    services.append((name, words))
     tests = [f"{w[0]} ({p})" for p, w in services if any(x.endswith("/linux-check") for x in w)]
     check("no service of the sealed disk is a test's: none runs linux-check", not tests,
           f"({', '.join(tests)})" if tests else f"({', '.join(w[0] for _, w in services)})")
