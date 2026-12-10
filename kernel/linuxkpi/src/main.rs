@@ -31,7 +31,8 @@ use alloc::vec::Vec;
 use linuxkpi::elf::{Error, Object};
 use linuxkpi::layout::{napi_struct, net_device, net_device_ops, sk_buff};
 
-const KO_AT: u64 = 0x3000_0000;
+/// 128 GiB: above OWNER_PAGE, where the kernel puts the pages a task starts with. Only read.
+const KO_AT: u64 = 0x20_0000_0000;
 const MODULE_AT: u64 = 0x4000_0000;
 /// What NAPI lets a poll take at once (NAPI_POLL_WEIGHT).
 const BUDGET: i32 = 64;

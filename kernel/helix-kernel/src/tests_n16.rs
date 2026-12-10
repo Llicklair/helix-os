@@ -1,7 +1,8 @@
 //! The boot test of hito N16 (docs/nucleo.md), in the boots kernel/n16.sh makes with the test file
 //! n16.boot: a driver of Linux, untouched, as a task. The kernel reads from the sealed disk Ubuntu's
 //! 8139too.ko (D1: its SHA-256, the one in the package) and linuxkpi, and starts linuxkpi with the
-//! RTL8139 of QEMU in slot 0 and the module mapped read-only at KO_AT (kernel/linuxkpi/src/main.rs).
+//! RTL8139 of QEMU in slot 0 and the module mapped read-only at KO_AT (kernel/linuxkpi/src/main.rs;
+//! above OWNER_PAGE, where the pages a task is started with go).
 //! What the driver says (its card, its address, its link) is on the serial port, for n16.sh; here,
 //! that linuxkpi starts and goes on running.
 
@@ -17,8 +18,8 @@ use crate::{files, immune, pci, storage, task};
 const SECOND: u64 = 1_907;
 const MODULE: &[u8] = b"/usr/lib/helix/linux/8139too.ko";
 const PROGRAM: &[u8] = b"/usr/lib/helix/linuxkpi";
-/// Where linuxkpi finds the module (its main.rs).
-const KO_AT: u64 = 0x3000_0000;
+/// Where linuxkpi finds the module (its main.rs): 128 GiB.
+const KO_AT: u64 = 0x20_0000_0000;
 /// Ubuntu's 8139too.ko, out of linux-modules-6.8.0-155-generic (kernel/run.sh checks the package's).
 const MODULE_SHA256: &[u8; 64] = b"70b5a58a994f2cb0c961b19703f949b9d8f551e065abb48d1e674d9f44de478c";
 const REALTEK: u16 = 0x10ec;
@@ -65,12 +66,18 @@ pub fn run(r: &mut Report) {
     };
     let digest = crate::sha256::hex(&crate::sha256::hash(&module));
     let same = &digest == MODULE_SHA256;
-    r.check("N16", 1, "the driver, untouched", same, format_args!(
-        "/usr/lib/helix/linux/8139too.ko, {} bytes, SHA-256 {}: Ubuntu's ({})",
-        module.len(),
-        core::str::from_utf8(&digest).unwrap_or("?"),
-        ok(same)
-    ));
+    r.check(
+        "N16",
+        1,
+        "the driver, untouched",
+        same,
+        format_args!(
+            "/usr/lib/helix/linux/8139too.ko, {} bytes, SHA-256 {}: Ubuntu's ({})",
+            module.len(),
+            core::str::from_utf8(&digest).unwrap_or("?"),
+            ok(same)
+        ),
+    );
     let Some((program, program_frames)) = read(PROGRAM) else {
         r.check("N16", 3, "isolated", false, format_args!("no linuxkpi on the sealed disk"));
         return;
@@ -94,6 +101,11 @@ pub fn run(r: &mut Report) {
         &[Cap { channel: device, rights: DEVICE }],
         &pages,
     );
+    if spawned.is_err() {
+        for &(_, frame, _) in &pages {
+            memory::let_go(frame); // the hold that was for it
+        }
+    }
     storage::drop_file(module_frames);
     let id = match spawned {
         Ok(id) => id,
@@ -111,8 +123,14 @@ pub fn run(r: &mut Report) {
         wait_ticks(SECOND);
     }
     let running = sched::running(id);
-    r.check("N16", 3, "isolated", running, format_args!(
-        "linuxkpi, a task of ring 3 with only the RTL8139, still running after a minute ({})",
-        ok(running)
-    ));
+    r.check(
+        "N16",
+        3,
+        "isolated",
+        running,
+        format_args!(
+            "linuxkpi, a task of ring 3 with only the RTL8139, still running after a minute ({})",
+            ok(running)
+        ),
+    );
 }
