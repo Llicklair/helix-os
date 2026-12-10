@@ -3842,6 +3842,40 @@ verdad.
 - **Falta**: la tanda (W6, todo lo demás igual) y la medida de W7 frente al `virtio-net` propio de
   Hélix, con el Mac libre.
 
+## Hito N18 · la unificación (fijado el 2026-12-10, antes de construirlo)
+
+El último hito de la hoja de ruta: lo que N4 a N17 construyeron por separado, en un solo
+arranque. Marcos acordó la propuesta el 2026-12-10, criterios incluidos, y eligió con qué se
+mide el lado de Windows (N18.7).
+
+**Diseño**:
+- **Dos tarjetas, dos drivers ajenos, una pila.** En QEMU, la RTL8139 con el `8139cp.ko` de
+  Ubuntu y `linuxkpi` (N16), y la `virtio-net` con NetKVM y `ndiskpi` (N17), cada una en su red
+  de usuario de QEMU (10.0.2.0/24 y 10.0.3.0/24). El núcleo arranca los dos drivers, cada uno con
+  su guardián. `net` tiene hoy una tarjeta: aprende a tener dos interfaces, cada una con su DHCP, y
+  elige por dónde sale cada paquete por su subred (la ruta por defecto es la de la primera).
+- **Los programas**: de Linux, el `wget` de Ubuntu, el de N15. De Windows, el `curl.exe` para
+  Windows de curl.se, una versión fijada con su SHA-256: el mismo programa que Windows 10 trae en
+  `System32`, con su licencia libre, y que no es nuestro. Corre sobre el Wine de N10, y sus sockets
+  son los de Winsock de Wine sobre la personalidad Linux.
+- **El servidor** es el del anfitrión de N15, al que se llega por las dos redes (10.0.2.2 y
+  10.0.3.2). Cada red tiene su captura (`filter-dump`), y así se ve por qué cable fue cada cosa.
+
+En QEMU con OVMF, en el sistema sellado:
+
+| # | Criterio |
+|---|---|
+| N18.1 | **Los dos drivers a la vez.** El `8139cp.ko` de Ubuntu y el `netkvm.sys` de `virtio-win`, sin tocar (su SHA-256), cada uno en su tarea del anillo 3 con solo su tarjeta, en el mismo arranque; `net` tiene una dirección de DHCP en cada una |
+| N18.2 | **Los dos programas a la vez, sin modificar.** `wget` baja 64 MiB por la RTL8139 mientras `curl.exe` baja otros 64 MiB por NetKVM: las dos descargas se solapan en el tiempo, las dos dan su SHA-256, y la captura de cada tarjeta tiene solo su descarga |
+| N18.3 | **La misma ley.** Una misma regla de `law.hx` para los dos: el núcleo bloquea a `wget` y a `curl.exe` la conexión a un puerto prohibido, con la misma regla; y leer `/etc/shadow`, también por Wine (`curl.exe file:///etc/shadow`) |
+| N18.4 | **El mismo sistema inmune.** Aprende los cuatro (`wget`, `curl.exe`, `linuxkpi` y `ndiskpi`) y juzga a cada uno con su propio modelo: ninguno pasa de «log» en la marcha normal. Un driver que se sale de lo suyo a mitad de su descarga se para y el núcleo lo arranca de nuevo, y la descarga de la otra tarjeta sigue sin cortarse |
+| N18.5 | **Sellado.** Todo sale del disco sellado (N11): los dos drivers, `linuxkpi`, `ndiskpi`, Wine, `curl.exe` y `wget`. En un disco con un byte cambiado en uno de los drivers, ese driver no carga y la otra tarjeta sigue funcionando |
+| N18.6 | **Lo demás, igual**: N1 a N11, N15, N16, N17 y las mejoras 6 a 14 |
+| N18.7 | **Medido frente a cada original**, en la misma máquina emulada: `wget` por `8139cp.ko` frente al Linux 6.8.0-155 de Ubuntu con el mismo `8139cp.ko` y el mismo `wget`; `curl.exe` por NetKVM frente al mismo `curl.exe` en el mismo Wine 9.0 sobre ese Linux con su `virtio_net`. Cada uno solo y los dos a la vez. **No frente a Windows**: no hay un Windows que arrancar aquí, y se dice |
+
+**Lo que N18 no cubre, y se dice**: un Windows de verdad como vara de medir (N18.7); programas de
+Windows con ventana sobre la red (W2 y J1 van aparte); el hardware de verdad.
+
 ## Mejora 13 · varios núcleos de la CPU, con un cerrojo grande (fijada el 2026-11-06, antes de escribir el código)
 
 Hoy el núcleo corre en una sola CPU, y está hecho para eso:
