@@ -31,6 +31,12 @@ case "$1" in
 esac
 EOF
 busybox chmod 755 /tmp/udhcpc.sh
+# N16 (kernel/n15.sh with NIC=rtl8139): the RTL8139's driver is a module, and the tree brings it
+# with the one it needs, the very 8139cp.ko Hélix runs through linuxkpi.
+if [ -d /lib/n15-modules ]; then
+  busybox insmod /lib/n15-modules/mii.ko && busybox insmod /lib/n15-modules/8139cp.ko &&
+    echo "HELIX-N15-LINUX: 8139cp.ko loaded"
+fi
 busybox ip link set eth0 up
 busybox udhcpc -f -q -n -t 5 -T 2 -i eth0 -s /tmp/udhcpc.sh
 echo "N15 ready"

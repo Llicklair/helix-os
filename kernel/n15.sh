@@ -99,12 +99,29 @@ fi
 
 # 2. Linux.
 KERNEL=$(ls /work/root/boot/vmlinuz-* 2> /dev/null | sort -V | tail -1)
+ROOT=$OUT/n15-root
+# N16, D4 and D7: with the RTL8139, Ubuntu's kernel 6.8.0-155 and its own 8139cp.ko (and mii.ko, which
+# it needs), the very module Hélix runs through linuxkpi, out of the same packages (kernel/run.sh).
+if [ "${NIC:-virtio}" = rtl8139 ]; then
+  KERNEL=
+  if [ -f "$OUT/n16/${N16_IMAGE_DEB:-none}" ] && [ -f "$OUT/n16/${N16_DEB:-none}" ]; then
+    dpkg-deb --fsys-tarfile "$OUT/n16/$N16_IMAGE_DEB" | tar -xO ./boot/vmlinuz-6.8.0-155-generic > /tmp/vmlinuz-155 &&
+      KERNEL=/tmp/vmlinuz-155
+    rm -rf /tmp/n15-root-8139 && cp -a "$OUT/n15-root" /tmp/n15-root-8139 && mkdir -p /tmp/n15-root-8139/lib/n15-modules
+    for m in net/mii net/ethernet/realtek/8139cp; do
+      dpkg-deb --fsys-tarfile "$OUT/n16/$N16_DEB" | tar -xO "./lib/modules/6.8.0-155-generic/kernel/drivers/$m.ko.zst" |
+        zstd -dc > "/tmp/n15-root-8139/lib/n15-modules/$(basename $m).ko" || KERNEL=
+    done
+    echo "[n15] Linux: Ubuntu's 6.8.0-155, with $(sha256sum < /tmp/n15-root-8139/lib/n15-modules/8139cp.ko | cut -c1-16)… 8139cp.ko"
+    ROOT=/tmp/n15-root-8139
+  fi
+fi
 if [ -z "$KERNEL" ]; then
   bad "no Linux kernel in the helix-os-work volume (bash os/os.sh makes one): not compared"
-elif [ ! -d "$OUT/n15-root" ]; then
-  bad "no $OUT/n15-root (kernel/run.sh makes it with the disk): not compared"
+elif [ ! -d "$ROOT" ]; then
+  bad "no $ROOT (kernel/run.sh makes it with the disk): not compared"
 else
-  python3 /k/n15.py cpio "$OUT/n15-root" /k/n15-init.sh /tmp/n15.cpio || exit 1
+  python3 /k/n15.py cpio "$ROOT" /k/n15-init.sh /tmp/n15.cpio || exit 1
   net linux
   if serve linux; then
     # Without SMAP, as kernel/linux-bench/boot.sh boots it (hito N10). Without IPv6, which Hélix
