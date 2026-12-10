@@ -3699,9 +3699,12 @@ la vez en el Mac).**
   Hélix baja más deprisa que Linux con el mismo driver, y sirve conexiones cortas diez veces más
   despacio: el driver sondea, sin interrupciones (cada vuelta de `linuxkpi` llama a su manejador),
   y cada conexión nueva cruza el núcleo y `net`.
-- **Falta**: la prueba de que un `8139cp.ko` con un símbolo cambiado no carga (D2), que el sistema
-  inmune aprenda y juzgue a `linuxkpi` (la otra mitad de D5), los arranques normales con todo esto
-  (D6), y la tanda medida, con el Mac libre.
+- Después, el mismo día, `ONLY=N16` con las dos pruebas que faltaban: **D2** (un `8139cp.ko` con
+  `jiffies` llamado `jiffiez`: «the module asks for what linuxkpi does not give: jiffiez», y
+  `linuxkpi` termina por sí mismo con 1) y la otra mitad de **D5** (el motor de las tareas de Hélix
+  aprende mientras `linuxkpi` atiende la tarjeta, lo conoce por su propio modelo, y vigilándolo
+  medio minuto más lo deja en «normal»). QEMU salió con 33.
+- **Falta**: los arranques normales con todo esto (D6) y la tanda medida, con el Mac libre.
 
 ## Mejora 13 · varios núcleos de la CPU, con un cerrojo grande (fijada el 2026-11-06, antes de escribir el código)
 
