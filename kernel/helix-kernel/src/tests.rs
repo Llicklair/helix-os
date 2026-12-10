@@ -270,6 +270,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_d4::run(&mut r);
         verdict(r)
     }
+    // Hito N16: the boot of a driver of Linux, untouched (kernel/n16.sh).
+    if crate::tests_n16::boot() {
+        arch::enable_interrupts();
+        crate::tests_n16::run(&mut r);
+        verdict(r)
+    }
     // ampliacion.md, H1: the boot of sound on HD Audio (kernel/h1.sh).
     if crate::tests_h1::boot() {
         arch::enable_interrupts();

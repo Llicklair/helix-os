@@ -50,6 +50,7 @@
 #   ONLY=N14 RUNS=0 bash kernel/run.sh   kernel/n14.sh alone: the person's boot learns, keeps it, and the next boot watches with it (nucleo.md, N14)
 #   ONLY=N141 RUNS=0 bash kernel/run.sh  kernel/n141.py alone: the image a person boots, read by the host (nucleo.md, N14.1): no Linux
 #                                     kernel, no account with a password, no test file; run twice, the second says whether it is the same bytes
+#   ONLY=N16 RUNS=0 bash kernel/run.sh   kernel/n16.sh alone: Ubuntu's 8139too.ko, untouched, run by linuxkpi with QEMU's RTL8139 (nucleo.md, N16)
 #   ONLY=N147 RUNS=0 bash kernel/run.sh  kernel/n147.sh alone: «Instalar Hélix» from the person's session, and the installed disk booting alone
 #                                     (nucleo.md, N14.7; it makes out/helix.img itself, N147_TIMEOUT=5400 s a boot)
 #   ONLY=U2 RUNS=0 bash kernel/run.sh    kernel/u2.sh alone: passwords and new accounts (ampliacion.md, U2)
@@ -113,6 +114,9 @@ LIBSSL_DEB_SHA256=219f43b1cd836a4da550938db5fda93160d269d39a4edcf1f1ce698a470db7
 echo "[kernel] build"
 # The user programs first (hito N2): for the lower half, so not with the kernel's code model.
 RUSTFLAGS="-C relocation-model=static" cargo build -q --release -p helix-user --target x86_64-unknown-none --target-dir target/user
+# Hito N16: linuxkpi, the program that runs a driver of Linux (GPL-2.0-only, its own crate).
+RUSTFLAGS="-C relocation-model=static" cargo build -q --release -p linuxkpi --features ring3 --target x86_64-unknown-none --target-dir target/user
+cp target/user/x86_64-unknown-none/release/linuxkpi out/linuxkpi
 # Linux's side of N2.6: a static program that is the whole of a Linux system's userspace.
 # And linux-check, the Linux program of N4.2, the same file on both.
 cargo build -q --release -p linux-bench -p linux-check -p helix-launch -p helix-api -p helix-display -p helix-sound -p helix-term -p helix-time -p helix-session -p helix-install -p helix-get --target x86_64-unknown-linux-musl
@@ -185,6 +189,15 @@ if [ "${ONLY:-}" = D4 ] || [ "${ONLY:-}" = H1 ] || [ "${ONLY:-}" = D8 ]; then
   [ -f "out/sound/$SOUND_DEB" ] || fetch_deb "out/sound/$SOUND_DEB" "pool/main/l/linux/$SOUND_DEB"
   echo "$SOUND_DEB_SHA256  out/sound/$SOUND_DEB" | sha256sum -c --quiet -
 fi
+# Hito N16: Ubuntu's 8139too.ko, untouched, is in linux-modules (39 MB), only for the boot of a
+# driver of Linux, kernel/n16.sh; the disk carries it then (tests_n16.rs checks its SHA-256).
+N16_DEB=linux-modules-6.8.0-155-generic_6.8.0-155.155_amd64.deb
+N16_DEB_SHA256=724188657b98fa17f6d7119d19bacdc51128865e01434a7578255f8a92d0fee8
+if [ "${ONLY:-}" = N16 ]; then
+  mkdir -p out/n16
+  [ -f "out/n16/$N16_DEB" ] || fetch_deb "out/n16/$N16_DEB" "pool/main/l/linux/$N16_DEB"
+  echo "$N16_DEB_SHA256  out/n16/$N16_DEB" | sha256sum -c --quiet - || exit 1
+fi
 # ampliacion.md, H1: aplay of Ubuntu for the Linux side of kernel/h1.sh (snd-hda-intel is in the
 # same linux-modules-extra package as virtio_snd).
 ALSA_UTILS_DEB=alsa-utils_1.2.9-1ubuntu5_amd64.deb
@@ -255,6 +268,7 @@ docker build -q -t helix-os-builder -f ../os/Dockerfile.builder ../os > /dev/nul
 # The disk first (hito N11): the kernel carries its seal.
 MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA256="$BUSYBOX_SHA256" \
   -e LIBC_DEB="$LIBC_DEB" -e COREUTILS_DEB="$COREUTILS_DEB" -e LIBSSL_DEB="$LIBSSL_DEB" -e IMAGE="${IMAGE:-0}" \
+  -e N16_DEB="$N16_DEB" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" helix-os-builder bash -c '
   set -o pipefail
   dpkg-deb --fsys-tarfile "/out/busybox/$BUSYBOX_DEB" | tar -xO ./usr/bin/busybox > /out/esp/HELIX/PROGRAMS/busybox
@@ -330,6 +344,13 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   files+=(--text /usr/share/helix/desktop.sh=/k/desktop.sh)
   # ampliacion.md, B1 and L1: the system boot starts the desktop (desktop.d) and helix-session.
   files+=(--file /usr/bin/helix-session=/out/helix-session)
+  # Hito N16: linuxkpi, and with ONLY=N16 the driver of Linux it runs, out of its package untouched.
+  files+=(--file /usr/lib/helix/linuxkpi=/out/linuxkpi)
+  if [ -f "/out/n16/$N16_DEB" ]; then
+    dpkg-deb --fsys-tarfile "/out/n16/$N16_DEB" \
+      | tar -xO ./lib/modules/6.8.0-155-generic/kernel/drivers/net/ethernet/realtek/8139too.ko.zst | zstd -dc > /tmp/8139too.ko || exit 1
+    files+=(--file /usr/lib/helix/linux/8139too.ko=/tmp/8139too.ko)
+  fi
   # ampliacion.md, I1: the installer (its service is in services.d).
   files+=(--file /usr/bin/helix-install=/out/helix-install)
   # ampliacion.md, A3: helix-get and the system s sources of packages (Ubuntu 24.04, signed).
@@ -414,7 +435,7 @@ status=0
 # The preview (kernel/preview.sh): its page, on this machine only, and a name to stop it by.
 PREVIEW=()
 [ "${ONLY:-}" = PREVIEW ] && PREVIEW=(--name helix-os-preview -p 127.0.0.1:8080:8080)
-MSYS_NO_PATHCONV=1 docker run --rm ${PREVIEW[@]+"${PREVIEW[@]}"} -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e IMAGE="${IMAGE:-0}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D7_TIMEOUT="${D7_TIMEOUT:-1800}" -e D6_TIMEOUT="${D6_TIMEOUT:-1800}" -e D8_TIMEOUT="${D8_TIMEOUT:-1800}" -e V1_TIMEOUT="${V1_TIMEOUT:-1800}" -e U1_TIMEOUT="${U1_TIMEOUT:-1800}" -e A1_TIMEOUT="${A1_TIMEOUT:-1800}" -e A3_TIMEOUT="${A3_TIMEOUT:-3600}" -e R1_TIMEOUT="${R1_TIMEOUT:-1800}" -e R2_TIMEOUT="${R2_TIMEOUT:-1800}" -e S2_TIMEOUT="${S2_TIMEOUT:-1800}" -e B1_TIMEOUT="${B1_TIMEOUT:-3600}" -e L1_TIMEOUT="${L1_TIMEOUT:-7200}" -e U2_TIMEOUT="${U2_TIMEOUT:-7200}" -e F1_TIMEOUT="${F1_TIMEOUT:-7200}" -e I1_TIMEOUT="${I1_TIMEOUT:-3600}" -e N147_TIMEOUT="${N147_TIMEOUT:-5400}" -e N141_FIRST="$N141_FIRST" -e C1_TIMEOUT="${C1_TIMEOUT:-7200}" -e C1_HELIX_ONLY="${C1_HELIX_ONLY:-0}" -e O1_TIMEOUT="${O1_TIMEOUT:-7200}" -e O1_HELIX_ONLY="${O1_HELIX_ONLY:-0}" -e O1_LINUX_ONLY="${O1_LINUX_ONLY:-0}" -e O1_MEMORY="${O1_MEMORY:-2048}" -e X1_TIMEOUT="${X1_TIMEOUT:-7200}" -e X1_HELIX_ONLY="${X1_HELIX_ONLY:-0}" -e PREVIEW_MODE="${PREVIEW_MODE:-system}" -e D5_TRACE="${D5_TRACE:-0}" -e D4_TIMEOUT="${D4_TIMEOUT:-1800}" -e H1_TIMEOUT="${H1_TIMEOUT:-1800}" -e P1_TIMEOUT="${P1_TIMEOUT:-1800}" -e PIECE="${PIECE:-}" -e RUN="${RUN:-}" -e K1_TIMEOUT="${K1_TIMEOUT:-1800}" -e E1_TIMEOUT="${E1_TIMEOUT:-1800}" -e W2_TIMEOUT="${W2_TIMEOUT:-7200}" -e W2_HELIX_ONLY="${W2_HELIX_ONLY:-0}" -e J1_TIMEOUT="${J1_TIMEOUT:-7200}" -e J1_HELIX_ONLY="${J1_HELIX_ONLY:-0}" -e SOUND_DEB="$SOUND_DEB" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
+MSYS_NO_PATHCONV=1 docker run --rm ${PREVIEW[@]+"${PREVIEW[@]}"} -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e IMAGE="${IMAGE:-0}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D7_TIMEOUT="${D7_TIMEOUT:-1800}" -e D6_TIMEOUT="${D6_TIMEOUT:-1800}" -e D8_TIMEOUT="${D8_TIMEOUT:-1800}" -e V1_TIMEOUT="${V1_TIMEOUT:-1800}" -e U1_TIMEOUT="${U1_TIMEOUT:-1800}" -e A1_TIMEOUT="${A1_TIMEOUT:-1800}" -e A3_TIMEOUT="${A3_TIMEOUT:-3600}" -e R1_TIMEOUT="${R1_TIMEOUT:-1800}" -e R2_TIMEOUT="${R2_TIMEOUT:-1800}" -e S2_TIMEOUT="${S2_TIMEOUT:-1800}" -e B1_TIMEOUT="${B1_TIMEOUT:-3600}" -e L1_TIMEOUT="${L1_TIMEOUT:-7200}" -e U2_TIMEOUT="${U2_TIMEOUT:-7200}" -e F1_TIMEOUT="${F1_TIMEOUT:-7200}" -e I1_TIMEOUT="${I1_TIMEOUT:-3600}" -e N147_TIMEOUT="${N147_TIMEOUT:-5400}" -e N16_TIMEOUT="${N16_TIMEOUT:-1800}" -e N141_FIRST="$N141_FIRST" -e C1_TIMEOUT="${C1_TIMEOUT:-7200}" -e C1_HELIX_ONLY="${C1_HELIX_ONLY:-0}" -e O1_TIMEOUT="${O1_TIMEOUT:-7200}" -e O1_HELIX_ONLY="${O1_HELIX_ONLY:-0}" -e O1_LINUX_ONLY="${O1_LINUX_ONLY:-0}" -e O1_MEMORY="${O1_MEMORY:-2048}" -e X1_TIMEOUT="${X1_TIMEOUT:-7200}" -e X1_HELIX_ONLY="${X1_HELIX_ONLY:-0}" -e PREVIEW_MODE="${PREVIEW_MODE:-system}" -e D5_TRACE="${D5_TRACE:-0}" -e D4_TIMEOUT="${D4_TIMEOUT:-1800}" -e H1_TIMEOUT="${H1_TIMEOUT:-1800}" -e P1_TIMEOUT="${P1_TIMEOUT:-1800}" -e PIECE="${PIECE:-}" -e RUN="${RUN:-}" -e K1_TIMEOUT="${K1_TIMEOUT:-1800}" -e E1_TIMEOUT="${E1_TIMEOUT:-1800}" -e W2_TIMEOUT="${W2_TIMEOUT:-7200}" -e W2_HELIX_ONLY="${W2_HELIX_ONLY:-0}" -e J1_TIMEOUT="${J1_TIMEOUT:-7200}" -e J1_HELIX_ONLY="${J1_HELIX_ONLY:-0}" -e SOUND_DEB="$SOUND_DEB" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
   -e Z1_L1="${Z1_L1:-1}" -e WAKES_TIMEOUT="${WAKES_TIMEOUT:-3600}" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
   set -o pipefail
@@ -466,6 +487,7 @@ MSYS_NO_PATHCONV=1 docker run --rm ${PREVIEW[@]+"${PREVIEW[@]}"} -e RUNS="$RUNS"
     [ "$ONLY" = L1 ] && bash /k/l1.sh
     [ "$ONLY" = N14 ] && bash /k/n14.sh
     [ "$ONLY" = N147 ] && bash /k/n147.sh
+    [ "$ONLY" = N16 ] && bash /k/n16.sh
     [ "$ONLY" = N141 ] && python3 /k/n141.py /out/helix.img --first "/out/$N141_FIRST"
     [ "$ONLY" = U2 ] && bash /k/u2.sh
     [ "$ONLY" = F1 ] && bash /k/f1.sh

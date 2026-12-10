@@ -56,6 +56,8 @@ ONLY=N15 RUNS=0 bash kernel/run.sh              # solo el arranque de la red (ke
 # N14 (docs/nucleo.md), Hélix sin Linux debajo: la imagen que arranca una persona es out/helix.img (IMAGE=1)
 IMAGE=1 ONLY=N14 RUNS=0 bash kernel/run.sh      # kernel/n14.sh: tres arranques de la imagen; el primero aprende y lo guarda, los otros dos vigilan con ello (N14.4, N14.5) y apagan (N14.8)
 ONLY=N141 RUNS=0 bash kernel/run.sh             # kernel/n141.py (N14.1): la imagen leída desde el anfitrión, sin arrancarla: sin núcleo Linux, sin cuenta con contraseña, sin fichero de prueba. Dos veces seguidas: la segunda dice si salió igual byte a byte
+ONLY=N16 RUNS=0 bash kernel/run.sh              # kernel/n16.sh (N16): el 8139too.ko de Ubuntu, sin tocar, con linuxkpi y la RTL8139 de QEMU (descarga linux-modules, 39 MB, con su SHA-256)
+(cd kernel && cargo test -q -p linuxkpi)         # N16: el cargador de módulos y los formatos de printk; LINUXKPI_KO=ruta/8139too.ko lo prueba también con el de verdad
 ONLY=N147 RUNS=0 bash kernel/run.sh             # kernel/n147.sh (N14.7): «Instalar Hélix» desde la sesión de la persona, y el disco instalado arrancando solo (hace la imagen él mismo)
 # la cuarta tanda (docs/ampliacion.md), cada pieza con su arranque: B1, L1, U2, R2, S2, C1, I1, H1 y F1 (con T1.3)
 ONLY=B1 RUNS=0 bash kernel/run.sh               # el arranque del sistema: la pantalla de entrada, y la consola detrás (Ctrl+Alt+F2)

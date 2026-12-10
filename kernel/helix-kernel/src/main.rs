@@ -81,6 +81,7 @@ mod tests_d7;
 mod tests_d8;
 mod tests_e1;
 mod tests_h1;
+mod tests_n16;
 mod tests_j1;
 mod tests_k1;
 mod tests_m10;
