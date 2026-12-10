@@ -20,7 +20,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from b1 import Person, different, kind, press, text  # noqa: E402
-from k1 import type_text  # noqa: E402
+from k1 import ppm, type_text  # noqa: E402
 
 
 def wait_for(p, what, seconds):
@@ -97,6 +97,35 @@ def start_menu(p, desktop):
         if settled(p, desktop, 0.02, 30):
             return True
         press(p.q, "esc")
+        time.sleep(3)
+    return False
+
+
+# Where the Terminal's window opens at 1280x800 (its text, without the title).
+TERMINAL = (300, 120, 980, 540)
+
+
+def same_in(a, b, box):
+    """Whether the part `box` (x0, y0, x1, y1) of two P6 pictures is the same."""
+    (wa, _, pa), (wb, _, pb) = ppm(a), ppm(b)
+    if wa != wb:
+        return False
+    x0, y0, x1, y1 = box
+    return all(pa[(y * wa + x0) * 3:(y * wa + x1) * 3] == pb[(y * wb + x0) * 3:(y * wb + x1) * 3] for y in range(y0, y1))
+
+
+def typed_in_terminal(p, line, seconds=300):
+    """`line` typed into the Terminal, and waited for until it has all come out: under emulation the
+    Terminal echoes a key a second or so (each goes through WebKit, serve.py and the pty), and on
+    2026-12-10 the keys that followed went into its queue instead of to the desktop. Its part of the
+    screen, two pictures 3 s apart the same (the clock and the counts elsewhere change by themselves)."""
+    type_text(p.q, line)
+    end, last = time.time() + seconds, None
+    while time.time() < end:
+        shot = p.picture()
+        if last and same_in(last, shot, TERMINAL):
+            return True
+        last = shot
         time.sleep(3)
     return False
 
@@ -313,10 +342,9 @@ def second(p, seconds, image=False, restart=False):
     time.sleep(4)
     type_text(p.q, "terminal\n")
     time.sleep(30)
-    type_text(p.q, f"cat /proc/helix/tasks > $HOME/{TASKS}\n")
-    time.sleep(10)
+    typed_in_terminal(p, f"cat /proc/helix/tasks > $HOME/{TASKS}\n")
     # N14.5: an intruder, in the background so that its shell stays free when the intruder is frozen.
-    type_text(p.q, "linux-check intruso shell &\n")
+    typed_in_terminal(p, "linux-check intruso shell &\n")
     # Each one is waited for by what the kernel says, not for a fixed time (on 2026-12-10 the
     # machine was slow, and the block came after the test had looked). The reverse shell is its
     # own process, the first linux-check the kernel names after the order: the engine must
@@ -330,7 +358,7 @@ def second(p, seconds, image=False, restart=False):
     shell_seen = re.compile(rf"HELIX-KERNEL: immune: pid {shell_pid} \(`[^`]*`\) \w+ → (watch|limit|isolate)")
     while time.time() < end and not shell_seen.search("\n".join(serial_text(p).splitlines()[marks:])):
         time.sleep(5)
-    type_text(p.q, "linux-check intruso shadow &\n")
+    typed_in_terminal(p, "linux-check intruso shadow &\n")
     wait_for(p, "law: `linux-check` reading /etc/shadow BLOCKED", 180)
     time.sleep(5)
     p.picture("-intruder")
@@ -343,8 +371,8 @@ def second(p, seconds, image=False, restart=False):
     p.check("N14.5: the law blocks reading /etc/shadow", bool(blocked))
     p.check("N14.5: the engine escalates the reverse shell", bool(shell))
     # N14.6: what the desktop's page is told, kept in her home for the host (n14.py shown).
-    type_text(p.q, f"python3 /usr/share/helix/ui/test/session_check.py --key-file /tmp/run-$(id -u)/key.json state > $HOME/{STATE}\n")
-    time.sleep(20)
+    typed_in_terminal(p, f"python3 /usr/share/helix/ui/test/session_check.py --key-file /tmp/run-$(id -u)/key.json state > $HOME/{STATE}\n")
+    time.sleep(10)
     p.picture("-state")
     # The desktop still answers: the start menu opens (the screen changes) and closes.
     quiet = p.picture("-quiet")
