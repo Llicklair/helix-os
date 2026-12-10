@@ -48,6 +48,9 @@ nic="virtio-net-pci,netdev=hp0,disable-legacy=on,mac=52:54:00:12:34:56"
 [ "${NIC:-virtio}" = rtl8139 ] && nic="rtl8139,netdev=hp0,mac=52:54:00:12:34:56"
 # Hito N17, W4: NIC=netkvm keeps both machines' virtio-net, and Hélix's driver for it is then
 # Windows's, NetKVM, run by ndiskpi (the boot file ndiskpi); Linux's stays its own virtio_net.
+# Both without the guest's TSO (with it, NetKVM makes every receive buffer 64 KiB): the same card
+# for both, as always.
+[ "${NIC:-virtio}" = netkvm ] && nic="virtio-net-pci,netdev=hp0,disable-legacy=on,guest_tso4=off,guest_tso6=off,mac=52:54:00:12:34:56"
 net() {
   NET=(-netdev "user,id=u0,hostfwd=tcp:127.0.0.1:18080-10.0.2.15:8080"
     -netdev hubport,id=hp1,hubid=0,netdev=u0

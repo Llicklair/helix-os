@@ -2,7 +2,8 @@
 # docs/nucleo.md, N17: a driver of Windows, untouched, as a task. Runs inside the Hélix Live builder
 # container, with kernel/out at /out and the kernel folder at /k, after kernel/run.sh made the disk
 # with virtio-win's netkvm.sys (ONLY=N17 fetches it) and ndiskpi. One boot of the sealed disk with
-# the boot file n17.boot (tests_n17.rs) and QEMU's virtio-net (modern only) on its user network:
+# the boot file n17.boot (tests_n17.rs) and QEMU's virtio-net (modern only; without the guest's TSO,
+# with which NetKVM makes every receive buffer 64 KiB) on its user network:
 # the kernel starts ndiskpi with the card and the driver, and what the driver does is on the serial
 # port.
 #   bash /k/n17.sh                    (N17_TIMEOUT: the boot cut at so many seconds, 1800)
@@ -26,7 +27,7 @@ timeout "$LIMIT" qemu-system-x86_64 -machine q35 -cpu max -m 1024 -no-reboot \
   -drive format=raw,file=fat:rw:$ESP \
   -drive if=none,id=disk,format=raw,readonly=on,file=$OUT/disk.img \
   -device virtio-blk-pci,drive=disk,disable-legacy=on \
-  -netdev user,id=n0 -device virtio-net-pci,netdev=n0,mac=$MAC,disable-legacy=on,romfile= \
+  -netdev user,id=n0 -device virtio-net-pci,netdev=n0,mac=$MAC,disable-legacy=on,romfile=,guest_tso4=off,guest_tso6=off \
   -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
   -display none -vga std -serial file:$serial
 code=$?
