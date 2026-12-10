@@ -132,9 +132,11 @@ pub fn run(r: &mut Report) {
     let (module, netkvm) = (digest(MODULE), digest(NETKVM));
     let untouched = module.as_ref() == Some(MODULE_SHA256) && netkvm.as_ref() == Some(NETKVM_SHA256);
     // N18.4: both engines learn from the start: the drivers' tasks (Hélix's) and the programs
-    // (Linux's), as the first boot learns (learning.rs).
+    // (Linux's), as the first boot learns (learning.rs). Linux's with room for more than the
+    // first boot's 2^19 calls: starting Wine alone takes most of those, and the first boot of
+    // 2026-12-10 kept too little of wget's (busybox's) to know it.
     immune::learn_within(Personality::Helix, 8_192, 1 << 19);
-    immune::learn_within(Personality::Linux, 8_192, 1 << 19);
+    immune::learn_within(Personality::Linux, 8_192, 1 << 22);
     net::fail_after_set(0);
     if let Err(why) = net::start().and_then(|_| net::up()) {
         r.check("N18", 1, "the two drivers at once", false, format_args!("the network did not start: {why}"));

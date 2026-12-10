@@ -31,7 +31,7 @@ EOF
 chmod 755 /tmp/run.sh
 # What it opens, from the kernel (inotify): strace cannot read a program of x86 under Rosetta, on
 # the Mac (AGENTS.md), but the kernel of Docker's machine sees every open all the same.
-python3 /l/opened.py /usr/lib/x86_64-linux-gnu /usr/lib/wine /usr/share/wine /usr/share/zoneinfo /etc /usr/lib/locale \
+python3 /l/opened.py /usr/lib/x86_64-linux-gnu /usr/lib/wine /usr/share/wine /usr/share/zoneinfo /etc /usr/lib/locale /wine/pfx \
   > "$OUT/opened.txt" 2> "$OUT/watch.err" &
 watcher=$!
 sleep 5
@@ -47,6 +47,14 @@ cut -d' ' -f2 /k/wine-files.txt /k/w2-files.txt | grep '^/' | sort -u > /tmp/hav
 while read -r p; do
   r=$(readlink -f "$p")
   grep -qxF "$r" /tmp/have.txt || grep -qxF "$p" /tmp/have.txt || echo "$r"
-done < "$OUT/opened.txt" | sort -u > "$OUT/missing.txt"
-echo "[n18 research] $(wc -l < "$OUT/opened.txt") files opened; $(wc -l < "$OUT/missing.txt") of Wine's and libraries' not on the disk"
+done < "$OUT/opened.txt" | grep -v '^/wine/' | sort -u > "$OUT/missing.txt"
+# And of the prefix (N10's, wine/pfx/...), what kernel/wine-prefix.txt and w2-prefix.txt have not,
+# as tar names (only files: every folder of the prefix is on the disk already).
+grep '^/wine/pfx/' "$OUT/opened.txt" | while read -r p; do
+  [ -f "$p" ] || [ -L "$p" ] || continue
+  [ "$p" = /wine/pfx/wineserver ] && continue # made as it runs
+  n=${p#/}
+  grep -qxF "$n" /k/wine-prefix.txt /k/w2-prefix.txt || echo "$n"
+done | sort -u > "$OUT/prefix-missing.txt"
+echo "[n18 research] $(wc -l < "$OUT/opened.txt") files opened; $(wc -l < "$OUT/missing.txt") of Wine's and libraries' not on the disk; $(wc -l < "$OUT/prefix-missing.txt") of the prefix"
 cat "$OUT/run.txt"
