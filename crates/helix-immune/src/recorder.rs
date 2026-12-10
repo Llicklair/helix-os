@@ -27,8 +27,12 @@ use alloc::vec::Vec;
 pub struct Recorder<'a> {
     /// What each task is filling now.
     open: BTreeMap<u64, (&'a str, Vec<u16>)>,
-    /// The segments each task has closed, its oldest first.
-    done: BTreeMap<u64, (&'a str, VecDeque<Vec<u16>>)>,
+    /// The segments each task has closed, its oldest first, by the task and the program it ran
+    /// then: a task that runs another program (`execve`: the kernel calls `ended` first) keeps its
+    /// number, and what it does after is the new program's, not the old one's (2026-12-10: keyed by
+    /// the task alone, everything a WebKitWebProcess did was learned under the name of the process
+    /// it was before its execve, and the next boot froze it as it started).
+    done: BTreeMap<(u64, &'a str), VecDeque<Vec<u16>>>,
     segment: usize,
     budget: usize,
     kept: usize,
@@ -55,7 +59,7 @@ impl<'a> Recorder<'a> {
             if trace.len() >= self.segment { Some((*name, core::mem::take(trace))) } else { None }
         };
         if let Some((name, trace)) = closed {
-            self.done.entry(id).or_insert_with(|| (name, VecDeque::new())).1.push_back(trace);
+            self.done.entry((id, name)).or_default().push_back(trace);
         }
     }
 
@@ -68,13 +72,13 @@ impl<'a> Recorder<'a> {
         let greediest = self
             .done
             .iter()
-            .map(|(id, (_, ring))| (ring.iter().map(|t| t.len()).sum::<usize>(), *id))
+            .map(|(key, ring)| (ring.iter().map(|t| t.len()).sum::<usize>(), *key))
             .max()
             .filter(|(kept, _)| *kept > 0);
-        let Some((_, id)) = greediest else {
+        let Some((_, key)) = greediest else {
             return false;
         };
-        match self.done.get_mut(&id).and_then(|(_, ring)| ring.pop_front()) {
+        match self.done.get_mut(&key).and_then(|ring| ring.pop_front()) {
             Some(gone) => {
                 self.kept -= gone.len();
                 true
@@ -88,7 +92,7 @@ impl<'a> Recorder<'a> {
         if let Some((name, trace)) = self.open.remove(&id)
             && !trace.is_empty()
         {
-            self.done.entry(id).or_insert_with(|| (name, VecDeque::new())).1.push_back(trace);
+            self.done.entry((id, name)).or_default().push_back(trace);
         }
     }
 
@@ -116,7 +120,7 @@ impl<'a> Recorder<'a> {
     /// different folds, and every fold sees every task.
     pub fn traces(self, min: usize) -> Vec<(&'a str, Vec<u16>)> {
         let mut all: Vec<(&'a str, Vec<u16>)> = Vec::new();
-        for (name, ring) in self.done.into_values() {
+        for ((_, name), ring) in self.done {
             all.extend(ring.into_iter().map(|trace| (name, trace)));
         }
         all.extend(self.open.into_values().filter(|(_, t)| t.len() >= min.max(1)));
@@ -215,6 +219,24 @@ mod tests {
             r.call(1, "p", nr);
         }
         assert_eq!(r.kept(), 5);
+    }
+
+    #[test]
+    fn a_task_that_runs_another_program_learns_it_under_the_new_name() {
+        // The kernel ends the task's trace at execve (processes.rs), then the same task number
+        // makes the new program's calls.
+        let mut r = Recorder::new(2, 1000);
+        for nr in 0..4 {
+            r.call(7, "helix-kiosk", nr);
+        }
+        r.ended(7);
+        for nr in 10..14 {
+            r.call(7, "WebKitWebProcess", nr);
+        }
+        let traces = r.traces(1);
+        let of = |who: &str| -> Vec<u16> { traces.iter().filter(|(n, _)| *n == who).flat_map(|(_, t)| t.clone()).collect() };
+        assert_eq!(of("helix-kiosk"), vec![0, 1, 2, 3], "{traces:?}");
+        assert_eq!(of("WebKitWebProcess"), vec![10, 11, 12, 13], "{traces:?}");
     }
 
     #[test]

@@ -3271,6 +3271,11 @@ apagado (E1) y los ajustes (S2).
   tarea guarda su vida más reciente y ninguna ahoga a las demás. La memoria sigue acotada igual
   (N14.3). El segmento se suelta entero, porque el motor juzga secuencias: diezmar las llamadas le
   enseñaría secuencias que nadie hizo.
+  El anillo va **por tarea y por programa**, no solo por tarea (corregido el 2026-12-10): una tarea
+  que hace `execve` conserva su número, y con el anillo por número todo lo que hacía después se
+  aprendía con el nombre del programa de antes. El perfil de `WebKitWebProcess` se quedaba sin su
+  propio arranque, y el arranque siguiente lo congelaba nada más empezar (`prctl`, `getrandom`,
+  `brk`, `access`…: el cargador de Linux, que nunca había visto bajo ese nombre).
 - **Al empezar a vigilar, el motor conoce a quien ya corre** (encontrado el 2026-12-07, al
   construir N14.7): el motor aprende el programa de cada tarea por un evento `Appears`, y
   `appears` solo lo manda si ya está vigilando. Las tareas que arrancó el propio arranque —el
