@@ -291,9 +291,15 @@ def second(p, seconds, image=False, restart=False):
     time.sleep(10)
     # N14.5: an intruder, in the background so that its shell stays free when the intruder is frozen.
     type_text(p.q, "linux-check intruso shell &\n")
-    time.sleep(60)
+    # Each one is waited for by what the kernel says, not for a fixed time (on 2026-12-10 the
+    # machine was slow, and the block came after the test had looked).
+    shell_seen = re.compile(r"HELIX-KERNEL: immune: pid \d+ \(`linux-check`\) \w+ → (watch|limit|isolate)")
+    end = time.time() + 120
+    while time.time() < end and not shell_seen.search("\n".join(serial_text(p).splitlines()[marks:])):
+        time.sleep(5)
     type_text(p.q, "linux-check intruso shadow &\n")
-    time.sleep(30)
+    wait_for(p, "law: `linux-check` reading /etc/shadow BLOCKED", 180)
+    time.sleep(5)
     p.picture("-intruder")
     new = serial_text(p).splitlines()[marks:]
     blocked = [line for line in new if "law: `linux-check` reading /etc/shadow BLOCKED" in line]
