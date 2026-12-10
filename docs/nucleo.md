@@ -3938,6 +3938,24 @@ Windows con ventana sobre la red (W2 y J1 van aparte); el hardware de verdad.
   resuelta antes de mirar perfiles y permisos, y si `OPEN` da `EACCES` el núcleo pregunta igual a
   la ley: el bloqueo es suyo, y se dice. El Linux de N18.7 no arrancaba (los archivos de su
   `initramfs`, en mal orden) y luego no corría sus pasos (su BusyBox no tiene `chpst`: `su`).
+- El cuarto **pasa entero**: N18.1 a N18.5 en el núcleo, y en el anfitrión las diez descargas de
+  Hélix son el fichero servido, cada una por el cable de su tarjeta (320 MiB en cada uno, ni un
+  paquete de la otra red), y las dos a la vez se solapan. La ley cuenta sus tres bloqueos (`sh`,
+  `wineserver64` al puerto 25, y `/etc/shadow` de `curl.exe` por Wine). El motor de Linux aprendió
+  `busybox` (6 871 llamadas: `wget`), `sh`, `wine64`, `wineserver64` y `wineserver`, y conoce a
+  los cuatro de N18.4 por su propio modelo. El Linux de N18.7 corre los mismos pasos, con su
+  `virtio_net` y el mismo `8139cp.ko`, y sus descargas también son el fichero, cada una por su
+  cable. Lo medido en ese arranque, de desarrollo (no es la tanda de N18.7):
+
+| 64 MiB, la misma máquina emulada | Hélix | Linux 6.8.0-155 |
+|---|---|---|
+| `wget` solo, por `8139cp.ko` | 3,21 s (19,9 MiB/s) | 3,10 s (20,6 MiB/s) |
+| `curl.exe` solo, por NetKVM (Hélix) o `virtio_net` (Linux) | 4,68 s (13,7 MiB/s) | 4,25 s (15,1 MiB/s) |
+| `wget`, los dos a la vez | 2,98 s (21,5 MiB/s) | 4,78 s (13,4 MiB/s) |
+| `curl.exe`, los dos a la vez | 7,04 s (9,1 MiB/s) | 7,79 s (8,2 MiB/s) |
+
+- **Falta**: N18.6 (la tanda de todo lo demás, que es también la W6 de N17) y la tanda medida de
+  N18.7, con el Mac libre.
 
 ## Mejora 13 · varios núcleos de la CPU, con un cerrojo grande (fijada el 2026-11-06, antes de escribir el código)
 
