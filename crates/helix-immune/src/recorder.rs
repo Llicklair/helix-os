@@ -18,11 +18,24 @@
 //! its most recent life and no task crowds out the others. A segment goes whole, because the model
 //! judges sequences: thinning the calls out would teach it sequences that nobody made.
 //!
+//! But the ring alone forgot the start (2026-12-10): on Hélix's side the budget fills, and the
+//! segments the file server made while the system booted were its oldest, so they went. The next
+//! boot, which starts the same way, found `fs` doing what it had forgotten, and limited it. So the
+//! first half of the budget is kept as it comes, and never let go: the system's start and the
+//! session's, which every boot does again. Only the other half is the ring, of the most recent.
+//!
 //! A new segment starts with no context, as a new process does: the model learns a start that the
 //! task did not really make. That is a few calls in thousands.
 
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
+
+/// A task's closed segments: those kept as they came, and the ring of the most recent.
+#[derive(Default)]
+struct Kept {
+    first: Vec<Vec<u16>>,
+    ring: VecDeque<Vec<u16>>,
+}
 
 pub struct Recorder<'a> {
     /// What each task is filling now.
@@ -32,7 +45,9 @@ pub struct Recorder<'a> {
     /// number, and what it does after is the new program's, not the old one's (2026-12-10: keyed by
     /// the task alone, everything a WebKitWebProcess did was learned under the name of the process
     /// it was before its execve, and the next boot froze it as it started).
-    done: BTreeMap<(u64, &'a str), VecDeque<Vec<u16>>>,
+    done: BTreeMap<(u64, &'a str), Kept>,
+    /// Calls in segments kept as they came (`Kept::first`), of all tasks: up to half the budget.
+    pinned: usize,
     segment: usize,
     budget: usize,
     kept: usize,
@@ -44,7 +59,7 @@ impl<'a> Recorder<'a> {
     /// Traces of at most `segment` calls, and at most `budget` calls kept in all.
     pub fn new(segment: usize, budget: usize) -> Self {
         assert!(segment > 0);
-        Self { open: BTreeMap::new(), done: BTreeMap::new(), segment, budget, kept: 0, stopped: false }
+        Self { open: BTreeMap::new(), done: BTreeMap::new(), pinned: 0, segment, budget, kept: 0, stopped: false }
     }
 
     /// Task `id`, of `program`, made call `nr`.
@@ -59,7 +74,7 @@ impl<'a> Recorder<'a> {
             if trace.len() >= self.segment { Some((*name, core::mem::take(trace))) } else { None }
         };
         if let Some((name, trace)) = closed {
-            self.done.entry((id, name)).or_default().push_back(trace);
+            self.close(id, name, trace);
         }
     }
 
@@ -72,13 +87,13 @@ impl<'a> Recorder<'a> {
         let greediest = self
             .done
             .iter()
-            .map(|(key, ring)| (ring.iter().map(|t| t.len()).sum::<usize>(), *key))
+            .map(|(key, kept)| (kept.ring.iter().map(|t| t.len()).sum::<usize>(), *key))
             .max()
             .filter(|(kept, _)| *kept > 0);
         let Some((_, key)) = greediest else {
             return false;
         };
-        match self.done.get_mut(&key).and_then(|ring| ring.pop_front()) {
+        match self.done.get_mut(&key).and_then(|kept| kept.ring.pop_front()) {
             Some(gone) => {
                 self.kept -= gone.len();
                 true
@@ -92,7 +107,19 @@ impl<'a> Recorder<'a> {
         if let Some((name, trace)) = self.open.remove(&id)
             && !trace.is_empty()
         {
-            self.done.entry((id, name)).or_default().push_back(trace);
+            self.close(id, name, trace);
+        }
+    }
+
+    /// A segment closed: kept as it came while the first half of the budget has room, else in
+    /// the task's ring.
+    fn close(&mut self, id: u64, name: &'a str, trace: Vec<u16>) {
+        let kept = self.done.entry((id, name)).or_default();
+        if self.pinned + trace.len() <= self.budget / 2 {
+            self.pinned += trace.len();
+            kept.first.push(trace);
+        } else {
+            kept.ring.push_back(trace);
         }
     }
 
@@ -120,8 +147,8 @@ impl<'a> Recorder<'a> {
     /// different folds, and every fold sees every task.
     pub fn traces(self, min: usize) -> Vec<(&'a str, Vec<u16>)> {
         let mut all: Vec<(&'a str, Vec<u16>)> = Vec::new();
-        for ((_, name), ring) in self.done {
-            all.extend(ring.into_iter().map(|trace| (name, trace)));
+        for ((_, name), kept) in self.done {
+            all.extend(kept.first.into_iter().chain(kept.ring).map(|trace| (name, trace)));
         }
         all.extend(self.open.into_values().filter(|(_, t)| t.len() >= min.max(1)));
         all
@@ -184,15 +211,16 @@ mod tests {
     }
 
     #[test]
-    fn the_ring_keeps_what_came_last_and_lets_the_first_go() {
-        let mut r = Recorder::new(4, 8);
-        for nr in 0..20 {
+    fn the_first_half_is_kept_as_it_came_and_the_rest_is_a_ring_of_the_newest() {
+        let mut r = Recorder::new(4, 12);
+        for nr in 0..40 {
             r.call(1, "fs", nr);
         }
-        assert!(r.kept() <= 8, "never more than the budget: {} kept", r.kept());
+        assert!(r.kept() <= 12, "never more than the budget: {} kept", r.kept());
         let kept: Vec<u16> = r.traces(1).into_iter().flat_map(|(_, t)| t).collect();
-        assert!(!kept.contains(&0), "the first segment went: {kept:?}");
-        assert!(kept.contains(&19), "the last call is there: {kept:?}");
+        assert!((0..4).all(|nr| kept.contains(&nr)), "the start stays (it is pinned): {kept:?}");
+        assert!(!kept.contains(&4) && !kept.contains(&20), "the middle went: {kept:?}");
+        assert!(kept.contains(&39), "the last call is there: {kept:?}");
     }
 
     #[test]
@@ -234,7 +262,8 @@ mod tests {
             r.call(7, "WebKitWebProcess", nr);
         }
         let traces = r.traces(1);
-        let of = |who: &str| -> Vec<u16> { traces.iter().filter(|(n, _)| *n == who).flat_map(|(_, t)| t.clone()).collect() };
+        let of =
+            |who: &str| -> Vec<u16> { traces.iter().filter(|(n, _)| *n == who).flat_map(|(_, t)| t.clone()).collect() };
         assert_eq!(of("helix-kiosk"), vec![0, 1, 2, 3], "{traces:?}");
         assert_eq!(of("WebKitWebProcess"), vec![10, 11, 12, 13], "{traces:?}");
     }

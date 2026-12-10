@@ -123,6 +123,20 @@ pub fn watch(p: Personality, settings: &Settings) -> Result<usize, &'static str>
 /// `watch`, learning also from the tasks still alive that made at least `min_open` calls (the
 /// first boot's learning: the desktop's tasks never end).
 pub fn watch_from(p: Personality, settings: &Settings, min_open: usize) -> Result<usize, &'static str> {
+    let (engine, n) = trained(p, settings, min_open)?;
+    begin_watching(p, engine);
+    Ok(n)
+}
+
+/// What `watch_from` does before it watches: the engine of personality `p` stops learning (it
+/// neither learns nor judges until `begin_watching`), and is trained and calibrated on what was
+/// kept. The engine, and how many traces it learned from.
+///
+/// The first boot (learning.rs) keeps what was learned on the data volume between the two: that
+/// writing is the kernel's own act, and the file server doing it was judged, as something it
+/// never did while learning, when the engine watched first (`fs` to watch, 2026-12-10). The law
+/// is not touched by any of this: it keeps blocking in the kernel all the while.
+pub fn trained(p: Personality, settings: &Settings, min_open: usize) -> Result<(Engine, usize), &'static str> {
     let recorder = without_interrupts(|| match core::mem::replace(mode(p), Mode::Off) {
         Mode::Learning(recorder) => Ok(recorder),
         _ => Err("not learning"),
@@ -133,10 +147,19 @@ pub fn watch_from(p: Personality, settings: &Settings, min_open: usize) -> Resul
     drop(traces);
     drop(kept);
     let engine = Engine::new(profile, calibration.thresholds, Memory::default(), settings.window);
-    let n = calibration.processes;
+    Ok((engine, calibration.processes))
+}
+
+/// An engine `trained`, as bytes to keep (helix-immune's codec; `watch_saved` reads them).
+pub fn encoded(engine: &Engine) -> Vec<u8> {
+    codec::encode(engine.profile(), engine.thresholds())
+}
+
+/// The engine of personality `p` watches with `engine` from now on, every task already running
+/// introduced to it.
+pub fn begin_watching(p: Personality, engine: Engine) {
     without_interrupts(|| *mode(p) = Mode::Watching(engine));
     introduce_the_living(p);
-    Ok(n)
 }
 
 /// The tasks already running when the engine begins to watch, introduced to it by the name of
@@ -162,14 +185,6 @@ fn introduce_the_living(p: Personality) {
 pub fn learning_kept(p: Personality) -> Option<(usize, bool)> {
     without_interrupts(|| match mode(p) {
         Mode::Learning(recorder) => Some((recorder.kept(), recorder.full())),
-        _ => None,
-    })
-}
-
-/// While watching: what the engine learned, as bytes to keep (helix-immune's codec).
-pub fn saved(p: Personality) -> Option<Vec<u8>> {
-    without_interrupts(|| match mode(p) {
-        Mode::Watching(engine) => Some(codec::encode(engine.profile(), engine.thresholds())),
         _ => None,
     })
 }

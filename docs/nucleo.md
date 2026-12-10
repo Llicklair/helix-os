@@ -3276,6 +3276,19 @@ apagado (E1) y los ajustes (S2).
   aprendía con el nombre del programa de antes. El perfil de `WebKitWebProcess` se quedaba sin su
   propio arranque, y el arranque siguiente lo congelaba nada más empezar (`prctl`, `getrandom`,
   `brk`, `access`…: el cargador de Linux, que nunca había visto bajo ese nombre).
+  Y el anillo **no suelta el arranque** (corregido el 2026-12-10): en el lado de Hélix el
+  presupuesto se llena, y los segmentos que `fs` hizo mientras arrancaba el sistema eran sus más
+  viejos, así que se iban. El arranque siguiente, que empieza igual, encontró a `fs` haciendo lo
+  que había olvidado y lo limitó. Ahora la primera mitad del presupuesto se guarda tal como llega
+  y no se suelta nunca —el arranque del sistema y el de la sesión, que todos los arranques
+  repiten—, y solo la otra mitad es el anillo de lo más reciente.
+- **Lo aprendido se guarda antes de vigilar** (decidido el 2026-12-10): el primer arranque
+  entrenaba un motor, lo ponía a vigilar y luego guardaba lo aprendido en `/home/.helix/immune`;
+  el motor de Hélix juzgaba así a `fs` escribiendo ese fichero, algo que nunca hizo mientras
+  aprendía, y lo subía a «vigilar». Guardar lo aprendido es un acto del propio núcleo. Ahora los
+  dos motores se entrenan, se guarda lo aprendido, y solo entonces vigilan
+  (`immune::trained` y `begin_watching`). Mientras entrena y guarda, el motor no vigila —ya era
+  así durante el entrenamiento—; **la ley sigue bloqueando todo el rato**.
 - **Al empezar a vigilar, el motor conoce a quien ya corre** (encontrado el 2026-12-07, al
   construir N14.7): el motor aprende el programa de cada tarea por un evento `Appears`, y
   `appears` solo lo manda si ya está vigilando. Las tareas que arrancó el propio arranque —el

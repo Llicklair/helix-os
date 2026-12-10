@@ -149,18 +149,21 @@ extern "sysv64" fn keeper(_: u64) -> ! {
     }
     set(State::Training);
     let heap = crate::heap::free_bytes();
+    // Both engines are trained, what they learned is kept, and only then do they watch: keeping
+    // it is the kernel's own act, which the engines are not to judge (immune::trained; the law
+    // blocks all the while).
     let mut kept = Vec::new();
+    let mut ready = Vec::new();
     for (p, path) in PERSONALITIES {
         let (calls, full) = immune::learning_kept(p).unwrap_or((0, false));
-        match immune::watch_from(p, &settings(), MIN_OPEN) {
-            Ok(traces) => {
+        match immune::trained(p, &settings(), MIN_OPEN) {
+            Ok((engine, traces)) => {
                 kprintln!(
-                    "HELIX-IMMUNE: {p:?}: learned {calls} calls in {traces} traces{}; watching",
-                    if full { " (the budget was reached: the oldest segments made room for the newest)" } else { "" }
+                    "HELIX-IMMUNE: {p:?}: learned {calls} calls in {traces} traces{}",
+                    if full { " (the budget was reached: the oldest of the newest made room)" } else { "" }
                 );
-                if let Some(bytes) = immune::saved(p) {
-                    kept.push((path, bytes));
-                }
+                kept.push((path, immune::encoded(&engine)));
+                ready.push((p, engine));
             }
             Err(why) => kprintln!("HELIX-IMMUNE: {p:?}: {why}"),
         }
@@ -184,6 +187,10 @@ extern "sysv64" fn keeper(_: u64) -> ! {
         );
     } else {
         kprintln!("HELIX-IMMUNE: no data volume: what was learned holds for this boot only");
+    }
+    for (p, engine) in ready {
+        immune::begin_watching(p, engine);
+        kprintln!("HELIX-IMMUNE: {p:?}: watching");
     }
     set(State::Done);
     loop {
