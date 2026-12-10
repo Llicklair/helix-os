@@ -20,7 +20,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from b1 import Person, different, kind, press  # noqa: E402
 from k1 import type_text  # noqa: E402
-from n14 import first_person, greeter, power_off, serial_text, wait_for  # noqa: E402
+from n14 import first_person, greeter, power_off, serial_text, skip_assistant, wait_for  # noqa: E402
 
 # The person the installer is given: nobody on the running image is called this, and the installed
 # disk's login screen has only her.
@@ -100,10 +100,7 @@ def install(p, target, seconds):
     end = time.time() + seconds
     p.check("the login screen", greeter(p, 1800))
     first_person(p)
-    # The first boot's assistant: Tab to «Saltar», Enter.
-    press(p.q, "tab")
-    press(p.q, "ret")
-    time.sleep(5)
+    p.check("the first boot's assistant comes and is skipped", skip_assistant(p, 180) is True)
     ask_to_install(p)
     if not approve(p, 600):
         return

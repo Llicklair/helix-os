@@ -101,6 +101,44 @@ def start_menu(p, desktop):
     return False
 
 
+# The first boot's assistant, by its «Siguiente»: a teal button at the card's bottom right.
+ASSISTANT_BUTTON = (900, 588, 960, 606)
+TEAL = (79, 195, 161)
+
+
+def assistant_on(path):
+    """Whether the first boot's assistant is on the screen in this picture."""
+    w, _, px = ppm(path)
+    x0, y0, x1, y1 = ASSISTANT_BUTTON
+    hits = total = 0
+    for y in range(y0, y1):
+        for x in range(x0, x1, 2):
+            i = (y * w + x) * 3
+            total += 1
+            hits += all(abs(px[i + k] - TEAL[k]) <= 12 for k in range(3))
+    return hits > total * 0.3
+
+
+def skip_assistant(p, seconds):
+    """The first boot's assistant, skipped once it is seen (Tab to «Saltar», Enter): under emulation
+    it comes seconds after the desktop, and on 2026-12-10 the keys came first, opened Seguridad, and
+    the assistant then sat over everything. None if it never came; whether it went."""
+    end = time.time() + seconds
+    while time.time() < end and not assistant_on(p.picture()):
+        time.sleep(3)
+    if time.time() >= end:
+        return None
+    p.picture("-assistant")
+    press(p.q, "tab")
+    press(p.q, "ret")
+    end = time.time() + 60
+    while time.time() < end:
+        time.sleep(3)
+        if not assistant_on(p.picture()):
+            return True
+    return False
+
+
 # Where the Terminal's window opens at 1280x800 (its text, without the title).
 TERMINAL = (300, 120, 980, 540)
 
@@ -233,10 +271,7 @@ def first(p, seconds, image=False):
     if image:
         measured("the first boot, to the assistant (the login screen with nobody)", getattr(p, "greeter_at", t0) - t0)
     (first_person if image else enter_as_ana)(p)
-    # The first boot's assistant: Tab to «Saltar», Enter.
-    press(p.q, "tab")
-    press(p.q, "ret")
-    time.sleep(5)
+    p.check("the first boot's assistant comes and is skipped", skip_assistant(p, 180) is True)
     p.picture("-skipped")
     kept = wait_for(p, ("is kept in /home/.helix/immune", "holds for this boot only"), seconds)
     p.picture("-learned")
@@ -292,7 +327,7 @@ def second(p, seconds, image=False, restart=False):
     said_before = len(re.findall(r"HELIX-KERNEL: immune:", serial_text(p)))
     enter, password = (enter_as_marta, "puerta-marta") if image else (enter_as_ana, "puerta-ana")
     enter(p)
-    time.sleep(10)
+    skip_assistant(p, 20)  # only if it comes (a first boot that never got past it)
     # E2 of N13: Archivos, then «hola» in the quick note. That the window opened is checked, and
     # not taken for granted: until 2026-12-07 the start menu's Enter went to the agent, Archivos
     # never opened, and this step passed all the same because only the escalations were counted.
