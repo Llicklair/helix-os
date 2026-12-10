@@ -19,7 +19,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from b1 import Person, kind, press, text  # noqa: E402
+from b1 import Person, different, kind, press, text  # noqa: E402
 from k1 import type_text  # noqa: E402
 
 
@@ -88,9 +88,8 @@ def first_person(p):
     p.picture("-entered")
 
 
-def write_note_and_power_off(p):
-    """N14.8: «hola-n14» in the quick note (N13's way: the tablet on it, a click, the keys), then
-    «Apagar» from the start menu, confirmed with Enter; the machine must go by itself."""
+def write_note(p, word="hola-n14"):
+    """N14.8: a word in the quick note (N13's way: the tablet on it, a click, the keys)."""
     w, h = 1280, 800
     at = (w - 160, 420)
     p.q.events("tab0", [{"type": "abs", "data": {"axis": "x", "value": -(-at[0] * 32768 // w)}},
@@ -100,25 +99,42 @@ def write_note_and_power_off(p):
         p.q.events("tab0", [{"type": "btn", "data": {"down": down, "button": "left"}}])
         time.sleep(0.1)
     time.sleep(4)
-    type_text(p.q, "hola-n14")
+    type_text(p.q, word)
     time.sleep(15)
     p.picture("-note")
-    press(p.q, "meta_l")
-    time.sleep(4)
-    type_text(p.q, "apagar\n")
-    time.sleep(4)
-    p.picture("-asked")
-    press(p.q, "ret")
+
+
+def power_off(p, what="N14.8 (development): the machine powers off from the start menu"):
+    """«Apagar» from the start menu, confirmed with Enter; the machine must go by itself.
+
+    The machine may go on the first Enter or wait for the confirmation, so QMP dying while it is
+    asked is the machine having gone already, not a failure: what is checked below is that it went
+    (on 2026-12-07 the pipe broke on the confirming Enter, with the machine already powering off).
+    """
+    try:
+        press(p.q, "meta_l")
+        time.sleep(4)
+        type_text(p.q, "apagar\n")
+        time.sleep(4)
+        p.picture("-asked")
+        press(p.q, "ret")
+    except OSError as e:
+        print(f"[{p.name}] the machine went while it was being asked: {e}", flush=True)
     end = time.time() + 300
     while time.time() < end:
         try:
             p.q.call("query-status")
         except Exception:
-            p.check("N14.8 (development): the machine powers off from the start menu", True)
+            p.check(what, True)
             p.off = True
             return
         time.sleep(3)
-    p.check("N14.8 (development): the machine powers off from the start menu", False)
+    p.check(what, False)
+
+
+def write_note_and_power_off(p):
+    write_note(p)
+    power_off(p)
 
 
 def first(p, seconds, image=False):
@@ -146,7 +162,10 @@ def second(p, seconds, image=False):
     press(p.q, "tab")
     press(p.q, "ret")
     time.sleep(10)
-    # E2 of N13: Archivos, then «hola» in the quick note.
+    # E2 of N13: Archivos, then «hola» in the quick note. That the window opened is checked, and
+    # not taken for granted: until 2026-12-07 the start menu's Enter went to the agent, Archivos
+    # never opened, and this step passed all the same because only the escalations were counted.
+    before = p.picture("-desktop")
     press(p.q, "meta_l")
     time.sleep(4)
     type_text(p.q, "archivos\n")
@@ -154,11 +173,17 @@ def second(p, seconds, image=False):
     p.picture("-archivos")
     press(p.q, "esc")
     time.sleep(5)
+    changed = different(before, p.picture("-with-archivos"))
+    p.check("E2 of N13: Archivos opens from the start menu", changed > 0.1,
+            f"({changed * 100:.0f} % of the screen is not what it was)")
     time.sleep(max(0, min(180, seconds - (time.time() - t0) - 60)))
     p.picture("-after")
     said = [line for line in serial_text(p).splitlines() if "HELIX-KERNEL: immune:" in line]
     after = said[before:]
-    above_log = [line for line in after if re.search(r"→ (watch|limit|isolate)", line)]
+    # A registration the person's approval kept from being a measure ("immune: not done", P1 and
+    # R3) says the level the engine asked for: it is not a measure, and does not count as one.
+    above_log = [line for line in after
+                 if "immune: not done" not in line and re.search(r"→ (watch|limit|isolate)", line)]
     for line in after:
         print(f"[n14] {line.strip()}", flush=True)
     p.check("N14.4 (development): nobody above log while the person uses the desktop", not above_log,
@@ -178,7 +203,7 @@ def second(p, seconds, image=False):
     new = serial_text(p).splitlines()[marks:]
     blocked = [line for line in new if "law: `linux-check` reading /etc/shadow BLOCKED" in line]
     shell = [line for line in new if "HELIX-KERNEL: immune:" in line and "linux-check" in line
-             and re.search(r"→ (watch|limit|isolate)", line)]
+             and "immune: not done" not in line and re.search(r"→ (watch|limit|isolate)", line)]
     for line in blocked + shell:
         print(f"[n14] {line.strip()}", flush=True)
     p.check("N14.5 (development): the law blocks reading /etc/shadow", bool(blocked))

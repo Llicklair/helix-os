@@ -48,6 +48,8 @@
 #   ONLY=B1 RUNS=0 bash kernel/run.sh    kernel/b1.sh alone: the system boot, into the greeter, the console behind (ampliacion.md, B1)
 #   ONLY=L1 RUNS=0 bash kernel/run.sh    kernel/l1.sh alone: the greeter and each person's session (ampliacion.md, L1)
 #   ONLY=N14 RUNS=0 bash kernel/run.sh   kernel/n14.sh alone: the person's boot learns, keeps it, and the next boot watches with it (nucleo.md, N14)
+#   ONLY=N147 RUNS=0 bash kernel/run.sh  kernel/n147.sh alone: «Instalar Hélix» from the person's session, and the installed disk booting alone
+#                                     (nucleo.md, N14.7; it makes out/helix.img itself, N147_TIMEOUT=5400 s a boot)
 #   ONLY=U2 RUNS=0 bash kernel/run.sh    kernel/u2.sh alone: passwords and new accounts (ampliacion.md, U2)
 #   ONLY=F1 RUNS=0 bash kernel/run.sh    kernel/f1.sh alone: F1.2, F1.3 and T1.3, the person s files and terminal, two boots (ampliacion.md, F1)
 #   ONLY=I1 RUNS=0 bash kernel/run.sh    kernel/i1.sh alone: the installer, to an empty disk, and a boot from it (ampliacion.md, I1)
@@ -83,6 +85,8 @@ fetch_deb() {
 cd "$(dirname "$0")"
 HERE=$(pwd -W 2> /dev/null || pwd)
 RUNS=${RUNS:-3}
+# N14.7 (kernel/n147.sh) boots the image a person boots, so it is made whatever IMAGE says.
+[ "${ONLY:-}" = N147 ] && IMAGE=1
 # Mejora 7 alone (the chain of kernel/m7.sh), without the normal boots or Linux: for working on it.
 # And mejora 8 alone, the same (kernel/m8.sh).
 M7_ONLY=${M7_ONLY:-0}
@@ -398,7 +402,7 @@ status=0
 # The preview (kernel/preview.sh): its page, on this machine only, and a name to stop it by.
 PREVIEW=()
 [ "${ONLY:-}" = PREVIEW ] && PREVIEW=(--name helix-os-preview -p 127.0.0.1:8080:8080)
-MSYS_NO_PATHCONV=1 docker run --rm ${PREVIEW[@]+"${PREVIEW[@]}"} -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e IMAGE="${IMAGE:-0}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D7_TIMEOUT="${D7_TIMEOUT:-1800}" -e D6_TIMEOUT="${D6_TIMEOUT:-1800}" -e D8_TIMEOUT="${D8_TIMEOUT:-1800}" -e V1_TIMEOUT="${V1_TIMEOUT:-1800}" -e U1_TIMEOUT="${U1_TIMEOUT:-1800}" -e A1_TIMEOUT="${A1_TIMEOUT:-1800}" -e A3_TIMEOUT="${A3_TIMEOUT:-3600}" -e R1_TIMEOUT="${R1_TIMEOUT:-1800}" -e R2_TIMEOUT="${R2_TIMEOUT:-1800}" -e S2_TIMEOUT="${S2_TIMEOUT:-1800}" -e B1_TIMEOUT="${B1_TIMEOUT:-3600}" -e L1_TIMEOUT="${L1_TIMEOUT:-7200}" -e U2_TIMEOUT="${U2_TIMEOUT:-7200}" -e F1_TIMEOUT="${F1_TIMEOUT:-7200}" -e I1_TIMEOUT="${I1_TIMEOUT:-3600}" -e C1_TIMEOUT="${C1_TIMEOUT:-7200}" -e C1_HELIX_ONLY="${C1_HELIX_ONLY:-0}" -e O1_TIMEOUT="${O1_TIMEOUT:-7200}" -e O1_HELIX_ONLY="${O1_HELIX_ONLY:-0}" -e O1_LINUX_ONLY="${O1_LINUX_ONLY:-0}" -e O1_MEMORY="${O1_MEMORY:-2048}" -e X1_TIMEOUT="${X1_TIMEOUT:-7200}" -e X1_HELIX_ONLY="${X1_HELIX_ONLY:-0}" -e PREVIEW_MODE="${PREVIEW_MODE:-system}" -e D5_TRACE="${D5_TRACE:-0}" -e D4_TIMEOUT="${D4_TIMEOUT:-1800}" -e H1_TIMEOUT="${H1_TIMEOUT:-1800}" -e P1_TIMEOUT="${P1_TIMEOUT:-1800}" -e PIECE="${PIECE:-}" -e RUN="${RUN:-}" -e K1_TIMEOUT="${K1_TIMEOUT:-1800}" -e E1_TIMEOUT="${E1_TIMEOUT:-1800}" -e W2_TIMEOUT="${W2_TIMEOUT:-7200}" -e W2_HELIX_ONLY="${W2_HELIX_ONLY:-0}" -e J1_TIMEOUT="${J1_TIMEOUT:-7200}" -e J1_HELIX_ONLY="${J1_HELIX_ONLY:-0}" -e SOUND_DEB="$SOUND_DEB" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
+MSYS_NO_PATHCONV=1 docker run --rm ${PREVIEW[@]+"${PREVIEW[@]}"} -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e IMAGE="${IMAGE:-0}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D7_TIMEOUT="${D7_TIMEOUT:-1800}" -e D6_TIMEOUT="${D6_TIMEOUT:-1800}" -e D8_TIMEOUT="${D8_TIMEOUT:-1800}" -e V1_TIMEOUT="${V1_TIMEOUT:-1800}" -e U1_TIMEOUT="${U1_TIMEOUT:-1800}" -e A1_TIMEOUT="${A1_TIMEOUT:-1800}" -e A3_TIMEOUT="${A3_TIMEOUT:-3600}" -e R1_TIMEOUT="${R1_TIMEOUT:-1800}" -e R2_TIMEOUT="${R2_TIMEOUT:-1800}" -e S2_TIMEOUT="${S2_TIMEOUT:-1800}" -e B1_TIMEOUT="${B1_TIMEOUT:-3600}" -e L1_TIMEOUT="${L1_TIMEOUT:-7200}" -e U2_TIMEOUT="${U2_TIMEOUT:-7200}" -e F1_TIMEOUT="${F1_TIMEOUT:-7200}" -e I1_TIMEOUT="${I1_TIMEOUT:-3600}" -e N147_TIMEOUT="${N147_TIMEOUT:-5400}" -e C1_TIMEOUT="${C1_TIMEOUT:-7200}" -e C1_HELIX_ONLY="${C1_HELIX_ONLY:-0}" -e O1_TIMEOUT="${O1_TIMEOUT:-7200}" -e O1_HELIX_ONLY="${O1_HELIX_ONLY:-0}" -e O1_LINUX_ONLY="${O1_LINUX_ONLY:-0}" -e O1_MEMORY="${O1_MEMORY:-2048}" -e X1_TIMEOUT="${X1_TIMEOUT:-7200}" -e X1_HELIX_ONLY="${X1_HELIX_ONLY:-0}" -e PREVIEW_MODE="${PREVIEW_MODE:-system}" -e D5_TRACE="${D5_TRACE:-0}" -e D4_TIMEOUT="${D4_TIMEOUT:-1800}" -e H1_TIMEOUT="${H1_TIMEOUT:-1800}" -e P1_TIMEOUT="${P1_TIMEOUT:-1800}" -e PIECE="${PIECE:-}" -e RUN="${RUN:-}" -e K1_TIMEOUT="${K1_TIMEOUT:-1800}" -e E1_TIMEOUT="${E1_TIMEOUT:-1800}" -e W2_TIMEOUT="${W2_TIMEOUT:-7200}" -e W2_HELIX_ONLY="${W2_HELIX_ONLY:-0}" -e J1_TIMEOUT="${J1_TIMEOUT:-7200}" -e J1_HELIX_ONLY="${J1_HELIX_ONLY:-0}" -e SOUND_DEB="$SOUND_DEB" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
   -e Z1_L1="${Z1_L1:-1}" -e WAKES_TIMEOUT="${WAKES_TIMEOUT:-3600}" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
   set -o pipefail
@@ -449,6 +453,7 @@ MSYS_NO_PATHCONV=1 docker run --rm ${PREVIEW[@]+"${PREVIEW[@]}"} -e RUNS="$RUNS"
     [ "$ONLY" = B1 ] && bash /k/b1.sh
     [ "$ONLY" = L1 ] && bash /k/l1.sh
     [ "$ONLY" = N14 ] && bash /k/n14.sh
+    [ "$ONLY" = N147 ] && bash /k/n147.sh
     [ "$ONLY" = U2 ] && bash /k/u2.sh
     [ "$ONLY" = F1 ] && bash /k/f1.sh
     [ "$ONLY" = I1 ] && bash /k/i1.sh

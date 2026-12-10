@@ -811,6 +811,20 @@ async function main() {
   $("start-input").addEventListener("input", (e) => filterStart(e.target.value));
   $("start-input").addEventListener("keydown", (e) => {
     if (e.key !== "Enter") return;
+    // The same order as the search bar below (`searchItems`): what the agent knows as an order
+    // («apagar», «modo claro») is the agent's; otherwise, if what was typed names an app of this
+    // desktop, Enter opens it, which is the one the tiles below are already showing; and only
+    // what is neither goes to the agent. Without this, typing an app's name here and pressing
+    // Enter answered «todavía no entiendo eso» with the app in sight, and the start menu had no
+    // way at all of opening an app from the keyboard (seen on 2026-12-07, building N14.7).
+    const s = norm(e.target.value);
+    const app = s && !COMMAND.test(s + " ")
+      && Object.keys(APPS).find((id) => norm(APPS[id].name).includes(s) || APPS[id].aliases.some((a) => norm(a).includes(s)));
+    if (app) {
+      closeStart();
+      openApp(app);
+      return;
+    }
     const r = understand(e.target.value);
     if (r) $("start-result").replaceChildren(r);
   });
