@@ -72,6 +72,35 @@ def until_desktop(p, seconds):
     return None
 
 
+def settled(p, before, least, seconds):
+    """A picture every 3 s until one differs from `before` by at least `least` and the next is
+    within 1 % of it (what came has finished coming): that picture; or None when `seconds` pass."""
+    end, last = time.time() + seconds, None
+    while time.time() < end:
+        shot = p.picture()
+        if different(before, shot) >= least:
+            if last and different(last, shot) < 0.01:
+                return shot
+            last = shot
+        else:
+            last = None
+        time.sleep(3)
+    return None
+
+
+def start_menu(p, desktop):
+    """Super, and the start menu seen on the screen before anything is typed into it (under
+    emulation it can take seconds, and what is typed before it is there goes nowhere: seen on
+    2026-12-10). Once more if it did not come. Whether it came."""
+    for _ in range(2):
+        press(p.q, "meta_l")
+        if settled(p, desktop, 0.02, 30):
+            return True
+        press(p.q, "esc")
+        time.sleep(3)
+    return False
+
+
 def measured(what, seconds):
     """One line of N14.10's measures, for n14.sh to gather."""
     told = f"{seconds:.0f} s" if seconds is not None else "never"
@@ -239,27 +268,24 @@ def second(p, seconds, image=False, restart=False):
     # not taken for granted: until 2026-12-07 the start menu's Enter went to the agent, Archivos
     # never opened, and this step passed all the same because only the escalations were counted.
     desktop = p.picture("-desktop")
-    press(p.q, "meta_l")
-    time.sleep(4)
+    p.check("E2 of N13: the start menu opens", start_menu(p, desktop))
     type_text(p.q, "archivos\n")
-    time.sleep(20)
     # The first time, Archivos asks for her documents (a small card, not its window): the focus is
     # on «Ahora no», and Shift+Tab, Enter is «Permitir». With the grant kept, the next boots open
-    # it at once.
-    asked = p.picture("-archivos")
-    if different(desktop, asked) < 0.1:
+    # it at once. Keys go only to what is seen: on 2026-12-10 nothing had come, and a Shift+Tab,
+    # Enter pressed blindly opened Seguridad from the taskbar, which the test took for Archivos.
+    shot = settled(p, desktop, 0.02, 60)
+    if shot is not None and different(desktop, shot) < 0.1:
+        p.picture("-archivos-asks")
         press(p.q, "shift", "tab")
         press(p.q, "ret")
-        time.sleep(20)
-        p.picture("-archivos-allowed")
-    time.sleep(5)
-    with_archivos = p.picture("-with-archivos")
-    changed = different(desktop, with_archivos)
+        shot = settled(p, desktop, 0.1, 60)
+    changed = different(desktop, shot) if shot is not None else 0.0
+    p.picture("-with-archivos")
     p.check("E2 of N13: Archivos opens from the start menu", changed > 0.1,
             f"({changed * 100:.0f} % of the screen is not what it was)")
     # Closed again, by the start menu's agent, so that the desktop she locks is the one she had.
-    press(p.q, "meta_l")
-    time.sleep(4)
+    start_menu(p, p.picture())
     type_text(p.q, "cierra archivos\n")
     time.sleep(8)
     press(p.q, "esc")
