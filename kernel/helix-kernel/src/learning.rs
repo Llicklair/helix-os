@@ -97,7 +97,7 @@ pub fn left() -> u64 {
 /// evidence, `watch` takes a single call, and 2 % of the normal traces may reach it. Here `watch`
 /// takes 10 calls in a row and 0.5 %, `limit` 30 and `isolate` 60: an attack is sustained (a
 /// reverse shell's sequence again and again), a desktop's blip is not.
-fn settings() -> Settings {
+pub fn settings() -> Settings {
     // A first boot learns two minutes: too few traces for these rates, so the thresholds are
     // widened past the largest peak seen (docs/nucleo.md, N14: fs and virtio-blk were limited for
     // a tenth of a bit above it).

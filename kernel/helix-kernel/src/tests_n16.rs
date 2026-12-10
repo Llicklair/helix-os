@@ -90,18 +90,30 @@ pub fn run(r: &mut Report) {
             let ending = net::spawn_linuxkpi_with(&frames, scratch, device, scratch, 0).map(sched::wait);
             storage::drop_file(frames);
             let refused = matches!(ending, Ok(Some(Ending::Exited(1))));
-            r.check("N16", 2, "it asks only for what it is given", refused, format_args!(
-                "8139cp.ko with jiffies named jiffiez: {} ({})",
-                match &ending {
-                    Ok(Some(Ending::Exited(code))) => alloc::format!("linuxkpi exited with {code}"),
-                    Ok(Some(_)) => alloc::format!("linuxkpi ended otherwise"),
-                    Ok(None) => alloc::format!("did not end"),
-                    Err(why) => alloc::format!("not started: {why}"),
-                },
-                ok(refused)
-            ));
+            r.check(
+                "N16",
+                2,
+                "it asks only for what it is given",
+                refused,
+                format_args!(
+                    "8139cp.ko with jiffies named jiffiez: {} ({})",
+                    match &ending {
+                        Ok(Some(Ending::Exited(code))) => alloc::format!("linuxkpi exited with {code}"),
+                        Ok(Some(_)) => alloc::format!("linuxkpi ended otherwise"),
+                        Ok(None) => alloc::format!("did not end"),
+                        Err(why) => alloc::format!("not started: {why}"),
+                    },
+                    ok(refused)
+                ),
+            );
         }
-        None => r.check("N16", 2, "it asks only for what it is given", false, format_args!("no 8139cp-changed.ko on the disk")),
+        None => r.check(
+            "N16",
+            2,
+            "it asks only for what it is given",
+            false,
+            format_args!("no 8139cp-changed.ko on the disk"),
+        ),
     }
     // D3 first: started with ROGUE, once the driver has its registers it reads the byte after their
     // page, and the kernel must stop it there (a page fault), as R1 of N15.
@@ -123,6 +135,9 @@ pub fn run(r: &mut Report) {
             ok(stopped)
         ),
     );
+    // D5: the engine of Hélix's own tasks learns while linuxkpi starts and runs the card, as it
+    // learns any task.
+    immune::learn_within(Personality::Helix, 8_192, 1 << 19);
     let id = match start(0) {
         Ok(id) => id,
         Err(why) => {
@@ -138,6 +153,28 @@ pub fn run(r: &mut Report) {
         }
         wait_ticks(SECOND);
     }
+    // D5, the rest: trained on what it saw, the engine knows linuxkpi by its own model, and judges
+    // it: half a minute more, and nothing above log.
+    let learned = immune::watch_from(Personality::Helix, &crate::learning::settings(), 200).is_ok();
+    let known = immune::knows(Personality::Helix, "linuxkpi");
+    for _ in 0..30 {
+        wait_ticks(SECOND);
+    }
+    let level = immune::level(id);
+    let calm = level <= helix_immune::Level::Log;
+    r.check(
+        "N16",
+        5,
+        "the immune system learns it and judges it",
+        learned && known && calm,
+        format_args!(
+            "trained ({}); linuxkpi judged by its own model ({}); its level after 30 s of watching: {} ({})",
+            ok(learned),
+            ok(known),
+            level.name(),
+            ok(calm)
+        ),
+    );
     let running = sched::running(id);
     r.check(
         "N16",

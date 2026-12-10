@@ -44,5 +44,6 @@ said "eth0 opened (ndo_open gave 0)" || bad "eth0 did not open"
 said "eth0 has its link" || bad "eth0 never saw its link"
 said "N16.3 isolated: what is not its card's: PASS" || bad "D3: linuxkpi read past its card's registers and was not stopped"
 said "N16.3 isolated: PASS" || bad "linuxkpi did not keep running"
+said "N16.5 the immune system learns it and judges it: PASS" || bad "D5: the immune system did not learn linuxkpi, or judged it above log"
 [ "$fail" = 0 ] && echo "[n16] the driver of Linux found its card, opened it and saw its link"
 [ "$fail" = 0 ]

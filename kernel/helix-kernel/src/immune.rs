@@ -411,6 +411,15 @@ pub fn levels() -> Vec<(u64, Level)> {
 }
 
 /// The highest level task `id` reached.
+/// Whether the engine of `p`, watching, knows `program` well enough to judge it by its own model
+/// (hito N16, D5: linuxkpi, learned as any task).
+pub fn knows(p: Personality, program: &str) -> bool {
+    without_interrupts(|| match mode(p) {
+        Mode::Watching(engine) => engine.profile().knows_program(program),
+        _ => false,
+    })
+}
+
 pub fn level(id: u64) -> Level {
     without_interrupts(|| unsafe { (*LEVELS.get()).get(&id).copied().unwrap_or(Level::Normal) })
 }

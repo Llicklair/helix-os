@@ -184,7 +184,13 @@ pub fn spawn_driver_with(to_stack: u16, device: u16, control: u16, arg: u64) -> 
 
 /// Hito N16, D2: linuxkpi as the RTL8139's driver, with another module (its frames, as read from
 /// the disk): the test of one whose symbol was changed.
-pub fn spawn_linuxkpi_with(module: &[u64], to_stack: u16, device: u16, control: u16, arg: u64) -> Result<u64, &'static str> {
+pub fn spawn_linuxkpi_with(
+    module: &[u64],
+    to_stack: u16,
+    device: u16,
+    control: u16,
+    arg: u64,
+) -> Result<u64, &'static str> {
     let caps = [
         Cap { channel: to_stack, rights: SEND | GRANT },
         Cap { channel: device, rights: DEVICE },
