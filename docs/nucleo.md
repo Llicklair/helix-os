@@ -3285,6 +3285,14 @@ apagado (E1) y los ajustes (S2).
   que había olvidado y lo limitó. Ahora la primera mitad del presupuesto se guarda tal como llega
   y no se suelta nunca —el arranque del sistema y el de la sesión, que todos los arranques
   repiten—, y solo la otra mitad es el anillo de lo más reciente.
+- **La imagen de la persona no lleva los servicios de las pruebas** (encontrado el 2026-12-10, en
+  la tanda de N14): `/etc/helix/services` eran los de la mejora 9 (`eco`, `mira`, `latido` y `cae`,
+  que se cae a propósito y se arranca otra vez sin fin) y `services.d/pruebas` el de S1, todos
+  `linux-check`. En la imagen de una persona tenían la máquina emulada ocupada, y el motor aprendía
+  `linux-check` —el intruso de N14.5— como un programa normal de la máquina: la shell inversa se
+  quedaba en «registrar». Con `IMAGE=1` no entran (`kernel/services-person.txt`), como no entran
+  las cuentas de prueba, y `n141.py` comprueba que ningún servicio del disco sellado ejecuta
+  `linux-check`.
 - **Lo aprendido se guarda antes de vigilar** (decidido el 2026-12-10): el primer arranque
   entrenaba un motor, lo ponía a vigilar y luego guardaba lo aprendido en `/home/.helix/immune`;
   el motor de Hélix juzgaba así a `fs` escribiendo ese fichero, algo que nunca hizo mientras

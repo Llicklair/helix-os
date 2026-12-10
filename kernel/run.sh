@@ -309,7 +309,10 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   cp /k/n12-steps.sh /out/n12-root/usr/share/helix/
   mkdir -p /out/n12-root/usr/share/X11/xkb && cp /k/xkb-note.txt /out/n12-root/usr/share/X11/xkb/README.helix
   # Mejora 9: the service manager, and its services.
-  files+=(--file /usr/bin/helix-launch=/out/helix-launch --text /etc/helix/services=/k/services.txt)
+  # N14.1 (IMAGE=1): the image a person boots has none of the services of the tests (services-person.txt).
+  services=/k/services.txt
+  [ "$IMAGE" = 1 ] && services=/k/services-person.txt
+  files+=(--file /usr/bin/helix-launch=/out/helix-launch --text /etc/helix/services=$services)
   # N14: the law of the boot a person uses, read by the kernel before the first service (startup.rs).
   files+=(--text /etc/helix/law=/k/law.txt)
   # ampliacion.md, S1: helix-launchctl, and the services of /etc/helix/services.d.
@@ -332,7 +335,10 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   # ampliacion.md, A3: helix-get and the system s sources of packages (Ubuntu 24.04, signed).
   files+=(--file /usr/bin/helix-get=/out/helix-get --text /etc/helix/get/sources=/k/helix-get/sources)
   for f in /k/desktop.d/*; do files+=(--text "/etc/helix/desktop.d/$(basename "$f")=$f"); done
-  for f in /k/services.d/*; do files+=(--text "/etc/helix/services.d/$(basename "$f")=$f"); done
+  for f in /k/services.d/*; do
+    [ "$IMAGE" = 1 ] && [ "$(basename "$f")" = pruebas ] && continue
+    files+=(--text "/etc/helix/services.d/$(basename "$f")=$f")
+  done
   # Mejora 10: the profiles, and caja, linux-check by another name, with one.
   files+=(--file /usr/bin/caja=/out/esp/HELIX/PROGRAMS/linux-check --text /etc/helix/profiles=/k/profiles.txt)
   # Hito N10: Wine and its prefix, and the Windows programs and their folder (kernel/wine-tree.sh).

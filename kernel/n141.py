@@ -12,6 +12,8 @@ What N14.1 asks of the image itself (that QEMU boots it alone is kernel/n14.sh w
 - **no Linux kernel**: no file of the boot partition or of the sealed disk is a Linux boot image
   (the `HdrS` of its setup header, or a kernel's own banner), and none has a kernel's name
   (vmlinuz, bzImage, /boot, /lib/modules, a .ko);
+- **no test's service**: no service of /etc/helix/services or services.d runs linux-check (mejora
+  9's and S1's tests');
 - **no account with a known password**: the sealed disk's accounts are the system's own, and none
   has a password at all (`!`); and the data volume has nobody: no account and no home;
 - **the same bytes every time**: with --first, the image's SHA-256 is kept in that file the first
@@ -150,6 +152,19 @@ def main(path, first_file):
     people = [a[0] for a in passwd if len(a) > 2 and a[2].isdigit() and int(a[2]) >= 1000]
     check("the sealed disk has no person's account, only the system's own", not people,
           f"({', '.join(people)})" if people else "")
+
+    # No test's service: every service of /etc/helix/services and services.d is the system's own,
+    # and none runs linux-check, the tests' program (mejora 9's, S1's).
+    services = []
+    for path, data in sealed["files"].items():
+        if path == "/etc/helix/services" or path.startswith("/etc/helix/services.d/"):
+            for line in data.decode("utf-8", "replace").splitlines():
+                words = line.split()
+                if words and not words[0].startswith("#"):
+                    services.append((path, words))
+    tests = [f"{w[0]} ({p})" for p, w in services if any(x.endswith("/linux-check") for x in w)]
+    check("no service of the sealed disk is a test's: none runs linux-check", not tests,
+          f"({', '.join(tests)})" if tests else f"({', '.join(w[0] for _, w in services)})")
 
     # The data volume: good, and with nobody.
     data = raw[HELIX_DATA]

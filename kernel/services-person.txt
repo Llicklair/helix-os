@@ -1,0 +1,6 @@
+# N14 (docs/nucleo.md): the services of /etc/helix/services in the image a person boots, which
+# are none. The services of mejora 9's tests (services.txt: eco, mira, latido and cae, which
+# falls on purpose and is started again for ever) and S1's (services.d/pruebas) are the test
+# machine's, not a person's: in N14's batch of 2026-12-10 they kept the emulated machine busy, and
+# the engine learned linux-check, N14.5's intruder, as a normal program of the machine. The
+# system's own services are in /etc/helix/services.d.
