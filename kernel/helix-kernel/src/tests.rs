@@ -282,6 +282,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_n17::run(&mut r);
         verdict(r)
     }
+    // Hito N18: the boot of the unification, two foreign drivers and two programs (kernel/n18.sh).
+    if crate::tests_n18::boot() {
+        arch::enable_interrupts();
+        crate::tests_n18::run(&mut r);
+        verdict(r)
+    }
     // ampliacion.md, H1: the boot of sound on HD Audio (kernel/h1.sh).
     if crate::tests_h1::boot() {
         arch::enable_interrupts();

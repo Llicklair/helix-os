@@ -399,11 +399,11 @@ def second(p, seconds, image=False, restart=False):
     while time.time() < end and not shell_seen.search("\n".join(serial_text(p).splitlines()[marks:])):
         time.sleep(5)
     typed_in_terminal(p, "linux-check intruso shadow &\n")
-    wait_for(p, "law: `linux-check` reading /etc/shadow BLOCKED", 180)
+    wait_for(p, "law: `linux-check` tried to read /etc/shadow ", 180)
     time.sleep(5)
     p.picture("-intruder")
     new = serial_text(p).splitlines()[marks:]
-    blocked = [line for line in new if "law: `linux-check` reading /etc/shadow BLOCKED" in line]
+    blocked = [line for line in new if "law: `linux-check` tried to read /etc/shadow " in line]
     shell = [line for line in new if shell_pid is not None and shell_seen.search(line)
              and "immune: not done" not in line]
     for line in blocked + shell:

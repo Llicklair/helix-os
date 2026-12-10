@@ -299,12 +299,7 @@ impl Stack {
         if self.ifaces.iter().any(|f| !f.link.out.is_empty() || !f.link.loopback.is_empty()) {
             return Some(0);
         }
-        let mut next = self
-            .ifaces
-            .iter()
-            .flat_map(|f| [f.dhcp.deadline(), f.link.arp_deadline()])
-            .flatten()
-            .min();
+        let mut next = self.ifaces.iter().flat_map(|f| [f.dhcp.deadline(), f.link.arp_deadline()]).flatten().min();
         for s in self.sockets.values() {
             if let Socket::Tcp(t) = s {
                 if t.plan().is_some() {
@@ -338,7 +333,8 @@ impl Stack {
                 }
             }
             self.output(now);
-            if self.ifaces.iter().any(|f| !f.link.out.is_empty()) || self.ifaces.iter().all(|f| f.link.loopback.is_empty())
+            if self.ifaces.iter().any(|f| !f.link.out.is_empty())
+                || self.ifaces.iter().all(|f| f.link.loopback.is_empty())
             {
                 break;
             }

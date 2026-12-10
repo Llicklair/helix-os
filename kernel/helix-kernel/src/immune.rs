@@ -285,12 +285,12 @@ pub fn ended(id: u64, p: Personality) {
 
 /// What the law says of `fact`, done by task `id` of personality `p`: if a rule forbids
 /// it, it is told and, while watching, the engine isolates the task.
-fn law(id: u64, fact: &Fact, p: Personality, what: core::fmt::Arguments) -> bool {
+fn law(id: u64, fact: &Fact, p: Personality) -> bool {
     let Some(policy) = (unsafe { &*LAW.get() }) else { return true };
     let Some(rule) = policy.check(fact) else { return true };
     LAW_BLOCKS.fetch_add(1, Ordering::Relaxed);
-    kprintln!("HELIX-KERNEL: law: `{}` {what} BLOCKED in the kernel by \"{}\"", fact.program(), rule.text);
-    // In the words `helix watch` wrote on Hélix Live, which the desktop reads (ui/apps.js, plain).
+    // In the words `helix watch` wrote on Hélix Live, which the desktop reads (ui/apps.js, plain),
+    // and the same on the serial port: the page shows the kernel's own sentence (N14.6).
     let (kind, object) = match fact {
         Fact::Read { path, .. } => ("read", String::from(*path)),
         Fact::Write { path, .. } => ("write", String::from(*path)),
@@ -298,6 +298,7 @@ fn law(id: u64, fact: &Fact, p: Personality, what: core::fmt::Arguments) -> bool
         Fact::Connect { port, .. } => ("connect", format!("{port}")),
     };
     let told = format!("`{}` tried to {kind} {object} — BLOCKED in the kernel by \"{}\"", fact.program(), rule.text);
+    kprintln!("HELIX-KERNEL: law: {told}");
     say(id, fact.program(), "blocked", told);
     if let Mode::Watching(engine) = mode(p) {
         let e = engine.impose_policy(id as u32, &rule.text, true);
@@ -309,12 +310,7 @@ fn law(id: u64, fact: &Fact, p: Personality, what: core::fmt::Arguments) -> bool
 /// Whether the law lets `name` (task `id`) send to `channel`. If not, the message never
 /// reaches it.
 pub fn law_allows(id: u64, name: &'static str, channel: u16) -> bool {
-    law(
-        id,
-        &Fact::Connect { program: name, port: channel },
-        Personality::Helix,
-        format_args!("sending to channel {channel}"),
-    )
+    law(id, &Fact::Connect { program: name, port: channel }, Personality::Helix)
 }
 
 /// Whether the law lets the Linux task `id` (`name`) connect to `port` (hito N15: a TCP
@@ -322,17 +318,13 @@ pub fn law_allows(id: u64, name: &'static str, channel: u16) -> bool {
 /// is told and, while watching, the engine isolates the task (R6). The law's `Fact::Connect`
 /// carries the destination port, as `law_allows_file` carries the path.
 pub fn law_allows_connect(id: u64, name: &'static str, port: u16) -> bool {
-    law(id, &Fact::Connect { program: name, port }, Personality::Linux, format_args!("connecting to port {port}"))
+    law(id, &Fact::Connect { program: name, port }, Personality::Linux)
 }
 
 /// Whether the law lets the Linux task `id` (`name`) open `path`, to read or to write.
 pub fn law_allows_file(id: u64, name: &'static str, path: &str, write: bool) -> bool {
-    let (fact, verb) = if write {
-        (Fact::Write { program: name, path }, "writing")
-    } else {
-        (Fact::Read { program: name, path }, "reading")
-    };
-    law(id, &fact, Personality::Linux, format_args!("{verb} {path}"))
+    let fact = if write { Fact::Write { program: name, path } } else { Fact::Read { program: name, path } };
+    law(id, &fact, Personality::Linux)
 }
 
 /// What the engine decided, done: told on the serial port, and the measure applied.

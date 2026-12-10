@@ -6,6 +6,9 @@
 //! Slot 0: requests from the kernel. Slot 1: answers to it. Slot 2: EVENTs to it, unasked, when
 //! a socket the kernel holds can do something else. Slot 3: the driver's READY, with its shared
 //! pages; a second READY means the driver was started again, and the old pages are let go.
+//! N18: slot 4, if the kernel gave it, is a second card's driver, the same way: the stack's
+//! second interface, from its first READY on. What the kernel is told of the network (R1) is the
+//! first card's.
 //! Its argument: a seed for the stack (initial sequence numbers, ports, DHCP's transaction).
 #![no_std]
 #![no_main]
@@ -30,6 +33,8 @@ const REQUESTS: u64 = 0;
 const ANSWERS: u64 = 1;
 const EVENTS: u64 = 2;
 const DRIVER: u64 = 3;
+/// N18: the second card's driver, if there is one.
+const SECOND_DRIVER: u64 = 4;
 
 /// A timer tick, in nanoseconds (the kernel's APIC timer: 0x8000 · 16 counts of QEMU's 1 GHz
 /// clock).
@@ -49,6 +54,93 @@ fn fail(why: &str) -> ! {
 struct Frames {
     base: usize,
     pages: u64,
+}
+
+/// A card: the slot its driver's READY comes on, its shared pages (None before the first READY of
+/// a second card), its address, and a frame the stack made that its send buffers had no room for.
+struct Card {
+    slot: u64,
+    frames: Option<Frames>,
+    mac: [u8; 6],
+    pending: Option<Vec<u8>>,
+}
+
+fn mac_of(frames: &Frames) -> [u8; 6] {
+    unsafe { core::slice::from_raw_parts((frames.base + control::MAC) as *const u8, 6) }.try_into().unwrap()
+}
+
+/// One pass over card `i`: its cable, a new READY of its driver, the frames that came in, and the
+/// stack's frames for it into its free send buffers. Whether there was anything to do.
+fn pass_card(stack: &mut Stack, cards: &mut Vec<Card>, i: usize, now: u64, message: &mut [u8; 64]) -> bool {
+    let mut work = false;
+    let card = &mut cards[i];
+    let got = try_receive(card.slot, message);
+    if got.len >= 0 {
+        if let Some((next, _)) = frames_from(&got, &message[..got.len as usize]) {
+            match card.frames.replace(next) {
+                Some(old) => {
+                    unmap(old.base as u64, old.pages);
+                }
+                // N18: the second card's first READY: the stack's interface `i`.
+                None => {
+                    card.mac = mac_of(&next);
+                    let n = stack.add_interface(card.mac, now);
+                    write(&alloc::format!("net: a second card, interface {n}"));
+                }
+            }
+            card.pending = None; // what was half sent went with the old driver
+        }
+        work = true;
+    } else if got.len == error::BAD_CAP && i > 0 {
+        // No second card: nothing to look at.
+        cards.truncate(i);
+        return false;
+    } else if got.len != error::AGAIN {
+        fail("net: the driver's channel is gone");
+    }
+    let Some(frames) = card.frames else { return work };
+    let iface = i;
+    // R1: the cable, as the driver sees it.
+    let carrier = link_of(&frames);
+    if carrier != stack.carrier_on(iface) {
+        stack.set_carrier_on(iface, carrier, now);
+        write(if carrier { "net: the cable is in" } else { "net: the cable is out" });
+        work = true;
+    }
+    // Frames that came in.
+    while let Some(e) = RX_READY.pop(frames.base) {
+        let (buffer, length) = (e >> 16, (e & 0xffff) as usize);
+        if buffer < proto::RX_BUFFERS && length <= proto::FRAME_MAX {
+            let at = frames.base + rx_buffer(buffer) + HEADER;
+            stack.receive_on(iface, unsafe { core::slice::from_raw_parts(at as *const u8, length) }, now);
+        }
+        RX_FREE.push(frames.base, buffer);
+        work = true;
+    }
+    work
+}
+
+/// The stack's frames for card `i`, into its driver's free send buffers.
+fn send_card(stack: &mut Stack, card: &mut Card, iface: usize, now: u64) -> bool {
+    let Some(frames) = card.frames else { return false };
+    let mut work = false;
+    loop {
+        let Some(frame) = card.pending.take().or_else(|| stack.poll_on(iface, now)) else { break };
+        work = true;
+        let Some(buffer) = TX_FREE.pop(frames.base) else {
+            card.pending = Some(frame); // all buffers with the device: on a later pass
+            break;
+        };
+        let length = frame.len().min(proto::FRAME_MAX);
+        let at = frames.base + tx_buffer(buffer) + HEADER;
+        unsafe { core::ptr::copy_nonoverlapping(frame.as_ptr(), at as *mut u8, length) };
+        if !TX_READY.push(frames.base, buffer << 16 | length as u32) {
+            TX_FREE.push(frames.base, buffer); // cannot happen: as many entries as buffers
+            card.pending = Some(frame);
+            break;
+        }
+    }
+    work
 }
 
 fn errno_of(e: Error) -> i64 {
@@ -143,7 +235,8 @@ fn serve(stack: &mut Stack, held: &mut Held, r: &Request, now: u64) -> Answer {
             stack.down();
             Ok(0)
         }
-        op::CONFIG => match stack.config() {
+        // N18: the handle says which card (0, the first, as before).
+        op::CONFIG => match stack.config_on(r.handle as usize) {
             Some(c) => {
                 for (i, ip) in [c.address, c.netmask, c.gateway, c.dns].iter().enumerate() {
                     data[i * 4..i * 4 + 4].copy_from_slice(ip);
@@ -258,61 +351,40 @@ pub extern "C" fn _start(seed: u64) -> ! {
     if got.len < 0 {
         fail("net: no driver");
     }
-    let Some((first, number)) = frames_from(&got, &message[..got.len as usize]) else {
+    let Some((first, _)) = frames_from(&got, &message[..got.len as usize]) else {
         fail("net: the driver's READY is wrong")
     };
-    let mut frames = first;
-    let mac: [u8; 6] =
-        unsafe { core::slice::from_raw_parts((frames.base + control::MAC) as *const u8, 6) }.try_into().unwrap();
+    let mac = mac_of(&first);
     let mut stack = Stack::new(mac, seed);
+    let mut cards = alloc::vec![
+        Card { slot: DRIVER, frames: Some(first), mac, pending: None },
+        Card { slot: SECOND_DRIVER, frames: None, mac: [0; 6], pending: None },
+    ];
     let mut held = Held { told: BTreeMap::new() };
-    let mut pending: Option<Vec<u8>> = None;
     write("net: ready");
-    let _ = number;
     // R1: what the kernel was told last, and when.
     let mut told: Option<proto::State> = None;
     let mut told_at = 0u64;
     loop {
         let now = now_ms();
         let mut work = false;
-        // R1: the cable, as the driver sees it; and the kernel told of any change (of the
-        // counters, at most every 2 s).
-        let carrier = link_of(&frames);
-        if carrier != stack.carrier() {
-            stack.set_carrier(carrier, now);
-            write(if carrier { "net: the cable is in" } else { "net: the cable is out" });
-            work = true;
+        // Each card: its cable, its driver started again, and the frames that came in.
+        let mut i = 0;
+        while i < cards.len() {
+            work |= pass_card(&mut stack, &mut cards, i, now, &mut message);
+            i += 1;
         }
-        let state = state_of(&stack, &frames, mac);
-        let changed = told.is_none_or(|t| {
-            (t.link, t.on, t.address, t.mask, t.gateway, t.dns)
-                != (state.link, state.on, state.address, state.mask, state.gateway, state.dns)
-        });
-        if (changed || (told != Some(state) && now >= told_at + 2000)) && send(EVENTS, &state.encode()) == 0 {
-            told = Some(state);
-            told_at = now;
-        }
-        // The driver started again: its new pages.
-        let got = try_receive(DRIVER, &mut message);
-        if got.len >= 0 {
-            if let Some((next, _)) = frames_from(&got, &message[..got.len as usize]) {
-                unmap(frames.base as u64, frames.pages);
-                frames = next;
-                pending = None; // what was half sent went with the old driver
+        // R1: the kernel told of any change of the first card (of the counters, at most every 2 s).
+        if let Some(frames) = cards[0].frames {
+            let state = state_of(&stack, &frames, cards[0].mac);
+            let changed = told.is_none_or(|t| {
+                (t.link, t.on, t.address, t.mask, t.gateway, t.dns)
+                    != (state.link, state.on, state.address, state.mask, state.gateway, state.dns)
+            });
+            if (changed || (told != Some(state) && now >= told_at + 2000)) && send(EVENTS, &state.encode()) == 0 {
+                told = Some(state);
+                told_at = now;
             }
-            work = true;
-        } else if got.len != error::AGAIN {
-            fail("net: the driver's channel is gone");
-        }
-        // Frames that came in.
-        while let Some(e) = RX_READY.pop(frames.base) {
-            let (buffer, length) = (e >> 16, (e & 0xffff) as usize);
-            if buffer < proto::RX_BUFFERS && length <= proto::FRAME_MAX {
-                let at = frames.base + rx_buffer(buffer) + HEADER;
-                stack.receive(unsafe { core::slice::from_raw_parts(at as *const u8, length) }, now);
-            }
-            RX_FREE.push(frames.base, buffer);
-            work = true;
         }
         // The kernel's requests: a few a pass, so that frames are not kept waiting.
         for _ in 0..16 {
@@ -327,22 +399,9 @@ pub extern "C" fn _start(seed: u64) -> ! {
                 yield_now(); // the kernel takes answers as they come
             }
         }
-        // Frames to send, into the driver's free send buffers.
-        loop {
-            let Some(frame) = pending.take().or_else(|| stack.poll(now)) else { break };
-            work = true;
-            let Some(buffer) = TX_FREE.pop(frames.base) else {
-                pending = Some(frame); // all buffers with the device: on a later pass
-                break;
-            };
-            let length = frame.len().min(proto::FRAME_MAX);
-            let at = frames.base + tx_buffer(buffer) + HEADER;
-            unsafe { core::ptr::copy_nonoverlapping(frame.as_ptr(), at as *mut u8, length) };
-            if !TX_READY.push(frames.base, buffer << 16 | length as u32) {
-                TX_FREE.push(frames.base, buffer); // cannot happen: as many entries as buffers
-                pending = Some(frame);
-                break;
-            }
+        // Frames to send, each by its card.
+        for (iface, card) in cards.iter_mut().enumerate() {
+            work |= send_card(&mut stack, card, iface, now);
         }
         if held.tell(&stack) {
             work = true;

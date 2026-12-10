@@ -73,7 +73,7 @@ const KO_AT: u64 = 0x20_0000_0000;
 
 /// Whether this boot runs QEMU's virtio-net with NetKVM (N17).
 pub fn windows_driver_wanted() -> bool {
-    crate::files::get("ndiskpi").is_some() || crate::files::get("n17.boot").is_some()
+    ["ndiskpi", "n17.boot", "n18.boot"].iter().any(|f| crate::files::get(f).is_some())
 }
 
 /// Which driver of somebody else's a card has: Linux's (N16) or Windows's (N17).
@@ -145,23 +145,33 @@ enum Slot {
     Abandoned { tag: u32 },
 }
 
-struct Net {
+/// A network card and its driver (N18: there can be two).
+struct Card {
     device: u16,
     /// The driver's two channels: the kernel sends it nothing (it only has its device and the
     /// stack's channel), but the keeper needs them to start it again with the same capabilities.
     driver_to_stack: u16,
     /// The kernel to the driver: FAIL_AFTER (R1).
     control: u16,
+    driver: u64,
+    restarts: u64,
+    /// How the last driver to end ended.
+    stopped: Option<Ending>,
+}
+
+/// The most cards the stack takes: its driver slots (3 and 4, helix-user/src/bin/net.rs).
+const MOST_CARDS: usize = 2;
+
+struct Net {
+    /// The first is the one programs see (R1's state, /sys/class/net); a packet leaves by the one
+    /// whose subnet has its destination (helix-net).
+    cards: Vec<Card>,
     /// The kernel's three channels with the stack.
     to_stack: u16,
     answers: u16,
     events: u16,
-    driver: u64,
     stack: u64,
     keeper: u64,
-    restarts: u64,
-    /// How the last driver to end ended.
-    stopped: Option<Ending>,
     slots: [Slot; SLOTS],
     frames: [[u64; SLOT_PAGES as usize]; SLOTS],
     next_tag: u32,
@@ -191,14 +201,22 @@ fn channel() -> Result<u16, &'static str> {
 /// The NIC on the PCI bus: a virtio-net, or else a card of the e1000 family (D2); None when
 /// there is none (the normal boots).
 pub fn find_device() -> Option<u16> {
-    pci::init();
-    pci::find(VIRTIO_VENDOR, VIRTIO_NET)
-        .or_else(|| E1000_CARDS.iter().find_map(|&card| pci::find(INTEL, card)))
-        .or_else(|| pci::find(REALTEK, RTL8139))
+    find_devices().first().copied()
 }
 
-fn spawn_driver(n: &Net, arg: u64) -> Result<u64, &'static str> {
-    spawn_driver_with(n.driver_to_stack, n.device, n.control, arg)
+/// N18: every NIC the network takes, in that order (a virtio-net, one of the e1000 family, the
+/// RTL8139), at most MOST_CARDS.
+pub fn find_devices() -> Vec<u16> {
+    pci::init();
+    let mut found: Vec<u16> = pci::find(VIRTIO_VENDOR, VIRTIO_NET).into_iter().collect();
+    found.extend(E1000_CARDS.iter().find_map(|&card| pci::find(INTEL, card)));
+    found.extend(pci::find(REALTEK, RTL8139));
+    found.truncate(MOST_CARDS);
+    found
+}
+
+fn spawn_driver(c: &Card, arg: u64) -> Result<u64, &'static str> {
+    spawn_driver_with(c.driver_to_stack, c.device, c.control, arg)
 }
 
 /// A network card's driver, with `net`'s channel, its card and the kernel's control channel; for a
@@ -308,12 +326,17 @@ pub fn rogue() -> Result<Option<Ending>, &'static str> {
 /// R1: the driver stops after `count` more frames handed to its device, now (the kernel's
 /// FAIL_AFTER message on its control channel). False with no network, or a full channel.
 pub fn fail_after_now(count: u32) -> bool {
-    let Some(n) = net() else { return false };
+    fail_after_now_on(0, count)
+}
+
+/// N18: the same, to card `card`'s driver.
+pub fn fail_after_now_on(card: usize, count: u32) -> bool {
+    let Some(c) = net().and_then(|n| n.cards.get(card)) else { return false };
     let data = protocol::fail_after(count);
     let mut message = Message { len: data.len(), data: [0; MESSAGE], from: 0, cap: None, grant: None };
     message.data[..data.len()].copy_from_slice(&data);
-    let pushed = ipc::push(n.control, message);
-    sched::wake(n.control);
+    let pushed = ipc::push(c.control, message);
+    sched::wake(c.control);
     pushed
 }
 
@@ -328,10 +351,11 @@ pub fn start() -> Result<(), &'static str> {
     if net().is_some() {
         return Err("started already");
     }
-    let Some(device) = find_device() else {
+    let devices = find_devices();
+    if devices.is_empty() {
         kprintln!("HELIX-KERNEL: net: no network card (virtio-net, e1000 or RTL8139) on the PCI bus; no network");
         return Ok(());
-    };
+    }
     let mut frames = [[0u64; SLOT_PAGES as usize]; SLOTS];
     for slot in frames.iter_mut() {
         for frame in slot.iter_mut() {
@@ -339,18 +363,18 @@ pub fn start() -> Result<(), &'static str> {
             unsafe { core::ptr::write_bytes(memory::virt(*frame), 0, PAGE as usize) };
         }
     }
+    let mut cards = Vec::new();
+    for device in devices {
+        let (driver_to_stack, control) = (channel()?, channel()?);
+        cards.push(Card { device, driver_to_stack, control, driver: 0, restarts: 0, stopped: None });
+    }
     let mut n = Net {
-        device,
-        driver_to_stack: channel()?,
-        control: channel()?,
+        cards,
         to_stack: channel()?,
         answers: channel()?,
         events: channel()?,
-        driver: 0,
         stack: 0,
         keeper: 0,
-        restarts: 0,
-        stopped: None,
         slots: [Slot::Free; SLOTS],
         frames,
         next_tag: 1,
@@ -358,7 +382,23 @@ pub fn start() -> Result<(), &'static str> {
         waiters: BTreeMap::new(),
         up: false,
     };
-    n.driver = spawn_driver(&n, driver_arg(0, fail_after()))?;
+    // A card whose driver does not start (N18.5: the seal would not give its file) is left out,
+    // and the network goes on with the others; with none, it does not start.
+    let mut first_error = None;
+    n.cards.retain_mut(|c| match spawn_driver(c, driver_arg(0, fail_after())) {
+        Ok(id) => {
+            c.driver = id;
+            true
+        }
+        Err(why) => {
+            kprintln!("HELIX-KERNEL: net: the driver of card (device {}) did not start: {why}", c.device);
+            first_error.get_or_insert(why);
+            false
+        }
+    });
+    if n.cards.is_empty() {
+        return Err(first_error.unwrap_or("no card"));
+    }
     // The transfer slots, the kernel's pages, in the stack's half: it reads what is sent there
     // and writes what it receives. Borrowed: not the stack's to free.
     let mut pages = Vec::new();
@@ -367,50 +407,64 @@ pub fn start() -> Result<(), &'static str> {
             pages.push((protocol::slot_at(s) + p as u64 * PAGE, frame, USER | WRITABLE | NO_EXECUTE | BORROWED));
         }
     }
-    n.stack = task::spawn_with(
-        "net",
-        programs::NET,
-        crate::arch::cycles(), // a seed
-        false,
-        &[
-            Cap { channel: n.to_stack, rights: RECEIVE },
-            Cap { channel: n.answers, rights: SEND },
-            Cap { channel: n.events, rights: SEND },
-            Cap { channel: n.driver_to_stack, rights: RECEIVE },
-        ],
-        &pages,
-    )?;
-    let driver = n.driver;
+    // Its slot 3 is the first card's driver, and slot 4 the second's (N18).
+    let mut caps = alloc::vec![
+        Cap { channel: n.to_stack, rights: RECEIVE },
+        Cap { channel: n.answers, rights: SEND },
+        Cap { channel: n.events, rights: SEND },
+    ];
+    caps.extend(n.cards.iter().map(|c| Cap { channel: c.driver_to_stack, rights: RECEIVE }));
+    n.stack = task::spawn_with("net", programs::NET, crate::arch::cycles() /* a seed */, false, &caps, &pages)?;
+    if n.cards.len() > 1 {
+        kprintln!("HELIX-KERNEL: net: {} cards, each with its driver: {:?}", n.cards.len(), drivers_of(&n));
+    }
+    let drivers: Vec<u64> = n.cards.iter().map(|c| c.driver).collect();
     ANSWERS.store(n.answers, Ordering::Relaxed);
     EVENTS.store(n.events, Ordering::Relaxed);
     without_interrupts(|| unsafe { *NET.get() = Some(n) });
     let keeper = sched::spawn_kernel("net keeper", keeper, 0, false).ok_or("no thread for the keeper")?;
     without_interrupts(|| net().unwrap().keeper = keeper);
-    sched::keep(driver, keeper);
+    for driver in drivers {
+        sched::keep(driver, keeper);
+    }
     Ok(())
 }
 
-/// The keeper: whenever the driver has ended, its device stops reaching memory, and a new one
-/// starts with the next start number (R1). The stack keeps running and gets a new READY.
+/// Each card's driver's name, in order.
+fn drivers_of(n: &Net) -> Vec<&'static str> {
+    n.cards.iter().map(|c| driver_program(c.device).map_or_else(foreign_name, |(name, _)| name)).collect()
+}
+
+/// The keeper: whenever a card's driver has ended, its device stops reaching memory, and a new
+/// one starts with the next start number (R1). The stack keeps running and gets a new READY; the
+/// other card (N18) is not touched.
 extern "sysv64" fn keeper(_: u64) -> ! {
     loop {
         let n = net().expect("the network is started");
-        if !sched::running(n.driver) {
-            pci::stop(n.device);
-            let ending = sched::reap(n.driver);
+        let keeper = n.keeper;
+        let two = n.cards.len() > 1;
+        for (i, c) in n.cards.iter_mut().enumerate() {
+            if sched::running(c.driver) {
+                continue;
+            }
+            pci::stop(c.device);
+            let ending = sched::reap(c.driver);
             let number = without_interrupts(|| {
-                n.stopped = ending;
-                n.restarts += 1;
-                n.restarts
+                c.stopped = ending;
+                c.restarts += 1;
+                c.restarts
             });
+            let which = if two { alloc::format!(" of card {i}") } else { alloc::string::String::new() };
             // The restart carries no FAIL_AFTER: the download that was cut finishes this time.
-            match spawn_driver(n, driver_arg(number, 0)) {
+            match spawn_driver(c, driver_arg(number, 0)) {
                 Ok(id) => {
-                    without_interrupts(|| n.driver = id);
-                    sched::keep(id, n.keeper);
-                    kprintln!("HELIX-KERNEL: net: the driver ended ({ending:?}); started again (start {number})");
+                    without_interrupts(|| c.driver = id);
+                    sched::keep(id, keeper);
+                    kprintln!(
+                        "HELIX-KERNEL: net: the driver{which} ended ({ending:?}); started again (start {number})"
+                    );
                 }
-                Err(why) => kprintln!("HELIX-KERNEL: net: the driver ended and cannot start again: {why}"),
+                Err(why) => kprintln!("HELIX-KERNEL: net: the driver{which} ended and cannot start again: {why}"),
             }
         }
         sched::sleep(2000);
@@ -438,7 +492,20 @@ pub fn started() -> bool {
 
 /// The network card's driver's name, once the network is started (ampliacion.md, A1).
 pub fn driver_name() -> Option<&'static str> {
-    net().map(|n| driver_program(n.device).map_or_else(foreign_name, |(name, _)| name))
+    net().map(|n| drivers_of(n)[0])
+}
+
+/// N18: how many cards the network has (0 before it starts).
+pub fn cards() -> usize {
+    net().map_or(0, |n| n.cards.len())
+}
+
+/// N18: card `card`'s driver: its task, its name, the times it was started again and how the
+/// last one ended.
+pub fn card(card: usize) -> Option<(u64, &'static str, u64, Option<Ending>)> {
+    let n = net()?;
+    let name = *drivers_of(n).get(card)?;
+    without_interrupts(|| n.cards.get(card).map(|c| (c.driver, name, c.restarts, c.stopped)))
 }
 
 /// What `config` said last (ampliacion.md, A1: /proc/helix/net, read where nothing may wait).
@@ -450,12 +517,12 @@ pub fn last_config() -> Option<Config> {
 
 /// (times the driver was started again, how the last one ended).
 pub fn restarts() -> (u64, Option<Ending>) {
-    without_interrupts(|| net().map_or((0, None), |n| (n.restarts, n.stopped)))
+    without_interrupts(|| net().map_or((0, None), |n| (n.cards[0].restarts, n.cards[0].stopped)))
 }
 
 /// The tasks: (driver, stack).
 pub fn tasks() -> (u64, u64) {
-    net().map_or((0, 0), |n| (n.driver, n.stack))
+    net().map_or((0, 0), |n| (n.cards[0].driver, n.stack))
 }
 
 /// R1: the network's state, as the stack last said it; None before it has (or with no card).
@@ -599,7 +666,14 @@ pub type Config = ([u8; 4], [u8; 4], [u8; 4], [u8; 4], u32);
 
 /// What DHCP gave, or None before it has. From a kernel thread.
 pub fn config() -> Option<Config> {
-    let (result, slot) = call(request(op::CONFIG, 0, [0; 4], 0, 0)).ok()?;
+    let config = config_on(0)?;
+    without_interrupts(|| unsafe { *LAST_CONFIG.get() = Some(config) });
+    Some(config)
+}
+
+/// N18: what card `card`'s DHCP gave (the request's handle says which), or None before it has.
+pub fn config_on(card: usize) -> Option<Config> {
+    let (result, slot) = call(request(op::CONFIG, card as u32, [0; 4], 0, 0)).ok()?;
     if result < 0 {
         free(slot);
         return None;
@@ -608,9 +682,7 @@ pub fn config() -> Option<Config> {
     data(slot, &mut cfg);
     free(slot);
     let four = |i: usize| [cfg[i], cfg[i + 1], cfg[i + 2], cfg[i + 3]];
-    let config = (four(0), four(4), four(8), four(12), u32::from_le_bytes([cfg[16], cfg[17], cfg[18], cfg[19]]));
-    without_interrupts(|| unsafe { *LAST_CONFIG.get() = Some(config) });
-    Some(config)
+    Some((four(0), four(4), four(8), four(12), u32::from_le_bytes([cfg[16], cfg[17], cfg[18], cfg[19]])))
 }
 
 /// Whether the kernel takes the messages sent to `channel` (the stack's answers). In line, on
