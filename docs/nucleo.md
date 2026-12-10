@@ -3773,6 +3773,37 @@ W2); NDIS 5 y anteriores; la parte de protocolo de NetKVM (`NdisRegisterProtocol
 de reserva para la conmutación), que se le da para que cargue pero no se usa; el hardware de
 verdad.
 
+**Al construirlo** (2026-12-10), lo que se decidió por el camino, con lo que se vio:
+- **De dónde sale el driver.** El mismo `netkvm.sys` (SHA-256 `d97f7017…`) está en el MSI de las
+  herramientas de invitado de `virtio-win` 0.1.302 (4,9 MB, `FILE_netkvm_w10_amd64.sys`), y
+  `kernel/run.sh` baja ese MSI con su SHA-256 en vez de la ISO de 877 MB. El fichero es byte a
+  byte el de la ISO.
+- **Qué hace NetKVM con NDIS** se sacó de su código fuente (`kvm-guest-drivers-windows`, para
+  leerlo; lo que corre es el binario) y se comprobó contra el binario. Su `DriverEntry` registra,
+  además del miniport, un dispositivo de control y un protocolo, y falla si alguno no se registra:
+  se registran, y nada se ata al protocolo. Su traza (WPP) llama a `WmiTraceMessage`, que busca con
+  `MmGetSystemRoutineAddress`, sin mirar si la encontró: se le da una que no hace nada.
+- **NetKVM lee la hora en `KUSER_SHARED_DATA`**, la página que el núcleo de Windows comparte con
+  todos sus drivers en `0xfffff780_00000000`, directamente, en nueve sitios de su código. El
+  núcleo de Hélix se la da a `ndiskpi`, y solo a él: una entrada de nivel superior de su espacio
+  (la 495, que el núcleo no usa) con esa página abierta al anillo 3 (`memory::map_windows_page`).
+  `ndiskpi` escribe en ella la hora en cada vuelta. La otra salida era reescribir esas nueve
+  instrucciones del driver, y eso sería tocarlo.
+- **La configuración**: `ndiskpi` contesta como un anfitrión que quiere el camino sencillo:
+  `FastInit` 0 (todos los búferes de recepción al arrancar, sin el hilo propio que si no los
+  pide; `PsCreateSystemThread` se le niega), sin RSS, RSC ni USO. Las demás claves no están, y el
+  driver se queda con lo suyo. A NetKVM, NDIS se le dice 6.30.
+- **La tarjeta**: sus BAR de memoria, ya mapeadas, en la dirección que les dio el firmware, y una
+  interrupción de línea (nunca llega: su ISR y su DPC se llaman en cada vuelta, como en N15 y N16).
+  Después de `MiniportInitializeEx` y `MiniportRestart`, el filtro de paquetes
+  (`OID_GEN_CURRENT_PACKET_FILTER`): sin él NetKVM tira todo lo que recibe.
+- **Las estructuras.** Las páginas de la documentación de `NET_BUFFER_LIST`, `NET_BUFFER` y del
+  contexto de una lista no muestran que el WDK alinea a 16 bytes sus campos reservados
+  (`DECLSPEC_ALIGN`): en `NET_BUFFER_LIST` eso mueve 8 bytes todo lo que va después de
+  `NdisPoolHandle`. NetKVM escribe el `SourceHandle` de una lista en 0x78, no en el 0x70 de la
+  página. `layout.py` lo arregla, con su porqué, y una prueba comprueba los desplazamientos que
+  usa NetKVM.
+
 ## Mejora 13 · varios núcleos de la CPU, con un cerrojo grande (fijada el 2026-11-06, antes de escribir el código)
 
 Hoy el núcleo corre en una sola CPU, y está hecho para eso:
