@@ -783,6 +783,15 @@ impl Stack {
         }
     }
 
+    /// What `recv` would give, left to be received (MSG_PEEK, N18).
+    pub fn peek(&self, h: Handle, buf: &mut [u8]) -> Result<usize, Error> {
+        match self.sockets.get(&h.0) {
+            Some(Socket::Tcp(t)) => t.peek(buf),
+            Some(Socket::Listen(_)) => Err(Error::NotConnected),
+            _ => Err(Error::InvalidInput),
+        }
+    }
+
     /// Sends a FIN once the queued data is out; receiving goes on.
     pub fn shutdown_write(&mut self, h: Handle, _now_ms: u64) -> Result<(), Error> {
         match self.sockets.get_mut(&h.0) {
@@ -905,6 +914,15 @@ impl Stack {
         let n = data.len().min(buf.len());
         buf[..n].copy_from_slice(&data[..n]);
         Ok((n, ip, port))
+    }
+
+    /// What `udp_recv_from` would give, left in the queue (MSG_PEEK, N18).
+    pub fn udp_peek_from(&self, h: Handle, buf: &mut [u8]) -> Result<(usize, Ip, u16), Error> {
+        let Some(Socket::Udp(u)) = self.sockets.get(&h.0) else { return Err(Error::InvalidInput) };
+        let (ip, port, data) = u.queue.front().ok_or(Error::WouldBlock)?;
+        let n = data.len().min(buf.len());
+        buf[..n].copy_from_slice(&data[..n]);
+        Ok((n, *ip, *port))
     }
 
     // Raw ICMP.

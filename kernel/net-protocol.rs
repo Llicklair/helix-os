@@ -213,6 +213,11 @@ pub mod op {
     /// ampliacion.md, R1: the network off: nothing is sent from now on, and the address goes.
     /// Answer 0.
     pub const DOWN: u8 = 18;
+    /// N18: RECV with MSG_PEEK: the bytes stay to be received (Wine's server peeks one byte of
+    /// every socket that becomes readable, to tell data from the end). Answer as RECV.
+    pub const PEEK: u8 = 19;
+    /// RECV_FROM with MSG_PEEK: the datagram stays. Answer as RECV_FROM.
+    pub const PEEK_FROM: u8 = 20;
 }
 
 /// ampliacion.md, R1: from `net` to the kernel, unasked, when it changes (and every few

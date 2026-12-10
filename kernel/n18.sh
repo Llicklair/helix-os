@@ -89,7 +89,9 @@ if [ -f "$OUT/n16/${N16_IMAGE_DEB:-none}" ] && [ -f "$OUT/n16/${N16_DEB:-none}" 
   cp -a "$OUT"/n13-root/usr/lib/x86_64-linux-gnu/lib{gssapi_krb5,krb5,k5crypto,krb5support,com_err,keyutils}.so* \
     "$R/usr/lib/x86_64-linux-gnu/"
   python3 /k/n15.py cpio "$R" /k/n18-init.sh /tmp/n18-extra.cpio > /dev/null
-  { gzip -1 -c "$OUT/disk.cpio"; cat /tmp/n18-extra.cpio; } > /tmp/n18-linux.cpio
+  # The plain archive first: Linux takes one only at a multiple of 4 bytes, and a gzip stream's
+  # length is not (the first try: "invalid magic at start of compressed archive").
+  { cat /tmp/n18-extra.cpio; gzip -1 -c "$OUT/disk.cpio"; } > /tmp/n18-linux.cpio
   cp /usr/share/OVMF/OVMF_VARS_4M.fd /tmp/vars-n18-linux.fd
   timeout "$LIMIT" qemu-system-x86_64 -machine q35 -cpu max,-smap -m 2048 -no-reboot \
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \

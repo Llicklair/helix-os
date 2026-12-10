@@ -262,6 +262,7 @@ fn serve(stack: &mut Stack, held: &mut Held, r: &Request, now: u64) -> Answer {
         }),
         op::SEND => stack.send(h, &data[..len], now).map(|n| n as i64),
         op::RECV => stack.recv(h, &mut data[..len]).map(|n| n as i64),
+        op::PEEK => stack.peek(h, &mut data[..len]).map(|n| n as i64),
         op::UDP_BIND => stack.udp_bind(r.port).map(|n| {
             held.add(n);
             a.port = stack.local(n).map_or(0, |(_, p)| p);
@@ -269,6 +270,10 @@ fn serve(stack: &mut Stack, held: &mut Held, r: &Request, now: u64) -> Answer {
         }),
         op::SEND_TO => stack.udp_send_to(h, r.ip, r.port, &data[..len], now).map(|n| n as i64),
         op::RECV_FROM => stack.udp_recv_from(h, &mut data[..len]).map(|(n, ip, port)| {
+            (a.peer_ip, a.peer_port) = (ip, port);
+            n as i64
+        }),
+        op::PEEK_FROM => stack.udp_peek_from(h, &mut data[..len]).map(|(n, ip, port)| {
             (a.peer_ip, a.peer_port) = (ip, port);
             n as i64
         }),

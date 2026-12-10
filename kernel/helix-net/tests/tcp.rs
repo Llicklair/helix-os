@@ -414,3 +414,42 @@ fn a_connection_through_the_gateway_uses_its_mac() {
     assert_eq!(&tcp[20..24], &[2, 4, 0x05, 0xb4], "MSS 1460");
     assert!(net.sent_since(0, now).iter().all(|k| !matches!(k, Kind::Arp { tpa: [93, ..], .. })));
 }
+
+/// N18: what Wine's server does on every socket that becomes readable, a peek of one byte (to
+/// tell data from the end), takes nothing: the reader gets every byte, the last ones (with the
+/// server's FIN) too, and the end only after them.
+#[test]
+fn a_peek_takes_nothing() {
+    let mut net = Net::new(2);
+    net.bring_up();
+    let (c, s, _) = connect(&mut net, 80);
+    let data = pattern(200_000, 9);
+    let mut a = Pump::new(s, data.clone());
+    let mut got = Vec::new();
+    let mut peeks = 0;
+    let mut end = false;
+    assert!(net.run_until(20_000, |n| {
+        let now = n.now;
+        a.work(&mut n.stacks[1], now);
+        let mut one = [0u8; 1];
+        match n.stacks[0].peek(c, &mut one) {
+            Ok(1) => {
+                peeks += 1;
+                // The byte peeked is the next one received.
+                let mut buf = [0u8; 3000];
+                let k = n.stacks[0].recv(c, &mut buf).unwrap();
+                assert_eq!(buf[0], one[0]);
+                got.extend_from_slice(&buf[..k]);
+            }
+            Ok(0) => end = true,
+            Ok(_) => unreachable!(),
+            Err(Error::WouldBlock) => {}
+            Err(e) => panic!("peek: {e:?}"),
+        }
+        end
+    }));
+    assert!(peeks > 10);
+    assert_eq!(got, data, "every byte, the last ones too");
+    let mut buf = [0u8; 8];
+    assert_eq!(net.stacks[0].recv(c, &mut buf), Ok(0), "and the end after them");
+}

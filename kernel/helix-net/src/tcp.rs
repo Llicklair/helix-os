@@ -818,6 +818,24 @@ impl Tcb {
         }
     }
 
+    /// What `recv` would give, left where it is (MSG_PEEK). An error stays pending for `recv`.
+    pub(crate) fn peek(&self, buf: &mut [u8]) -> Result<usize, Error> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let n = self.recv.peek(0, buf);
+        if n > 0 {
+            return Ok(n);
+        }
+        if let Some(e) = self.error {
+            return Err(e);
+        }
+        if self.fin_received || self.state == State::Closed {
+            return Ok(0);
+        }
+        Err(Error::WouldBlock)
+    }
+
     pub(crate) fn recv(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
         if buf.is_empty() {
             return Ok(0);

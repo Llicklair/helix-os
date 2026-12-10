@@ -1883,8 +1883,13 @@ fn net_recv_now(
     };
     let room: u64 = buffers.iter().map(|&(_, len)| len).sum();
     let want = (room as usize).min(netproto::SLOT_BYTES);
+    // MSG_PEEK: the bytes stay in the stack, to be received (Wine's server peeks one byte of
+    // every socket that becomes readable: consumed, N18 lost them). A raw ICMP socket has no peek.
+    let peek = flags & MSG_PEEK != 0;
     let op = match kind {
+        NetKind::Tcp if peek => netop::PEEK,
         NetKind::Tcp => netop::RECV,
+        NetKind::Udp if peek => netop::PEEK_FROM,
         NetKind::Udp => netop::RECV_FROM,
         NetKind::Icmp => netop::ICMP_RECV,
     };
