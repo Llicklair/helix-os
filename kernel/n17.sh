@@ -41,7 +41,8 @@ said "asks for what ndiskpi does not give: NDIS.SYS!NdisMSleeq" || bad "W2: ndis
 said "DriverEntry gave 0x0" || bad "the driver's DriverEntry failed, or never ran"
 said "MiniportInitializeEx gave 0x0" || bad "the driver did not start on its card"
 said "the card's address is $MAC" || bad "the driver did not give the card's address ($MAC)"
-said "the card has its link" || bad "the driver never said its link was up"
+# Its link: up from the start (its general attributes), or later (NDIS_STATUS_LINK_STATE).
+said "its link up\|the card has its link" || bad "the driver never said its link was up"
 said "N17.3 isolated: what is not its card's: PASS" || bad "W3: ndiskpi read past its card's registers and was not stopped"
 said "N17.3 isolated: PASS" || bad "ndiskpi did not keep running"
 said "N17.5 the immune system learns it and judges it: PASS" || bad "W5: the immune system did not learn ndiskpi, or judged it above log"
