@@ -98,7 +98,15 @@ pub fn left() -> u64 {
 /// takes 10 calls in a row and 0.5 %, `limit` 30 and `isolate` 60: an attack is sustained (a
 /// reverse shell's sequence again and again), a desktop's blip is not.
 fn settings() -> Settings {
-    Settings { evidence: [1, 10, 30, 60], false_rate: [0.05, 0.005, 0.001, 0.0005], ..Settings::default() }
+    // A first boot learns two minutes: too few traces for these rates, so the thresholds are
+    // widened past the largest peak seen (docs/nucleo.md, N14: fs and virtio-blk were limited for
+    // a tenth of a bit above it).
+    Settings {
+        evidence: [1, 10, 30, 60],
+        false_rate: [0.05, 0.005, 0.001, 0.0005],
+        widen_when_few: true,
+        ..Settings::default()
+    }
 }
 
 /// In the person's boot, before the system's services: watch with what was learned, or learn.

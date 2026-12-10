@@ -35,6 +35,10 @@ pub struct Settings {
     pub folds: usize,
     /// Syscalls from which a program is judged by its own model.
     pub min_experience: u64,
+    /// Widen a level's threshold when the held-out processes are too few for its false rate
+    /// ([`Thresholds::calibrate_with`]). Off by default (the lab's evaluations).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub widen_when_few: bool,
 }
 
 impl Default for Settings {
@@ -49,6 +53,7 @@ impl Default for Settings {
             floor: Thresholds::FLOOR,
             folds: 5,
             min_experience: 2_000,
+            widen_when_few: false,
         }
     }
 }
@@ -93,7 +98,13 @@ pub fn train_and_calibrate(
             }
         }
     }
-    let thresholds = Thresholds::calibrate(&peaks, settings.evidence, settings.false_rate, settings.floor);
+    let thresholds = Thresholds::calibrate_with(
+        &peaks,
+        settings.evidence,
+        settings.false_rate,
+        settings.floor,
+        settings.widen_when_few,
+    );
 
     let mut profile = new_profile(abi, settings);
     for &(program, trace) in traces {
@@ -115,7 +126,13 @@ pub fn calibrate_held_out(profile: &Profile, settings: &Settings, held_out: &[Tr
             Scorer::sustained_peaks(profile.model_for(program).0, settings.window, trace, settings.evidence)
         })
         .collect();
-    let thresholds = Thresholds::calibrate(&peaks, settings.evidence, settings.false_rate, settings.floor);
+    let thresholds = Thresholds::calibrate_with(
+        &peaks,
+        settings.evidence,
+        settings.false_rate,
+        settings.floor,
+        settings.widen_when_few,
+    );
     Calibration { thresholds, processes: peaks.len() }
 }
 
