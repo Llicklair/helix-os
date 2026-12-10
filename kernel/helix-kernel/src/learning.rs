@@ -156,7 +156,7 @@ extern "sysv64" fn keeper(_: u64) -> ! {
             Ok(traces) => {
                 kprintln!(
                     "HELIX-IMMUNE: {p:?}: learned {calls} calls in {traces} traces{}; watching",
-                    if full { " (the budget was reached)" } else { "" }
+                    if full { " (the budget was reached: the oldest segments made room for the newest)" } else { "" }
                 );
                 if let Some(bytes) = immune::saved(p) {
                     kept.push((path, bytes));

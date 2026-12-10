@@ -7,6 +7,9 @@
 //!   boot's learning (N14.3, learning.rs), in segments and within a budget (`learn_within`).
 //! - Watching: the engine judges every call, and what it decides is done at once: a
 //!   limited task gets fewer turns, an isolated one none (sched.rs). It only ever tightens.
+//!   A task whose own act the person approved at their console (P1, `person::vouched`) is the
+//!   one exception: what the engine sees is registered, and no measure is taken on it. The law
+//!   is not touched by that, and keeps blocking in the kernel.
 //! - The law is checked before a message reaches its channel: sending to channel N is
 //!   "connecting to port N". A Linux task opening a file is reading or writing that path.
 //!   A blocked act is told on the serial port, and while watching the engine isolates
@@ -132,10 +135,30 @@ pub fn watch_from(p: Personality, settings: &Settings, min_open: usize) -> Resul
     let engine = Engine::new(profile, calibration.thresholds, Memory::default(), settings.window);
     let n = calibration.processes;
     without_interrupts(|| *mode(p) = Mode::Watching(engine));
+    introduce_the_living(p);
     Ok(n)
 }
 
-/// While learning: the calls kept, and whether the budget was reached.
+/// The tasks already running when the engine begins to watch, introduced to it by the name of
+/// their program.
+///
+/// Without this they are strangers to it: their calls arrive with no `Appears` before them, so
+/// the engine knows them as `?` (helix-immune's `UNKNOWN`) and judges them against the general
+/// profile instead of what it learned of each of them. The tasks that the boot itself starts are
+/// all of them in that case —they were already running while it learned— and a burst of unusual
+/// calls from one walks it up to isolate: on 2026-12-07, in N14.7's first boot, two tasks of the
+/// system (3 and 5, a dozen `unmap` in a row) were frozen a moment after training ended, and the
+/// desktop stopped answering. Learning keeps each task's calls under its name
+/// (`Recorder::call`), so the profile has them; only the engine's pid-to-program was missing.
+fn introduce_the_living(p: Personality) {
+    for t in crate::sched::tasks() {
+        if t.personality == p && t.user && !t.ended {
+            appears(t.id, t.name, p);
+        }
+    }
+}
+
+/// While learning: the calls kept, and whether the budget was reached (the ring recycling).
 pub fn learning_kept(p: Personality) -> Option<(usize, bool)> {
     without_interrupts(|| match mode(p) {
         Mode::Learning(recorder) => Some((recorder.kept(), recorder.full())),
@@ -161,6 +184,7 @@ pub fn watch_saved(p: Personality, bytes: &[u8], window: usize) -> Result<usize,
     let programs = profile.programs().count();
     let engine = Engine::new(profile, thresholds, Memory::default(), window);
     without_interrupts(|| *mode(p) = Mode::Watching(engine));
+    introduce_the_living(p);
     Ok(programs)
 }
 
@@ -283,13 +307,26 @@ pub fn law_allows_file(id: u64, name: &'static str, path: &str, write: bool) -> 
 }
 
 /// What the engine decided, done: told on the serial port, and the measure applied.
+///
+/// Unless the person approved what the task is doing at their console (`person::vouched`): then
+/// what the engine saw is registered, with its explanation, and no measure is taken on it.
 fn apply(e: Option<Escalation>, p: Personality) {
     let Some(e) = e else { return };
     let id = e.pid as u64;
     let text = explain(&e, abi(p));
+    if e.to > Level::Log && crate::person::vouched(id) {
+        let text =
+            format!("the person approved what this task is doing, so it is registered and no measure is taken. {text}");
+        kprintln!("HELIX-KERNEL: immune: not done: {text}");
+        say(id, &e.program, Level::Log.name(), text);
+        let levels = unsafe { &mut *LEVELS.get() };
+        let level = levels.entry(id).or_insert(Level::Normal);
+        *level = (*level).max(Level::Log);
+        return;
+    }
+    let levels = unsafe { &mut *LEVELS.get() };
     kprintln!("HELIX-KERNEL: immune: {text}");
     say(id, &e.program, e.to.name(), text);
-    let levels = unsafe { &mut *LEVELS.get() };
     let level = levels.entry(id).or_insert(Level::Normal);
     *level = (*level).max(e.to);
     match e.to {

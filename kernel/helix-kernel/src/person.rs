@@ -527,6 +527,21 @@ pub fn states() -> Vec<(u32, State)> {
     without_interrupts(|| proposals().iter().map(|p| (p.id, p.state.clone())).collect())
 }
 
+/// Whether the person approved, at their console, a proposal of task `pid` that licenses what
+/// that task is doing: installing Hélix on a disk (I1) or installing a package (A3), the two
+/// whose approval is permission for the task that proposed it to go on. The engine registers
+/// what such a task does and takes no measure on it (immune.rs): the person already decided,
+/// and R3 asks for a person only to relax a measure, never to add one. It does not touch the
+/// law, which keeps blocking in the kernel. Task numbers are never reused (sched.rs,
+/// `next_id`), so this holds for the task that proposed it and for no other.
+pub fn vouched(pid: u64) -> bool {
+    without_interrupts(|| {
+        proposals()
+            .iter()
+            .any(|p| p.pid == pid && p.state == State::Approved && matches!(p.kind, Kind::Install | Kind::Package))
+    })
+}
+
 /// Whether the person's console is open: then every key goes to it (input.rs). In line, on the
 /// way of every input event.
 #[inline(always)]

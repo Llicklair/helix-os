@@ -6,41 +6,80 @@
 //! Hélix kernel's heap is 16 MiB. The recorder keeps calls by task, and:
 //! - closes a task's trace every `segment` calls, and starts another: a long-lived task gives
 //!   several traces, as several shorter processes would;
-//! - stops keeping anything once `budget` calls are kept in all: memory is bounded, whatever the
-//!   machine does. The learning then goes on with what it has.
+//! - keeps the segments of each task in a ring, and never holds more than `budget` calls in all:
+//!   memory is bounded, whatever the machine does.
+//!
+//! The ring is what makes the budget cover the whole of the learning, and not only its beginning
+//! (decided on 2026-12-07, docs/nucleo.md, N14.3). Before it, a recorder that was full kept
+//! nothing more: on Hélix's own side the budget filled while the system was starting, the 120 s of
+//! the person's use were never learned, and the engine then judged the desktop's file server
+//! against what that server did while booting, and froze it. Now, when the budget is reached, the
+//! task that has most kept lets its oldest segment go and the newest comes in, so every task keeps
+//! its most recent life and no task crowds out the others. A segment goes whole, because the model
+//! judges sequences: thinning the calls out would teach it sequences that nobody made.
 //!
 //! A new segment starts with no context, as a new process does: the model learns a start that the
 //! task did not really make. That is a few calls in thousands.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
 
 pub struct Recorder<'a> {
+    /// What each task is filling now.
     open: BTreeMap<u64, (&'a str, Vec<u16>)>,
-    done: Vec<(&'a str, Vec<u16>)>,
+    /// The segments each task has closed, its oldest first.
+    done: BTreeMap<u64, (&'a str, VecDeque<Vec<u16>>)>,
     segment: usize,
     budget: usize,
     kept: usize,
+    /// `stop`: nothing more is kept, not even by letting something go.
+    stopped: bool,
 }
 
 impl<'a> Recorder<'a> {
     /// Traces of at most `segment` calls, and at most `budget` calls kept in all.
     pub fn new(segment: usize, budget: usize) -> Self {
         assert!(segment > 0);
-        Self { open: BTreeMap::new(), done: Vec::new(), segment, budget, kept: 0 }
+        Self { open: BTreeMap::new(), done: BTreeMap::new(), segment, budget, kept: 0, stopped: false }
     }
 
     /// Task `id`, of `program`, made call `nr`.
     pub fn call(&mut self, id: u64, program: &'a str, nr: u16) {
-        if self.kept >= self.budget {
+        if self.stopped || (self.kept >= self.budget && !self.let_the_oldest_go()) {
             return;
         }
         self.kept += 1;
-        let (name, trace) = self.open.entry(id).or_insert_with(|| (program, Vec::new()));
-        trace.push(nr);
-        if trace.len() >= self.segment {
-            let whole = (*name, core::mem::take(trace));
-            self.done.push(whole);
+        let closed = {
+            let (name, trace) = self.open.entry(id).or_insert_with(|| (program, Vec::new()));
+            trace.push(nr);
+            if trace.len() >= self.segment { Some((*name, core::mem::take(trace))) } else { None }
+        };
+        if let Some((name, trace)) = closed {
+            self.done.entry(id).or_insert_with(|| (name, VecDeque::new())).1.push_back(trace);
+        }
+    }
+
+    /// Room for what comes: the oldest segment of the task that has most kept goes. Whether one
+    /// did; it does not when every call kept is in a trace still open.
+    ///
+    /// A whole segment goes at once, so this looks at the tasks once every `segment` calls or so,
+    /// and not on each: the kernel does it with interrupts off, on the way of every system call.
+    fn let_the_oldest_go(&mut self) -> bool {
+        let greediest = self
+            .done
+            .iter()
+            .map(|(id, (_, ring))| (ring.iter().map(|t| t.len()).sum::<usize>(), *id))
+            .max()
+            .filter(|(kept, _)| *kept > 0);
+        let Some((_, id)) = greediest else {
+            return false;
+        };
+        match self.done.get_mut(&id).and_then(|(_, ring)| ring.pop_front()) {
+            Some(gone) => {
+                self.kept -= gone.len();
+                true
+            }
+            None => false,
         }
     }
 
@@ -49,7 +88,7 @@ impl<'a> Recorder<'a> {
         if let Some((name, trace)) = self.open.remove(&id)
             && !trace.is_empty()
         {
-            self.done.push((name, trace));
+            self.done.entry(id).or_insert_with(|| (name, VecDeque::new())).1.push_back(trace);
         }
     }
 
@@ -62,16 +101,24 @@ impl<'a> Recorder<'a> {
         self.kept >= self.budget
     }
 
-    /// Nothing more is kept from now on, as if the budget were reached (the kernel, when its heap
+    /// Nothing more is kept from now on, and nothing kept is let go (the kernel, when its heap
     /// runs low): learning goes on with what it has.
     pub fn stop(&mut self) {
         self.budget = self.kept;
+        self.stopped = true;
     }
 
-    /// Every trace: those closed, then what the tasks still alive did, if at least `min` calls
-    /// (a task that just started says too little to learn from).
+    /// Every trace: those closed, by task and oldest first, then what the tasks still alive did,
+    /// if at least `min` calls (a task that just started says too little to learn from).
+    ///
+    /// By task, and no longer in the order they closed: `train_and_calibrate` puts trace `i` in
+    /// fold `i % folds`, so segments of the same task, which are next to each other here, fall in
+    /// different folds, and every fold sees every task.
     pub fn traces(self, min: usize) -> Vec<(&'a str, Vec<u16>)> {
-        let mut all = self.done;
+        let mut all: Vec<(&'a str, Vec<u16>)> = Vec::new();
+        for (name, ring) in self.done.into_values() {
+            all.extend(ring.into_iter().map(|trace| (name, trace)));
+        }
         all.extend(self.open.into_values().filter(|(_, t)| t.len() >= min.max(1)));
         all
     }
@@ -133,6 +180,44 @@ mod tests {
     }
 
     #[test]
+    fn the_ring_keeps_what_came_last_and_lets_the_first_go() {
+        let mut r = Recorder::new(4, 8);
+        for nr in 0..20 {
+            r.call(1, "fs", nr);
+        }
+        assert!(r.kept() <= 8, "never more than the budget: {} kept", r.kept());
+        let kept: Vec<u16> = r.traces(1).into_iter().flat_map(|(_, t)| t).collect();
+        assert!(!kept.contains(&0), "the first segment went: {kept:?}");
+        assert!(kept.contains(&19), "the last call is there: {kept:?}");
+    }
+
+    #[test]
+    fn the_task_with_most_kept_is_the_one_that_lets_a_segment_go() {
+        let mut r = Recorder::new(2, 6);
+        for nr in 0..2 {
+            r.call(1, "net", nr); // says little, and says it first
+        }
+        for nr in 10..20 {
+            r.call(2, "fs", nr); // chatty: it fills the budget, and pays for it itself
+        }
+        let traces = r.traces(1);
+        assert!(
+            traces.iter().any(|(name, t)| *name == "net" && t == &vec![0, 1]),
+            "the quiet task keeps what it had: {traces:?}"
+        );
+    }
+
+    #[test]
+    fn with_nothing_closed_to_let_go_nothing_past_the_budget_is_kept() {
+        // Every call kept is in a trace still open (a segment longer than the budget).
+        let mut r = Recorder::new(1000, 5);
+        for nr in 0..20 {
+            r.call(1, "p", nr);
+        }
+        assert_eq!(r.kept(), 5);
+    }
+
+    #[test]
     fn stopped_it_keeps_nothing_more() {
         let mut r = Recorder::new(1000, 1000);
         r.call(1, "p", 1);
@@ -151,7 +236,8 @@ mod tests {
         r.call(1, "a", 3);
         r.ended(2);
         r.ended(1);
-        assert_eq!(r.traces(1), vec![("b", vec![2]), ("a", vec![1, 3])]);
+        // By task (the ring is kept by task), not in the order they ended.
+        assert_eq!(r.traces(1), vec![("a", vec![1, 3]), ("b", vec![2])]);
         // Ending an unknown task, or one twice, does nothing.
         let mut r = Recorder::new(100, 1000);
         r.ended(42);

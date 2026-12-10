@@ -3259,6 +3259,48 @@ apagado (E1) y los ajustes (S2).
   de la persona (R3): el panel propone y la consola de la persona aprueba (P1).
 - **Apagar guarda**: el gestor del sistema hace `sync` del volumen de datos antes de pedir S5 o el
   reinicio.
+- **Lo aprendido cubre toda la ventana, no solo su principio** (decidido el 2026-12-07, al
+  construir N14.7): el presupuesto de lo que se guarda al aprender (`Recorder`, N14.3) se gastaba
+  con **las primeras** llamadas, y luego no se guardaba nada más. En el lado de Hélix se llenaba
+  arrancando el sistema, así que los 120 s de uso de la persona **no se aprendían nunca**: el
+  registro lo decía (`Helix: learned 524288 calls in 67 traces (the budget was reached)`, contra
+  499406 del lado Linux, que no lo llenaba). Después, vigilando, el motor juzgaba al servidor de
+  ficheros del escritorio contra lo que ese servidor hizo arrancando, y lo **congelaba** por una
+  ráfaga normal de `unmap`. Ahora los segmentos de cada tarea van en un **anillo**: al llegar al
+  presupuesto, la tarea que más tiene suelta su segmento más viejo y entra el nuevo, así que cada
+  tarea guarda su vida más reciente y ninguna ahoga a las demás. La memoria sigue acotada igual
+  (N14.3). El segmento se suelta entero, porque el motor juzga secuencias: diezmar las llamadas le
+  enseñaría secuencias que nadie hizo.
+- **Al empezar a vigilar, el motor conoce a quien ya corre** (encontrado el 2026-12-07, al
+  construir N14.7): el motor aprende el programa de cada tarea por un evento `Appears`, y
+  `appears` solo lo manda si ya está vigilando. Las tareas que arrancó el propio arranque —el
+  teclado, los ficheros, la red, la pantalla— ya corrían mientras aprendía, así que al pasar a
+  vigilar eran **desconocidas** para él: sus llamadas llegaban sin nombre, se juzgaban como `?`
+  contra el perfil general en vez de contra lo aprendido de cada una, y una ráfaga rara de una
+  de ellas la subía los cuatro escalones. En el primer arranque de N14.7, dos tareas del sistema
+  (3 y 5, una docena de `unmap` seguidos) quedaron **congeladas** un momento después de entrenar,
+  y el escritorio dejó de responder: una falsa alarma de las que N14.4 prohíbe, que la tanda de
+  N14 del 03-12 no vio porque su escritorio no hizo esa ráfaga. Lo aprendido sí guarda las
+  llamadas por el nombre de cada tarea (`Recorder::call`), así que el perfil las tenía; lo que
+  faltaba era decirle al motor qué tarea es cada programa. Ahora, al empezar a vigilar —lo
+  aprendido en este arranque (`watch_from`) o lo guardado de otro (`watch_saved`, todos los
+  arranques siguientes)—, se le presenta cada tarea viva con su nombre
+  (`immune::introduce_the_living`).
+- **La aprobación de la persona vale como prueba** (decidido el 2026-12-07, al construir N14.7):
+  mientras el motor vigila, una tarea cuyo propio acto aprobó la persona en su consola —instalar
+  Hélix en un disco (I1) o instalar un paquete (A3), las dos propuestas cuya aprobación es permiso
+  para la tarea que la propuso— **se registra y no se frena**. El motor dice lo que ve, con su
+  explicación, y el núcleo no aplica la medida (`person::vouched`, `immune::apply`). La razón:
+  copiar 700 MB en crudo a un disco es justo lo que el motor no vio al aprender, y la persona ya
+  decidió que eso es lo que quiere; R3 pide una persona solo para *relajar* una medida, y aquí la
+  relajó ella, explícitamente, delante de la pantalla. Lo que no cambia:
+  - **La ley sigue bloqueando en el núcleo.** Ninguna aprobación la toca: si el instalador rompiera
+    una regla, la llamada se bloquea igual, y lo que no se aplica es solo la medida del motor.
+  - **Queda registrado.** La escalada que el motor pidió se cuenta y se explica en
+    `/proc/helix/immune`, como «registrar», y el escritorio la enseña (N14.6). No se esconde.
+  - **Solo esa tarea.** Los números de tarea no se reutilizan (`sched.rs`, `next_id`), así que vale
+    para la que propuso y para ninguna otra; las demás clases de propuesta (la ley, la red, el
+    reloj, una cuenta) cambian ajustes del sistema, no avalan lo que hace una tarea, y quedan fuera.
 
 En QEMU con OVMF, sin KVM:
 
