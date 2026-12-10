@@ -290,7 +290,9 @@ pub fn rogue() -> Result<Option<Ending>, &'static str> {
     let device = find_device().ok_or("no network card (virtio-net or e1000)")?;
     let scratch = channel()?;
     let id = spawn_driver_with(scratch, device, scratch, protocol::start::ROGUE)?;
-    for _ in 0..2000 {
+    // Up to about a minute: a foreign driver trespasses only once its driver has started on the
+    // card (NetKVM's MiniportInitializeEx, under emulation, takes seconds).
+    for _ in 0..12_000 {
         if !sched::running(id) {
             break;
         }

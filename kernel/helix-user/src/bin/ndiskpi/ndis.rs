@@ -723,6 +723,8 @@ pub fn start_the_card(number: u32, fail_after: u64, rogue: bool) -> ! {
         super::trespass("ROGUE"); // W3
     }
     // Restart: from now on it sends and indicates.
+    // What the driver told NDIS during the call (its context, its card): read again.
+    let n = ndis();
     let restart = world::allocate(ndis_miniport_restart_parameters::SIZE as u64, 16);
     header(restart, TYPE_RESTART_PARAMETERS, 1, ndis_miniport_restart_parameters::SIZE as u16);
     let f: extern "win64" fn(u64, u64) -> i32 = unsafe { core::mem::transmute(handler(mdc::RESTART_HANDLER)) };
@@ -734,6 +736,7 @@ pub fn start_the_card(number: u32, fail_after: u64, rogue: bool) -> ! {
     w32(filter, FILTER);
     let r = set_oid(OID_GEN_CURRENT_PACKET_FILTER, filter, 4);
     say(&format!("the packet filter set to {FILTER:#x}: {r:#x}"));
+    let n = ndis();
     n.started = true;
     n.bridge = Some(Bridge::start(n.mac, number, fail_after, n.source));
     n.bridge.as_ref().unwrap().link(n.link);
