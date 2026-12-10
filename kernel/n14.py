@@ -117,9 +117,12 @@ def first_person(p):
 
 
 def write_note(p, word="hola-n14"):
-    """N14.8: a word in the quick note (N13's way: the tablet on it, a click, the keys)."""
+    """N14.8: a word in the quick note (N13's way: the tablet on it, a click, the keys). The
+    click goes to the middle of the note's box: above it is the immune system's card, which is
+    taller while it watches (its counts, a row more) than while it learns; at y 420 the click fell
+    on the card's edge, and the word went nowhere (2026-12-10)."""
     w, h = 1280, 800
-    at = (w - 160, 420)
+    at = (w - 160, 490)
     p.q.events("tab0", [{"type": "abs", "data": {"axis": "x", "value": -(-at[0] * 32768 // w)}},
                         {"type": "abs", "data": {"axis": "y", "value": -(-at[1] * 32768 // h)}}])
     time.sleep(1)
