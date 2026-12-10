@@ -2,11 +2,11 @@
 """docs/nucleo.md, N14.8: a file of a data volume, read by the host after a boot, with
 helixfs.py's own check (nothing of the file server's), standard library only.
 
-    n14-read.py IMAGE PATH
+    n14-read.py IMAGE PATH [--size]
 
 IMAGE is a helixfs data volume, or a whole disk with a GPT (out/helix.img, N14.1): then each
-partition is tried, and the one that is helixfs and has PATH gives it. Prints its content, or says
-why not (exit 1).
+partition is tried, and the one that is helixfs and has PATH gives it. Prints its content (with --size, only how many bytes it has), or
+says why not (exit 1).
 """
 import os
 import struct
@@ -41,7 +41,7 @@ def read(img, path):
     return img[first_block * helixfs.BLOCK:first_block * helixfs.BLOCK + size]
 
 
-def main(image, path):
+def main(image, path, size=False):
     disk = open(image, "rb").read()
     volumes = [disk[a:a + n] for a, n in partitions(disk)] or [disk]
     for v in volumes:
@@ -50,14 +50,14 @@ def main(image, path):
         except helixfs.Bad:
             continue
         if content is not None:
-            sys.stdout.write(content.decode("utf-8", "replace"))
+            sys.stdout.write(f"{len(content)}\n" if size else content.decode("utf-8", "replace"))
             return 0
     print(f"n14-read: {path} is in no helixfs volume of {image}")
     return 1
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != "--size"):
         print(__doc__)
         sys.exit(2)
-    sys.exit(main(sys.argv[1], sys.argv[2]))
+    sys.exit(main(sys.argv[1], sys.argv[2], len(sys.argv) == 4))

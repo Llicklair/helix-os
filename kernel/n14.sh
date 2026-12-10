@@ -10,7 +10,7 @@
 #   2. the next boot watches from the start with what was kept; ana enters and uses the desktop
 #      (E2 of N13, lock and unlock, log out and in again), and every escalation is counted (N14.4:
 #      none above "log"); then an intruder from the Terminal (N14.5), and «Apagar»;
-#   3. the same again (N14.4 asks for two boots after the first).
+#   3. the same again (N14.4 asks for two boots after the first), ending with «Reiniciar» (N14.8).
 # With IMAGE=1 (kernel/run.sh made out/helix.img), the two boots are of the image a person boots,
 # alone (N14.1): no boot folder beside it, nobody on it; the first boot makes the first person at
 # the greeter (N14.2), Marta, and the second enters as her.
@@ -66,6 +66,15 @@ for boot in 1 2 3; do
     # N14.4: there was activity, and nobody restrained, from what the Terminal kept before the intruder.
     python3 /k/n14-read.py "$img" "$home/n14-tareas.txt" > /tmp/n14-tareas.txt &&
       python3 /k/n14.py activity /tmp/n14-tareas.txt || bad "N14.4: boot $boot: no activity to show, or somebody restrained"
+    # N14.6: what the desktop's page was told after N14.5, against what the kernel said.
+    python3 /k/n14-read.py "$img" "$home/n14-estado.json" > /tmp/n14-estado.json &&
+      python3 /k/n14.py shown /tmp/n14-estado.json "$serial" || bad "N14.6: boot $boot: the desktop does not show the kernel's immune system"
+  fi
+  if [ "$boot" = 1 ]; then
+    # N14.10: the memory of what was learned: what is kept on the data volume, and what the trained
+    # engines took of the kernel's heap (the kernel says it before and after training).
+    echo "[n14] N14.10: what was learned, kept in /home/.helix/immune: $(python3 /k/n14-read.py "$img" /.helix/immune --size) bytes"
+    grep -a "HELIX-IMMUNE: heap free" "$serial" | sed "s/\r//; s/^/[n14] N14.10: /"
   fi
   grep -a "HELIX-IMMUNE\|HELIX-KERNEL: immune\|HELIX-KERNEL: law\|HELIX-KERNEL: PANIC\|panicked" "$serial" | sed "s/\r//; s/^/  /"
 done

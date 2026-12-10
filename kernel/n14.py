@@ -44,13 +44,38 @@ def serial_text(p):
 
 
 def greeter(p, seconds):
+    """Whether the login screen comes within `seconds`; when it was first seen goes to
+    p.greeter_at (N14.10)."""
     end = time.time() + seconds
     while time.time() < end:
         if kind(p.picture()) == "greeter":
+            p.greeter_at = time.time()
             time.sleep(5)
             return True
         time.sleep(5)
     return False
+
+
+def until_desktop(p, seconds):
+    """N14.10: how long until the desktop is drawn and still: no longer the login screen, nor the
+    ground or the boot screen, and two pictures 5 s apart almost the same. None if it never was."""
+    t0, end, last = time.time(), time.time() + seconds, None
+    while time.time() < end:
+        shot = p.picture()
+        if kind(shot) == "other":
+            if last and different(last, shot) < 0.01:
+                return time.time() - t0
+            last = shot
+        else:
+            last = None
+        time.sleep(5)
+    return None
+
+
+def measured(what, seconds):
+    """One line of N14.10's measures, for n14.sh to gather."""
+    told = f"{seconds:.0f} s" if seconds is not None else "never"
+    print(f"[n14] N14.10: {what}: {told}", flush=True)
 
 
 def enter_as_ana(p):
@@ -82,9 +107,12 @@ def first_person(p):
     type_text(p.q, "puerta-marta")
     press(p.q, "tab")
     type_text(p.q, "puerta-marta\n")
+    asked = time.time()
     made = wait_for(p, "HELIX-KERNEL: accounts: the first person, marta, made at the first boot", 300)
     p.check("N14.2 the first person is made at the greeter", made)
-    time.sleep(60)
+    shown = until_desktop(p, 300)
+    measured("the first boot, from her Enter to her desktop", None if shown is None else time.time() - asked)
+    time.sleep(max(0, 60 - (time.time() - asked)))
     p.picture("-entered")
 
 
@@ -104,7 +132,7 @@ def write_note(p, word="hola-n14"):
     p.picture("-note")
 
 
-def power_off(p, what="N14.8 (development): the machine powers off from the start menu"):
+def power_off(p, what="N14.8 (development): the machine powers off from the start menu", word="apagar"):
     """«Apagar» from the start menu, confirmed with Enter; the machine must go by itself.
 
     The machine may go on the first Enter or wait for the confirmation, so QMP dying while it is
@@ -114,7 +142,7 @@ def power_off(p, what="N14.8 (development): the machine powers off from the star
     try:
         press(p.q, "meta_l")
         time.sleep(4)
-        type_text(p.q, "apagar\n")
+        type_text(p.q, word + "\n")
         time.sleep(4)
         p.picture("-asked")
         press(p.q, "ret")
@@ -138,8 +166,11 @@ def write_note_and_power_off(p):
 
 
 def first(p, seconds, image=False):
+    t0 = time.time()
     p.check("the first boot learns", wait_for(p, "HELIX-IMMUNE: the first boot: learning", 600))
     p.check("the greeter", greeter(p, 1800))
+    if image:
+        measured("the first boot, to the assistant (the login screen with nobody)", getattr(p, "greeter_at", t0) - t0)
     (first_person if image else enter_as_ana)(p)
     # The first boot's assistant: Tab to «Saltar», Enter.
     press(p.q, "tab")
@@ -181,11 +212,12 @@ def logout_and_enter(p, enter):
 
 
 # Where the Terminal leaves /proc/helix/tasks for the host to read after the boot (N14.4's
-# activity): in the person's home, on the data volume.
+# activity), and what the desktop's page is told (N14.6): in the person's home, on the data volume.
 TASKS = "n14-tareas.txt"
+STATE = "n14-estado.json"
 
 
-def second(p, seconds, image=False):
+def second(p, seconds, image=False, restart=False):
     """A boot that watches from the start with what the first one kept: N14.4's use of the desktop
     (E2 of N13, lock and unlock, log out and in again) with nobody above "log", then N14.5's
     intruder, and the machine powered off from the start menu."""
@@ -193,6 +225,7 @@ def second(p, seconds, image=False):
     p.check("the next boot watches with what was kept",
             wait_for(p, "HELIX-IMMUNE: Linux: watching with what this machine learned", 600))
     p.check("the greeter", greeter(p, 1800))
+    measured("a normal boot, to the login screen", getattr(p, "greeter_at", t0) - t0)
     said_before = len(re.findall(r"HELIX-KERNEL: immune:", serial_text(p)))
     enter, password = (enter_as_marta, "puerta-marta") if image else (enter_as_ana, "puerta-ana")
     enter(p)
@@ -251,6 +284,10 @@ def second(p, seconds, image=False):
         print(f"[n14] {line.strip()}", flush=True)
     p.check("N14.5: the law blocks reading /etc/shadow", bool(blocked))
     p.check("N14.5: the engine escalates the reverse shell", bool(shell))
+    # N14.6: what the desktop's page is told, kept in her home for the host (n14.py shown).
+    type_text(p.q, f"python3 /usr/share/helix/ui/test/session_check.py --key-file /tmp/run-$(id -u)/key.json state > $HOME/{STATE}\n")
+    time.sleep(20)
+    p.picture("-state")
     # The desktop still answers: the start menu opens (the screen changes) and closes.
     quiet = p.picture("-quiet")
     press(p.q, "meta_l")
@@ -259,7 +296,52 @@ def second(p, seconds, image=False):
     p.check("N14.5: the desktop still answers", opened > 0.02, f"({opened * 100:.0f} % of the screen changed with the start menu)")
     press(p.q, "esc")
     time.sleep(3)
-    power_off(p, "N14.8: the machine powers off from the start menu")
+    if restart:
+        power_off(p, "N14.8: «Reiniciar» from the start menu: the machine goes", word="reiniciar")
+        p.check("N14.8: and it was a restart", "HELIX-KERNEL: power: reboot" in serial_text(p))
+    else:
+        power_off(p, "N14.8: the machine powers off from the start menu")
+        p.check("N14.8: and it was a power off (S5)", "HELIX-KERNEL: power: off" in serial_text(p))
+
+
+def shown(state_path, serial_path):
+    """N14.6, from what the desktop's page was told after N14.5 (/state, through the person's
+    serve.py) and what the kernel said on its serial port: it is connected, watching, with the
+    calls it has seen and the law's blocks; and the two measures of N14.5 are there with the
+    kernel's own explanation."""
+    import json
+    bad = []
+    try:
+        got = json.load(open(state_path, encoding="utf-8"))
+    except (OSError, ValueError) as why:
+        print(f"[n14] N14.6: no state to read: {why}")
+        return 1
+    live = got.get("state") or {}
+    status = live.get("status") or {}
+    counters = status.get("counters") or {}
+    print(f"[n14] N14.6: /state {got.get('status')}: connected {live.get('connected')}, kernel {live.get('kernel')}, "
+          f"counters {counters}")
+    if got.get("status") != 200 or not live.get("connected"):
+        bad.append("the page is not connected")
+    if "watching" not in (live.get("kernel") or {}).values() or live.get("learning"):
+        bad.append("the page is not told that it watches")
+    if not counters.get("syscalls"):
+        bad.append("no calls seen")
+    if not counters.get("policy_blocks"):
+        bad.append("no block of the law counted")
+    serial = open(serial_path, "rb").read().decode("utf-8", "replace")
+    audit = live.get("audit") or []
+    law = [e for e in audit if e.get("kind") == "policy" and "/etc/shadow" in e.get("text", "")]
+    engine = [e for e in audit if e.get("kind") == "escalation" and e.get("program") == "linux-check"
+              and e.get("level") in ("watch", "limit", "isolate")]
+    for what, found in (("the law's block of /etc/shadow", law), ("the engine's measure on the reverse shell", engine)):
+        same = [e for e in found if e["text"] and e["text"] in serial]
+        print(f"[n14] N14.6: {what}: {len(found)} in the page, {len(same)} with the kernel's words"
+              + (f": {same[0]['text'][:160]}" if same else ""))
+        if not same:
+            bad.append(f"{what} is not shown with the kernel's explanation")
+    print(f"[n14] N14.6: the desktop shows the kernel's immune system: {'yes' if not bad else 'NO (' + '; '.join(bad) + ')'}")
+    return 0 if not bad else 1
 
 
 def activity(path):
@@ -288,7 +370,10 @@ def activity(path):
 def main(boot, qmp, serial, folder, seconds):
     p = Person(qmp, serial, folder, f"n14-{boot}")
     p.off = False
-    (first if boot.startswith("1") else second)(p, seconds, image=boot.endswith("i"))
+    if boot.startswith("1"):
+        first(p, seconds, image=boot.endswith("i"))
+    else:
+        second(p, seconds, image=boot.endswith("i"), restart=boot.startswith("3"))
     if not p.off:
         p.q.call("quit")
     print(f"[n14] boot {boot}: {p.passed} of {p.passed + len(p.failed)} checks passed", flush=True)
@@ -298,6 +383,8 @@ def main(boot, qmp, serial, folder, seconds):
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "activity":
         sys.exit(activity(sys.argv[2]))
+    if len(sys.argv) == 4 and sys.argv[1] == "shown":
+        sys.exit(shown(sys.argv[2], sys.argv[3]))
     if len(sys.argv) >= 5 and sys.argv[1] in ("1", "2", "3", "1i", "2i", "3i"):
         sys.exit(main(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]) if len(sys.argv) > 5 else 3600))
     print(__doc__)
