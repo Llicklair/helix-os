@@ -98,7 +98,7 @@ motor (`no_std`) corre ya dentro de él.
 >
 >   Hasta N11, en 16 095 líneas. Su objetivo es **la unificación**: los programas y los drivers de
 >   Linux y de Windows sobre un solo núcleo y un solo modelo de seguridad, con lo mejor de macOS
->   dentro (hitos N4 a N17). De macOS se toman sus ideas, no sus programas: sin un Mac no se
+>   dentro (hitos N4 a N18). De macOS se toman sus ideas, no sus programas: sin un Mac no se
 >   pueden hacer ni comparar (decidido el 2026-11-02).
 >
 >   Después de N11 (del 2026-11-04 al 2026-11-28):

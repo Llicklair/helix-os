@@ -53,7 +53,7 @@ Lo que se unifica:
 
 Piezas sueltas ya hay: Linux con Wine y Darling ejecuta algunos programas de los tres. Lo
 que no existe es un núcleo propio con las tres personalidades nativas, los drivers de los
-tres y un solo modelo de seguridad. El último hito (N17) lo demuestra.
+tres y un solo modelo de seguridad. El último hito (N18) lo demuestra.
 
 ### macOS: sus ideas, no sus programas (decidido el 2026-11-02)
 
@@ -177,8 +177,9 @@ derecho.
 | N13 | El escritorio de Hélix sobre el núcleo propio: el `ui/` de hoy y su servidor, en el WebKit y el Python de Ubuntu sin tocar, sobre ese servidor de pantalla, igual que en Linux | — |
 | N14 | **Se retira el andamio**: Hélix Live sobre su núcleo, sin Linux debajo: arranca en el escritorio, se instala, se apaga, aprende en su primer arranque, y el escritorio enseña el sistema inmune del núcleo | — |
 | N15 | La red: un driver de red fuera del núcleo, y los programas de Linux hablan por ella | **cumplido** (2026-11-10) |
-| N16 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
-| N17 | **La unificación**: un programa de Linux y uno de Windows, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, en el sistema sellado, y medidos frente a cada sistema original | — |
+| N16 | Un driver de Linux, sin tocar, como proceso aislado bajo la ley y el sistema inmune (`8139too.ko` de Ubuntu, con `linuxkpi`) | — |
+| N17 | Un driver de Windows, sin tocar, como proceso aislado bajo la ley y el sistema inmune (NDIS, como ndiswrapper) | — |
+| N18 | **La unificación**: un programa de Linux y uno de Windows, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, en el sistema sellado, y medidos frente a cada sistema original | — |
 
 Desde el 2026-11-07, a petición de Marcos, se construye primero y las tandas medidas se pasan
 juntas más adelante: drivers, servicios, una API y un servidor MCP, en
@@ -208,7 +209,9 @@ corrieron dos números (N15 y N16). Donde una sección anterior dice «la red: N
 El 2026-11-04, antes de empezarlo, N13 se partió en dos: el escritorio (N13) y retirar el andamio
 (N14), que es mucho más que el escritorio. Los tres últimos corrieron un número: la red es N15, los
 drivers ajenos N16 y la unificación N17. Donde una sección anterior dice N14, N15 o N16 para esos,
-es ahora N15, N16 y N17.
+es ahora N15, N16 y N17. El 2026-12-10, antes de empezarlo, N16 se partió en dos: el driver de
+Linux (N16) y el de Windows (N17). La unificación es N18; donde una sección anterior dice N17 para
+ella, es ahora N18.
 
 ## Hito N1 · el núcleo arranca y se gobierna solo (fijado el 2026-11-01, antes de construirlo)
 
@@ -3519,17 +3522,15 @@ misma red y los mismos programas.
   cubre), y cada trama pasa por dos procesos, el driver y `net`, antes de llegar al programa.
 - **N13 falla, como en la primera tanda**, y `run.sh` sale con 1 por eso. No es parte de N15.
 
-## Hito N16 · un driver de Linux, sin tocar, como proceso aislado (propuesta del 2026-12-10, sin fijar)
-
-**Propuesta, pendiente de que Marcos la acuerde.** Nada de esto se construye hasta entonces.
+## Hito N16 · un driver de Linux, sin tocar, como proceso aislado (fijado el 2026-12-10, antes de construirlo)
 
 El 2026-12-10, con N14 construido, Marcos pidió seguir construyendo. Lo siguiente de la hoja de
-ruta es N16, «drivers ajenos: uno de Linux y uno de Windows». Se propone **partirlo en dos antes de
-empezar**, como N2, N5, N12 y N13: el de Linux (N16) y el de Windows (N17), cada uno con su capa
-de traducción, que no comparten nada. La unificación pasaría a ser N18. Donde una sección anterior
-dice N17 para la unificación, sería N18.
+ruta era N16, «drivers ajenos: uno de Linux y uno de Windows». Ese día, antes de empezarlo, **se
+partió en dos**, como N2, N5, N12 y N13: el de Linux (N16) y el de Windows (N17), cada uno con su
+capa de traducción, que no comparten nada. La unificación es N18. Marcos acordó la propuesta tal
+cual, criterios incluidos.
 
-**Antes de proponer esto se miró lo que pide un driver de Linux** (2026-12-10, con `nm -u` sobre
+**Antes de fijar esto se miró lo que pide un driver de Linux** (2026-12-10, con `nm -u` sobre
 los módulos del paquete `linux-modules-6.8.0-155-generic` de Ubuntu 24.04):
 - `8139too.ko`, el driver de la RTL8139 (la tarjeta de red `rtl8139` de QEMU, para la que Hélix no
   tiene driver propio): 100 969 bytes, y **93 funciones** del núcleo de Linux:
@@ -3567,7 +3568,7 @@ los módulos del paquete `linux-modules-6.8.0-155-generic` de Ubuntu 24.04):
 - **La prueba**, `kernel/n16.sh`, como `n15.sh`: QEMU con `-device rtl8139`, los mismos programas y
   la misma red que N15, y lo mismo en el Linux de Ubuntu con el mismo `8139too.ko`, el mismo día.
 
-Los criterios que se proponen, en QEMU con OVMF:
+En QEMU con OVMF:
 
 | # | Criterio |
 |---|---|
@@ -3579,7 +3580,7 @@ Los criterios que se proponen, en QEMU con OVMF:
 | D6 | **Lo demás, igual.** N1 a N11, N15 con `virtio-net`, y las mejoras 6 a 14 pasan en los arranques normales |
 | D7 | **Medido**, en la misma máquina emulada, frente a Linux con el mismo `.ko`: lo que tarda en bajar los 64 MiB, el tiempo de ida y vuelta de `ping` y las peticiones pequeñas por segundo de `httpd` |
 
-**Lo que N16 no cubriría, y se dice**:
+**Lo que N16 no cubre, y se dice**:
 - **Un driver de Windows**: N17, con su propia capa (NDIS, como ndiswrapper).
 - **Interrupciones**: sondea, como N15.
 - **Otros drivers de Linux**: `linuxkpi` da lo que pide `8139too.ko`, no la API entera. Cada driver
