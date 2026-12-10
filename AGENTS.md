@@ -63,6 +63,8 @@ ONLY=N16 RUNS=0 bash kernel/run.sh              # kernel/n16.sh (N16): el 8139cp
 ONLY=N17 RUNS=0 bash kernel/run.sh              # kernel/n17.sh (N17): el netkvm.sys de virtio-win, sin tocar, con ndiskpi y la virtio-net de QEMU (baja el MSI de virtio-win, 4,9 MB, con su SHA-256)
 NIC=netkvm ONLY=N15 RUNS=0 bash kernel/run.sh   # N17, W4: la prueba de la red con la virtio-net de Hélix llevada por NetKVM
 (cd kernel && cargo test -q -p ndiskpi)          # N17: el cargador de PE, _vsnprintf y las estructuras de NDIS 6 contra los tamaños que escribe NetKVM; NDISKPI_SYS=ruta/netkvm.sys lo prueba también con el de verdad
+ONLY=N18 RUNS=0 bash kernel/run.sh              # kernel/n18.sh (N18): la RTL8139 con 8139cp.ko y la virtio-net con NetKVM a la vez, wget y curl.exe por ellas, y el arranque con 8139cp.ko cambiado (baja el zip de curl.se con su SHA-256)
+docker run --rm -v "$(pwd)/kernel/out:/o" -v "$(pwd)/kernel:/k:ro" -v "$(pwd)/lab/wine:/l:ro" helix-wine-ref bash /l/n18.sh   # N18: qué abre Wine al correr curl.exe (kernel/n18-files.txt), con inotify
 bash kernel/ndiskpi/layout.sh                    # N17: rehace ndiskpi/src/layout.rs (ndis6.h sobre las cabeceras de NT de mingw-w64, con clang); python3 kernel/ndiskpi/layout.py fetch rehace ndis6.h desde la documentación de Microsoft
 ONLY=N147 RUNS=0 bash kernel/run.sh             # kernel/n147.sh (N14.7): «Instalar Hélix» desde la sesión de la persona, y el disco instalado arrancando solo (hace la imagen él mismo)
 # la cuarta tanda (docs/ampliacion.md), cada pieza con su arranque: B1, L1, U2, R2, S2, C1, I1, H1 y F1 (con T1.3)
@@ -140,6 +142,9 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     paquetes de N16 (`kernel/out/n16`, con su SHA-256), y nada más: `os/build.sh`, sin `apt-get` en
     `/work/root`, sigue haciendo su base desde cero. Las medidas contra ese Linux no se comparan
     con las del PC, cuyo volumen tenía el 6.8 de Ubuntu de entonces.
+  - `strace` no sirve en el Mac para un programa de x86 bajo Rosetta: cada llamada sale como
+    `syscall_0x…`. Para saber qué ficheros abre algo, inotify desde dentro del contenedor
+    (`lab/wine/opened.py`), que ve el núcleo de la máquina de Docker.
   - El laboratorio eBPF (`lab/lab.sh`) no se ha probado en el Mac. El kernel de Docker es ARM, y
     las llamadas al sistema de un programa x86 que corre con Rosetta le llegan ya traducidas a las
     de ARM.

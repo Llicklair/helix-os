@@ -3413,6 +3413,20 @@ En QEMU con OVMF, sin KVM:
 - **Hélix Live y el laboratorio eBPF** (`os/`, `lab/`) se quedan en el repositorio como la fase 1,
   pero dejan de ser el sistema que se arranca.
 
+**Arranques de desarrollo del 2026-12-10** (en el Mac; no son la tanda medida), con los arreglos
+del escritorio de ese día (desbloquear sin perder las ventanas; Super con la Terminal delante):
+- `IMAGE=1 ONLY=N14`: el primer arranque, 6 de 6; el tercero, 14 de 14, desbloqueo incluido. El
+  segundo, 13 de 14: «Archivos opens» falló porque **el Mac se durmió** 16 minutos a mitad de
+  arranque (`pmset -g log`), la máquina emulada se paró con él y las esperas de `n14.py`, con el
+  reloj del anfitrión, se acabaron. Desde entonces las tandas van con `caffeinate` (AGENTS.md).
+- N14.6 falló en los dos arranques que vigilan, por una frase: el núcleo decía un bloqueo de la ley
+  con dos frases distintas, una en el puerto serie («`linux-check` reading /etc/shadow BLOCKED…») y
+  otra al escritorio («`linux-check` tried to read /etc/shadow — BLOCKED…»), y N14.6 pide que la
+  página enseñe la del núcleo. Ahora dice la misma en los dos sitios (`immune.rs`, `law`).
+- `ONLY=N147`: instalar, 8 de 8; el disco instalado arrancando solo, 4 de 4.
+- `ONLY=N141` no llegó a comparar la imagen: `n141.py` se caía en su propio bucle de los servicios,
+  que pisaba la ruta de la imagen. Arreglado.
+
 ## Hito N15 · la red: un driver y una pila propios, fuera del núcleo (fijado el 2026-11-06, antes de construirlo)
 
 El 2026-11-06 Marcos pidió avanzar con lo que más le falta al núcleo para ser un sistema operativo
@@ -3854,7 +3868,7 @@ mide el lado de Windows (N18.7).
   de usuario de QEMU (10.0.2.0/24 y 10.0.3.0/24). El núcleo arranca los dos drivers, cada uno con
   su guardián. `net` tiene hoy una tarjeta: aprende a tener dos interfaces, cada una con su DHCP, y
   elige por dónde sale cada paquete por su subred (la ruta por defecto es la de la primera).
-- **Los programas**: de Linux, el `wget` de Ubuntu, el de N15. De Windows, el `curl.exe` para
+- **Los programas**: de Linux, el `wget` de BusyBox (el paquete de Ubuntu), el de N15. De Windows, el `curl.exe` para
   Windows de curl.se, una versión fijada con su SHA-256: el mismo programa que Windows 10 trae en
   `System32`, con su licencia libre, y que no es nuestro. Corre sobre el Wine de N10, y sus sockets
   son los de Winsock de Wine sobre la personalidad Linux.
@@ -3875,6 +3889,27 @@ En QEMU con OVMF, en el sistema sellado:
 
 **Lo que N18 no cubre, y se dice**: un Windows de verdad como vara de medir (N18.7); programas de
 Windows con ventana sobre la red (W2 y J1 van aparte); el hardware de verdad.
+
+**Al construirlo** (2026-12-10), lo que se decidió por el camino:
+- **La pila con varias tarjetas** (`helix-net`). Cada tarjeta es una interfaz con su enlace (ARP y
+  la dirección), su DHCP y su cable. Un paquete sale por la tarjeta que tiene su dirección (vuelve
+  a la pila), si no por la de su subred, si no por la primera con puerta de enlace; una conexión
+  sale con la dirección de esa tarjeta. Lo que llega por cualquiera a una dirección de cualquiera
+  es nuestro, como en Linux. Con una sola tarjeta todo va por ella y las pruebas de siempre dan lo
+  mismo; `tests/two_cards.rs` pone dos cables con su red de QEMU falsa cada uno y dos descargas a
+  la vez, sin una trama de una red en el cable de la otra.
+- **El núcleo** lleva una lista de tarjetas (`net.rs`, `Card`): cada una con su driver, su canal de
+  control y su cuenta de arranques, y el guardián arranca de nuevo la que terminó sin tocar la otra.
+  El driver de la segunda tarjeta habla con `net` por su ranura 4; los drivers no cambian. Una
+  tarjeta cuyo driver no arranca se queda fuera y la red sigue con las demás (N18.5). Lo que ven
+  los programas (`/sys/class/net`, R1) sigue siendo la primera tarjeta: N18 no lo pide.
+- **Lo que `curl.exe` usa de Wine**: además del árbol de N10 y W2, `secur32` y `normaliz`, que
+  importa, y lo que cargan (`wldap32`, `netapi32`, `msv1_0`, `kerberos`), diez ficheros de `libwine`
+  (`kernel/n18-files.txt`); las bibliotecas de Kerberos ya están en el disco con el escritorio.
+  En el Mac, `strace` no sabe leer un programa de x86 bajo Rosetta (cada llamada sale como
+  `syscall_0x…`): lo que abre se ve desde el núcleo de la máquina de Docker, con inotify
+  (`lab/wine/n18.sh`, `lab/wine/opened.py`). En Ubuntu, con su Wine, `curl.exe` baja entero, el
+  puerto 25 le da «Failed to connect» (7) y `/etc/shadow` «Could not open file» (37).
 
 ## Mejora 13 · varios núcleos de la CPU, con un cerrojo grande (fijada el 2026-11-06, antes de escribir el código)
 
