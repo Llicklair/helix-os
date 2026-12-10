@@ -54,6 +54,7 @@
 #   ONLY=N16 RUNS=0 bash kernel/run.sh   kernel/n16.sh alone: Ubuntu's 8139cp.ko, untouched, run by linuxkpi with QEMU's RTL8139 (nucleo.md, N16)
 #   ONLY=N17 RUNS=0 bash kernel/run.sh   kernel/n17.sh alone: virtio-win's netkvm.sys, untouched, run by ndiskpi with QEMU's virtio-net (nucleo.md, N17)
 #   NIC=netkvm ONLY=N15 RUNS=0 bash kernel/run.sh  kernel/n15.sh with Hélix's virtio-net run by NetKVM (N17, W4)
+#   ONLY=N18 RUNS=0 bash kernel/run.sh   kernel/n18.sh: the unification, the RTL8139 with 8139cp.ko and the virtio-net with NetKVM at once, wget and curl.exe through them (nucleo.md, N18)
 #   ONLY=N147 RUNS=0 bash kernel/run.sh  kernel/n147.sh alone: «Instalar Hélix» from the person's session, and the installed disk booting alone
 #                                     (nucleo.md, N14.7; it makes out/helix.img itself, N147_TIMEOUT=5400 s a boot)
 #   ONLY=U2 RUNS=0 bash kernel/run.sh    kernel/u2.sh alone: passwords and new accounts (ampliacion.md, U2)
@@ -203,11 +204,12 @@ N16_DEB_SHA256=724188657b98fa17f6d7119d19bacdc51128865e01434a7578255f8a92d0fee8
 N16_IMAGE_DEB=linux-image-unsigned-6.8.0-155-generic_6.8.0-155.155_amd64.deb
 N16_IMAGE_DEB_SHA256=37142e8a90eeaca30d0b1c8ffe53ea6996be0d676772e9b618da7a4adb18262f
 # N17, W4: with NIC=netkvm, the Linux of the yardstick is the same kernel (its virtio_net is built in).
-if [ "${ONLY:-}" = N16 ] || [ "${NIC:-}" = rtl8139 ] || [ "${NIC:-}" = netkvm ]; then
+# N18: both drivers at once, so the module too.
+if [ "${ONLY:-}" = N16 ] || [ "${ONLY:-}" = N18 ] || [ "${NIC:-}" = rtl8139 ] || [ "${NIC:-}" = netkvm ]; then
   mkdir -p out/n16
   [ -f "out/n16/$N16_DEB" ] || fetch_deb "out/n16/$N16_DEB" "pool/main/l/linux/$N16_DEB"
   echo "$N16_DEB_SHA256  out/n16/$N16_DEB" | sha256sum -c --quiet - || exit 1
-  if [ "${NIC:-}" = rtl8139 ] || [ "${NIC:-}" = netkvm ]; then
+  if [ "${NIC:-}" = rtl8139 ] || [ "${NIC:-}" = netkvm ] || [ "${ONLY:-}" = N18 ]; then
     [ -f "out/n16/$N16_IMAGE_DEB" ] || fetch_deb "out/n16/$N16_IMAGE_DEB" "pool/main/l/linux/$N16_IMAGE_DEB"
     echo "$N16_IMAGE_DEB_SHA256  out/n16/$N16_IMAGE_DEB" | sha256sum -c --quiet - || exit 1
   fi
@@ -221,7 +223,7 @@ N17_MSI=virtio-win-gt-x64.msi
 N17_MSI_URL=https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.302-1/$N17_MSI
 N17_MSI_SHA256=4f4388468a7ac5286bd1f1924ef02e7281a60a600390a7cfcfd55809efc0889f
 N17_SYS_SHA256=d97f7017244cb73017dabfbd1a9648ecc8dc539da7312a31469a299ad6c39316
-if [ "${ONLY:-}" = N17 ] || [ "${NIC:-}" = netkvm ]; then
+if [ "${ONLY:-}" = N17 ] || [ "${ONLY:-}" = N18 ] || [ "${NIC:-}" = netkvm ]; then
   mkdir -p out/n17
   if [ ! -f out/n17/netkvm.sys ]; then
     [ -f "out/n17/$N17_MSI" ] || curl -fsSL --connect-timeout 20 --retry 2 -o "out/n17/$N17_MSI" "$N17_MSI_URL"
@@ -238,6 +240,22 @@ if [ "${ONLY:-}" = N17 ] || [ "${NIC:-}" = netkvm ]; then
       cp c/FILE_netkvm_w10_amd64.sys /n/netkvm.sys'
   fi
   echo "$N17_SYS_SHA256  out/n17/netkvm.sys" | sha256sum -c --quiet - || exit 1
+fi
+# Hito N18: curl.exe for Windows, curl.se's build, untouched: the program of Windows of the
+# unification (the same program Windows 10 carries in System32). Its zip, fixed with its SHA-256,
+# and the program in it with its own; the disk carries it only for kernel/n18.sh.
+N18_CURL_ZIP=curl-8.24.0_1-win64-mingw.zip
+N18_CURL_URL=https://curl.se/windows/dl-8.24.0_1/$N18_CURL_ZIP
+N18_CURL_ZIP_SHA256=12ebcfb9d525207a0857bebbaa06e7d5864cce0c862ea8b26aaa58ee70698d4a
+N18_CURL_SHA256=e89ae4f459552197bef2d1b15f310b4e844a05de01a7eaacb9fc9ceea123c83b
+if [ "${ONLY:-}" = N18 ]; then
+  mkdir -p out/n18
+  if [ ! -f out/n18/curl.exe ]; then
+    [ -f "out/n18/$N18_CURL_ZIP" ] || curl -fsSL --connect-timeout 20 --retry 2 -o "out/n18/$N18_CURL_ZIP" "$N18_CURL_URL"
+    echo "$N18_CURL_ZIP_SHA256  out/n18/$N18_CURL_ZIP" | sha256sum -c --quiet - || exit 1
+    unzip -p "out/n18/$N18_CURL_ZIP" curl-8.24.0_1-win64-mingw/bin/curl.exe > out/n18/curl.exe
+  fi
+  echo "$N18_CURL_SHA256  out/n18/curl.exe" | sha256sum -c --quiet - || exit 1
 fi
 # ampliacion.md, H1: aplay of Ubuntu for the Linux side of kernel/h1.sh (snd-hda-intel is in the
 # same linux-modules-extra package as virtio_snd).
@@ -398,12 +416,16 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   fi
   # Hito N17: ndiskpi, and with ONLY=N17 or NIC=netkvm the driver of Windows it runs, untouched.
   files+=(--file /usr/lib/helix/ndiskpi=/out/ndiskpi)
-  if [ -f /out/n17/netkvm.sys ] && { [ "$ONLY" = N17 ] || [ "$NIC" = netkvm ]; }; then
+  if [ -f /out/n17/netkvm.sys ] && { [ "$ONLY" = N17 ] || [ "$ONLY" = N18 ] || [ "$NIC" = netkvm ]; }; then
     files+=(--file /usr/lib/helix/windows/netkvm.sys=/out/n17/netkvm.sys)
     # W2: the same driver with the name of one function it imports changed (NdisMSleep, which
     # NDIS gives: NdisMSleeq), which ndiskpi must refuse to load.
     python3 -c "import sys; d = open(sys.argv[1], \"rb\").read(); assert d.count(b\"NdisMSleep\\0\") == 1; open(sys.argv[2], \"wb\").write(d.replace(b\"NdisMSleep\\0\", b\"NdisMSleeq\\0\"))" /out/n17/netkvm.sys /tmp/netkvm-changed.sys || exit 1
     files+=(--file /usr/lib/helix/windows/netkvm-changed.sys=/tmp/netkvm-changed.sys)
+  fi
+  # Hito N18: curl.exe and the steps of the unification.
+  if [ "$ONLY" = N18 ] && [ -f /out/n18/curl.exe ]; then
+    files+=(--file /usr/share/helix/n18/curl.exe=/out/n18/curl.exe --text /usr/share/helix/n18-steps.sh=/k/n18-steps.sh)
   fi
   # ampliacion.md, I1: the installer (its service is in services.d).
   files+=(--file /usr/bin/helix-install=/out/helix-install)
@@ -543,6 +565,7 @@ MSYS_NO_PATHCONV=1 docker run --rm ${PREVIEW[@]+"${PREVIEW[@]}"} -e RUNS="$RUNS"
     [ "$ONLY" = N147 ] && bash /k/n147.sh
     [ "$ONLY" = N16 ] && bash /k/n16.sh
     [ "$ONLY" = N17 ] && bash /k/n17.sh
+    [ "$ONLY" = N18 ] && bash /k/n18.sh
     [ "$ONLY" = N141 ] && python3 /k/n141.py /out/helix.img --first "/out/$N141_FIRST"
     [ "$ONLY" = U2 ] && bash /k/u2.sh
     [ "$ONLY" = F1 ] && bash /k/f1.sh

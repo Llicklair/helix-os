@@ -1,0 +1,16 @@
+# Hito N18 (docs/nucleo.md): what curl.exe uses of Wine besides N10's tree (kernel/wine-files.txt)
+# and W2's (kernel/w2-files.txt), as N18's research found it (lab/wine/n18.sh, the files opened
+# while it ran, from inotify): secur32 and normaliz, which it imports, and what they load (wldap32,
+# netapi32, msv1_0, kerberos). All of libwine, of kernel/wine-debs.txt, each with its SHA-256 as
+# it is in that package. The Kerberos libraries kerberos.so loads are on the disk already, with
+# the desktop's tree (kernel/n13-debs.txt).
+937a6d83683c220f99fdb88ba82a7acea5de1520d940498622afff214fed59c6 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/secur32.dll
+ba34af883d5d6d439f42f24a81af5f89b5f0fbebb62cd6628637602b4b6ae8e1 /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/secur32.so
+671eb32e78b91a374d02fbeaf7a56badc88aa7d8dbacf50e0d908d4947ef8e7c /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/normaliz.dll
+b4c994c6ed9afd3780b5e9679d502239a898092fe87fafbdfac25ee1db68133e /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/wldap32.dll
+e6c3402d1276fddcde9b5d45147f4591f5c34b8264de97e8b22e4a6da794510b /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/netapi32.dll
+934d1858e76ac566f0c5b60d35e859d32ab5e98dc3b9fa9861a55dfcdb03dd31 /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/netapi32.so
+9fac6df1e4d86b4a9594e86b6b1a0dcf2dfe373f5fce5f893bd9a9d598c784e8 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/msv1_0.dll
+5fbd2598645b40a3b983171342bf2325d8f9275901d606a093a82a93dfb08095 /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/msv1_0.so
+a4a4c118a0e9f55bc8f78eee4dd660f42cfe1b832861669525f9b4ec42165cd5 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/kerberos.dll
+fbe1ac5cea20544f9c0b01048a399487e09ce81b421b996d69dfeab8ddc888e0 /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/kerberos.so
