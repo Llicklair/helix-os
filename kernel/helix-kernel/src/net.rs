@@ -239,7 +239,7 @@ pub fn spawn_foreign_with(
 /// The runner with the driver's file mapped read-only at KO_AT, its frames held once more for it
 /// (they go when it ends; the kept ones stay).
 fn spawn_foreign(which: Foreign, program: &[u8], file: &[u64], caps: &[Cap], arg: u64) -> Result<u64, &'static str> {
-    let pages: Vec<(u64, u64, u64)> = file
+    let mut pages: Vec<(u64, u64, u64)> = file
         .iter()
         .enumerate()
         .map(|(i, &frame)| {
@@ -247,10 +247,26 @@ fn spawn_foreign(which: Foreign, program: &[u8], file: &[u64], caps: &[Cap], arg
             (KO_AT + i as u64 * PAGE, frame, USER | NO_EXECUTE | SHARED)
         })
         .collect();
+    // A driver of Windows reads the time where Windows keeps it, on the page its kernel shares
+    // with every driver (memory::WINDOWS_SHARED_PAGE): ndiskpi's own, which it keeps up to date.
+    if which == Foreign::Windows {
+        let Some(frame) = memory::alloc_frame() else {
+            for &(_, frame, _) in &pages {
+                memory::let_go(frame);
+            }
+            return Err("out of memory");
+        };
+        unsafe { core::ptr::write_bytes(memory::virt(frame), 0, PAGE as usize) };
+        pages.push((memory::WINDOWS_SHARED_PAGE, frame, USER | WRITABLE | NO_EXECUTE));
+    }
     let spawned = task::spawn_with(foreign_name(which), program, arg, false, caps, &pages);
     if spawned.is_err() {
-        for &(_, frame, _) in &pages {
-            memory::let_go(frame);
+        // The driver's frames had one more holder for it. Not the Windows page: if it was mapped
+        // before the spawn failed, it went with the address space (one frame is lost if not).
+        for &(virt, frame, _) in &pages {
+            if virt != memory::WINDOWS_SHARED_PAGE {
+                memory::let_go(frame);
+            }
         }
     }
     spawned

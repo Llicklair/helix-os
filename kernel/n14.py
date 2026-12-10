@@ -281,15 +281,20 @@ def first(p, seconds, image=False):
 
 def lock_and_unlock(p, password, desktop):
     """N14.4: Super+L locks; the person's password opens it again (L1's way). Unlocking draws the
-    desktop again, which under emulation takes a while: the picture is taken once it is still
-    (until_desktop), and only the clock, the counts and the note's focus may differ."""
+    desktop again, which under emulation takes a while: the picture is taken once it is as it was
+    (up to 3 minutes), and only the clock, the counts and the note's focus may differ."""
     press(p.q, "meta_l", "l")
     time.sleep(8)
     locked = p.picture("-locked")
     hidden = different(desktop, locked)
     p.check("N14.4: Super+L locks the desktop", hidden > 0.1, f"({hidden * 100:.0f} % of the screen is not what it was)")
     type_text(p.q, password + "\n")
-    until_desktop(p, 180)
+    # What is checked is what is waited for: the desktop as it was. A desktop still being drawn
+    # can stay still for 5 s on a busy machine (seen on 2026-12-10: the shell with no clock, no
+    # dock and an empty note), so stillness alone (until_desktop) is not enough.
+    end = time.time() + 180
+    while time.time() < end and different(desktop, p.picture()) >= 0.1:
+        time.sleep(5)
     back = different(desktop, p.picture("-unlocked"))
     p.check("N14.4: her password unlocks it", back < 0.1,
             f"({back * 100:.0f} % of the screen is not what it was before locking)")
@@ -406,7 +411,9 @@ def second(p, seconds, image=False, restart=False):
     p.check("N14.5: the law blocks reading /etc/shadow", bool(blocked))
     p.check("N14.5: the engine escalates the reverse shell", bool(shell))
     # N14.6: what the desktop's page is told, kept in her home for the host (n14.py shown).
-    typed_in_terminal(p, f"python3 /usr/share/helix/ui/test/session_check.py --key-file /tmp/run-$(id -u)/key.json state > $HOME/{STATE}\n")
+    # The sealed disk's interpreter is python3.12 (n13-build.sh): it has no `python3` (seen on
+    # 2026-12-10, «sh: python3: not found»).
+    typed_in_terminal(p, f"/usr/bin/python3.12 /usr/share/helix/ui/test/session_check.py --key-file /tmp/run-$(id -u)/key.json state > $HOME/{STATE}\n")
     time.sleep(10)
     p.picture("-state")
     # The desktop still answers: the start menu opens (the screen changes) and closes.

@@ -27,3 +27,22 @@ fn the_sizes_netkvm_writes() {
     // 0xa9, 1: through Flags (its padding after it is not counted).
     assert_eq!(ndis_configuration_object::FLAGS + 4, 20);
 }
+
+/// The members of the lists NetKVM reads and writes itself, at the offsets its code uses (its
+/// `mov`s: SourceHandle written at 0x78 right after NdisAllocateNetBufferAndNetBufferList, at
+/// 0x14001b40a; and the others where it reads them): the alignment layout.py mends.
+#[test]
+fn the_lists_as_netkvm_uses_them() {
+    assert_eq!(net_buffer_list::PARENT_NET_BUFFER_LIST, 0x18);
+    assert_eq!(net_buffer_list::NDIS_POOL_HANDLE, 0x20);
+    assert_eq!(net_buffer_list::MINIPORT_RESERVED, 0x60);
+    assert_eq!(net_buffer_list::SCRATCH, 0x70);
+    assert_eq!(net_buffer_list::SOURCE_HANDLE, 0x78);
+    assert_eq!(net_buffer_list::CHILD_REF_COUNT, 0x84);
+    assert_eq!(net_buffer_list::STATUS, 0x8c);
+    assert_eq!(net_buffer_list::NET_BUFFER_LIST_INFO, 0x90);
+    assert_eq!((net_buffer::NEXT, net_buffer::CURRENT_MDL, net_buffer::CURRENT_MDL_OFFSET), (0, 0x08, 0x10));
+    assert_eq!((net_buffer::DATA_LENGTH, net_buffer::MDL_CHAIN, net_buffer::DATA_OFFSET), (0x18, 0x20, 0x28));
+    assert_eq!((mdl::NEXT, mdl::MDL_FLAGS, mdl::MAPPED_SYSTEM_VA), (0, 0x0a, 0x18));
+    assert_eq!((mdl::START_VA, mdl::BYTE_COUNT, mdl::BYTE_OFFSET), (0x20, 0x28, 0x2c));
+}

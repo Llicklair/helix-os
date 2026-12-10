@@ -97,7 +97,24 @@ def fetch():
 
 # Where a page shows a definition that is not the one in the WDK, and how layout.py mends it: each
 # (tag, as the page has it, as the WDK has it, why). If a page changes, `generate` stops.
+#
+# The pages of NET_BUFFER_LIST, NET_BUFFER and NET_BUFFER_LIST_CONTEXT leave out that the WDK
+# aligns their reserved arrays (and the context's data) to MEMORY_ALLOCATION_ALIGNMENT, 16 bytes
+# on x86-64 (`DECLSPEC_ALIGN`). In NET_BUFFER_LIST that moves everything after NdisPoolHandle by 8:
+# NetKVM writes a list's SourceHandle at 0x78 (netkvm.sys, 0x14001b40a), not at 0x70 where the
+# page's definition puts it. src/tests.rs checks the offsets NetKVM uses.
+ALIGNED = "the page leaves out its DECLSPEC_ALIGN(MEMORY_ALLOCATION_ALIGNMENT), 16 bytes on x86-64"
 FIXES = [
+    ("_NET_BUFFER_LIST", "  PVOID                   NdisReserved[2];", "  _Alignas(16) PVOID      NdisReserved[2];", ALIGNED),
+    ("_NET_BUFFER_LIST", "  PVOID                   ProtocolReserved[4];", "  _Alignas(16) PVOID      ProtocolReserved[4];",
+     ALIGNED),
+    ("_NET_BUFFER_LIST", "  PVOID                   MiniportReserved[2];", "  _Alignas(16) PVOID      MiniportReserved[2];",
+     ALIGNED),
+    ("_NET_BUFFER", "  PVOID            NdisReserved[2];", "  _Alignas(16) PVOID NdisReserved[2];", ALIGNED),
+    ("_NET_BUFFER", "  PVOID            ProtocolReserved[6];", "  _Alignas(16) PVOID ProtocolReserved[6];", ALIGNED),
+    ("_NET_BUFFER", "  PVOID            MiniportReserved[4];", "  _Alignas(16) PVOID MiniportReserved[4];", ALIGNED),
+    ("_NET_BUFFER_LIST_CONTEXT", "  UCHAR                   ContextData[];", "  _Alignas(16) UCHAR      ContextData[];",
+     ALIGNED),
     ("_NDIS_OID_REQUEST", "  _REQUEST_DATA            _REQUEST_DATA;\n", "",
      "the page shows the tag of the union DATA (`union _REQUEST_DATA {`) as a member of its own"),
     ("_NDIS_OID_REQUEST", "UCHAR                    *NdisReserved[NDIS_OID_REQUEST_NDIS_RESERVED_SIZE  sizeof(PVOID)];",

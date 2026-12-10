@@ -47,6 +47,12 @@ const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 pub const USER_END: u64 = 0x0000_8000_0000_0000;
 
 pub const KERNEL_STACKS: u64 = 0xffff_e000_0000_0000;
+/// Hito N17: where Windows maps KUSER_SHARED_DATA, the page its kernel shares with every driver
+/// (NetKVM reads the time there, at 0xfffff780_00000014, in nine places of its code). It is in the
+/// upper half, but under a top-level entry (495) the kernel never uses: a task that is given the
+/// page (`map_windows_page`) has that entry of its own, open to ring 3 for that page only, and no
+/// other task's changes. Only ndiskpi is given it (net.rs).
+pub const WINDOWS_SHARED_PAGE: u64 = 0xffff_f780_0000_0000;
 pub const KERNEL_STACK_PAGES: u64 = 4;
 /// Each kernel stack has a slot of this many pages: the first is the guard, never mapped.
 const STACK_SLOT_PAGES: u64 = 8;
@@ -526,6 +532,27 @@ pub fn user_page(root: u64, virt_addr: u64, write: bool) -> Option<u64> {
     (flags & USER != 0 && (!write || flags & WRITABLE != 0)).then_some(phys)
 }
 
+/// Hito N17: `frame` mapped at WINDOWS_SHARED_PAGE in the address space `root`, with `flags` (ring 3
+/// may reach it), under tables of that address space's own; freed with it.
+pub fn map_windows_page(root: u64, frame: u64, flags: u64) {
+    without_interrupts(|| {
+        let top = index(WINDOWS_SHARED_PAGE, 3);
+        let kernels = unsafe { *(virt(self::root()) as *const u64).add(top) };
+        let entry = unsafe { &mut *(virt(root) as *mut u64).add(top) };
+        assert!(*entry == kernels, "the task has its Windows page already");
+        let mut table = new_table();
+        *entry = table | PRESENT | WRITABLE | USER;
+        for level in [2, 1] {
+            let next = new_table();
+            unsafe {
+                *(virt(table) as *mut u64).add(index(WINDOWS_SHARED_PAGE, level)) = next | PRESENT | WRITABLE | USER
+            };
+            table = next;
+        }
+        unsafe { *(virt(table) as *mut u64).add(index(WINDOWS_SHARED_PAGE, 0)) = frame | PRESENT | USER | flags };
+    })
+}
+
 /// A new address space: empty lower half, the kernel's upper half.
 pub fn new_address_space() -> Option<u64> {
     let root = alloc_frame()?;
@@ -568,6 +595,12 @@ pub fn destroy_address_space(root: u64) {
             if entry & PRESENT != 0 {
                 free_tree(entry & ADDRESS, 2);
             }
+        }
+        // Hito N17: the Windows page's entry, if the task had one of its own.
+        let top = index(WINDOWS_SHARED_PAGE, 3);
+        let entry = unsafe { *(virt(root) as *const u64).add(top) };
+        if entry != unsafe { *(virt(self::root()) as *const u64).add(top) } {
+            free_tree(entry & ADDRESS, 2);
         }
         free_frame(root);
     })

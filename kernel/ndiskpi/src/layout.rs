@@ -75,7 +75,7 @@ pub mod net_buffer_list_context {
     pub const NEXT: usize = 0;
     pub const SIZE_FIELD: usize = 8;
     pub const OFFSET: usize = 10;
-    pub const CONTEXT_DATA: usize = 12;
+    pub const CONTEXT_DATA: usize = 16;
 }
 
 pub mod net_buffer_list {
@@ -87,17 +87,17 @@ pub mod net_buffer_list {
     pub const CONTEXT: usize = 16;
     pub const PARENT_NET_BUFFER_LIST: usize = 24;
     pub const NDIS_POOL_HANDLE: usize = 32;
-    pub const NDIS_RESERVED: usize = 40;
-    pub const PROTOCOL_RESERVED: usize = 56;
-    pub const MINIPORT_RESERVED: usize = 88;
-    pub const SCRATCH: usize = 104;
-    pub const SOURCE_HANDLE: usize = 112;
-    pub const NBL_FLAGS: usize = 120;
-    pub const CHILD_REF_COUNT: usize = 124;
-    pub const FLAGS: usize = 128;
-    pub const STATUS: usize = 132;
-    pub const NDIS_RESERVED2: usize = 132;
-    pub const NET_BUFFER_LIST_INFO: usize = 136;
+    pub const NDIS_RESERVED: usize = 48;
+    pub const PROTOCOL_RESERVED: usize = 64;
+    pub const MINIPORT_RESERVED: usize = 96;
+    pub const SCRATCH: usize = 112;
+    pub const SOURCE_HANDLE: usize = 120;
+    pub const NBL_FLAGS: usize = 128;
+    pub const CHILD_REF_COUNT: usize = 132;
+    pub const FLAGS: usize = 136;
+    pub const STATUS: usize = 140;
+    pub const NDIS_RESERVED2: usize = 140;
+    pub const NET_BUFFER_LIST_INFO: usize = 144;
 }
 
 pub mod net_buffer_list_pool_parameters {

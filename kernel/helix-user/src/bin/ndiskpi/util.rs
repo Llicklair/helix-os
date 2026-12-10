@@ -13,7 +13,6 @@ pub const NDIS_STATUS_SUCCESS: i32 = 0;
 pub const NDIS_STATUS_PENDING: i32 = 0x103;
 pub const NDIS_STATUS_FAILURE: i32 = 0xc000_0001_u32 as i32;
 pub const NDIS_STATUS_RESOURCES: i32 = 0xc000_009a_u32 as i32;
-pub const NDIS_STATUS_NOT_SUPPORTED: i32 = 0xc000_00bb_u32 as i32;
 const DISPATCH_LEVEL: u8 = 2;
 
 // ---- Memory.
@@ -182,9 +181,4 @@ pub extern "win64" fn ndis_write_error_log_entry(_handle: u64, code: u32, count:
         "the driver logs an error: {code:#x}{}",
         if count > 0 { format!(" ({first:#x}, ...)") } else { alloc::string::String::new() }
     ));
-}
-
-/// What NdisGetVersion gives: NDIS 6.82, Windows 10's since 1903 (the w10 build's own target).
-pub extern "win64" fn ndis_get_version() -> u32 {
-    0x0006_0052
 }

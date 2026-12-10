@@ -140,22 +140,6 @@ pub fn physical(at: u64) -> Option<u64> {
     (at < start + len).then(|| phys + (at - start))
 }
 
-/// A UTF-16 string the driver gave (NUL-ended) as ASCII.
-pub fn wide(at: u64) -> alloc::string::String {
-    let mut s = alloc::string::String::new();
-    if at == 0 {
-        return s;
-    }
-    for i in 0..256 {
-        let c = r16(at + i * 2);
-        if c == 0 {
-            break;
-        }
-        s.push(if c < 0x80 { c as u8 as char } else { '?' });
-    }
-    s
-}
-
 /// A UNICODE_STRING as ASCII.
 pub fn unicode(at: u64) -> alloc::string::String {
     if at == 0 {

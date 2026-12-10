@@ -31,6 +31,8 @@ macro_rules! table {
     };
 }
 
+#[path = "ndiskpi/bridge.rs"]
+mod bridge;
 #[path = "ndiskpi/ndis.rs"]
 mod ndis;
 #[path = "ndiskpi/ntos.rs"]
@@ -156,6 +158,16 @@ extern "C" fn main(arg: u64) -> ! {
         fail("the driver did not start");
     }
     ndis::start_the_card(number, fail_after, rogue);
+}
+
+/// The byte after the page of the card's first BAR, which is nobody's: the kernel stops it there
+/// (W3, and FAIL_AFTER: R1 of N15).
+pub fn trespass(why: &str) -> ! {
+    let Some((at, size)) = ndis::first_bar() else { fail("no registers were mapped") };
+    let beyond = at + size.next_multiple_of(world::PAGE);
+    say(&format!("{why}: reading {beyond:#x}, after the card's registers"));
+    let _ = world::r8(beyond);
+    fail("the byte after the registers was read, and the kernel let it");
 }
 
 /// One pass of what ndiskpi does around the driver (the card's interrupt, the DPCs, the work

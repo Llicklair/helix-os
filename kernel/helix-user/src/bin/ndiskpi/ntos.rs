@@ -276,11 +276,23 @@ pub extern "win64" fn vsnprintf_s(buffer: u64, size: u64, count: u64, format: u6
     }
 }
 
-// ---- What the driver may look up by name: nothing (it does without, as on an older Windows).
+// ---- What the driver may look up by name: WmiTraceMessage, which its tracing (WPP) calls without
+// looking whether it was found, and does nothing here; nothing else (it does without, as on an
+// older Windows).
 
 pub extern "win64" fn mm_get_system_routine_address(name: u64) -> u64 {
-    say(&alloc::format!("the driver looks for {}: not given", super::world::unicode(name)));
+    let name = super::world::unicode(name);
+    if name == "WmiTraceMessage" {
+        return wmi_trace_message as *const () as u64;
+    }
+    say(&alloc::format!("the driver looks for {name}: not given"));
     0
+}
+
+/// WmiTraceMessage(LoggerHandle, MessageFlags, MessageGuid, MessageNumber, ...): a trace nobody
+/// collects.
+extern "win64" fn wmi_trace_message() -> i32 {
+    STATUS_SUCCESS
 }
 
 // ---- WMI and the device's properties: not here.
