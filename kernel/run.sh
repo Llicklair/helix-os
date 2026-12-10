@@ -52,6 +52,8 @@
 #   ONLY=N141 RUNS=0 bash kernel/run.sh  kernel/n141.py alone: the image a person boots, read by the host (nucleo.md, N14.1): no Linux
 #                                     kernel, no account with a password, no test file; run twice, the second says whether it is the same bytes
 #   ONLY=N16 RUNS=0 bash kernel/run.sh   kernel/n16.sh alone: Ubuntu's 8139cp.ko, untouched, run by linuxkpi with QEMU's RTL8139 (nucleo.md, N16)
+#   ONLY=N17 RUNS=0 bash kernel/run.sh   kernel/n17.sh alone: virtio-win's netkvm.sys, untouched, run by ndiskpi with QEMU's virtio-net (nucleo.md, N17)
+#   NIC=netkvm ONLY=N15 RUNS=0 bash kernel/run.sh  kernel/n15.sh with Hélix's virtio-net run by NetKVM (N17, W4)
 #   ONLY=N147 RUNS=0 bash kernel/run.sh  kernel/n147.sh alone: «Instalar Hélix» from the person's session, and the installed disk booting alone
 #                                     (nucleo.md, N14.7; it makes out/helix.img itself, N147_TIMEOUT=5400 s a boot)
 #   ONLY=U2 RUNS=0 bash kernel/run.sh    kernel/u2.sh alone: passwords and new accounts (ampliacion.md, U2)
@@ -118,6 +120,8 @@ RUSTFLAGS="-C relocation-model=static" cargo build -q --release -p helix-user --
 # Hito N16: linuxkpi, the program that runs a driver of Linux (GPL-2.0-only, its own crate).
 RUSTFLAGS="-C relocation-model=static" cargo build -q --release -p linuxkpi --features ring3 --target x86_64-unknown-none --target-dir target/user
 cp target/user/x86_64-unknown-none/release/linuxkpi out/linuxkpi
+# Hito N17: ndiskpi, the program that runs a driver of Windows (a program of helix-user).
+cp target/user/x86_64-unknown-none/release/ndiskpi out/ndiskpi
 # Linux's side of N2.6: a static program that is the whole of a Linux system's userspace.
 # And linux-check, the Linux program of N4.2, the same file on both.
 cargo build -q --release -p linux-bench -p linux-check -p helix-launch -p helix-api -p helix-display -p helix-sound -p helix-term -p helix-time -p helix-session -p helix-install -p helix-get --target x86_64-unknown-linux-musl
@@ -207,6 +211,33 @@ if [ "${ONLY:-}" = N16 ] || [ "${NIC:-}" = rtl8139 ]; then
     echo "$N16_IMAGE_DEB_SHA256  out/n16/$N16_IMAGE_DEB" | sha256sum -c --quiet - || exit 1
   fi
 fi
+# Hito N17: virtio-win's netkvm.sys for Windows 10 on x86-64, untouched, only for the boots that
+# run QEMU's virtio-net with it (kernel/n17.sh, and kernel/n15.sh with NIC=netkvm); the disk carries
+# it then (tests_n17.rs checks its SHA-256). It is the same file in the guest tools' MSI (4.9 MB)
+# as in the ISO (877 MB), so the MSI is what is fetched; its CAB is read with msitools and
+# cabextract in a container of Ubuntu, once.
+N17_MSI=virtio-win-gt-x64.msi
+N17_MSI_URL=https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.302-1/$N17_MSI
+N17_MSI_SHA256=4f4388468a7ac5286bd1f1924ef02e7281a60a600390a7cfcfd55809efc0889f
+N17_SYS_SHA256=d97f7017244cb73017dabfbd1a9648ecc8dc539da7312a31469a299ad6c39316
+if [ "${ONLY:-}" = N17 ] || [ "${NIC:-}" = netkvm ]; then
+  mkdir -p out/n17
+  if [ ! -f out/n17/netkvm.sys ]; then
+    [ -f "out/n17/$N17_MSI" ] || curl -fsSL --connect-timeout 20 --retry 2 -o "out/n17/$N17_MSI" "$N17_MSI_URL"
+    echo "$N17_MSI_SHA256  out/n17/$N17_MSI" | sha256sum -c --quiet - || exit 1
+    MSYS_NO_PATHCONV=1 docker run --rm --platform linux/amd64 -v "$HERE/out/n17:/n" ubuntu:24.04 bash -c '
+      set -e
+      apt-get update -qq > /dev/null
+      apt-get install -y -qq msitools cabextract > /dev/null
+      cd /tmp
+      for s in $(msiinfo streams /n/virtio-win-gt-x64.msi | grep -i cab); do
+        msiinfo extract /n/virtio-win-gt-x64.msi "$s" > "$s"
+        cabextract -q -F FILE_netkvm_w10_amd64.sys -d c "$s" || true
+      done
+      cp c/FILE_netkvm_w10_amd64.sys /n/netkvm.sys'
+  fi
+  echo "$N17_SYS_SHA256  out/n17/netkvm.sys" | sha256sum -c --quiet - || exit 1
+fi
 # ampliacion.md, H1: aplay of Ubuntu for the Linux side of kernel/h1.sh (snd-hda-intel is in the
 # same linux-modules-extra package as virtio_snd).
 ALSA_UTILS_DEB=alsa-utils_1.2.9-1ubuntu5_amd64.deb
@@ -277,7 +308,7 @@ docker build -q -t helix-os-builder -f ../os/Dockerfile.builder ../os > /dev/nul
 # The disk first (hito N11): the kernel carries its seal.
 MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA256="$BUSYBOX_SHA256" \
   -e LIBC_DEB="$LIBC_DEB" -e COREUTILS_DEB="$COREUTILS_DEB" -e LIBSSL_DEB="$LIBSSL_DEB" -e IMAGE="${IMAGE:-0}" \
-  -e N16_DEB="$N16_DEB" \
+  -e N16_DEB="$N16_DEB" -e ONLY="${ONLY:-}" -e NIC="${NIC:-virtio}" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" helix-os-builder bash -c '
   set -o pipefail
   dpkg-deb --fsys-tarfile "/out/busybox/$BUSYBOX_DEB" | tar -xO ./usr/bin/busybox > /out/esp/HELIX/PROGRAMS/busybox
@@ -363,6 +394,15 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
     # which linuxkpi must refuse to load.
     python3 -c "import sys; d = open(sys.argv[1], \"rb\").read(); assert d.count(b\"\\0jiffies\\0\") == 1; open(sys.argv[2], \"wb\").write(d.replace(b\"\\0jiffies\\0\", b\"\\0jiffiez\\0\"))" /tmp/8139cp.ko /tmp/8139cp-changed.ko || exit 1
     files+=(--file /usr/lib/helix/linux/8139cp-changed.ko=/tmp/8139cp-changed.ko)
+  fi
+  # Hito N17: ndiskpi, and with ONLY=N17 or NIC=netkvm the driver of Windows it runs, untouched.
+  files+=(--file /usr/lib/helix/ndiskpi=/out/ndiskpi)
+  if [ -f /out/n17/netkvm.sys ] && { [ "$ONLY" = N17 ] || [ "$NIC" = netkvm ]; }; then
+    files+=(--file /usr/lib/helix/windows/netkvm.sys=/out/n17/netkvm.sys)
+    # W2: the same driver with the name of one function it imports changed (NdisMSleep, which
+    # NDIS gives: NdisMSleeq), which ndiskpi must refuse to load.
+    python3 -c "import sys; d = open(sys.argv[1], \"rb\").read(); assert d.count(b\"NdisMSleep\\0\") == 1; open(sys.argv[2], \"wb\").write(d.replace(b\"NdisMSleep\\0\", b\"NdisMSleeq\\0\"))" /out/n17/netkvm.sys /tmp/netkvm-changed.sys || exit 1
+    files+=(--file /usr/lib/helix/windows/netkvm-changed.sys=/tmp/netkvm-changed.sys)
   fi
   # ampliacion.md, I1: the installer (its service is in services.d).
   files+=(--file /usr/bin/helix-install=/out/helix-install)
@@ -501,6 +541,7 @@ MSYS_NO_PATHCONV=1 docker run --rm ${PREVIEW[@]+"${PREVIEW[@]}"} -e RUNS="$RUNS"
     [ "$ONLY" = N14 ] && bash /k/n14.sh
     [ "$ONLY" = N147 ] && bash /k/n147.sh
     [ "$ONLY" = N16 ] && bash /k/n16.sh
+    [ "$ONLY" = N17 ] && bash /k/n17.sh
     [ "$ONLY" = N141 ] && python3 /k/n141.py /out/helix.img --first "/out/$N141_FIRST"
     [ "$ONLY" = U2 ] && bash /k/u2.sh
     [ "$ONLY" = F1 ] && bash /k/f1.sh
