@@ -16,8 +16,8 @@ use core::arch::naked_asm;
 use core::cell::UnsafeCell;
 
 use linuxkpi::layout::{
-    delayed_work, device, dql, napi_struct, net_device, netdev_queue, pci_dev, pci_device_id, pci_driver, resource,
-    sk_buff, skb_shared_info, timer_list, work_struct,
+    delayed_work, device, dql, napi_struct, net_device, netdev_hw_addr_list, netdev_queue, pci_dev, pci_device_id,
+    pci_driver, resource, sk_buff, skb_shared_info, timer_list, work_struct,
 };
 use linuxkpi::printf;
 
@@ -128,6 +128,15 @@ fn set_bit(a: u64, bit: u32, on: bool) -> bool {
     let was = r64(a) & 1 << bit != 0;
     w64(a, if on { r64(a) | 1 << bit } else { r64(a) & !(1 << bit) });
     was
+}
+/// Every list head of a structure at `at` made empty, pointing at itself, as Linux's INIT_LIST_HEAD:
+/// the driver's inline code walks them (netdev_for_each_mc_addr), and a zeroed head walks into
+/// address 0 (seen on 2026-12-10: 8139cp's multicast filter read 0x28).
+fn empty_lists(at: u64, heads: &[usize]) {
+    for &h in heads {
+        w64(at + h as u64, at + h as u64);
+        w64(at + h as u64 + 8, at + h as u64);
+    }
 }
 fn bytes(at: u64, n: usize) -> Vec<u8> {
     (0..n as u64).map(|i| r8(at + i)).collect()
@@ -551,6 +560,12 @@ extern "C" fn alloc_etherdev(sizeof_priv: i32, txqs: u32, _rxqs: u32) -> u64 {
         w64(queues + q * netdev_queue::SIZE as u64 + netdev_queue::DEV as u64, dev);
     }
     w64(dev + net_device::_TX as u64, queues);
+    empty_lists(dev, net_device::LIST_HEADS);
+    // Its lists of addresses (unicast, multicast, its own): empty, as __hw_addr_init leaves them.
+    for list in [net_device::UC, net_device::MC, net_device::DEV_ADDRS] {
+        empty_lists(dev + list as u64, netdev_hw_addr_list::LIST_HEADS);
+        w32(dev + list as u64 + netdev_hw_addr_list::COUNT as u64, 0);
+    }
     w32(dev + net_device::NUM_TX_QUEUES as u64, txqs);
     w32(dev + net_device::REAL_NUM_TX_QUEUES as u64, txqs);
     w32(dev + net_device::MTU as u64, 1500);
@@ -653,6 +668,7 @@ const NAPI_DISABLE: u32 = 2;
 const NAPI_NPSVC: u32 = 3;
 
 extern "C" fn napi_add(dev: u64, napi: u64, poll: u64, weight: i32) {
+    empty_lists(napi, napi_struct::LIST_HEADS);
     w64(napi + napi_struct::DEV as u64, dev);
     w64(napi + napi_struct::POLL as u64, poll);
     w32(napi + napi_struct::WEIGHT as u64, weight as u32);

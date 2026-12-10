@@ -9,6 +9,7 @@ pub mod delayed_work {
     pub const TIMER: usize = 32;
     pub const WQ: usize = 72;
     pub const CPU: usize = 80;
+    pub const LIST_HEADS: &[usize] = &[];
 }
 
 pub mod device {
@@ -68,6 +69,7 @@ pub mod device {
     pub const CAN_MATCH: usize = 780;
     pub const CAN_MATCH_BIT: u32 = 4;
     pub const FLAGS: usize = 784;
+    pub const LIST_HEADS: &[usize] = &[632, 656, 712];
 }
 
 pub mod dql {
@@ -85,6 +87,7 @@ pub mod dql {
     pub const MAX_LIMIT: usize = 96;
     pub const MIN_LIMIT: usize = 100;
     pub const SLACK_HOLD_TIME: usize = 104;
+    pub const LIST_HEADS: &[usize] = &[];
 }
 
 pub mod ethtool_ops {
@@ -173,6 +176,7 @@ pub mod ethtool_ops {
     pub const GET_MM: usize = 568;
     pub const SET_MM: usize = 576;
     pub const GET_MM_STATS: usize = 584;
+    pub const LIST_HEADS: &[usize] = &[];
 }
 
 pub mod mii_if_info {
@@ -190,6 +194,7 @@ pub mod mii_if_info {
     pub const DEV: usize = 24;
     pub const MDIO_READ: usize = 32;
     pub const MDIO_WRITE: usize = 40;
+    pub const LIST_HEADS: &[usize] = &[];
 }
 
 pub mod napi_struct {
@@ -213,6 +218,7 @@ pub mod napi_struct {
     pub const DEV_LIST: usize = 360;
     pub const NAPI_HASH_NODE: usize = 376;
     pub const IRQ: usize = 392;
+    pub const LIST_HEADS: &[usize] = &[0, 264, 360];
 }
 
 pub mod net_device {
@@ -399,6 +405,7 @@ pub mod net_device {
     pub const DEVLINK_PORT: usize = 2528;
     pub const DPLL_PIN: usize = 2536;
     pub const PAGE_POOLS: usize = 2544;
+    pub const LIST_HEADS: &[usize] = &[208, 360, 376, 392, 408, 424, 440, 456, 1384, 1408, 2400];
 }
 
 pub mod net_device_ops {
@@ -495,6 +502,7 @@ pub mod net_device_ops {
     pub const NDO_GET_TSTAMP: usize = 712;
     pub const NDO_HWTSTAMP_GET: usize = 720;
     pub const NDO_HWTSTAMP_SET: usize = 728;
+    pub const LIST_HEADS: &[usize] = &[];
 }
 
 pub mod net_device_stats {
@@ -545,6 +553,15 @@ pub mod net_device_stats {
     pub const __RX_COMPRESSED: usize = 168;
     pub const TX_COMPRESSED: usize = 176;
     pub const __TX_COMPRESSED: usize = 176;
+    pub const LIST_HEADS: &[usize] = &[];
+}
+
+pub mod netdev_hw_addr_list {
+    pub const SIZE: usize = 32;
+    pub const LIST: usize = 0;
+    pub const COUNT: usize = 16;
+    pub const TREE: usize = 24;
+    pub const LIST_HEADS: &[usize] = &[0];
 }
 
 pub mod netdev_queue {
@@ -565,6 +582,7 @@ pub mod netdev_queue {
     pub const TRANS_START: usize = 200;
     pub const STATE: usize = 208;
     pub const DQL: usize = 256;
+    pub const LIST_HEADS: &[usize] = &[];
 }
 
 pub mod pci_dev {
@@ -775,6 +793,7 @@ pub mod pci_dev {
     pub const ROMLEN: usize = 2664;
     pub const PRIV_FLAGS: usize = 2672;
     pub const RESET_METHODS: usize = 2680;
+    pub const LIST_HEADS: &[usize] = &[0];
 }
 
 pub mod pci_device_id {
@@ -787,6 +806,7 @@ pub mod pci_device_id {
     pub const CLASS_MASK: usize = 20;
     pub const DRIVER_DATA: usize = 24;
     pub const OVERRIDE_ONLY: usize = 32;
+    pub const LIST_HEADS: &[usize] = &[];
 }
 
 pub mod pci_driver {
@@ -807,6 +827,7 @@ pub mod pci_driver {
     pub const DRIVER: usize = 104;
     pub const DYNIDS: usize = 248;
     pub const DRIVER_MANAGED_DMA: usize = 272;
+    pub const LIST_HEADS: &[usize] = &[];
 }
 
 pub mod resource {
@@ -819,6 +840,7 @@ pub mod resource {
     pub const PARENT: usize = 40;
     pub const SIBLING: usize = 48;
     pub const CHILD: usize = 56;
+    pub const LIST_HEADS: &[usize] = &[];
 }
 
 pub mod rtnl_link_stats64 {
@@ -848,6 +870,7 @@ pub mod rtnl_link_stats64 {
     pub const TX_COMPRESSED: usize = 176;
     pub const RX_NOHANDLER: usize = 184;
     pub const RX_OTHERHOST_DROPPED: usize = 192;
+    pub const LIST_HEADS: &[usize] = &[];
 }
 
 pub mod sk_buff {
@@ -985,6 +1008,7 @@ pub mod sk_buff {
     pub const TRUESIZE: usize = 216;
     pub const USERS: usize = 220;
     pub const EXTENSIONS: usize = 224;
+    pub const LIST_HEADS: &[usize] = &[0, 88];
 }
 
 pub mod skb_shared_info {
@@ -1004,6 +1028,7 @@ pub mod skb_shared_info {
     pub const XDP_FRAGS_SIZE: usize = 36;
     pub const DESTRUCTOR_ARG: usize = 40;
     pub const FRAGS: usize = 48;
+    pub const LIST_HEADS: &[usize] = &[];
 }
 
 pub mod timer_list {
@@ -1012,6 +1037,7 @@ pub mod timer_list {
     pub const EXPIRES: usize = 16;
     pub const FUNCTION: usize = 24;
     pub const FLAGS: usize = 32;
+    pub const LIST_HEADS: &[usize] = &[];
 }
 
 pub mod work_struct {
@@ -1019,4 +1045,5 @@ pub mod work_struct {
     pub const DATA: usize = 0;
     pub const ENTRY: usize = 8;
     pub const FUNC: usize = 24;
+    pub const LIST_HEADS: &[usize] = &[8];
 }

@@ -40,7 +40,7 @@ def main(folder):
         sizes = SIZE.findall(text)
         if not sizes:
             sys.exit(f"layout.py: {file} says no size")
-        seen, members = set(), []
+        seen, members, heads = set(), [], []
         for line in text.splitlines():
             m = LINE.match(line)
             if not m:
@@ -50,6 +50,9 @@ def main(folder):
                 continue
             seen.add(name)
             members.append((name, int(m.group("off")), m.group("bit"), int(m.group("size"))))
+            # A list's head, which Linux makes empty (pointing at itself) and code walks inline.
+            if re.match(r"struct list_head\s+\w+$", re.sub(r"__attribute__\s*\(\(.*\)\)", "", m.group("decl")).strip()):
+                heads.append(int(m.group("off")))
         size = int(sizes[-1])
         outside = [name for name, off, _, width in members if off + width > size]
         if outside:
@@ -61,6 +64,7 @@ def main(folder):
             out.append(f"    pub const {const}: usize = {off};")
             if bit is not None:
                 out.append(f"    pub const {const}_BIT: u32 = {bit};")
+        out.append(f"    pub const LIST_HEADS: &[usize] = &{sorted(set(heads))};")
         out.append("}")
         out.append("")
     sys.stdout.write("\n".join(out))
