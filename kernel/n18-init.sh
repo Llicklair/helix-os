@@ -40,8 +40,10 @@ for i in $(busybox ls /sys/class/net | busybox grep -v '^lo$'); do
   busybox udhcpc -f -q -n -t 5 -T 2 -i "$i" -s /tmp/udhcpc.sh
 done
 echo "N18 ready"
+# As user 1000 (`helix`, whose prefix /wine/pfx is): BusyBox's su, which root may use without a
+# password (this BusyBox has no chpst).
 for step in wine each both end; do
-  busybox chpst -u helix sh /usr/share/helix/n18-steps.sh "$step"
+  busybox su -s /bin/sh helix -c "sh /usr/share/helix/n18-steps.sh $step"
 done
 echo "HELIX-N18-LINUX: done"
 busybox poweroff -f

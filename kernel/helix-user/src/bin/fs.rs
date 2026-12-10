@@ -1410,11 +1410,14 @@ impl Server {
 
     fn open(&mut self, path: &[u8], must_be_folder: bool, page: &mut [u8]) -> Result<i64, i64> {
         let found = self.resolve(path, true)?;
+        // The path it is, before anything may refuse it: when a profile or the permissions do,
+        // the kernel's law still sees what was asked for (N18: Wine's /etc/shadow through
+        // dosdevices/z:, refused by its permissions before the law ever looked).
+        put_path(page, &found.path);
         self.may_read(&found.path)?;
         let a = self.attributes(found.node)?;
         self.permits_of(&a, 4)?; // U1
         page[..ATTRIBUTES].copy_from_slice(&a.encode());
-        put_path(page, &found.path);
         if must_be_folder && !self.is_dir(found.node) {
             return Err(error::NOT_DIRECTORY);
         }

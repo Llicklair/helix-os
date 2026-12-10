@@ -2799,6 +2799,16 @@ fn open_path(p: &mut Task, id: u64, program: &'static str, full: Vec<u8>, folder
     let resolved = storage::resolved_path(slot);
     storage::free(slot);
     if handle < 0 {
+        // Refused by a profile or by the permissions: the law looks at what it was all the same
+        // (N18.3), and a block of the law is told as one. fs writes the path before either.
+        if handle == -EACCES
+            && !writes
+            && resolved != full
+            && let Ok(text) = core::str::from_utf8(&resolved)
+            && !text.is_empty()
+        {
+            immune::law_allows_file(id, program, text, false);
+        }
         return Step::Done(errno(handle));
     }
     // The law looks at what it opened, too, its links followed (hito N10: Wine opens its files
