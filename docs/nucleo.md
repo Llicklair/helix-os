@@ -3519,6 +3519,73 @@ misma red y los mismos programas.
   cubre), y cada trama pasa por dos procesos, el driver y `net`, antes de llegar al programa.
 - **N13 falla, como en la primera tanda**, y `run.sh` sale con 1 por eso. No es parte de N15.
 
+## Hito N16 · un driver de Linux, sin tocar, como proceso aislado (propuesta del 2026-12-10, sin fijar)
+
+**Propuesta, pendiente de que Marcos la acuerde.** Nada de esto se construye hasta entonces.
+
+El 2026-12-10, con N14 construido, Marcos pidió seguir construyendo. Lo siguiente de la hoja de
+ruta es N16, «drivers ajenos: uno de Linux y uno de Windows». Se propone **partirlo en dos antes de
+empezar**, como N2, N5, N12 y N13: el de Linux (N16) y el de Windows (N17), cada uno con su capa
+de traducción, que no comparten nada. La unificación pasaría a ser N18. Donde una sección anterior
+dice N17 para la unificación, sería N18.
+
+**Antes de proponer esto se miró lo que pide un driver de Linux** (2026-12-10, con `nm -u` sobre
+los módulos del paquete `linux-modules-6.8.0-155-generic` de Ubuntu 24.04):
+- `8139too.ko`, el driver de la RTL8139 (la tarjeta de red `rtl8139` de QEMU, para la que Hélix no
+  tiene driver propio): 100 969 bytes, y **93 funciones** del núcleo de Linux:
+  - PCI (10): `pci_enable_device`, `pci_iomap`, `pci_request_regions`, `pci_set_master`, leer y
+    escribir su configuración…
+  - DMA (2): `dma_alloc_attrs` y `dma_free_attrs`.
+  - La red (34): `alloc_etherdev_mqs`, `register_netdev`, `sk_buff` (`__napi_alloc_skb`,
+    `skb_put`, `dev_kfree_skb_any_reason`), NAPI, `netif_receive_skb`, `eth_type_trans` y el MII.
+  - Interrupciones (8): `request_threaded_irq`, `free_irq`, y los cerrojos que las apagan.
+  - Cerrojos (7), el tiempo (6: `jiffies`, temporizadores y trabajo diferido), la E/S de sus
+    registros (8: `ioread8` a `iowrite32`, `memcpy_fromio`), `_printk` y unas pocas de
+    infraestructura (`__fentry__`, `__x86_return_thunk`, `__stack_chk_fail`, parámetros).
+- Para comparar: `ne2k-pci.ko` pide 43, `pcnet32.ko` 96 y `e1000.ko` 154.
+
+**Diseño**:
+- **El driver es el `.ko` de Ubuntu, sin tocar**: sus bytes, del `.deb` (con su SHA-256), en el
+  disco sellado. No se recompila ni una línea; es lo que N18 pide («sin modificar»).
+- **`linuxkpi`**, un programa del anillo 3 escrito aquí, como la LinuxKPI con la que FreeBSD usa
+  drivers de Linux, pero fuera del núcleo:
+  - Carga el `.ko`, un ELF reubicable: sus secciones y sus reubicaciones, en los 2 GiB bajos de su
+    espacio (el modelo de código del núcleo de Linux usa direcciones de 32 bits con signo).
+  - Le da las 93 funciones, por su nombre. Las que no tiene, no las inventa: se niega a cargar el
+    driver y dice cuáles faltan.
+  - La red: un `net_device` y sus `sk_buff`, y un puente a la pila `net` de N15 por las mismas
+    páginas compartidas que usa `virtio-net`. Para `net`, `linuxkpi` es una tarjeta más.
+  - Sondea, como N15: llama al manejador de interrupción que el driver registró. El núcleo aún no
+    entrega interrupciones a ningún driver.
+  - Un solo hilo: los cerrojos se toman y se sueltan, y se comprueba que nadie los deja tomados.
+  - El canario de pila del núcleo de Linux se lee en `%gs:0x28`: GS apunta a un bloque suyo.
+  - Su licencia, GPL-2.0-only, como `sensor/` y `enforcer/`: corre en el mismo espacio que código
+    de Linux.
+- **El núcleo no cambia de modelo**: `linuxkpi` es una tarea con solo su dispositivo (sus
+  registros y su memoria DMA), como `virtio-net` en N15, y la ley y el sistema inmune ven sus
+  llamadas como las de cualquier otra.
+- **La prueba**, `kernel/n16.sh`, como `n15.sh`: QEMU con `-device rtl8139`, los mismos programas y
+  la misma red que N15, y lo mismo en el Linux de Ubuntu con el mismo `8139too.ko`, el mismo día.
+
+Los criterios que se proponen, en QEMU con OVMF:
+
+| # | Criterio |
+|---|---|
+| D1 | **El driver, sin tocar.** El `8139too.ko` que corre en Hélix es, byte a byte, el del paquete de Ubuntu: su SHA-256 es el del fichero dentro del `.deb` |
+| D2 | **Pide solo lo que se le da.** `linuxkpi` dice cada función que el driver pide y la resuelve, o se niega a cargarlo diciendo cuál falta: un `8139too.ko` con un símbolo cambiado no carga |
+| D3 | **Aislado.** Corre en el anillo 3, en su tarea, con solo los registros y la memoria DMA de la RTL8139. Si lee fuera, se para; si se para a mitad de una descarga, el núcleo lo arranca de nuevo y la red vuelve, como R1 de N15 |
+| D4 | **Programas de Linux, sin tocar, hablan por él.** R2, R3 y R4 de N15 con la RTL8139: DHCP, `wget` y `urllib` bajan los 64 MiB con su SHA-256, `nslookup`, `ping` 3 de 3 y el `httpd` con tres clientes |
+| D5 | **Bajo la ley y el sistema inmune.** R6 de N15 con la RTL8139. Y `linuxkpi` es una tarea como las demás: el sistema inmune la aprende y la juzga |
+| D6 | **Lo demás, igual.** N1 a N11, N15 con `virtio-net`, y las mejoras 6 a 14 pasan en los arranques normales |
+| D7 | **Medido**, en la misma máquina emulada, frente a Linux con el mismo `.ko`: lo que tarda en bajar los 64 MiB, el tiempo de ida y vuelta de `ping` y las peticiones pequeñas por segundo de `httpd` |
+
+**Lo que N16 no cubriría, y se dice**:
+- **Un driver de Windows**: N17, con su propia capa (NDIS, como ndiswrapper).
+- **Interrupciones**: sondea, como N15.
+- **Otros drivers de Linux**: `linuxkpi` da lo que pide `8139too.ko`, no la API entera. Cada driver
+  nuevo dirá lo que le falta (D2).
+- **Hardware de verdad**: solo la RTL8139 de QEMU.
+
 ## Mejora 13 · varios núcleos de la CPU, con un cerrojo grande (fijada el 2026-11-06, antes de escribir el código)
 
 Hoy el núcleo corre en una sola CPU, y está hecho para eso:
