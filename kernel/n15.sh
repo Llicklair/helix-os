@@ -46,6 +46,8 @@ nic="virtio-net-pci,netdev=hp0,disable-legacy=on,mac=52:54:00:12:34:56"
 # Hito N16, D4: NIC=rtl8139 gives both machines QEMU's RTL8139; Hélix's driver is then Linux's,
 # Ubuntu's 8139cp.ko run by linuxkpi (kernel/run.sh puts it on the disk).
 [ "${NIC:-virtio}" = rtl8139 ] && nic="rtl8139,netdev=hp0,mac=52:54:00:12:34:56"
+# Hito N17, W4: NIC=netkvm keeps both machines' virtio-net, and Hélix's driver for it is then
+# Windows's, NetKVM, run by ndiskpi (the boot file ndiskpi); Linux's stays its own virtio_net.
 net() {
   NET=(-netdev "user,id=u0,hostfwd=tcp:127.0.0.1:18080-10.0.2.15:8080"
     -netdev hubport,id=hp1,hubid=0,netdev=u0
@@ -79,6 +81,7 @@ stop() {
 # 1. Hélix.
 rm -rf "$ESP" && cp -r "$OUT/esp" "$ESP" && rm -f "$ESP/HELIX/PROGRAMS/only"
 echo 1 > "$ESP/HELIX/PROGRAMS/n15.boot"
+[ "${NIC:-virtio}" = netkvm ] && echo 1 > "$ESP/HELIX/PROGRAMS/ndiskpi"
 net helix
 if serve helix; then
   # shellcheck disable=SC2046

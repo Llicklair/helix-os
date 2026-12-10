@@ -59,6 +59,10 @@ ONLY=N141 RUNS=0 bash kernel/run.sh             # kernel/n141.py (N14.1): la ima
 NIC=rtl8139 ONLY=N15 RUNS=0 bash kernel/run.sh  # N16, D4: la prueba de la red con la RTL8139 de QEMU, cuyo driver es el 8139cp.ko de Ubuntu con linuxkpi
 ONLY=N16 RUNS=0 bash kernel/run.sh              # kernel/n16.sh (N16): el 8139cp.ko de Ubuntu, sin tocar, con linuxkpi y la RTL8139 de QEMU (descarga linux-modules, 39 MB, con su SHA-256)
 (cd kernel && cargo test -q -p linuxkpi)         # N16: el cargador de módulos y los formatos de printk; LINUXKPI_KO=ruta/8139cp.ko lo prueba también con el de verdad
+ONLY=N17 RUNS=0 bash kernel/run.sh              # kernel/n17.sh (N17): el netkvm.sys de virtio-win, sin tocar, con ndiskpi y la virtio-net de QEMU (baja el MSI de virtio-win, 4,9 MB, con su SHA-256)
+NIC=netkvm ONLY=N15 RUNS=0 bash kernel/run.sh   # N17, W4: la prueba de la red con la virtio-net de Hélix llevada por NetKVM
+(cd kernel && cargo test -q -p ndiskpi)          # N17: el cargador de PE, _vsnprintf y las estructuras de NDIS 6 contra los tamaños que escribe NetKVM; NDISKPI_SYS=ruta/netkvm.sys lo prueba también con el de verdad
+bash kernel/ndiskpi/layout.sh                    # N17: rehace ndiskpi/src/layout.rs (ndis6.h sobre las cabeceras de NT de mingw-w64, con clang); python3 kernel/ndiskpi/layout.py fetch rehace ndis6.h desde la documentación de Microsoft
 ONLY=N147 RUNS=0 bash kernel/run.sh             # kernel/n147.sh (N14.7): «Instalar Hélix» desde la sesión de la persona, y el disco instalado arrancando solo (hace la imagen él mismo)
 # la cuarta tanda (docs/ampliacion.md), cada pieza con su arranque: B1, L1, U2, R2, S2, C1, I1, H1 y F1 (con T1.3)
 ONLY=B1 RUNS=0 bash kernel/run.sh               # el arranque del sistema: la pantalla de entrada, y la consola detrás (Ctrl+Alt+F2)

@@ -35,6 +35,8 @@ macro_rules! table {
 mod ndis;
 #[path = "ndiskpi/ntos.rs"]
 mod ntos;
+#[path = "ndiskpi/util.rs"]
+mod util;
 #[path = "ndiskpi/world.rs"]
 mod world;
 
