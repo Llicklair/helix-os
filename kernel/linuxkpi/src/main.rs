@@ -97,7 +97,9 @@ fn main(number: u32, fail_after: u64, rogue: bool) -> ! {
     if sys::gs(block as u64) != 0 {
         kpi::fail("the kernel did not give it its GS base");
     }
-    // The module's length, from its ELF header: its section headers are its end.
+    // The module's length, from its ELF header: its section headers are its end. Ubuntu signs its
+    // modules, and the signature comes after them ("~Module signature appended~", 721 bytes for
+    // 8139cp.ko): not part of the ELF, and not for linuxkpi to read.
     let header = unsafe { core::slice::from_raw_parts(KO_AT as *const u8, 64) };
     let shoff = u64::from_le_bytes(header[40..48].try_into().unwrap());
     let shentsize = u16::from_le_bytes([header[58], header[59]]) as u64;
