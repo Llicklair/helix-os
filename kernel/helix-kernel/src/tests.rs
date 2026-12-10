@@ -276,6 +276,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_n16::run(&mut r);
         verdict(r)
     }
+    // Hito N17: the boot of a driver of Windows, untouched (kernel/n17.sh).
+    if crate::tests_n17::boot() {
+        arch::enable_interrupts();
+        crate::tests_n17::run(&mut r);
+        verdict(r)
+    }
     // ampliacion.md, H1: the boot of sound on HD Audio (kernel/h1.sh).
     if crate::tests_h1::boot() {
         arch::enable_interrupts();

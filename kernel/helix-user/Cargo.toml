@@ -11,3 +11,6 @@ license.workspace = true
 
 # Hito N15: the network stack written here, for the `net` task.
 helix-net = { path = "../helix-net" }
+
+# Hito N17: the loader of Windows's drivers and NDIS's layouts, for the `ndiskpi` program.
+ndiskpi = { path = "../ndiskpi" }

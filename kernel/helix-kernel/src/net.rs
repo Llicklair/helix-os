@@ -63,41 +63,76 @@ const REALTEK: u16 = 0x10ec;
 const RTL8139: u16 = 0x8139;
 const LINUXKPI: &[u8] = b"/usr/lib/helix/linuxkpi";
 const MODULE: &[u8] = b"/usr/lib/helix/linux/8139cp.ko";
-/// Where linuxkpi finds the module (its main.rs): above OWNER_PAGE.
+/// Hito N17: a driver of Windows, untouched: virtio-win's netkvm.sys, run by ndiskpi, both from the
+/// sealed disk. For QEMU's virtio-net, when the boot says so (a boot file `ndiskpi`, or N17's
+/// `n17.boot`); Hélix's own virtio-net is its driver otherwise.
+const NDISKPI: &[u8] = b"/usr/lib/helix/ndiskpi";
+const NETKVM: &[u8] = b"/usr/lib/helix/windows/netkvm.sys";
+/// Where linuxkpi finds the module, and ndiskpi the driver (their main.rs): above OWNER_PAGE.
 const KO_AT: u64 = 0x20_0000_0000;
 
+/// Whether this boot runs QEMU's virtio-net with NetKVM (N17).
+pub fn windows_driver_wanted() -> bool {
+    crate::files::get("ndiskpi").is_some() || crate::files::get("n17.boot").is_some()
+}
+
+/// Which driver of somebody else's a card has: Linux's (N16) or Windows's (N17).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Foreign {
+    Linux,
+    Windows,
+}
+
 /// The driver of network card `device`: its task's name and its program (built into the kernel);
-/// None for the RTL8139, whose driver is Linux's (`linux_driver`).
-fn driver_program(device: u16) -> Option<(&'static str, &'static [u8])> {
+/// or, for a driver of somebody else's, which (`foreign_driver`).
+fn driver_program(device: u16) -> Result<(&'static str, &'static [u8]), Foreign> {
     match pci::get(device) {
-        Some(d) if d.vendor == REALTEK && d.device == RTL8139 => None,
-        Some(d) if d.vendor == INTEL && E1000_CARDS.contains(&d.device) => Some(("e1000", programs::E1000)),
-        _ => Some(("virtio-net", programs::VIRTIO_NET)),
+        Some(d) if d.vendor == REALTEK && d.device == RTL8139 => Err(Foreign::Linux),
+        Some(d) if d.vendor == INTEL && E1000_CARDS.contains(&d.device) => Ok(("e1000", programs::E1000)),
+        _ if windows_driver_wanted() => Err(Foreign::Windows),
+        _ => Ok(("virtio-net", programs::VIRTIO_NET)),
     }
 }
 
-/// Hito N16: linuxkpi's program and the module's frames, read from the sealed disk the first time
-/// they are needed and kept, so that the keeper starts the driver again without the disk.
-struct LinuxDriver {
-    program: Vec<u8>,
-    module: Vec<u64>,
+/// Hito N16 and N17: the program that runs a foreign driver (linuxkpi, ndiskpi) and the frames of
+/// the driver's file, read from the sealed disk the first time they are needed and kept, so that
+/// the keeper starts the driver again without the disk.
+pub struct ForeignDriver {
+    pub program: Vec<u8>,
+    pub file: Vec<u64>,
 }
-static LINUX_DRIVER: Global<Option<LinuxDriver>> = Global::new(None);
+static LINUX_DRIVER: Global<Option<ForeignDriver>> = Global::new(None);
+static WINDOWS_DRIVER: Global<Option<ForeignDriver>> = Global::new(None);
 
-fn linux_driver() -> Result<&'static LinuxDriver, &'static str> {
-    let kept = unsafe { &mut *LINUX_DRIVER.get() };
+pub fn foreign_driver(which: Foreign) -> Result<&'static ForeignDriver, &'static str> {
+    let (kept, runner, file, no_runner, no_file) = match which {
+        Foreign::Linux => {
+            (&LINUX_DRIVER, LINUXKPI, MODULE, "no linuxkpi on the sealed disk", "no 8139cp.ko on the sealed disk")
+        }
+        Foreign::Windows => {
+            (&WINDOWS_DRIVER, NDISKPI, NETKVM, "no ndiskpi on the sealed disk", "no netkvm.sys on the sealed disk")
+        }
+    };
+    let kept = unsafe { &mut *kept.get() };
     if kept.is_none() {
-        let (frames, attributes, _) = storage::read_file(LINUXKPI).map_err(|_| "no linuxkpi on the sealed disk")?;
+        let (frames, attributes, _) = storage::read_file(runner).map_err(|_| no_runner)?;
         let mut program = Vec::with_capacity(attributes.size as usize);
         for (i, &frame) in frames.iter().enumerate() {
             let n = (attributes.size as usize).saturating_sub(i * PAGE as usize).min(PAGE as usize);
             program.extend_from_slice(unsafe { core::slice::from_raw_parts(memory::virt(frame), n) });
         }
         storage::drop_file(frames);
-        let (module, _, _) = storage::read_file(MODULE).map_err(|_| "no 8139cp.ko on the sealed disk")?;
-        *kept = Some(LinuxDriver { program, module });
+        let (file, _, _) = storage::read_file(file).map_err(|_| no_file)?;
+        *kept = Some(ForeignDriver { program, file });
     }
     Ok(kept.as_ref().unwrap())
+}
+
+fn foreign_name(which: Foreign) -> &'static str {
+    match which {
+        Foreign::Linux => "linuxkpi",
+        Foreign::Windows => "ndiskpi",
+    }
 }
 
 /// A request's slot, as storage.rs's: free, a thread waiting for the answer, its answer there,
@@ -166,26 +201,28 @@ fn spawn_driver(n: &Net, arg: u64) -> Result<u64, &'static str> {
     spawn_driver_with(n.driver_to_stack, n.device, n.control, arg)
 }
 
-/// A network card's driver, with `net`'s channel, its card and the kernel's control channel; for
-/// the RTL8139, linuxkpi with the module's frames mapped read-only at KO_AT, held once more for it
-/// (they go when it ends; the kept ones stay).
+/// A network card's driver, with `net`'s channel, its card and the kernel's control channel; for a
+/// driver of somebody else's, its runner with the driver's file (`spawn_foreign`).
 pub fn spawn_driver_with(to_stack: u16, device: u16, control: u16, arg: u64) -> Result<u64, &'static str> {
     let caps = [
         Cap { channel: to_stack, rights: SEND | GRANT },
         Cap { channel: device, rights: DEVICE },
         Cap { channel: control, rights: RECEIVE },
     ];
-    if let Some((name, program)) = driver_program(device) {
-        return task::spawn(name, program, arg, false, &caps);
+    match driver_program(device) {
+        Ok((name, program)) => task::spawn(name, program, arg, false, &caps),
+        Err(which) => {
+            let foreign = foreign_driver(which)?;
+            spawn_foreign(which, &foreign.program, &foreign.file, &caps, arg)
+        }
     }
-    let linux = linux_driver()?;
-    spawn_linuxkpi(&linux.program, &linux.module, &caps, arg)
 }
 
-/// Hito N16, D2: linuxkpi as the RTL8139's driver, with another module (its frames, as read from
-/// the disk): the test of one whose symbol was changed.
-pub fn spawn_linuxkpi_with(
-    module: &[u64],
+/// Hito N16, D2, and N17, W2: a foreign driver's runner with another file (its frames, as read
+/// from the disk): the test of one whose name of a function was changed.
+pub fn spawn_foreign_with(
+    which: Foreign,
+    file: &[u64],
     to_stack: u16,
     device: u16,
     control: u16,
@@ -196,11 +233,13 @@ pub fn spawn_linuxkpi_with(
         Cap { channel: device, rights: DEVICE },
         Cap { channel: control, rights: RECEIVE },
     ];
-    spawn_linuxkpi(&linux_driver()?.program, module, &caps, arg)
+    spawn_foreign(which, &foreign_driver(which)?.program, file, &caps, arg)
 }
 
-fn spawn_linuxkpi(program: &[u8], module: &[u64], caps: &[Cap], arg: u64) -> Result<u64, &'static str> {
-    let pages: Vec<(u64, u64, u64)> = module
+/// The runner with the driver's file mapped read-only at KO_AT, its frames held once more for it
+/// (they go when it ends; the kept ones stay).
+fn spawn_foreign(which: Foreign, program: &[u8], file: &[u64], caps: &[Cap], arg: u64) -> Result<u64, &'static str> {
+    let pages: Vec<(u64, u64, u64)> = file
         .iter()
         .enumerate()
         .map(|(i, &frame)| {
@@ -208,7 +247,7 @@ fn spawn_linuxkpi(program: &[u8], module: &[u64], caps: &[Cap], arg: u64) -> Res
             (KO_AT + i as u64 * PAGE, frame, USER | NO_EXECUTE | SHARED)
         })
         .collect();
-    let spawned = task::spawn_with("linuxkpi", program, arg, false, caps, &pages);
+    let spawned = task::spawn_with(foreign_name(which), program, arg, false, caps, &pages);
     if spawned.is_err() {
         for &(_, frame, _) in &pages {
             memory::let_go(frame);
@@ -221,6 +260,12 @@ fn spawn_linuxkpi(program: &[u8], module: &[u64], caps: &[Cap], arg: u64) -> Res
 pub fn rtl8139() -> Option<u16> {
     pci::init();
     pci::find(REALTEK, RTL8139)
+}
+
+/// Hito N17: QEMU's virtio-net, if there is one.
+pub fn virtio_net() -> Option<u16> {
+    pci::init();
+    pci::find(VIRTIO_VENDOR, VIRTIO_NET)
 }
 
 /// R1, before the network starts: a driver started with ROGUE touches the byte after its
@@ -375,7 +420,7 @@ pub fn started() -> bool {
 
 /// The network card's driver's name, once the network is started (ampliacion.md, A1).
 pub fn driver_name() -> Option<&'static str> {
-    net().map(|n| driver_program(n.device).map_or("linuxkpi", |(name, _)| name))
+    net().map(|n| driver_program(n.device).map_or_else(foreign_name, |(name, _)| name))
 }
 
 /// What `config` said last (ampliacion.md, A1: /proc/helix/net, read where nothing may wait).

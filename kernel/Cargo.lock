@@ -75,6 +75,7 @@ name = "helix-user"
 version = "0.1.0"
 dependencies = [
  "helix-net",
+ "ndiskpi",
 ]
 
 [[package]]

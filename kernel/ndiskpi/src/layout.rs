@@ -592,3 +592,26 @@ pub mod kmutex {
     pub const ABANDONED: usize = 48;
     pub const APC_DISABLE: usize = 49;
 }
+
+pub mod dispatcher_header {
+    pub const SIZE: usize = 24;
+    pub const TYPE: usize = 0;
+    pub const TIMER_CONTROL_FLAGS: usize = 1;
+    pub const ABANDONED: usize = 1;
+    pub const SIGNALLING: usize = 1;
+    pub const THREAD_CONTROL_FLAGS: usize = 2;
+    pub const SIZE_FIELD: usize = 2;
+    pub const HAND: usize = 2;
+    pub const TIMER_MISC_FLAGS: usize = 3;
+    pub const DEBUG_ACTIVE: usize = 3;
+    pub const DPC_ACTIVE: usize = 3;
+    pub const LOCK: usize = 0;
+    pub const SIGNAL_STATE: usize = 4;
+    pub const WAIT_LIST_HEAD: usize = 8;
+}
+
+pub mod rtl_bitmap {
+    pub const SIZE: usize = 16;
+    pub const SIZE_OF_BIT_MAP: usize = 0;
+    pub const BUFFER: usize = 8;
+}

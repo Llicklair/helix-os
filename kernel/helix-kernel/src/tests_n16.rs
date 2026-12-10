@@ -87,7 +87,8 @@ pub fn run(r: &mut Report) {
     // ends by itself (exit 1), the driver never run.
     match read(CHANGED) {
         Some((_, frames)) => {
-            let ending = net::spawn_linuxkpi_with(&frames, scratch, device, scratch, 0).map(sched::wait);
+            let ending =
+                net::spawn_foreign_with(net::Foreign::Linux, &frames, scratch, device, scratch, 0).map(sched::wait);
             storage::drop_file(frames);
             let refused = matches!(ending, Ok(Some(Ending::Exited(1))));
             r.check(
