@@ -53,6 +53,7 @@ TRACE=1 ONLY=N10 RUNS=1 bash kernel/run.sh      # lo mismo, y el núcleo escribe
 ONLY=N12 RUNS=0 bash kernel/run.sh              # solo el arranque de N12 (kernel/n12.sh): Hélix y luego Linux, con la misma entrada
 ONLY=N13 RUNS=0 N13_HELIX_ONLY=1 bash kernel/run.sh   # solo el arranque del escritorio (kernel/n13.sh), y sin el de Linux
 ONLY=N15 RUNS=0 bash kernel/run.sh              # solo el arranque de la red (kernel/n15.sh): Hélix y luego Linux, con la misma red y los mismos programas
+bash kernel/linux-yardstick.sh                  # el Linux de la vara de medir (Ubuntu 6.8.0-155) en el volumen helix-os-work, donde os/os.sh nunca corrió (el Mac)
 # N14 (docs/nucleo.md), Hélix sin Linux debajo: la imagen que arranca una persona es out/helix.img (IMAGE=1)
 IMAGE=1 ONLY=N14 RUNS=0 bash kernel/run.sh      # kernel/n14.sh: tres arranques de la imagen; el primero aprende y lo guarda, los otros dos vigilan con ello (N14.4, N14.5) y apagan (N14.8)
 ONLY=N141 RUNS=0 bash kernel/run.sh             # kernel/n141.py (N14.1): la imagen leída desde el anfitrión, sin arrancarla: sin núcleo Linux, sin cuenta con contraseña, sin fichero de prueba. Dos veces seguidas: la segunda dice si salió igual byte a byte
@@ -127,6 +128,14 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
   - Desde aquí `archive.ubuntu.com` va muy lento o no contesta: `MIRROR=http://es.archive.ubuntu.com/ubuntu`
     antes de `kernel/run.sh` (los mismos ficheros, y el SHA-256 se comprueba igual). Lo que una
     actualización sacó del archivo se baja de Launchpad (`fetch_deb`).
+  - El Linux de la vara de medir sale del volumen `helix-os-work` (`/work/root/boot` y
+    `/work/root/lib/modules`), que llena `os/os.sh`. En el Mac `os/os.sh` no se ha corrido: hasta el
+    2026-12-10 el volumen estaba vacío y ningún arranque comparaba con Linux (`linux-bench/boot.sh`
+    decía «not measured» y N4–N10, N12, N13 y N15 no tenían con qué comparar).
+    `bash kernel/linux-yardstick.sh` pone ahí el núcleo 6.8.0-155 de Ubuntu y sus módulos, de los dos
+    paquetes de N16 (`kernel/out/n16`, con su SHA-256), y nada más: `os/build.sh`, sin `apt-get` en
+    `/work/root`, sigue haciendo su base desde cero. Las medidas contra ese Linux no se comparan
+    con las del PC, cuyo volumen tenía el 6.8 de Ubuntu de entonces.
   - El laboratorio eBPF (`lab/lab.sh`) no se ha probado en el Mac. El kernel de Docker es ARM, y
     las llamadas al sistema de un programa x86 que corre con Rosetta le llegan ya traducidas a las
     de ARM.

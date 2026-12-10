@@ -122,15 +122,15 @@ if [ "${NIC:-virtio}" = rtl8139 ]; then
     ROOT=/tmp/n15-root-8139
   fi
 fi
-# Hito N17, W4: with NetKVM on Hélix's side, the Linux of the yardstick is Ubuntu's 6.8.0-155 too (the
-# helix-os-work volume of the Mac has none: os/os.sh never ran there), whose virtio_net is built in
-# (CONFIG_VIRTIO_NET=y): nothing to load.
+# Hito N17, W4: with NetKVM on Hélix's side, the Linux of the yardstick is Ubuntu's 6.8.0-155 too
+# (the one kernel/linux-yardstick.sh puts in the volume where os/os.sh never ran, as on the Mac),
+# whose virtio_net is built in (CONFIG_VIRTIO_NET=y): nothing to load.
 if [ "${NIC:-virtio}" = netkvm ] && [ -f "$OUT/n16/${N16_IMAGE_DEB:-none}" ]; then
   dpkg-deb --fsys-tarfile "$OUT/n16/$N16_IMAGE_DEB" | tar -xO ./boot/vmlinuz-6.8.0-155-generic > /tmp/vmlinuz-155 &&
     KERNEL=/tmp/vmlinuz-155 && echo "[n15] Linux: Ubuntu's 6.8.0-155, its own virtio_net"
 fi
 if [ -z "$KERNEL" ]; then
-  bad "no Linux kernel in the helix-os-work volume (bash os/os.sh makes one): not compared"
+  bad "no Linux kernel in the helix-os-work volume (bash os/os.sh, or kernel/linux-yardstick.sh, puts one there): not compared"
 elif [ ! -d "$ROOT" ]; then
   bad "no $ROOT (kernel/run.sh makes it with the disk): not compared"
 else

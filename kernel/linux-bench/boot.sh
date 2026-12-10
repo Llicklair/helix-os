@@ -17,7 +17,7 @@ DISK_CPIO=${6:-}
 EXT4=${7:-}
 KERNEL=$(ls /work/root/boot/vmlinuz-* 2> /dev/null | sort -V | tail -1)
 if [ -z "$KERNEL" ]; then
-  echo "[linux] no Linux kernel in the helix-os-work volume (bash os/os.sh makes one): not measured"
+  echo "[linux] no Linux kernel in the helix-os-work volume (bash os/os.sh, or kernel/linux-yardstick.sh, puts one there): not measured"
   exit 0
 fi
 # An initramfs with the program as /init and a console for it.
