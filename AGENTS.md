@@ -128,6 +128,10 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
   - Desde aquí `archive.ubuntu.com` va muy lento o no contesta: `MIRROR=http://es.archive.ubuntu.com/ubuntu`
     antes de `kernel/run.sh` (los mismos ficheros, y el SHA-256 se comprueba igual). Lo que una
     actualización sacó del archivo se baja de Launchpad (`fetch_deb`).
+  - Una tanda larga corre con el Mac despierto (`caffeinate -i -s -w <pid de la tanda>`): el
+    2026-12-10 el Mac se durmió 16 minutos a mitad del segundo arranque de N14, la máquina emulada
+    se paró con él, y las esperas de `n14.py` (con el reloj del anfitrión) se acabaron: «Archivos
+    opens» falló sin que fuera de Hélix. `pmset -g log` dice cuándo durmió.
   - El Linux de la vara de medir sale del volumen `helix-os-work` (`/work/root/boot` y
     `/work/root/lib/modules`), que llena `os/os.sh`. En el Mac `os/os.sh` no se ha corrido: hasta el
     2026-12-10 el volumen estaba vacío y ningún arranque comparaba con Linux (`linux-bench/boot.sh`

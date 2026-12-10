@@ -103,14 +103,50 @@ struct Raw {
     queue: VecDeque<(Ip, Vec<u8>)>,
 }
 
-pub struct Stack {
+/// A card the stack sends and receives by (docs/nucleo.md, N18: there can be more than one): its
+/// link (Ethernet, ARP and the address DHCP gave it), its DHCP client and its cable.
+struct Iface {
     link: Link,
+    dhcp: Dhcp,
+    /// ampliacion.md, R1: whether the card has a link (a cable), as its driver says.
+    carrier: bool,
+}
+
+/// The card a packet to `dst` leaves by: the one that has that address (it loops back), else the
+/// one whose subnet has it, else the first with a gateway; else the first card, whose link then
+/// says what it says with no route. With one card, always that one.
+fn route(ifaces: &[Iface], dst: Ip) -> usize {
+    let has = |f: &Iface, test: &dyn Fn(&Config) -> bool| f.link.config.as_ref().is_some_and(test);
+    let same_subnet = |c: &Config| (0..4).all(|i| dst[i] & c.netmask[i] == c.address[i] & c.netmask[i]);
+    ifaces
+        .iter()
+        .position(|f| has(f, &|c| c.address == dst))
+        .or_else(|| ifaces.iter().position(|f| has(f, &same_subnet)))
+        .or_else(|| ifaces.iter().position(|f| has(f, &|c| c.gateway != ZERO_IP)))
+        .unwrap_or(0)
+}
+
+fn send_tcp(
+    ifaces: &mut [Iface],
+    h: &TcpHeader,
+    len: usize,
+    fill: impl FnOnce(&mut [u8]),
+    now: u64,
+) -> Result<(), Error> {
+    let i = route(ifaces, h.remote.0);
+    ifaces[i].link.send_tcp(h, len, fill, now)
+}
+
+fn send_icmp(ifaces: &mut [Iface], dst: Ip, icmp: &[u8], now: u64) -> Result<(), Error> {
+    let i = route(ifaces, dst);
+    ifaces[i].link.send_icmp(dst, icmp, now)
+}
+
+pub struct Stack {
+    ifaces: Vec<Iface>,
     rng: Rng,
     secret: u64,
     up: bool,
-    /// ampliacion.md, R1: whether the card has a link (a cable), as its driver says.
-    carrier: bool,
-    dhcp: Dhcp,
     sockets: BTreeMap<u32, Socket>,
     next_handle: u32,
     /// (local port, remote address, remote port) to the connection's handle.
@@ -127,12 +163,10 @@ impl Stack {
         let dhcp = Dhcp::new(mac, rng.next());
         let ip_id = rng.next() as u16;
         Stack {
-            link: Link::new(mac, ip_id),
+            ifaces: alloc::vec![Iface { link: Link::new(mac, ip_id), dhcp, carrier: true }],
             rng,
             secret,
             up: false,
-            carrier: true,
-            dhcp,
             sockets: BTreeMap::new(),
             next_handle: 1,
             connections: BTreeMap::new(),
@@ -141,11 +175,30 @@ impl Stack {
         }
     }
 
+    /// N18: another card, with its own address from its own DHCP; its number, for the `_on`
+    /// calls. The first card (`new`'s) is 0, and the calls without `_on` are about it.
+    pub fn add_interface(&mut self, mac: [u8; 6], now_ms: u64) -> usize {
+        let mut dhcp = Dhcp::new(mac, self.rng.next());
+        let link = Link::new(mac, self.rng.next() as u16);
+        if self.up {
+            dhcp.start(now_ms);
+        }
+        self.ifaces.push(Iface { link, dhcp, carrier: true });
+        self.ifaces.len() - 1
+    }
+
+    /// How many cards the stack has.
+    pub fn interfaces(&self) -> usize {
+        self.ifaces.len()
+    }
+
     /// The network is turned on: DHCP starts. Before this, nothing is sent and nothing received.
     pub fn up(&mut self, now_ms: u64) {
         if !self.up {
             self.up = true;
-            self.dhcp.start(now_ms);
+            for f in &mut self.ifaces {
+                f.dhcp.start(now_ms);
+            }
         }
     }
 
@@ -156,45 +209,66 @@ impl Stack {
     /// R1: the network off: nothing more is sent or received, DHCP stops and the address goes.
     pub fn down(&mut self) {
         self.up = false;
-        self.dhcp.stop();
-        self.link.config = None;
-        self.link.out.clear();
+        for f in &mut self.ifaces {
+            f.dhcp.stop();
+            f.link.config = None;
+            f.link.out.clear();
+        }
     }
 
     /// R1: the card has a link, or not, as its driver last saw. Without one nothing goes out (it
     /// waits), and the address stays, as on Linux. When it comes back with the network on, DHCP
     /// asks again from the start, and the address stays until it answers.
     pub fn set_carrier(&mut self, carrier: bool, now_ms: u64) {
-        if carrier == self.carrier {
+        self.set_carrier_on(0, carrier, now_ms);
+    }
+
+    pub fn set_carrier_on(&mut self, i: usize, carrier: bool, now_ms: u64) {
+        let up = self.up;
+        let Some(f) = self.ifaces.get_mut(i) else { return };
+        if carrier == f.carrier {
             return;
         }
-        self.carrier = carrier;
-        if carrier && self.up {
-            self.dhcp.restart(now_ms);
+        f.carrier = carrier;
+        if carrier && up {
+            f.dhcp.restart(now_ms);
         }
     }
 
     pub fn carrier(&self) -> bool {
-        self.carrier
+        self.carrier_on(0)
+    }
+
+    pub fn carrier_on(&self, i: usize) -> bool {
+        self.ifaces.get(i).is_some_and(|f| f.carrier)
     }
 
     /// None until DHCP has an ACK (and again if the lease is lost).
     pub fn config(&self) -> Option<Config> {
-        self.link.config
+        self.config_on(0)
+    }
+
+    pub fn config_on(&self, i: usize) -> Option<Config> {
+        self.ifaces.get(i)?.link.config
     }
 
     /// One Ethernet II frame, without its FCS.
     pub fn receive(&mut self, frame: &[u8], now_ms: u64) {
-        if !self.up || !self.carrier || frame.len() < ETH_HEADER {
+        self.receive_on(0, frame, now_ms);
+    }
+
+    /// One Ethernet II frame that came in by card `i`.
+    pub fn receive_on(&mut self, i: usize, frame: &[u8], now_ms: u64) {
+        if !self.up || !self.carrier_on(i) || frame.len() < ETH_HEADER {
             return;
         }
         let dst = mac_at(frame, 0);
-        if dst != self.link.mac && dst != BROADCAST_MAC {
+        if dst != self.ifaces[i].link.mac && dst != BROADCAST_MAC {
             return;
         }
         match get16(frame, 12) {
-            ETHERTYPE_ARP => self.link.arp_input(&frame[ETH_HEADER..], now_ms),
-            ETHERTYPE_IPV4 => self.ip_input(&frame[ETH_HEADER..], now_ms),
+            ETHERTYPE_ARP => self.ifaces[i].link.arp_input(&frame[ETH_HEADER..], now_ms),
+            ETHERTYPE_IPV4 => self.ip_input(i, &frame[ETH_HEADER..], now_ms),
             _ => {}
         }
         self.sweep();
@@ -202,13 +276,18 @@ impl Stack {
 
     /// The next frame to send; call until `None`.
     pub fn poll(&mut self, now_ms: u64) -> Option<Vec<u8>> {
-        if !self.up || !self.carrier {
+        self.poll_on(0, now_ms)
+    }
+
+    /// The next frame to send by card `i`; call until `None`.
+    pub fn poll_on(&mut self, i: usize, now_ms: u64) -> Option<Vec<u8>> {
+        if !self.up || !self.carrier_on(i) {
             return None;
         }
-        if self.link.out.is_empty() {
+        if self.ifaces[i].link.out.is_empty() {
             self.run(now_ms);
         }
-        self.link.out.pop_front()
+        self.ifaces[i].link.out.pop_front()
     }
 
     /// Milliseconds from `now_ms` until `poll` has timer work (0: it has work now). None: nothing
@@ -217,10 +296,15 @@ impl Stack {
         if !self.up {
             return None;
         }
-        if !self.link.out.is_empty() || !self.link.loopback.is_empty() {
+        if self.ifaces.iter().any(|f| !f.link.out.is_empty() || !f.link.loopback.is_empty()) {
             return Some(0);
         }
-        let mut next = [self.dhcp.deadline(), self.link.arp_deadline()].into_iter().flatten().min();
+        let mut next = self
+            .ifaces
+            .iter()
+            .flat_map(|f| [f.dhcp.deadline(), f.link.arp_deadline()])
+            .flatten()
+            .min();
         for s in self.sockets.values() {
             if let Socket::Tcp(t) = s {
                 if t.plan().is_some() {
@@ -234,22 +318,28 @@ impl Stack {
 
     // Timers first, then what loops back to ourselves, then what the connections have to send.
     fn run(&mut self, now: u64) {
-        let (message, change) = self.dhcp.timer(now);
-        if let Some(c) = change {
-            self.apply(c);
-        }
-        if let Some(m) = message {
-            let _ = self.link.send_udp((m.src, dhcp::CLIENT_PORT), (m.dst, dhcp::SERVER_PORT), &m.payload, now);
-        }
-        for hop in self.link.arp_tick(now) {
-            self.unreachable_hop(hop);
+        for i in 0..self.ifaces.len() {
+            let (message, change) = self.ifaces[i].dhcp.timer(now);
+            if let Some(c) = change {
+                self.apply(i, c);
+            }
+            if let Some(m) = message {
+                let link = &mut self.ifaces[i].link;
+                let _ = link.send_udp((m.src, dhcp::CLIENT_PORT), (m.dst, dhcp::SERVER_PORT), &m.payload, now);
+            }
+            for hop in self.ifaces[i].link.arp_tick(now) {
+                self.unreachable_hop(i, hop);
+            }
         }
         for _ in 0..LOOPBACK_ROUNDS {
-            while let Some(f) = self.link.loopback.pop_front() {
-                self.ip_input(&f[ETH_HEADER..], now);
+            for i in 0..self.ifaces.len() {
+                while let Some(f) = self.ifaces[i].link.loopback.pop_front() {
+                    self.ip_input(i, &f[ETH_HEADER..], now);
+                }
             }
             self.output(now);
-            if !self.link.out.is_empty() || self.link.loopback.is_empty() {
+            if self.ifaces.iter().any(|f| !f.link.out.is_empty()) || self.ifaces.iter().all(|f| f.link.loopback.is_empty())
+            {
                 break;
             }
         }
@@ -257,7 +347,7 @@ impl Stack {
     }
 
     fn output(&mut self, now: u64) {
-        let link = &mut self.link;
+        let ifaces = &mut self.ifaces;
         for s in self.sockets.values_mut() {
             let Socket::Tcp(t) = s else { continue };
             t.tick(now);
@@ -274,7 +364,7 @@ impl Stack {
                 };
                 let tcb: &Tcb = t;
                 // A segment that cannot be routed counts as sent and lost: the timer tries again.
-                let _ = link.send_tcp(&header, p.len, |buf| tcb.copy_out(p.seq, buf), now);
+                let _ = send_tcp(ifaces, &header, p.len, |buf| tcb.copy_out(p.seq, buf), now);
                 t.commit(&p, now);
             }
         }
@@ -302,27 +392,31 @@ impl Stack {
         }
     }
 
-    fn apply(&mut self, change: Change) {
+    /// What card `i`'s DHCP says.
+    fn apply(&mut self, i: usize, change: Change) {
+        let link = &mut self.ifaces[i].link;
         match change {
             Change::Bound(c) => {
-                if self.link.config.map(|old| old.address) != Some(c.address) {
-                    self.link.forget();
+                if link.config.map(|old| old.address) != Some(c.address) {
+                    link.forget();
                 }
-                self.link.config = Some(c);
+                link.config = Some(c);
             }
             Change::Lost => {
-                self.link.config = None;
-                self.link.forget();
+                link.config = None;
+                link.forget();
             }
         }
     }
 
-    /// ARP gave up on a next hop: connections still opening through it fail.
-    fn unreachable_hop(&mut self, hop: Ip) {
+    /// ARP gave up on a next hop of card `i`: connections still opening through it fail.
+    fn unreachable_hop(&mut self, i: usize, hop: Ip) {
+        let ifaces = &self.ifaces;
         for s in self.sockets.values_mut() {
             if let Socket::Tcp(t) = s
                 && t.state == State::SynSent
-                && self.link.next_hop(t.remote.0) == Some(hop)
+                && route(ifaces, t.remote.0) == i
+                && ifaces[i].link.next_hop(t.remote.0) == Some(hop)
             {
                 t.fail(Error::NoRoute);
             }
@@ -367,15 +461,22 @@ impl Stack {
 
     // Receiving.
 
-    fn ip_input(&mut self, p: &[u8], now: u64) {
+    /// An IPv4 packet that came in by card `i` (or looped back on it).
+    fn ip_input(&mut self, i: usize, p: &[u8], now: u64) {
         let Some(ip) = parse_ipv4(p) else { return };
+        let link = &self.ifaces[i].link;
         // A packet from a broadcast or multicast address is bogus (RFC 1122 3.2.1.3); answering
         // it would make every host answer at once.
-        if ip.src[0] >= 224 || (self.link.config.is_some() && self.link.is_broadcast(ip.src)) {
+        if ip.src[0] >= 224 || (link.config.is_some() && link.is_broadcast(ip.src)) {
             return;
         }
-        let for_us = match self.link.config {
-            Some(c) => ip.dst == c.address || self.link.is_broadcast(ip.dst),
+        let for_us = match link.config {
+            // As Linux: an address of any of our cards, whichever it came in by.
+            Some(c) => {
+                ip.dst == c.address
+                    || link.is_broadcast(ip.dst)
+                    || self.ifaces.iter().any(|f| f.link.config.is_some_and(|c| c.address == ip.dst))
+            }
             // Without an address only DHCP can be for us, whatever it is sent to.
             None => ip.proto == PROTO_UDP,
         };
@@ -383,16 +484,16 @@ impl Stack {
             return;
         }
         match ip.proto {
-            PROTO_ICMP => self.icmp_input(&ip, now),
-            PROTO_UDP => self.udp_input(&ip, now),
-            PROTO_TCP => self.tcp_input(&ip, now),
+            PROTO_ICMP => self.icmp_input(i, &ip, now),
+            PROTO_UDP => self.udp_input(i, &ip, now),
+            PROTO_TCP => self.tcp_input(i, &ip, now),
             _ => {}
         }
     }
 
-    fn icmp_input(&mut self, ip: &Ipv4, now: u64) {
+    fn icmp_input(&mut self, i: usize, ip: &Ipv4, now: u64) {
         let m = ip.payload;
-        if m.len() < 8 || checksum(m) != 0 || self.link.config.is_none() {
+        if m.len() < 8 || checksum(m) != 0 || self.ifaces[i].link.config.is_none() {
             return;
         }
         // Like a Linux raw socket: every handle gets every ICMP packet, IP header included.
@@ -404,13 +505,13 @@ impl Stack {
             }
         }
         match m[0] {
-            8 if m[1] == 0 && !self.link.is_broadcast(ip.dst) => {
+            8 if m[1] == 0 && !self.ifaces[i].link.is_broadcast(ip.dst) => {
                 let mut reply = m.to_vec();
                 reply[0] = 0;
                 put16(&mut reply, 2, 0);
                 let c = checksum(&reply);
                 put16(&mut reply, 2, c);
-                let _ = self.link.send_icmp(ip.src, &reply, now);
+                let _ = send_icmp(&mut self.ifaces, ip.src, &reply, now);
             }
             3 => self.unreachable(m[1], &m[8..]),
             _ => {}
@@ -450,7 +551,7 @@ impl Stack {
         }
     }
 
-    fn udp_input(&mut self, ip: &Ipv4, now: u64) {
+    fn udp_input(&mut self, i: usize, ip: &Ipv4, now: u64) {
         let u = ip.payload;
         if u.len() < 8 {
             return;
@@ -466,12 +567,13 @@ impl Stack {
         }
         let (sport, dport, data) = (get16(u, 0), get16(u, 2), &u[8..]);
         if dport == dhcp::CLIENT_PORT && sport == dhcp::SERVER_PORT {
-            if let Some(change) = self.dhcp.input(data, ip.src, now) {
-                self.apply(change);
+            // The DHCP of the card it came in by.
+            if let Some(change) = self.ifaces[i].dhcp.input(data, ip.src, now) {
+                self.apply(i, change);
             }
             return;
         }
-        if self.link.config.is_none() {
+        if self.ifaces[i].link.config.is_none() {
             return;
         }
         match self.udp_ports.get(&dport) {
@@ -484,7 +586,7 @@ impl Stack {
                     s.queue.push_back((ip.src, sport, data.to_vec()));
                 }
             }
-            None if !self.link.is_broadcast(ip.dst) => {
+            None if !self.ifaces[i].link.is_broadcast(ip.dst) => {
                 // Port unreachable, with the offending header and eight bytes (RFC 792).
                 let ihl = ip.packet.len() - ip.payload.len();
                 let quoted = &ip.packet[..(ihl + 8).min(ip.packet.len())];
@@ -493,13 +595,13 @@ impl Stack {
                 m.extend_from_slice(quoted);
                 let c = checksum(&m);
                 put16(&mut m, 2, c);
-                let _ = self.link.send_icmp(ip.src, &m, now);
+                let _ = send_icmp(&mut self.ifaces, ip.src, &m, now);
             }
             None => {}
         }
     }
 
-    fn tcp_input(&mut self, ip: &Ipv4, now: u64) {
+    fn tcp_input(&mut self, i: usize, ip: &Ipv4, now: u64) {
         let t = ip.payload;
         if t.len() < 20 || fold(sum(t, pseudo(ip.src, ip.dst, PROTO_TCP, t.len()))) != 0 {
             return;
@@ -523,7 +625,7 @@ impl Stack {
         {
             return;
         }
-        if self.link.is_broadcast(ip.dst) {
+        if self.ifaces[i].link.is_broadcast(ip.dst) {
             return;
         }
         if seg.has(SYN)
@@ -540,7 +642,7 @@ impl Stack {
             let (seq, ack, flags) =
                 if seg.has(ACK) { (seg.ack, 0, RST) } else { (0, seg.seq.wrapping_add(len), RST | ACK) };
             let header = TcpHeader { local, remote, seq, ack, flags, window: 0, mss: None };
-            let _ = self.link.send_tcp(&header, 0, |_| {}, now);
+            let _ = send_tcp(&mut self.ifaces, &header, 0, |_| {}, now);
         }
     }
 
@@ -562,7 +664,7 @@ impl Stack {
                 window: 0,
                 mss: None,
             };
-            let _ = self.link.send_tcp(&header, 0, |_| {}, now);
+            let _ = send_tcp(&mut self.ifaces, &header, 0, |_| {}, now);
         }
         let mut ready = None;
         if was == State::SynReceived && !matches!(t.state, State::SynReceived | State::Closed) {
@@ -585,7 +687,7 @@ impl Stack {
                 window: 0,
                 mss: None,
             };
-            let _ = self.link.send_tcp(&header, 0, |_| {}, now);
+            let _ = send_tcp(&mut self.ifaces, &header, 0, |_| {}, now);
             t.abort();
         }
         if let Some(p) = ready
@@ -621,11 +723,13 @@ impl Stack {
 
     /// Starts the handshake; `events` says writable once it is done, or the error.
     pub fn tcp_connect(&mut self, remote: Ip, port: u16, now_ms: u64) -> Result<Handle, Error> {
-        let Some(c) = self.link.config.filter(|_| self.up) else { return Err(Error::NotUp) };
-        if port == 0 || remote == ZERO_IP || remote[0] >= 224 || self.link.is_broadcast(remote) {
+        // From the address of the card it leaves by.
+        let link = &self.ifaces[route(&self.ifaces, remote)].link;
+        let Some(c) = link.config.filter(|_| self.up) else { return Err(Error::NotUp) };
+        if port == 0 || remote == ZERO_IP || remote[0] >= 224 || link.is_broadcast(remote) {
             return Err(Error::InvalidInput);
         }
-        if remote != c.address && (remote[0] == 127 || self.link.next_hop(remote).is_none()) {
+        if remote != c.address && (remote[0] == 127 || link.next_hop(remote).is_none()) {
             return Err(Error::NoRoute);
         }
         let lport = self.ephemeral(|s, p| s.tcp_port_taken(p))?;
@@ -709,7 +813,7 @@ impl Stack {
                         window: 0,
                         mss: None,
                     };
-                    let _ = self.link.send_tcp(&header, 0, |_| {}, now_ms);
+                    let _ = send_tcp(&mut self.ifaces, &header, 0, |_| {}, now_ms);
                     t.abort();
                 }
             }
@@ -731,7 +835,7 @@ impl Stack {
                             window: 0,
                             mss: None,
                         };
-                        let _ = self.link.send_tcp(&header, 0, |_| {}, now_ms);
+                        let _ = send_tcp(&mut self.ifaces, &header, 0, |_| {}, now_ms);
                         t.abort();
                         t.orphan = true;
                     }
@@ -750,8 +854,9 @@ impl Stack {
         self.sweep();
     }
 
+    /// Where `h` is. What is not a connection is on every address: the first card's is said.
     pub fn local(&self, h: Handle) -> Option<(Ip, u16)> {
-        let address = self.link.address();
+        let address = self.ifaces[0].link.address();
         match self.sockets.get(&h.0)? {
             Socket::Tcp(t) => Some(t.local),
             Socket::Listen(l) => Some((address, l.port)),
@@ -785,12 +890,14 @@ impl Stack {
     /// Sends one datagram (at most 1472 bytes: the stack does not fragment).
     pub fn udp_send_to(&mut self, h: Handle, remote: Ip, port: u16, data: &[u8], now_ms: u64) -> Result<usize, Error> {
         let Some(Socket::Udp(u)) = self.sockets.get(&h.0) else { return Err(Error::InvalidInput) };
-        let Some(c) = self.link.config.filter(|_| self.up) else { return Err(Error::NotUp) };
+        let i = route(&self.ifaces, remote);
+        let link = &mut self.ifaces[i].link;
+        let Some(c) = link.config.filter(|_| self.up) else { return Err(Error::NotUp) };
         if port == 0 || remote == ZERO_IP || data.len() > UDP_MAX {
             return Err(Error::InvalidInput);
         }
         let src = (c.address, u.port);
-        self.link.send_udp(src, (remote, port), data, now_ms)?;
+        link.send_udp(src, (remote, port), data, now_ms)?;
         Ok(data.len())
     }
 
@@ -815,13 +922,15 @@ impl Stack {
     /// Sends an ICMP message exactly as given: type, code, checksum and body are the caller's.
     pub fn icmp_send(&mut self, h: Handle, remote: Ip, icmp: &[u8], now_ms: u64) -> Result<usize, Error> {
         let Some(Socket::Icmp(_)) = self.sockets.get(&h.0) else { return Err(Error::InvalidInput) };
-        if self.link.config.filter(|_| self.up).is_none() {
+        let i = route(&self.ifaces, remote);
+        let link = &mut self.ifaces[i].link;
+        if link.config.filter(|_| self.up).is_none() {
             return Err(Error::NotUp);
         }
         if icmp.len() < 8 || icmp.len() > MTU - IP_HEADER || remote == ZERO_IP {
             return Err(Error::InvalidInput);
         }
-        self.link.send_icmp(remote, icmp, now_ms)?;
+        link.send_icmp(remote, icmp, now_ms)?;
         Ok(icmp.len())
     }
 
@@ -867,9 +976,9 @@ impl Stack {
         self.sockets.len()
     }
 
-    /// The MAC address ARP believes `ip` has now.
+    /// The MAC address ARP believes `ip` has now, on whichever card.
     pub fn arp_entry(&self, ip: Ip, now_ms: u64) -> Option<[u8; 6]> {
-        self.link.arp_lookup(ip, now_ms)
+        self.ifaces.iter().find_map(|f| f.link.arp_lookup(ip, now_ms))
     }
 }
 
