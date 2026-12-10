@@ -3672,6 +3672,37 @@ los datos de los `sk_buff` de `linuxkpi` viven en páginas DMA cuya dirección f
   nuevo dirá lo que le falta (D2).
 - **Hardware de verdad**: solo la RTL8139 de QEMU.
 
+**Primeros arranques de desarrollo (2026-12-10; no cuentan como tanda medida: otra tanda corría a
+la vez en el Mac).**
+- `ONLY=N16` (`kernel/n16.sh`): **D1** (el `8139cp.ko` del disco sellado es, byte a byte, el del
+  paquete), las 96 funciones dadas, el driver encuentra la tarjeta y lee su dirección («RTL-8139C+
+  at …, 52:54:00:12:34:56, IRQ 11»), abre `eth0` y ve su enlace con su propio código del MII
+  («link up, 100Mbps, full-duplex»), y **D3**: arrancado con `ROGUE`, el núcleo lo para por un fallo
+  de página en cuanto sale de la página de sus registros. QEMU salió con 33.
+- `NIC=rtl8139 ONLY=N15` (`kernel/n15.sh`), las dos máquinas con la RTL8139, y Linux con el núcleo
+  6.8.0-155 de Ubuntu y el mismo `8139cp.ko`: **los seis criterios que juzga el anfitrión pasan**
+  (R2, R3, R4, R5, R7 y R8). Es **D4**: DHCP, `wget` y `urllib` bajan los 64 MiB con su SHA-256,
+  `nslookup`, `ping` 3 de 3, el `httpd` con tres clientes, y lo que escriben es lo de Linux. R1 de
+  N15 pasa también con él (la otra mitad de **D3**): parado a mitad de una descarga (`FAIL_AFTER`),
+  el núcleo lo arranca de nuevo y la red vuelve. Y R6 (la mitad de **D5**: la ley bloquea el
+  puerto 25 a los programas que hablan por él).
+- **D7**, medido así, en la misma máquina emulada:
+
+| | Hélix, con `linuxkpi` | Linux 6.8.0-155 |
+|---|---|---|
+| `urllib`, 64 MiB, el reloj del invitado | 2,28 s (28,1 MiB/s) | 3,53 s (18,1 MiB/s) |
+| `wget`, 64 MiB, el reloj del servidor | 1,70 s (37,6 MiB/s) | 3,31 s (19,3 MiB/s) |
+| `ping` 10.0.2.2, mín/media/máx | 2,1 / 6,6 / 14,7 ms | 1,7 / 7,4 / 13,4 ms |
+| `httpd`, peticiones pequeñas, una conexión cada una | 20 por segundo | 205 por segundo |
+| `httpd`, 1 MiB a tres clientes a la vez | 0,32 s | 0,12 s |
+
+  Hélix baja más deprisa que Linux con el mismo driver, y sirve conexiones cortas diez veces más
+  despacio: el driver sondea, sin interrupciones (cada vuelta de `linuxkpi` llama a su manejador),
+  y cada conexión nueva cruza el núcleo y `net`.
+- **Falta**: la prueba de que un `8139cp.ko` con un símbolo cambiado no carga (D2), que el sistema
+  inmune aprenda y juzgue a `linuxkpi` (la otra mitad de D5), los arranques normales con todo esto
+  (D6), y la tanda medida, con el Mac libre.
+
 ## Mejora 13 · varios núcleos de la CPU, con un cerrojo grande (fijada el 2026-11-06, antes de escribir el código)
 
 Hoy el núcleo corre en una sola CPU, y está hecho para eso:
