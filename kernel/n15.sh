@@ -43,6 +43,9 @@ FIRMWARE() {
 # ampliacion.md, D2: NIC=e1000 gives both machines Intel's e1000 instead (for development).
 nic="virtio-net-pci,netdev=hp0,disable-legacy=on,mac=52:54:00:12:34:56"
 [ "${NIC:-virtio}" = e1000 ] && nic="e1000,netdev=hp0,mac=52:54:00:12:34:56"
+# Hito N16, D4: NIC=rtl8139 gives both machines QEMU's RTL8139; Hélix's driver is then Linux's,
+# Ubuntu's 8139cp.ko run by linuxkpi (kernel/run.sh puts it on the disk).
+[ "${NIC:-virtio}" = rtl8139 ] && nic="rtl8139,netdev=hp0,mac=52:54:00:12:34:56"
 net() {
   NET=(-netdev "user,id=u0,hostfwd=tcp:127.0.0.1:18080-10.0.2.15:8080"
     -netdev hubport,id=hp1,hubid=0,netdev=u0

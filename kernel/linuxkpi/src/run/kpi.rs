@@ -25,7 +25,8 @@ use super::sys;
 
 // ---- The state, one thread's -------------------------------------------------------------------
 
-pub const DEVICE: u64 = 0;
+/// Its card, in slot 1 as every network driver's (net-protocol.rs: net in 0, the kernel's control in 2).
+pub const DEVICE: u64 = 1;
 const MMIO_AT: u64 = 0x5000_0000;
 const DMA_AT: u64 = 0x6000_0000;
 /// The packets' memory: DMA pages, in slots of 2 KiB (`pool_slot`).

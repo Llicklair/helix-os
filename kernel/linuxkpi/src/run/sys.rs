@@ -86,3 +86,30 @@ pub fn map_device(slot: u64, bar: u64, at: u64) -> i64 {
 pub fn dma(slot: u64, at: u64, flags: u64, phys: &mut [u64]) -> i64 {
     unsafe { call4(DMA, slot, at, phys.len() as u64 | flags, phys.as_mut_ptr() as u64) }
 }
+
+const SHARE: u64 = 11;
+const RECEIVE: u64 = 7;
+/// A full channel: try again (the kernel's error::AGAIN).
+pub const AGAIN: i64 = -11;
+
+/// Sends `data` on the channel in `slot`, sharing `pages` of the task's own pages from `at` with
+/// whoever receives it, to read and to write if `writable`. 0, or an error.
+pub fn share(slot: u64, data: &[u8], at: u64, pages: u64, writable: bool) -> i64 {
+    let r: i64;
+    unsafe {
+        asm!("syscall", inlateout("rax") SHARE as i64 => r, in("rdi") slot, in("rsi") data.as_ptr(), in("rdx") data.len(),
+             in("r10") at, in("r8") pages, in("r9") writable as u64, out("rcx") _, out("r11") _, options(nostack));
+    }
+    r
+}
+
+/// A message on the channel in `slot`, if one is there (it does not wait): its length, or an error.
+pub fn try_receive(slot: u64, buffer: &mut [u8]) -> i64 {
+    let r: i64;
+    unsafe {
+        asm!("syscall", inlateout("rax") RECEIVE as i64 => r, in("rdi") slot, in("rsi") buffer.as_mut_ptr(),
+             inlateout("rdx") buffer.len() => _, inlateout("r10") 1u64 => _, lateout("r8") _, lateout("r9") _,
+             out("rcx") _, out("r11") _, options(nostack));
+    }
+    r
+}

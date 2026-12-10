@@ -3584,8 +3584,9 @@ los módulos del paquete `linux-modules-6.8.0-155-generic` de Ubuntu 24.04):
   - Un solo hilo: los cerrojos se toman y se sueltan, y se comprueba que nadie los deja tomados.
   - El canario de pila del núcleo de Linux se lee en `%gs:0x28`: GS apunta a un bloque suyo.
   - Su licencia, GPL-2.0-only, como `sensor/` y `enforcer/`: corre en el mismo espacio que código
-    de Linux. Por eso no toma código del resto del sistema (GPL-3.0-or-later, que no se puede
-    juntar con GPL-2.0-only): hace ella misma sus pocas llamadas al núcleo (`kernel/linuxkpi`).
+    de Linux. Hace ella misma sus pocas llamadas al núcleo (`kernel/linuxkpi`); del resto del
+    sistema solo toma el protocolo con el que hablan sus tareas (`kernel/net-protocol.rs`): Marcos,
+    autor de los dos, lo decidió así el 2026-12-10 («va a ser open source»).
 - **Lo que se vio al mirar dentro del `.ko`** (2026-12-10, al empezar a construirlo):
   `8139too.ko` no tiene ni una instrucción privilegiada (`cli`, `sti`, `in`, `out`, `pushf`…); de
   `%gs` solo lee el canario de pila (`%gs:0x28`); sus 1 748 reubicaciones son de cinco tipos

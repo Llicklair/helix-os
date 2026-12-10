@@ -32,6 +32,7 @@
 #   DISK=nvme ONLY=N11 RUNS=1 bash kernel/run.sh   the same, with the disk an NVMe controller (ampliacion.md, D1)
 #   DISK=ahci ONLY=N11 RUNS=1 bash kernel/run.sh   the same, with the disk a SATA one on AHCI (ampliacion.md, D6)
 #   NIC=e1000 ONLY=N15 RUNS=0 bash kernel/run.sh   kernel/n15.sh with Intel's e1000 instead of virtio-net (D2)
+#   NIC=rtl8139 ONLY=N15 RUNS=0 bash kernel/run.sh kernel/n15.sh with QEMU's RTL8139, whose driver is Linux's 8139cp.ko (N16, D4)
 #   ONLY=SYS RUNS=1 bash kernel/run.sh   a boot of the system: helix-launch started by the kernel (S1 and after)
 #   ONLY=N15 RUNS=0 bash kernel/run.sh   kernel/n15.sh alone, without the normal boots (N15_TIMEOUT=1800 s a boot)
 #   ONLY=D5 RUNS=0 bash kernel/run.sh    kernel/d5.sh alone: USB, keyboard and mouse, on Hélix and Linux (ampliacion.md, D5)
@@ -193,7 +194,7 @@ fi
 # driver of Linux, kernel/n16.sh; the disk carries it then (tests_n16.rs checks its SHA-256).
 N16_DEB=linux-modules-6.8.0-155-generic_6.8.0-155.155_amd64.deb
 N16_DEB_SHA256=724188657b98fa17f6d7119d19bacdc51128865e01434a7578255f8a92d0fee8
-if [ "${ONLY:-}" = N16 ]; then
+if [ "${ONLY:-}" = N16 ] || [ "${NIC:-}" = rtl8139 ]; then
   mkdir -p out/n16
   [ -f "out/n16/$N16_DEB" ] || fetch_deb "out/n16/$N16_DEB" "pool/main/l/linux/$N16_DEB"
   echo "$N16_DEB_SHA256  out/n16/$N16_DEB" | sha256sum -c --quiet - || exit 1

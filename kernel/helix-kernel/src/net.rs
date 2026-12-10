@@ -37,9 +37,9 @@ use core::sync::atomic::{AtomicU16, Ordering};
 
 use crate::arch::{Global, without_interrupts};
 use crate::ipc::{self, Cap, DEVICE, GRANT, MESSAGE, Message, RECEIVE, SEND};
-use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, USER, WRITABLE};
+use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, SHARED, USER, WRITABLE};
 use crate::sched::{self, Ending};
-use crate::{pci, programs, task};
+use crate::{pci, programs, storage, task};
 
 // Both sides include the same file, each using its half.
 #[allow(dead_code)]
@@ -57,13 +57,47 @@ const VIRTIO_NET: u16 = 0x1041;
 const INTEL: u16 = 0x8086;
 /// Mejora 14: and the I219s of the 300 series (Cannon Point), the Z390's (e1000/pch.rs).
 const E1000_CARDS: [u16; 7] = [0x100e, 0x100f, 0x10d3, 0x15bb, 0x15bc, 0x15bd, 0x15be];
+/// Hito N16: QEMU's RTL8139 (a C+), whose driver is Linux's, untouched: Ubuntu's 8139cp.ko, run
+/// by linuxkpi, both from the sealed disk.
+const REALTEK: u16 = 0x10ec;
+const RTL8139: u16 = 0x8139;
+const LINUXKPI: &[u8] = b"/usr/lib/helix/linuxkpi";
+const MODULE: &[u8] = b"/usr/lib/helix/linux/8139cp.ko";
+/// Where linuxkpi finds the module (its main.rs): above OWNER_PAGE.
+const KO_AT: u64 = 0x20_0000_0000;
 
-/// The driver of network card `device`: its task's name and its program.
-fn driver_program(device: u16) -> (&'static str, &'static [u8]) {
+/// The driver of network card `device`: its task's name and its program (built into the kernel);
+/// None for the RTL8139, whose driver is Linux's (`linux_driver`).
+fn driver_program(device: u16) -> Option<(&'static str, &'static [u8])> {
     match pci::get(device) {
-        Some(d) if d.vendor == INTEL && E1000_CARDS.contains(&d.device) => ("e1000", programs::E1000),
-        _ => ("virtio-net", programs::VIRTIO_NET),
+        Some(d) if d.vendor == REALTEK && d.device == RTL8139 => None,
+        Some(d) if d.vendor == INTEL && E1000_CARDS.contains(&d.device) => Some(("e1000", programs::E1000)),
+        _ => Some(("virtio-net", programs::VIRTIO_NET)),
     }
+}
+
+/// Hito N16: linuxkpi's program and the module's frames, read from the sealed disk the first time
+/// they are needed and kept, so that the keeper starts the driver again without the disk.
+struct LinuxDriver {
+    program: Vec<u8>,
+    module: Vec<u64>,
+}
+static LINUX_DRIVER: Global<Option<LinuxDriver>> = Global::new(None);
+
+fn linux_driver() -> Result<&'static LinuxDriver, &'static str> {
+    let kept = unsafe { &mut *LINUX_DRIVER.get() };
+    if kept.is_none() {
+        let (frames, attributes, _) = storage::read_file(LINUXKPI).map_err(|_| "no linuxkpi on the sealed disk")?;
+        let mut program = Vec::with_capacity(attributes.size as usize);
+        for (i, &frame) in frames.iter().enumerate() {
+            let n = (attributes.size as usize).saturating_sub(i * PAGE as usize).min(PAGE as usize);
+            program.extend_from_slice(unsafe { core::slice::from_raw_parts(memory::virt(frame), n) });
+        }
+        storage::drop_file(frames);
+        let (module, _, _) = storage::read_file(MODULE).map_err(|_| "no 8139cp.ko on the sealed disk")?;
+        *kept = Some(LinuxDriver { program, module });
+    }
+    Ok(kept.as_ref().unwrap())
 }
 
 /// A request's slot, as storage.rs's: free, a thread waiting for the answer, its answer there,
@@ -123,26 +157,50 @@ fn channel() -> Result<u16, &'static str> {
 /// there is none (the normal boots).
 pub fn find_device() -> Option<u16> {
     pci::init();
-    pci::find(VIRTIO_VENDOR, VIRTIO_NET).or_else(|| E1000_CARDS.iter().find_map(|&card| pci::find(INTEL, card)))
+    pci::find(VIRTIO_VENDOR, VIRTIO_NET)
+        .or_else(|| E1000_CARDS.iter().find_map(|&card| pci::find(INTEL, card)))
+        .or_else(|| pci::find(REALTEK, RTL8139))
 }
 
 fn spawn_driver(n: &Net, arg: u64) -> Result<u64, &'static str> {
     spawn_driver_with(n.driver_to_stack, n.device, n.control, arg)
 }
 
-fn spawn_driver_with(to_stack: u16, device: u16, control: u16, arg: u64) -> Result<u64, &'static str> {
-    let (name, program) = driver_program(device);
-    task::spawn(
-        name,
-        program,
-        arg,
-        false,
-        &[
-            Cap { channel: to_stack, rights: SEND | GRANT },
-            Cap { channel: device, rights: DEVICE },
-            Cap { channel: control, rights: RECEIVE },
-        ],
-    )
+/// A network card's driver, with `net`'s channel, its card and the kernel's control channel; for
+/// the RTL8139, linuxkpi with the module's frames mapped read-only at KO_AT, held once more for it
+/// (they go when it ends; the kept ones stay).
+pub fn spawn_driver_with(to_stack: u16, device: u16, control: u16, arg: u64) -> Result<u64, &'static str> {
+    let caps = [
+        Cap { channel: to_stack, rights: SEND | GRANT },
+        Cap { channel: device, rights: DEVICE },
+        Cap { channel: control, rights: RECEIVE },
+    ];
+    if let Some((name, program)) = driver_program(device) {
+        return task::spawn(name, program, arg, false, &caps);
+    }
+    let linux = linux_driver()?;
+    let pages: Vec<(u64, u64, u64)> = linux
+        .module
+        .iter()
+        .enumerate()
+        .map(|(i, &frame)| {
+            memory::hold(frame);
+            (KO_AT + i as u64 * PAGE, frame, USER | NO_EXECUTE | SHARED)
+        })
+        .collect();
+    let spawned = task::spawn_with("linuxkpi", &linux.program, arg, false, &caps, &pages);
+    if spawned.is_err() {
+        for &(_, frame, _) in &pages {
+            memory::let_go(frame);
+        }
+    }
+    spawned
+}
+
+/// Hito N16: the RTL8139, if there is one.
+pub fn rtl8139() -> Option<u16> {
+    pci::init();
+    pci::find(REALTEK, RTL8139)
 }
 
 /// R1, before the network starts: a driver started with ROGUE touches the byte after its
@@ -188,7 +246,7 @@ pub fn start() -> Result<(), &'static str> {
         return Err("started already");
     }
     let Some(device) = find_device() else {
-        kprintln!("HELIX-KERNEL: net: no network card (virtio-net or e1000) on the PCI bus; no network");
+        kprintln!("HELIX-KERNEL: net: no network card (virtio-net, e1000 or RTL8139) on the PCI bus; no network");
         return Ok(());
     };
     let mut frames = [[0u64; SLOT_PAGES as usize]; SLOTS];
@@ -297,7 +355,7 @@ pub fn started() -> bool {
 
 /// The network card's driver's name, once the network is started (ampliacion.md, A1).
 pub fn driver_name() -> Option<&'static str> {
-    net().map(|n| driver_program(n.device).0)
+    net().map(|n| driver_program(n.device).map_or("linuxkpi", |(name, _)| name))
 }
 
 /// What `config` said last (ampliacion.md, A1: /proc/helix/net, read where nothing may wait).

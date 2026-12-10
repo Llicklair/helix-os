@@ -3,8 +3,9 @@ name = "linuxkpi"
 version.workspace = true
 edition.workspace = true
 # Hito N16 (docs/nucleo.md): it runs in the same address space as a driver of Linux, which is
-# GPL-2.0-only, so it is GPL-2.0-only too, as sensor/ and enforcer/ are. It takes no code of the
-# rest of the system (GPL-3.0-or-later): it makes its few calls to the kernel itself.
+# GPL-2.0-only, so it is GPL-2.0-only too, as sensor/ and enforcer/ are. Of the rest of the system it
+# takes only the protocol its tasks speak (net-protocol.rs), as its author decided (2026-12-10); it
+# makes its few calls to the kernel itself.
 license = "GPL-2.0-only"
 
 # The loader and the table of what it gives a driver, tested on the host (cargo test -p linuxkpi);

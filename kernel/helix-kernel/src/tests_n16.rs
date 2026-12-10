@@ -1,31 +1,25 @@
 //! The boot test of hito N16 (docs/nucleo.md), in the boots kernel/n16.sh makes with the test file
 //! n16.boot: a driver of Linux, untouched, as a task. The kernel reads from the sealed disk Ubuntu's
-//! 8139cp.ko (D1: its SHA-256, the one in the package) and linuxkpi, and starts linuxkpi with the
-//! RTL8139 of QEMU in slot 0 and the module mapped read-only at KO_AT (kernel/linuxkpi/src/main.rs;
-//! above OWNER_PAGE, where the pages a task is started with go).
+//! 8139cp.ko (D1: its SHA-256, the one in the package), and starts linuxkpi as net.rs starts the
+//! RTL8139's driver (net::spawn_driver_with: linuxkpi and the module from the sealed disk, the card
+//! in slot 1), with a channel of its own where net would be.
 //! What the driver says (its card, its address, its link) is on the serial port, for n16.sh; here,
 //! that linuxkpi starts and goes on running.
 
 use alloc::vec::Vec;
 
-use crate::ipc::{Cap, DEVICE};
-use crate::memory::{self, NO_EXECUTE, PAGE, SHARED, USER};
+use crate::memory::{self, PAGE};
 use crate::sched::{self, Ending, Personality};
 use crate::tests::{Report, wait_ticks};
 use crate::tests_m7::ok;
-use crate::{files, immune, pci, storage, task};
+use crate::{files, immune, net, storage};
 
 const SECOND: u64 = 1_907;
 const MODULE: &[u8] = b"/usr/lib/helix/linux/8139cp.ko";
-const PROGRAM: &[u8] = b"/usr/lib/helix/linuxkpi";
-/// Where linuxkpi finds the module (its main.rs): 128 GiB.
-const KO_AT: u64 = 0x20_0000_0000;
 /// Ubuntu's 8139cp.ko, out of linux-modules-6.8.0-155-generic (kernel/run.sh checks the package's).
 const MODULE_SHA256: &[u8; 64] = b"401769e31a6ae9a9d4aadfeafefb620cb3be3d33bc2e737db8efd45565e6e489";
-/// In linuxkpi's first argument (its main.rs): D3's trespass.
-const ROGUE: u64 = 1 << 63;
-const REALTEK: u16 = 0x10ec;
-const RTL8139: u16 = 0x8139;
+/// In linuxkpi's first argument, as in every network driver's (net-protocol.rs): D3's trespass.
+const ROGUE: u64 = 1 << 61;
 
 pub fn boot() -> bool {
     files::get("n16.boot").is_some()
@@ -40,26 +34,6 @@ fn read(path: &[u8]) -> Option<(Vec<u8>, Vec<u64>)> {
         bytes.extend_from_slice(unsafe { core::slice::from_raw_parts(memory::virt(frame), n) });
     }
     Some((bytes, frames))
-}
-
-/// linuxkpi started with only the RTL8139 (`device`, slot 0) and the module's frames mapped
-/// read-only at KO_AT, held once more for it (they go when it ends); its task.
-fn start(program: &[u8], module: &[u64], arg: u64, device: u16) -> Result<u64, &'static str> {
-    let pages: Vec<(u64, u64, u64)> = module
-        .iter()
-        .enumerate()
-        .map(|(i, &frame)| {
-            memory::hold(frame);
-            (KO_AT + i as u64 * PAGE, frame, USER | NO_EXECUTE | SHARED)
-        })
-        .collect();
-    let spawned = task::spawn_with("linuxkpi", program, arg, false, &[Cap { channel: device, rights: DEVICE }], &pages);
-    if spawned.is_err() {
-        for &(_, frame, _) in &pages {
-            memory::let_go(frame); // the hold that was for it
-        }
-    }
-    spawned
 }
 
 pub fn run(r: &mut Report) {
@@ -77,8 +51,7 @@ pub fn run(r: &mut Report) {
         }
         wait_ticks(10);
     }
-    pci::init();
-    let Some(device) = pci::find(REALTEK, RTL8139) else {
+    let Some(device) = net::rtl8139() else {
         r.check("N16", 1, "the driver, untouched", false, format_args!("no RTL8139 on the bus"));
         return;
     };
@@ -100,14 +73,17 @@ pub fn run(r: &mut Report) {
             ok(same)
         ),
     );
-    let Some((program, program_frames)) = read(PROGRAM) else {
-        r.check("N16", 3, "isolated", false, format_args!("no linuxkpi on the sealed disk"));
+    storage::drop_file(module_frames);
+    // As net.rs starts it (net::spawn_driver_with), with a channel of its own where net would be:
+    // nobody takes what it says there.
+    let Some(scratch) = crate::ipc::create() else {
+        r.check("N16", 3, "isolated", false, format_args!("no room for a channel"));
         return;
     };
-    storage::drop_file(program_frames);
+    let start = |arg: u64| net::spawn_driver_with(scratch, device, scratch, arg);
     // D3 first: started with ROGUE, once the driver has its registers it reads the byte after their
     // page, and the kernel must stop it there (a page fault), as R1 of N15.
-    let rogue = start(&program, &module_frames, module.len() as u64 | ROGUE, device).map(sched::wait);
+    let rogue = start(ROGUE).map(sched::wait);
     let stopped = matches!(rogue, Ok(Some(Ending::Stopped { vector: 14, .. })));
     r.check(
         "N16",
@@ -125,9 +101,7 @@ pub fn run(r: &mut Report) {
             ok(stopped)
         ),
     );
-    let spawned = start(&program, &module_frames, module.len() as u64, device);
-    storage::drop_file(module_frames);
-    let id = match spawned {
+    let id = match start(0) {
         Ok(id) => id,
         Err(why) => {
             r.check("N16", 3, "isolated", false, format_args!("linuxkpi did not start: {why}"));
