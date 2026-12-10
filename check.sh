@@ -47,6 +47,9 @@ step "the Hélix kernel, its UEFI loader and its test programs build, with no pa
   # Hito N16: linuxkpi's loader of Linux's modules (a module made in the test; Ubuntu's
   # 8139too.ko too if LINUXKPI_KO names it), on the host, and its lints.
   cargo clippy -q -p linuxkpi --all-targets -- -D warnings
+  # And linuxkpi the program, for ring 3, as kernel/run.sh builds it.
+  RUSTFLAGS="-C relocation-model=static" \
+    cargo clippy -q -p linuxkpi --features ring3 --target x86_64-unknown-none --target-dir target/user -- -D warnings
   cargo test -q -p linuxkpi 2>&1 | grep -E '^test result|FAILED|panicked' | grep -v ' 0 passed' | sed 's/^/  /'
   cargo test -q -p linuxkpi > /dev/null 2>&1
 )

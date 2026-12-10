@@ -10,3 +10,13 @@ license = "GPL-2.0-only"
 # The loader and the table of what it gives a driver, tested on the host (cargo test -p linuxkpi);
 # the program that runs in ring 3 comes with them.
 [dependencies]
+
+[features]
+# The program that runs in ring 3: cargo build -p linuxkpi --features ring3 --target x86_64-unknown-none
+ring3 = []
+
+[[bin]]
+name = "linuxkpi"
+path = "src/main.rs"
+required-features = ["ring3"]
+test = false

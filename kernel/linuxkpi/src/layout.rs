@@ -3,6 +3,14 @@
 //! (docs/nucleo.md, hito N16). Not to be edited: made again from there.
 #![allow(dead_code)]
 
+pub mod delayed_work {
+    pub const SIZE: usize = 88;
+    pub const WORK: usize = 0;
+    pub const TIMER: usize = 32;
+    pub const WQ: usize = 72;
+    pub const CPU: usize = 80;
+}
+
 pub mod device {
     pub const SIZE: usize = 792;
     pub const KOBJ: usize = 0;
@@ -946,4 +954,38 @@ pub mod sk_buff {
     pub const TRUESIZE: usize = 216;
     pub const USERS: usize = 220;
     pub const EXTENSIONS: usize = 224;
+}
+
+pub mod skb_shared_info {
+    pub const SIZE: usize = 320;
+    pub const FLAGS: usize = 0;
+    pub const META_LEN: usize = 1;
+    pub const NR_FRAGS: usize = 2;
+    pub const TX_FLAGS: usize = 3;
+    pub const GSO_SIZE: usize = 4;
+    pub const GSO_SEGS: usize = 6;
+    pub const FRAG_LIST: usize = 8;
+    pub const HWTSTAMPS: usize = 16;
+    pub const XSK_META: usize = 16;
+    pub const GSO_TYPE: usize = 24;
+    pub const TSKEY: usize = 28;
+    pub const DATAREF: usize = 32;
+    pub const XDP_FRAGS_SIZE: usize = 36;
+    pub const DESTRUCTOR_ARG: usize = 40;
+    pub const FRAGS: usize = 48;
+}
+
+pub mod timer_list {
+    pub const SIZE: usize = 40;
+    pub const ENTRY: usize = 0;
+    pub const EXPIRES: usize = 16;
+    pub const FUNCTION: usize = 24;
+    pub const FLAGS: usize = 32;
+}
+
+pub mod work_struct {
+    pub const SIZE: usize = 32;
+    pub const DATA: usize = 0;
+    pub const ENTRY: usize = 8;
+    pub const FUNC: usize = 24;
 }
