@@ -214,6 +214,7 @@ pueda usarlas:
 | Todo lo que no se nombra abajo: el núcleo (`kernel/`), `crates/helix`, Hélix Live (`os/`), el escritorio (`ui/`), el laboratorio y la documentación | [GPL-3.0-or-later](LICENSE) |
 | Las bibliotecas [`helix-immune`](crates/helix-immune), [`helix-policy`](crates/helix-policy) y [`helix-audit`](crates/helix-audit) | [MIT](LICENSES/MIT.txt) o [Apache-2.0](LICENSES/Apache-2.0.txt), a elegir |
 | El sensor ([`sensor/`](sensor)) y el enforcer ([`enforcer/`](enforcer)) | [GPL-2.0-only](LICENSES/GPL-2.0-only.txt): el kernel de Linux solo carga programas LSM-BPF con una licencia compatible con la GPL. `helix` los ejecuta como programas aparte |
+| [`kernel/linuxkpi`](kernel/linuxkpi) | [GPL-2.0-only](LICENSES/GPL-2.0-only.txt): corre en el mismo espacio que un driver de Linux (hito N16), y no toma código del resto del sistema |
 
 Los programas de Ubuntu que corren sobre Hélix (BusyBox, la glibc, Wine, WebKit...) no están en
 este repositorio: los guiones los descargan con su SHA-256 fijado, y cada uno conserva su

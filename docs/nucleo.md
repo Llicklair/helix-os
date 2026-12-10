@@ -3561,7 +3561,21 @@ los módulos del paquete `linux-modules-6.8.0-155-generic` de Ubuntu 24.04):
   - Un solo hilo: los cerrojos se toman y se sueltan, y se comprueba que nadie los deja tomados.
   - El canario de pila del núcleo de Linux se lee en `%gs:0x28`: GS apunta a un bloque suyo.
   - Su licencia, GPL-2.0-only, como `sensor/` y `enforcer/`: corre en el mismo espacio que código
-    de Linux.
+    de Linux. Por eso no toma código del resto del sistema (GPL-3.0-or-later, que no se puede
+    juntar con GPL-2.0-only): hace ella misma sus pocas llamadas al núcleo (`kernel/linuxkpi`).
+- **Lo que se vio al mirar dentro del `.ko`** (2026-12-10, al empezar a construirlo):
+  `8139too.ko` no tiene ni una instrucción privilegiada (`cli`, `sti`, `in`, `out`, `pushf`…); de
+  `%gs` solo lee el canario de pila (`%gs:0x28`); sus 1 748 reubicaciones son de cinco tipos
+  (64, PC32, PLT32, 32S y PC64), y su `init_module` es global. Cargado, ocupa 9 páginas, 4 de
+  código.
+- **Una llamada más del núcleo, `CODE`** (decidido el 2026-12-10, al construirlo): hasta hoy una
+  tarea propia de Hélix no podía ejecutar memoria suya, y `linuxkpi` tiene que ejecutar el código
+  del módulo, que escribe al reubicarlo. `CODE` hace de unas páginas de la tarea su código: dejan
+  de ser escribibles y pasan a ejecutables, en un solo sentido (W^X: nunca las dos cosas, y nada
+  las vuelve escribibles; para cambiarlas, se quitan y se piden nuevas). Solo páginas propias de la
+  tarea (de `memory`): ni los registros de un dispositivo, ni las de un programa del disco, ni
+  memoria compartida con otra tarea o recibida de ella, que otro podría seguir escribiendo. Es lo
+  que N9 da a Linux con `mprotect`, para las tareas propias.
 - **El núcleo no cambia de modelo**: `linuxkpi` es una tarea con solo su dispositivo (sus
   registros y su memoria DMA), como `virtio-net` en N15, y la ley y el sistema inmune ven sus
   llamadas como las de cualquier otra.

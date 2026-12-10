@@ -35,6 +35,8 @@ const SLEEP: u64 = 14;
 /// ampliacion.md, D7: a port of a legacy device's (the i8042's 0x60 and 0x64), read and written.
 const PORT_IN: u64 = 15;
 const PORT_OUT: u64 = 16;
+/// Hito N16: pages of the task's own memory become its code (`code_call`).
+const CODE: u64 = 17;
 
 const NO_RIGHT: i64 = -1;
 const BAD_CAP: i64 = -9;
@@ -81,6 +83,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         SHARE => share(f),
         UNMAP => unmap(f.rdi, f.rsi),
         MEMORY => memory_call(f.rdi, f.rsi),
+        CODE => code_call(f.rdi, f.rsi),
         PORT_IN => match legacy_port(f.rdi, f.rsi) {
             Some(port) => crate::arch::inb(port) as i64,
             None => NO_RIGHT,
@@ -418,6 +421,43 @@ fn memory_call(at: u64, pages: u64) -> i64 {
         };
         unsafe { core::ptr::write_bytes(memory::virt(frame), 0, PAGE as usize) };
         memory::map(root, at + p * PAGE, frame, memory::USER | memory::WRITABLE | memory::NO_EXECUTE);
+    }
+    0
+}
+
+/// Hito N16: `pages` pages at `at`, of the task's own memory (`memory`: its own frames, writable,
+/// not running), become code it can run and can no longer write. One way only: a page is never
+/// writable and runnable at once (W^X), and nothing makes code writable again; to change it, a
+/// task unmaps it and asks for fresh memory. `linuxkpi` loads a Linux driver so, untouched: it
+/// writes the module's sections and their relocations, then makes them code.
+///
+/// Only the task's own frames: not a device's registers, a boot file's pages (BORROWED), nor
+/// memory it shares with another task or was given by one (SHARED, RECEIVED), which another
+/// holder could go on writing after it became code here.
+fn code_call(at: u64, pages: u64) -> i64 {
+    if at % PAGE != 0
+        || at < PAGE
+        || pages == 0
+        || pages > 4096
+        || at.checked_add(pages * PAGE).is_none_or(|e| e > USER_END)
+    {
+        return INVALID;
+    }
+    let root = sched::current_root();
+    let own = |flags: u64| {
+        flags & (memory::USER | memory::WRITABLE | memory::NO_EXECUTE)
+            == memory::USER | memory::WRITABLE | memory::NO_EXECUTE
+            && flags & (memory::BORROWED | memory::SHARED | memory::RECEIVED) == 0
+    };
+    let mut found = alloc::vec::Vec::with_capacity(pages as usize);
+    for p in 0..pages {
+        match memory::page(root, at + p * PAGE) {
+            Some((frame, flags)) if own(flags) => found.push((frame, flags)),
+            _ => return INVALID,
+        }
+    }
+    for (p, (frame, flags)) in found.into_iter().enumerate() {
+        memory::remap(root, at + p as u64 * PAGE, frame, flags & !(memory::WRITABLE | memory::NO_EXECUTE));
     }
     0
 }
