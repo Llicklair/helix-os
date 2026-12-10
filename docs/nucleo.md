@@ -3301,6 +3301,30 @@ apagado (E1) y los ajustes (S2).
   - **Solo esa tarea.** Los números de tarea no se reutilizan (`sched.rs`, `next_id`), así que vale
     para la que propuso y para ninguna otra; las demás clases de propuesta (la ley, la red, el
     reloj, una cuenta) cambian ajustes del sistema, no avalan lo que hace una tarea, y quedan fuera.
+- **Leer el reloj no es una llamada para el motor** (decidido el 2026-12-10, al perseguir la falsa
+  alarma que dejó N14.7): en el primer arranque del disco instalado, el motor congeló
+  `WebKitWebProcess` justo después de aprender, por unas setenta llamadas `time` seguidas. Con la
+  traza del núcleo (`TRACE=1`, `trace::time_called`) se vio quién las hace: las 201 llamadas
+  trazadas salen del mismo sitio, el gestor de fuentes de WebKit (Skia) pidiendo a fontconfig una
+  fuente que tenga un carácter que la principal no tiene. Cada consulta lee el reloj varias veces:
+  8 o 9 llamadas lo normal, y unas 95 cuando el texto trae varios caracteres así (17 ráfagas de
+  esas en un arranque). Acaban solas: no es un bucle de espera. Un texto nuevo pintado después de
+  aprender basta para una ráfaga más larga que las aprendidas, y el escritorio queda congelado.
+  En Linux esas llamadas **no entran en el núcleo**: las contesta el vDSO, en la memoria del
+  programa. Un sensor sobre Linux —el de la fase 1, con el que se diseñó el motor— nunca las ve.
+  Hélix no tiene vDSO, así que aquí cada una es una llamada, y el motor aprendía y juzgaba
+  algo que en Linux no existe. Ahora el núcleo no le cuenta al motor las llamadas que Linux
+  contesta en el vDSO (`linux.rs`, `answered_without_the_kernel`): `time`, `gettimeofday`, y
+  `clock_gettime` y `clock_getres` de los relojes que el vDSO sirve (el tiempo de CPU de un
+  proceso o de un hilo sí entra en el núcleo en Linux, y aquí sí se cuenta). Lo que no cambia:
+  - **La ley no lee el reloj**: ninguna regla habla de esas llamadas, y poner el reloj
+    (`clock_settime`, `settimeofday`) sigue siendo una llamada como las demás, y de la persona (P1).
+  - **Se siguen contando** en las llamadas de cada tarea (`/proc/helix/tasks`): lo que no hacen es
+    llegar al motor, ni al aprender ni al vigilar.
+  - **Solo la personalidad de Linux.** Las tareas propias de Hélix no tienen esas llamadas.
+  - Lo que se pierde, y se dice: un programa que solo lee el reloj en bucle es invisible para el
+    motor, como lo es en Linux. Gastar CPU no es lo que el motor juzga.
+  Un vDSO de verdad haría lo mismo y además ahorraría la entrada al núcleo; es otro paso.
 
 En QEMU con OVMF, sin KVM:
 

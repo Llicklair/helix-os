@@ -1022,6 +1022,25 @@ fn not_here(program: &'static str, nr: u64) -> i64 {
     -ENOSYS
 }
 
+/// Whether Linux answers this call in the program's own memory, by its vDSO, without the program
+/// entering the kernel: reading the clock (`time`, `gettimeofday`, and `clock_gettime` and
+/// `clock_getres` of the clocks the vDSO serves; a process's or a thread's CPU time does enter).
+/// Hélix has no vDSO, so here each of them is a call; but the immune system is not told of them
+/// (docs/nucleo.md, N14, decided on 2026-12-10). What the engine learns and judges is then what a
+/// sensor on Linux sees of the same program, and a call that only reads the clock says nothing of
+/// what the program does. Told of them, the engine froze WebKitWebProcess for some seventy `time`
+/// in a row: fontconfig, asked for a font that has a character (2026-12-07, N14.7's second boot).
+#[inline(always)]
+fn answered_without_the_kernel(nr: u64, a: u64) -> bool {
+    // CLOCK_REALTIME, MONOTONIC, MONOTONIC_RAW, REALTIME_COARSE, MONOTONIC_COARSE, BOOTTIME and TAI.
+    const VDSO_CLOCKS: u64 = 1 << 0 | 1 << 1 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 11;
+    match nr {
+        TIME | GETTIMEOFDAY => true,
+        CLOCK_GETTIME | CLOCK_GETRES => a < 64 && VDSO_CLOCKS & (1 << a) != 0,
+        _ => false,
+    }
+}
+
 /// A system call of the running Linux task (from trap.rs). Interrupts are off (as for every
 /// call).
 #[inline(never)]
@@ -1030,7 +1049,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     let f = unsafe { &mut *frame };
     let (id, name) = sched::current_task();
     let nr = f.rax;
-    if sched::count_syscall() {
+    if sched::count_syscall() && !answered_without_the_kernel(nr, f.rdi) {
         immune::syscall(id, name, nr, Personality::Linux);
     }
     let Some(p) = sched::linux_task() else { return sched::exit_current(255) };
@@ -1310,6 +1329,8 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
             }
         }
         TIME => {
+            #[cfg(feature = "trace")]
+            crate::trace::time_called(f);
             let seconds = realtime_ns() / 1_000_000_000;
             if a != 0 && !copy_to_user(a, &seconds.to_le_bytes()) { -EFAULT } else { seconds as i64 }
         }

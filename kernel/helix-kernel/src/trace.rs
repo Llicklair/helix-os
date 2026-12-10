@@ -176,3 +176,51 @@ pub fn fault(f: &TrapFrame, address: u64) {
     }
     kprintln!("T {id} callers {callers:x?}");
 }
+
+/// Who calls time() in a burst (N14.4, 2026-12-10: WebKitWebProcess, frozen for some seventy in a
+/// row just after the first boot's learning): the chain of callers of the calls that come in the
+/// same tick as the one before, a few a burst, and how long each burst was.
+pub fn time_called(f: &TrapFrame) {
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    static WHO: AtomicU64 = AtomicU64::new(0);
+    static RUN: AtomicU64 = AtomicU64::new(0);
+    static TOLD: AtomicU64 = AtomicU64::new(0);
+    let (id, name) = sched::current_task();
+    if !traced(name) {
+        return;
+    }
+    let now = crate::trap::TICKS.load(Relaxed);
+    if WHO.swap(id, Relaxed) != id || now.saturating_sub(LAST.swap(now, Relaxed)) > 1 {
+        let run = RUN.swap(0, Relaxed);
+        if run >= 8 {
+            kprintln!("T time: a burst of {run} calls ended before @{}ms", ms());
+        }
+        return;
+    }
+    let run = RUN.fetch_add(1, Relaxed) + 1;
+    if !matches!(run, 8 | 9 | 40 | 400 | 4000 | 40000) || TOLD.fetch_add(1, Relaxed) > 200 {
+        return;
+    }
+    let mut bp = f.rbp;
+    let mut callers = alloc::vec::Vec::new();
+    for _ in 0..40 {
+        let mut pair = [0u8; 16];
+        if bp == 0 || !crate::syscall::copy_from_user(bp, &mut pair) {
+            break;
+        }
+        let next = u64::from_le_bytes(pair[..8].try_into().unwrap_or([0; 8]));
+        callers.push(u64::from_le_bytes(pair[8..].try_into().unwrap_or([0; 8])));
+        if next <= bp {
+            break;
+        }
+        bp = next;
+    }
+    let mut stack = [0u8; 256];
+    let words: alloc::vec::Vec<u64> = if crate::syscall::copy_from_user(f.rsp, &mut stack) {
+        stack.chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap_or([0; 8]))).collect()
+    } else {
+        alloc::vec::Vec::new()
+    };
+    kprintln!("T {id} {name} time() number {run} of a burst, rip {:#x} callers {callers:x?} stack {words:x?} @{}ms", f.rip, ms());
+}
