@@ -3714,6 +3714,52 @@ la vez en el Mac).**
   medio minuto más lo deja en «normal»). QEMU salió con 33.
 - **Falta**: los arranques normales con todo esto (D6) y la tanda medida, con el Mac libre.
 
+## Hito N17 · un driver de Windows, sin tocar, como proceso aislado (propuesta del 2026-12-10, sin fijar)
+
+**Propuesta, pendiente de que Marcos la acuerde.** Nada de esto se construye hasta entonces.
+
+**Antes de proponer esto se miró lo que pide un driver de Windows** (2026-12-10). El candidato es
+**NetKVM**, el driver de Windows de la `virtio-net` de QEMU: de código abierto (BSD-3-Clause, el
+proyecto `virtio-win`), con binarios firmados públicos (la ISO `virtio-win-0.1.302`, 877 MB,
+SHA-256 `303f7ae4…`, que se descarga en la prueba con su SHA-256 fijado, como los paquetes de
+Ubuntu). Su `NetKVM/w10/amd64/netkvm.sys`, para Windows 10 de 64 bits:
+- 195 224 bytes, un PE32+ de modo núcleo, y **101 funciones** de Windows: 70 de `NDIS.SYS` (NDIS 6:
+  registrarse como miniport, `NET_BUFFER_LIST`, DMA de dispersión, interrupciones, OID, memoria
+  compartida, configuración), 30 de `ntoskrnl.exe` (cerrojos, IRQL, DPC, eventos, `MmMapLockedPages…`,
+  `PsCreateSystemThread`, `_vsnprintf`) y 1 de `HAL.dll` (`KeStallExecutionProcessor`).
+- **Ninguna instrucción privilegiada en su código** (ni `cli`, ni `sti`, ni escrituras en `cr8`):
+  el IRQL lo cambia llamando a `KfRaiseIrql` y `KeLowerIrql`, que la capa da. Las instrucciones de
+  puertos son las de la virtio antigua; con `disable-legacy=on` va por memoria mapeada.
+
+**Diseño propuesto**, como N16:
+- **El driver es el `.sys` de la ISO, sin tocar.** Lo carga **`ndiskpi`**, un programa del anillo 3
+  escrito aquí: un cargador de PE (sus secciones, sus reubicaciones `.reloc` y sus importaciones
+  por nombre), las 101 funciones, y NDIS 6 lo justo para un miniport: llama a su `DriverEntry`, le
+  da la tarjeta por `MiniportInitializeEx`, le pasa las OID que pide `net`, y traduce entre los
+  `NET_BUFFER_LIST` del driver y los búferes de `net`.
+- **Las estructuras de NDIS 6** salen de cabeceras públicas (las de mingw-w64), generadas como
+  `layout.rs` en N16, no escritas a mano.
+- **Sin interrupciones**, como N15 y N16: `ndiskpi` llama al ISR y al DPC del driver en su bucle.
+- **Para `net`, una tarjeta más**, por el mismo protocolo que `linuxkpi`.
+- **Su licencia**, la del sistema (GPL-3.0-or-later): NetKVM es BSD y no obliga a otra cosa.
+
+Los criterios que se proponen, en QEMU con OVMF y la `virtio-net` moderna:
+
+| # | Criterio |
+|---|---|
+| W1 | **El driver, sin tocar.** El `netkvm.sys` que corre en Hélix es, byte a byte, el de la ISO: su SHA-256 es el del fichero dentro de ella |
+| W2 | **Pide solo lo que se le da.** `ndiskpi` resuelve cada importación o se niega a cargar el driver diciendo cuál falta: un `netkvm.sys` con una importación cambiada no carga |
+| W3 | **Aislado.** En el anillo 3, en su tarea, con solo los registros y la memoria DMA de su tarjeta. Si lee fuera, se para; si se para a mitad de una descarga, el núcleo lo arranca de nuevo y la red vuelve (R1 de N15) |
+| W4 | **Programas de Linux, sin tocar, hablan por él**: R2, R3 y R4 de N15 con NetKVM |
+| W5 | **Bajo la ley y el sistema inmune**: R6 de N15 con NetKVM, y `ndiskpi` es una tarea que el sistema inmune aprende y juzga |
+| W6 | **Lo demás, igual**: N1 a N11, N15 con el `virtio-net` de Hélix, N16 y las mejoras 6 a 14 |
+| W7 | **Medido**, en la misma máquina emulada: lo de R8 de N15 con NetKVM, frente al `virtio-net` propio de Hélix y frente al `virtio_net` de Linux. **No frente a Windows**: no hay un Windows que arrancar aquí, y se dice |
+
+**Lo que N17 no cubriría, y se dice**: otros drivers de Windows (cada uno dirá lo que le falta,
+W2); NDIS 5 y anteriores; la parte de protocolo de NetKVM (`NdisRegisterProtocolDriver`, su modo
+de reserva para la conmutación), que se le da para que cargue pero no se usa; el hardware de
+verdad.
+
 ## Mejora 13 · varios núcleos de la CPU, con un cerrojo grande (fijada el 2026-11-06, antes de escribir el código)
 
 Hoy el núcleo corre en una sola CPU, y está hecho para eso:
