@@ -1478,7 +1478,12 @@ pub fn destination(at: u64, len: u64) -> Result<Option<Vec<u8>>, i64> {
 use crate::net::protocol::{self as netproto, Request as NetRequest};
 
 fn net_request(op: u8, handle: u32, ip: [u8; 4], port: u16, length: u32) -> NetRequest {
-    NetRequest { op, slot: 0, tag: 0, handle, ip, port, length }
+    NetRequest { op, slot: 0, tag: 0, handle, ip: netproto::mapped(ip), port, length }
+}
+
+/// N2b: an address of the stack's (16 bytes, IPv4's mapped) as IPv4's, for an AF_INET socket.
+fn v4(a: &netproto::Address) -> [u8; 4] {
+    netproto::ipv4_of(a).unwrap_or([0; 4])
 }
 
 /// Sends `request` to the stack and returns its answer and slot, or a Step the caller returns
@@ -1707,7 +1712,7 @@ fn net_accept(
                 n.handle = Some(r as u32);
                 s.net = Some(n);
             }
-            if let Err(e) = put_address(at, len_at, &inet_sockaddr(answer.peer_ip, answer.peer_port)) {
+            if let Err(e) = put_address(at, len_at, &inet_sockaddr(v4(&answer.peer_ip), answer.peer_port)) {
                 return Step::Done(e);
             }
             match install(p, server, flags) {
@@ -1758,9 +1763,9 @@ fn net_names(p: &mut Task, id: u64, socket: &Rc<RefCell<Socket>>, at: u64, len_a
                 return Step::Done(answer.result);
             }
             let a = if peer {
-                inet_sockaddr(answer.peer_ip, answer.peer_port)
+                inet_sockaddr(v4(&answer.peer_ip), answer.peer_port)
             } else {
-                inet_sockaddr(answer.ip, answer.port)
+                inet_sockaddr(v4(&answer.ip), answer.port)
             };
             match put_address(at, len_at, &a) {
                 Ok(()) => Step::Done(0),
@@ -1915,7 +1920,7 @@ fn net_recv_now(
             let copied = scatter(buffers, &buf);
             if kind != NetKind::Tcp {
                 got.truncated = n > copied;
-                got.from = Some((answer.peer_ip, answer.peer_port));
+                got.from = Some((v4(&answer.peer_ip), answer.peer_port));
             }
             // MSG_TRUNC on a datagram: its whole length, even if it did not all fit.
             let reported = if kind != NetKind::Tcp && flags & MSG_TRUNC as u64 != 0 { n } else { copied };

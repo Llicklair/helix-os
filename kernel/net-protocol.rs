@@ -302,31 +302,51 @@ pub mod event_message {
     pub const MOST: usize = 6;
 }
 
+/// N2b (docs/ampliacion.md): an address of either family, as helix-net's `Addr`: IPv6's 16 bytes,
+/// IPv4's mapped (::ffff:a.b.c.d).
+pub type Address = [u8; 16];
+
+/// IPv4's `ip`, mapped.
+pub fn mapped(ip: [u8; 4]) -> Address {
+    let mut a = [0u8; 16];
+    a[10] = 0xff;
+    a[11] = 0xff;
+    a[12..].copy_from_slice(&ip);
+    a
+}
+
+/// The IPv4 address `a` maps, if it maps one.
+pub fn ipv4_of(a: &Address) -> Option<[u8; 4]> {
+    (a[..10] == [0; 10] && a[10..12] == [0xff, 0xff]).then(|| a[12..].try_into().unwrap())
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Request {
     pub op: u8,
     pub slot: u8,
     pub tag: u32,
     pub handle: u32,
-    pub ip: [u8; 4],
+    pub ip: Address,
     pub port: u16,
     pub length: u32,
 }
 
+pub const REQUEST: usize = 36;
+
 impl Request {
-    pub fn encode(&self) -> [u8; 24] {
-        let mut m = [0u8; 24];
+    pub fn encode(&self) -> [u8; REQUEST] {
+        let mut m = [0u8; REQUEST];
         m[0] = self.op;
         m[1] = self.slot;
         put32(&mut m, 4, self.tag);
         put32(&mut m, 8, self.handle);
-        m[12..16].copy_from_slice(&self.ip);
-        m[16..18].copy_from_slice(&self.port.to_le_bytes());
-        put32(&mut m, 20, self.length);
+        m[12..28].copy_from_slice(&self.ip);
+        m[28..30].copy_from_slice(&self.port.to_le_bytes());
+        put32(&mut m, 32, self.length);
         m
     }
     pub fn decode(m: &[u8]) -> Option<Request> {
-        if m.len() < 24 || m[0] == 0 || m[0] == event_message::KIND {
+        if m.len() < REQUEST || m[0] == 0 || m[0] == event_message::KIND {
             return None;
         }
         Some(Request {
@@ -334,9 +354,9 @@ impl Request {
             slot: m[1],
             tag: word32(m, 4),
             handle: word32(m, 8),
-            ip: m[12..16].try_into().unwrap(),
-            port: u16::from_le_bytes([m[16], m[17]]),
-            length: word32(m, 20),
+            ip: m[12..28].try_into().unwrap(),
+            port: u16::from_le_bytes([m[28], m[29]]),
+            length: word32(m, 32),
         })
     }
 }
@@ -346,32 +366,34 @@ impl Request {
 pub struct Answer {
     pub tag: u32,
     pub result: i64,
-    pub ip: [u8; 4],
+    pub ip: Address,
     pub port: u16,
-    pub peer_ip: [u8; 4],
+    pub peer_ip: Address,
     pub peer_port: u16,
 }
 
+pub const ANSWER: usize = 52;
+
 impl Answer {
-    pub fn encode(&self) -> [u8; 28] {
-        let mut m = [0u8; 28];
+    pub fn encode(&self) -> [u8; ANSWER] {
+        let mut m = [0u8; ANSWER];
         m[0] = 0x80; // an answer
         put32(&mut m, 4, self.tag);
         put64(&mut m, 8, self.result as u64);
-        m[16..20].copy_from_slice(&self.ip);
-        m[20..22].copy_from_slice(&self.port.to_le_bytes());
-        m[22..26].copy_from_slice(&self.peer_ip);
-        m[26..28].copy_from_slice(&self.peer_port.to_le_bytes());
+        m[16..32].copy_from_slice(&self.ip);
+        m[32..34].copy_from_slice(&self.port.to_le_bytes());
+        m[34..50].copy_from_slice(&self.peer_ip);
+        m[50..52].copy_from_slice(&self.peer_port.to_le_bytes());
         m
     }
     pub fn decode(m: &[u8]) -> Option<Answer> {
-        (m.len() >= 28 && m[0] == 0x80).then(|| Answer {
+        (m.len() >= ANSWER && m[0] == 0x80).then(|| Answer {
             tag: word32(m, 4),
             result: word64(m, 8) as i64,
-            ip: m[16..20].try_into().unwrap(),
-            port: u16::from_le_bytes([m[20], m[21]]),
-            peer_ip: m[22..26].try_into().unwrap(),
-            peer_port: u16::from_le_bytes([m[26], m[27]]),
+            ip: m[16..32].try_into().unwrap(),
+            port: u16::from_le_bytes([m[32], m[33]]),
+            peer_ip: m[34..50].try_into().unwrap(),
+            peer_port: u16::from_le_bytes([m[50], m[51]]),
         })
     }
 }

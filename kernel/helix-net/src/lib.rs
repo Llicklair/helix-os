@@ -28,6 +28,38 @@ use wire::*;
 
 pub type Ip = [u8; 4];
 
+/// N2b (docs/ampliacion.md): a transport address, as Linux's sockets of both families keep it: an
+/// IPv6 one, IPv4's mapped (::ffff:a.b.c.d). UDP and TCP use it; IPv4's own layers, `Ip`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Addr(pub [u8; 16]);
+
+impl Addr {
+    pub fn v4(ip: Ip) -> Addr {
+        let mut a = [0u8; 16];
+        a[10] = 0xff;
+        a[11] = 0xff;
+        a[12..].copy_from_slice(&ip);
+        Addr(a)
+    }
+
+    /// Its IPv4 address, if it is a mapped one.
+    pub fn ipv4(&self) -> Option<Ip> {
+        (self.0[..10] == [0; 10] && self.0[10..12] == [0xff, 0xff]).then(|| self.0[12..].try_into().unwrap())
+    }
+}
+
+impl From<Ip> for Addr {
+    fn from(ip: Ip) -> Addr {
+        Addr::v4(ip)
+    }
+}
+
+impl PartialEq<Ip> for Addr {
+    fn eq(&self, ip: &Ip) -> bool {
+        self.ipv4() == Some(*ip)
+    }
+}
+
 /// What DHCP gave the stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -96,7 +128,7 @@ struct Listener {
 
 struct Udp {
     port: u16,
-    queue: VecDeque<(Ip, u16, Vec<u8>)>,
+    queue: VecDeque<(Addr, u16, Vec<u8>)>,
     bytes: usize,
     error: Option<Error>,
 }
@@ -130,6 +162,19 @@ fn route(ifaces: &[Iface], dst: Ip) -> usize {
         .unwrap_or(0)
 }
 
+/// N2b: the card an IPv6 packet to `dst` leaves by: one with a prefix it is in, else the first
+/// with a router, else the first.
+fn route6(ifaces: &[Iface], dst: &ipv6::Ip6) -> usize {
+    let has = |f: &Iface, test: &dyn Fn(&ipv6::Config6) -> bool| f.ipv6.config().as_ref().is_some_and(test);
+    ifaces
+        .iter()
+        .position(|f| {
+            has(f, &|c| c.global.iter().any(|(a, len)| a[..(*len as usize / 8)] == dst[..(*len as usize / 8)]))
+        })
+        .or_else(|| ifaces.iter().position(|f| has(f, &|c| c.router.is_some())))
+        .unwrap_or(0)
+}
+
 fn send_tcp(
     ifaces: &mut [Iface],
     h: &TcpHeader,
@@ -137,8 +182,18 @@ fn send_tcp(
     fill: impl FnOnce(&mut [u8]),
     now: u64,
 ) -> Result<(), Error> {
-    let i = route(ifaces, h.remote.0);
-    ifaces[i].link.send_tcp(h, len, fill, now)
+    if let Some(dst) = h.remote.0.ipv4() {
+        let i = route(ifaces, dst);
+        return ifaces[i].link.send_tcp(h, len, fill, now);
+    }
+    // N2b: over IPv6.
+    let (src, dst) = (h.local.0.0, h.remote.0.0);
+    let mut t = alloc::vec![0u8; link::tcp_length(h, len)];
+    link::write_tcp(&mut t, h, fill);
+    let c = ipv6::checksum6(&src, &dst, PROTO_TCP, &t);
+    put16(&mut t, 16, c);
+    let i = route6(ifaces, &dst);
+    if ifaces[i].ipv6.send_as(&src, &dst, PROTO_TCP, &t, now) { Ok(()) } else { Err(Error::NoRoute) }
 }
 
 fn send_icmp(ifaces: &mut [Iface], dst: Ip, icmp: &[u8], now: u64) -> Result<(), Error> {
@@ -154,7 +209,7 @@ pub struct Stack {
     sockets: BTreeMap<u32, Socket>,
     next_handle: u32,
     /// (local port, remote address, remote port) to the connection's handle.
-    connections: BTreeMap<(u16, Ip, u16), u32>,
+    connections: BTreeMap<(u16, Addr, u16), u32>,
     listeners: BTreeMap<u16, u32>,
     udp_ports: BTreeMap<u16, u32>,
 }
@@ -284,7 +339,10 @@ impl Stack {
         match get16(frame, 12) {
             ETHERTYPE_ARP => self.ifaces[i].link.arp_input(&frame[ETH_HEADER..], now_ms),
             ETHERTYPE_IPV4 => self.ip_input(i, &frame[ETH_HEADER..], now_ms),
-            ipv6::ETHERTYPE_IPV6 => self.ifaces[i].ipv6.input(&frame[ETH_HEADER..], mac_at(frame, 6), now_ms),
+            ipv6::ETHERTYPE_IPV6 => {
+                self.ifaces[i].ipv6.input(&frame[ETH_HEADER..], mac_at(frame, 6), now_ms);
+                self.ipv6_delivered(i, now_ms);
+            }
             _ => {}
         }
         self.sweep();
@@ -347,6 +405,7 @@ impl Stack {
                 self.unreachable_hop(i, hop);
             }
             self.ifaces[i].ipv6.tick(now);
+            self.ipv6_delivered(i, now);
         }
         for _ in 0..LOOPBACK_ROUNDS {
             for i in 0..self.ifaces.len() {
@@ -433,8 +492,9 @@ impl Stack {
         for s in self.sockets.values_mut() {
             if let Socket::Tcp(t) = s
                 && t.state == State::SynSent
-                && route(ifaces, t.remote.0) == i
-                && ifaces[i].link.next_hop(t.remote.0) == Some(hop)
+                && let Some(remote) = t.remote.0.ipv4()
+                && route(ifaces, remote) == i
+                && ifaces[i].link.next_hop(remote) == Some(hop)
             {
                 t.fail(Error::NoRoute);
             }
@@ -453,8 +513,10 @@ impl Stack {
 
     // RFC 6528: a clock that ticks every 4 microseconds plus a keyed hash of the connection, so
     // sequence numbers neither repeat for a reused pair nor say anything about other connections.
-    fn isn(&self, local: (Ip, u16), remote: (Ip, u16), now: u64) -> u32 {
-        let addresses = ((u32::from_be_bytes(local.0) as u64) << 32) | u32::from_be_bytes(remote.0) as u64;
+    fn isn(&self, local: (Addr, u16), remote: (Addr, u16), now: u64) -> u32 {
+        let half = |a: &Addr, k: usize| u64::from_be_bytes(a.0[k..k + 8].try_into().unwrap());
+        let addresses = mix(half(&local.0, 0) ^ half(&local.0, 8).rotate_left(7))
+            ^ (half(&remote.0, 0) ^ half(&remote.0, 8).rotate_left(29));
         let ports = ((local.1 as u64) << 16) | remote.1 as u64;
         let f = mix(self.secret ^ addresses ^ mix(ports ^ self.secret.rotate_left(17)));
         (now.wrapping_mul(250) as u32).wrapping_add(f as u32)
@@ -474,7 +536,7 @@ impl Stack {
 
     fn tcp_port_taken(&self, port: u16) -> bool {
         self.listeners.contains_key(&port)
-            || self.connections.range((port, ZERO_IP, 0)..=(port, BROADCAST_IP, u16::MAX)).next().is_some()
+            || self.connections.range((port, Addr([0; 16]), 0)..=(port, Addr([0xff; 16]), u16::MAX)).next().is_some()
     }
 
     // Receiving.
@@ -551,7 +613,7 @@ impl Stack {
         let dport = get16(inner, ihl + 2);
         match inner[9] {
             PROTO_TCP => {
-                if let Some(h) = self.connections.get(&(sport, dst, dport))
+                if let Some(h) = self.connections.get(&(sport, Addr::v4(dst), dport))
                     && let Some(Socket::Tcp(t)) = self.sockets.get_mut(h)
                     && t.state == State::SynSent
                 {
@@ -601,7 +663,7 @@ impl Stack {
                     && s.bytes + data.len() <= UDP_QUEUE_BYTES
                 {
                     s.bytes += data.len();
-                    s.queue.push_back((ip.src, sport, data.to_vec()));
+                    s.queue.push_back((Addr::v4(ip.src), sport, data.to_vec()));
                 }
             }
             None if !self.ifaces[i].link.is_broadcast(ip.dst) => {
@@ -619,11 +681,56 @@ impl Stack {
         }
     }
 
+    /// N2b: the IPv6 packets to us that are not ICMPv6: UDP and TCP.
+    fn ipv6_delivered(&mut self, i: usize, now: u64) {
+        while let Some((src, dst, next, payload)) = self.ifaces[i].ipv6.delivered.pop_front() {
+            match next {
+                PROTO_TCP => self.tcp6_input(&src, &dst, &payload, now),
+                PROTO_UDP => self.udp6_input(&src, &dst, &payload),
+                _ => {}
+            }
+        }
+    }
+
+    /// N2b: a UDP datagram over IPv6: its checksum is never 0 there (RFC 8200 8.1).
+    fn udp6_input(&mut self, src: &ipv6::Ip6, dst: &ipv6::Ip6, u: &[u8]) {
+        if u.len() < 8 {
+            return;
+        }
+        let len = get16(u, 4) as usize;
+        if len < 8 || len > u.len() || get16(u, 6) == 0 || ipv6::checksum6(src, dst, PROTO_UDP, &u[..len]) != 0 {
+            return;
+        }
+        let (sport, dport, data) = (get16(u, 0), get16(u, 2), &u[8..len]);
+        if let Some(h) = self.udp_ports.get(&dport)
+            && let Some(Socket::Udp(s)) = self.sockets.get_mut(h)
+            && s.queue.len() < UDP_QUEUE_DATAGRAMS
+            && s.bytes + data.len() <= UDP_QUEUE_BYTES
+        {
+            s.bytes += data.len();
+            s.queue.push_back((Addr(*src), sport, data.to_vec()));
+        }
+    }
+
     fn tcp_input(&mut self, i: usize, ip: &Ipv4, now: u64) {
         let t = ip.payload;
         if t.len() < 20 || fold(sum(t, pseudo(ip.src, ip.dst, PROTO_TCP, t.len()))) != 0 {
             return;
         }
+        let broadcast = self.ifaces[i].link.is_broadcast(ip.dst);
+        self.tcp_receive(Addr::v4(ip.src), Addr::v4(ip.dst), broadcast, t, now);
+    }
+
+    /// N2b: a TCP segment over IPv6, its checksum checked.
+    fn tcp6_input(&mut self, src: &ipv6::Ip6, dst: &ipv6::Ip6, t: &[u8], now: u64) {
+        if t.len() < 20 || ipv6::checksum6(src, dst, PROTO_TCP, t) != 0 {
+            return;
+        }
+        self.tcp_receive(Addr(*src), Addr(*dst), false, t, now);
+    }
+
+    /// N2b: a TCP segment from `src` to `dst`, of either family (its checksum checked).
+    fn tcp_receive(&mut self, src: Addr, dst: Addr, broadcast: bool, t: &[u8], now: u64) {
         let offset = (t[12] >> 4) as usize * 4;
         if offset < 20 || offset > t.len() {
             return;
@@ -636,14 +743,14 @@ impl Stack {
             mss: mss_option(&t[20..offset]),
             data: &t[offset..],
         };
-        let local = (ip.dst, get16(t, 2));
-        let remote = (ip.src, get16(t, 0));
+        let local = (dst, get16(t, 2));
+        let remote = (src, get16(t, 0));
         if let Some(&h) = self.connections.get(&(local.1, remote.0, remote.1))
             && self.tcp_segment(h, &seg, now)
         {
             return;
         }
-        if self.ifaces[i].link.is_broadcast(ip.dst) {
+        if broadcast {
             return;
         }
         if seg.has(SYN)
@@ -716,7 +823,7 @@ impl Stack {
         true
     }
 
-    fn tcp_syn(&mut self, l: u32, local: (Ip, u16), remote: (Ip, u16), seg: &Segment, now: u64) {
+    fn tcp_syn(&mut self, l: u32, local: (Addr, u16), remote: (Addr, u16), seg: &Segment, now: u64) {
         let Some(Socket::Listen(listener)) = self.sockets.get(&l) else { return };
         let opening = self
             .sockets
@@ -740,7 +847,9 @@ impl Stack {
     // TCP.
 
     /// Starts the handshake; `events` says writable once it is done, or the error.
-    pub fn tcp_connect(&mut self, remote: Ip, port: u16, now_ms: u64) -> Result<Handle, Error> {
+    pub fn tcp_connect(&mut self, remote: impl Into<Addr>, port: u16, now_ms: u64) -> Result<Handle, Error> {
+        let remote: Addr = remote.into();
+        let Some(remote) = remote.ipv4() else { return self.tcp_connect6(remote.0, port, now_ms) };
         // From the address of the card it leaves by.
         let link = &self.ifaces[route(&self.ifaces, remote)].link;
         let Some(c) = link.config.filter(|_| self.up) else { return Err(Error::NotUp) };
@@ -751,12 +860,30 @@ impl Stack {
             return Err(Error::NoRoute);
         }
         let lport = self.ephemeral(|s, p| s.tcp_port_taken(p))?;
-        let local = (c.address, lport);
-        let iss = self.isn(local, (remote, port), now_ms);
+        let (local, remote) = ((Addr::v4(c.address), lport), (Addr::v4(remote), port));
+        Ok(self.connect_from(local, remote, now_ms))
+    }
+
+    /// N2b: tcp_connect over IPv6, from the address of ours that leaves for it.
+    fn tcp_connect6(&mut self, remote: ipv6::Ip6, port: u16, now_ms: u64) -> Result<Handle, Error> {
+        if !self.up {
+            return Err(Error::NotUp);
+        }
+        if port == 0 || remote == ipv6::UNSPECIFIED || ipv6::is_multicast(&remote) {
+            return Err(Error::InvalidInput);
+        }
+        let i = route6(&self.ifaces, &remote);
+        let Some(src) = self.ifaces[i].ipv6.source(&remote) else { return Err(Error::NoRoute) };
+        let lport = self.ephemeral(|s, p| s.tcp_port_taken(p))?;
+        Ok(self.connect_from((Addr(src), lport), (Addr(remote), port), now_ms))
+    }
+
+    fn connect_from(&mut self, local: (Addr, u16), remote: (Addr, u16), now_ms: u64) -> Handle {
+        let iss = self.isn(local, remote, now_ms);
         let h = self.new_handle();
-        self.connections.insert((lport, remote, port), h);
-        self.sockets.insert(h, Socket::Tcp(Box::new(Tcb::connect(local, (remote, port), iss))));
-        Ok(Handle(h))
+        self.connections.insert((local.1, remote.0, remote.1), h);
+        self.sockets.insert(h, Socket::Tcp(Box::new(Tcb::connect(local, remote, iss))));
+        Handle(h)
     }
 
     /// Listens on `local_port` (0: an ephemeral one) of any address we have.
@@ -774,7 +901,7 @@ impl Stack {
     }
 
     /// The oldest connection that finished its handshake, with the peer's address and port.
-    pub fn tcp_accept(&mut self, listener: Handle) -> Result<(Handle, Ip, u16), Error> {
+    pub fn tcp_accept(&mut self, listener: Handle) -> Result<(Handle, Addr, u16), Error> {
         let Some(Socket::Listen(l)) = self.sockets.get_mut(&listener.0) else { return Err(Error::InvalidInput) };
         let h = l.ready.pop_front().ok_or(Error::WouldBlock)?;
         match self.sockets.get_mut(&h) {
@@ -882,8 +1009,10 @@ impl Stack {
     }
 
     /// Where `h` is. What is not a connection is on every address: the first card's is said.
-    pub fn local(&self, h: Handle) -> Option<(Ip, u16)> {
-        let address = self.ifaces[0].link.address();
+    /// Its local address (a listener's and a UDP socket's: the first card's IPv4 one, as they
+    /// take every address).
+    pub fn local(&self, h: Handle) -> Option<(Addr, u16)> {
+        let address = Addr::v4(self.ifaces[0].link.address());
         match self.sockets.get(&h.0)? {
             Socket::Tcp(t) => Some(t.local),
             Socket::Listen(l) => Some((address, l.port)),
@@ -892,7 +1021,7 @@ impl Stack {
         }
     }
 
-    pub fn remote(&self, h: Handle) -> Option<(Ip, u16)> {
+    pub fn remote(&self, h: Handle) -> Option<(Addr, u16)> {
         match self.sockets.get(&h.0)? {
             Socket::Tcp(t) => Some(t.remote),
             _ => None,
@@ -915,8 +1044,44 @@ impl Stack {
     }
 
     /// Sends one datagram (at most 1472 bytes: the stack does not fragment).
-    pub fn udp_send_to(&mut self, h: Handle, remote: Ip, port: u16, data: &[u8], now_ms: u64) -> Result<usize, Error> {
+    pub fn udp_send_to(
+        &mut self,
+        h: Handle,
+        remote: impl Into<Addr>,
+        port: u16,
+        data: &[u8],
+        now_ms: u64,
+    ) -> Result<usize, Error> {
         let Some(Socket::Udp(u)) = self.sockets.get(&h.0) else { return Err(Error::InvalidInput) };
+        let remote: Addr = remote.into();
+        let Some(remote) = remote.ipv4() else {
+            // N2b: over IPv6, its checksum always (RFC 8200 8.1).
+            if !self.up {
+                return Err(Error::NotUp);
+            }
+            let dst = remote.0;
+            if port == 0 || dst == ipv6::UNSPECIFIED || data.len() > UDP_MAX - 20 {
+                return Err(Error::InvalidInput);
+            }
+            let i = route6(&self.ifaces, &dst);
+            let Some(src) = self.ifaces[i].ipv6.source(&dst) else { return Err(Error::NoRoute) };
+            let mut d = alloc::vec![0u8; 8 + data.len()];
+            put16(&mut d, 0, u.port);
+            put16(&mut d, 2, port);
+            let ulen = d.len() as u16;
+            put16(&mut d, 4, ulen);
+            d[8..].copy_from_slice(data);
+            let c = match ipv6::checksum6(&src, &dst, PROTO_UDP, &d) {
+                0 => 0xffff,
+                c => c,
+            };
+            put16(&mut d, 6, c);
+            return if self.ifaces[i].ipv6.send_as(&src, &dst, PROTO_UDP, &d, now_ms) {
+                Ok(data.len())
+            } else {
+                Err(Error::NoRoute)
+            };
+        };
         let i = route(&self.ifaces, remote);
         let link = &mut self.ifaces[i].link;
         let Some(c) = link.config.filter(|_| self.up) else { return Err(Error::NotUp) };
@@ -929,7 +1094,7 @@ impl Stack {
     }
 
     /// One datagram, cut to `buf`, with its sender.
-    pub fn udp_recv_from(&mut self, h: Handle, buf: &mut [u8]) -> Result<(usize, Ip, u16), Error> {
+    pub fn udp_recv_from(&mut self, h: Handle, buf: &mut [u8]) -> Result<(usize, Addr, u16), Error> {
         let Some(Socket::Udp(u)) = self.sockets.get_mut(&h.0) else { return Err(Error::InvalidInput) };
         let (ip, port, data) = u.queue.pop_front().ok_or(Error::WouldBlock)?;
         u.bytes -= data.len();
@@ -939,7 +1104,7 @@ impl Stack {
     }
 
     /// What `udp_recv_from` would give, left in the queue (MSG_PEEK, N18).
-    pub fn udp_peek_from(&self, h: Handle, buf: &mut [u8]) -> Result<(usize, Ip, u16), Error> {
+    pub fn udp_peek_from(&self, h: Handle, buf: &mut [u8]) -> Result<(usize, Addr, u16), Error> {
         let Some(Socket::Udp(u)) = self.sockets.get(&h.0) else { return Err(Error::InvalidInput) };
         let (ip, port, data) = u.queue.front().ok_or(Error::WouldBlock)?;
         let n = data.len().min(buf.len());

@@ -3,7 +3,7 @@
 //! segment should go next, the stack builds and sends it, and `commit` records that it went.
 
 use crate::ring::Ring;
-use crate::{Error, Events, Ip};
+use crate::{Addr, Error, Events};
 use alloc::vec::Vec;
 
 pub(crate) const FIN: u8 = 0x01;
@@ -108,8 +108,8 @@ struct OutOfOrder {
 
 pub(crate) struct Tcb {
     pub state: State,
-    pub local: (Ip, u16),
-    pub remote: (Ip, u16),
+    pub local: (Addr, u16),
+    pub remote: (Addr, u16),
     /// What the caller has not been told yet (`take_error`, or a `send`/`recv` that fails).
     pub error: Option<Error>,
     /// The caller let go of the handle: the stack frees the connection once it is closed.
@@ -168,7 +168,7 @@ pub(crate) struct Tcb {
 }
 
 impl Tcb {
-    fn blank(local: (Ip, u16), remote: (Ip, u16), iss: u32, state: State) -> Tcb {
+    fn blank(local: (Addr, u16), remote: (Addr, u16), iss: u32, state: State) -> Tcb {
         Tcb {
             state,
             local,
@@ -218,14 +218,14 @@ impl Tcb {
     }
 
     /// Active open: the SYN goes with the next `plan`.
-    pub(crate) fn connect(local: (Ip, u16), remote: (Ip, u16), iss: u32) -> Tcb {
+    pub(crate) fn connect(local: (Addr, u16), remote: (Addr, u16), iss: u32) -> Tcb {
         let mut t = Tcb::blank(local, remote, iss, State::SynSent);
         t.active = true;
         t
     }
 
     /// Passive open, from a SYN that reached a listener: the SYN-ACK goes with the next `plan`.
-    pub(crate) fn passive(local: (Ip, u16), remote: (Ip, u16), iss: u32, syn: &Segment) -> Tcb {
+    pub(crate) fn passive(local: (Addr, u16), remote: (Addr, u16), iss: u32, syn: &Segment) -> Tcb {
         let mut t = Tcb::blank(local, remote, iss, State::SynReceived);
         t.irs = syn.seq;
         t.rcv_nxt = syn.seq.wrapping_add(1);
@@ -238,9 +238,15 @@ impl Tcb {
         t
     }
 
+    /// N2b: the largest segment this connection's packets carry in one Ethernet frame: 1460 over
+    /// IPv4, 1440 over IPv6 (its header is 20 bytes more, RFC 8200).
+    fn own_mss(&self) -> u16 {
+        if self.local.0.ipv4().is_some() { MSS } else { MSS - 20 }
+    }
+
     // RFC 6928: an initial window of ten segments, as Linux.
     fn set_mss(&mut self, offered: Option<u16>) {
-        self.snd_mss = offered.unwrap_or(DEFAULT_MSS).clamp(64, MSS) as u32;
+        self.snd_mss = offered.unwrap_or(DEFAULT_MSS).clamp(64, self.own_mss()) as u32;
         self.cwnd = 10 * self.snd_mss;
     }
 
@@ -279,7 +285,8 @@ impl Tcb {
 
     /// The next segment to send, if any. It decides and changes nothing: `commit` does.
     pub(crate) fn plan(&self) -> Option<Plan> {
-        let syn = |flags| Plan { seq: self.iss, len: 0, flags, mss: Some(MSS), resend_one: false };
+        let own = self.own_mss();
+        let syn = |flags| Plan { seq: self.iss, len: 0, flags, mss: Some(own), resend_one: false };
         let ack = || Plan { seq: self.acceptable_seq(), len: 0, flags: ACK, mss: None, resend_one: false };
         match self.state {
             State::Closed => None,
@@ -934,8 +941,8 @@ mod tests {
 
     #[test]
     fn a_transfer_across_the_sequence_wrap() {
-        let near = ([10, 0, 2, 15], 40000);
-        let far = ([10, 0, 2, 16], 80);
+        let near = (crate::Addr::v4([10, 0, 2, 15]), 40000);
+        let far = (crate::Addr::v4([10, 0, 2, 16]), 80);
         let mut a = Tcb::connect(near, far, 0xffff_f000);
         let syn = a.plan().unwrap();
         a.commit(&syn, 0);
@@ -984,8 +991,8 @@ mod tests {
 
     #[test]
     fn only_a_reset_at_the_exact_next_byte_ends_a_connection() {
-        let near = ([10, 0, 2, 15], 40001);
-        let far = ([10, 0, 2, 16], 80);
+        let near = (crate::Addr::v4([10, 0, 2, 15]), 40001);
+        let far = (crate::Addr::v4([10, 0, 2, 16]), 80);
         let mut a = Tcb::connect(near, far, 1000);
         let syn = a.plan().unwrap();
         a.commit(&syn, 0);
@@ -1008,7 +1015,7 @@ mod tests {
 
     #[test]
     fn rto_follows_rfc_6298() {
-        let mut t = Tcb::connect(([10, 0, 2, 15], 40000), ([10, 0, 2, 2], 80), 7);
+        let mut t = Tcb::connect((crate::Addr::v4([10, 0, 2, 15]), 40000), (crate::Addr::v4([10, 0, 2, 2]), 80), 7);
         t.sample(100);
         // SRTT 100, RTTVAR 50: RTO = 100 + 4 * 50.
         assert_eq!(t.rto, 300);

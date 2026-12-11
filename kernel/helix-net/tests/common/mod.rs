@@ -412,7 +412,9 @@ impl Net {
                 continue;
             }
             let node_mac = if i == server { SERVER_MAC } else { mac(i) };
-            if dst != BROADCAST && dst != node_mac && !(i == server && dst[..2] == [0x52, 0x55]) {
+            // N2b: IPv6's multicast (33:33:...) reaches every stack, which keeps its own groups'.
+            let multicast = i != server && dst[..2] == [0x33, 0x33];
+            if dst != BROADCAST && dst != node_mac && !multicast && !(i == server && dst[..2] == [0x52, 0x55]) {
                 continue;
             }
             if i == server {

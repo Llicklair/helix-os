@@ -68,7 +68,7 @@ fn connect(net: &mut Net, port: u16) -> (Handle, Handle, Handle) {
     }));
     let s = accepted.unwrap();
     assert_eq!(net.stacks[1].remote(s), net.stacks[0].local(c));
-    assert_eq!(net.stacks[0].remote(c), Some((address(1), port)));
+    assert_eq!(net.stacks[0].remote(c), Some((address(1).into(), port)));
     (c, s, l)
 }
 
@@ -383,7 +383,7 @@ fn ports_and_handles() {
     let s = &mut net.stacks[1];
     let l = s.tcp_listen(80, 4).unwrap();
     assert_eq!(s.tcp_listen(80, 4), Err(Error::AddressInUse));
-    assert_eq!(s.local(l), Some((address(1), 80)));
+    assert_eq!(s.local(l), Some((address(1).into(), 80)));
     assert_eq!(s.remote(l), None);
     assert_eq!(s.send(l, b"x", 0), Err(Error::NotConnected));
     assert_eq!(s.tcp_accept(l), Err(Error::WouldBlock));

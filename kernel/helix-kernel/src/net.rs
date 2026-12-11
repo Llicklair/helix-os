@@ -757,7 +757,7 @@ pub enum NotSent {
 }
 
 fn request(op: u8, handle: u32, ip: [u8; 4], port: u16, length: u32) -> Request {
-    Request { op, slot: 0, tag: 0, handle, ip, port, length }
+    Request { op, slot: 0, tag: 0, handle, ip: protocol::mapped(ip), port, length }
 }
 
 /// A request to send (its slot, tag and length filled in here), with `data` in the slot (at

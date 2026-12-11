@@ -3,7 +3,7 @@
 //! ARP has it.
 
 use crate::wire::*;
-use crate::{Config, Error, Ip};
+use crate::{Addr, Config, Error, Ip};
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -34,8 +34,9 @@ struct Pending {
 
 /// The fields of a TCP segment the stack sends (RFC 9293 3.1).
 pub(crate) struct TcpHeader {
-    pub local: (Ip, u16),
-    pub remote: (Ip, u16),
+    /// N2b: IPv4's mapped, or IPv6's.
+    pub local: (Addr, u16),
+    pub remote: (Addr, u16),
     pub seq: u32,
     pub ack: u32,
     pub flags: u8,
@@ -53,6 +54,31 @@ pub(crate) struct Link {
     entries: BTreeMap<Ip, Entry>,
     pending: BTreeMap<Ip, Pending>,
     ip_id: u16,
+}
+
+/// A TCP segment's length: its header (with MSS, 4 bytes more) and `len` bytes of payload.
+pub(crate) fn tcp_length(h: &TcpHeader, len: usize) -> usize {
+    20 + if h.mss.is_some() { 4 } else { 0 } + len
+}
+
+/// A TCP segment into `t` (its length, `tcp_length`'s), its checksum left 0: the header, and the
+/// payload `fill` writes. IPv4's and (N2b) IPv6's alike.
+pub(crate) fn write_tcp(t: &mut [u8], h: &TcpHeader, fill: impl FnOnce(&mut [u8])) {
+    let options = if h.mss.is_some() { 4 } else { 0 };
+    put16(t, 0, h.local.1);
+    put16(t, 2, h.remote.1);
+    put32(t, 4, h.seq);
+    put32(t, 8, h.ack);
+    t[12] = (((20 + options) / 4) << 4) as u8;
+    t[13] = h.flags;
+    put16(t, 14, h.window);
+    put16(t, 16, 0);
+    if let Some(mss) = h.mss {
+        t[20] = 2;
+        t[21] = 4;
+        put16(t, 22, mss);
+    }
+    fill(&mut t[20 + options..]);
 }
 
 impl Link {
@@ -126,26 +152,14 @@ impl Link {
         fill: impl FnOnce(&mut [u8]),
         now: u64,
     ) -> Result<(), Error> {
-        let options = if h.mss.is_some() { 4 } else { 0 };
-        let tlen = 20 + options + len;
-        let mut f = self.ip_frame(h.local.0, h.remote.0, PROTO_TCP, tlen);
+        let (Some(src), Some(dst)) = (h.local.0.ipv4(), h.remote.0.ipv4()) else { return Err(Error::InvalidInput) };
+        let tlen = tcp_length(h, len);
+        let mut f = self.ip_frame(src, dst, PROTO_TCP, tlen);
         let t = &mut f[TRANSPORT..TRANSPORT + tlen];
-        put16(t, 0, h.local.1);
-        put16(t, 2, h.remote.1);
-        put32(t, 4, h.seq);
-        put32(t, 8, h.ack);
-        t[12] = (((20 + options) / 4) << 4) as u8;
-        t[13] = h.flags;
-        put16(t, 14, h.window);
-        if let Some(mss) = h.mss {
-            t[20] = 2;
-            t[21] = 4;
-            put16(t, 22, mss);
-        }
-        fill(&mut t[20 + options..]);
-        let c = fold(sum(t, pseudo(h.local.0, h.remote.0, PROTO_TCP, tlen)));
+        write_tcp(t, h, fill);
+        let c = fold(sum(t, pseudo(src, dst, PROTO_TCP, tlen)));
         put16(t, 16, c);
-        self.route(f, h.remote.0, now)
+        self.route(f, dst, now)
     }
 
     pub(crate) fn send_udp(&mut self, src: (Ip, u16), dst: (Ip, u16), data: &[u8], now: u64) -> Result<(), Error> {

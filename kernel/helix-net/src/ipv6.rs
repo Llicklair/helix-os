@@ -10,8 +10,9 @@
 //!   that ask for ours;
 //! - ICMPv6 (RFC 4443): echo answered.
 //!
-//! What it does not do yet: UDP and TCP over IPv6 (N2b), privacy addresses (RFC 8981), DHCPv6,
-//! fragments (they are dropped), extension headers (a packet with one is not looked at).
+//! UDP and TCP over it are lib.rs's (N2b), with the IPv4 ones. What it does not do yet: privacy
+//! addresses (RFC 8981), DHCPv6, fragments (they are dropped), extension headers (a packet with
+//! one is not looked at).
 
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
@@ -293,6 +294,17 @@ impl Ipv6 {
         for ip in again {
             self.send_solicitation(&ip, now);
         }
+    }
+
+    /// N2b: the address of ours a packet to `dst` leaves from.
+    pub fn source(&self, dst: &Ip6) -> Option<Ip6> {
+        self.source_for(dst)
+    }
+
+    /// N2b: a packet from `src` (one of ours: a connection's), as `send`.
+    pub fn send_as(&mut self, src: &Ip6, dst: &Ip6, next: u8, payload: &[u8], now: u64) -> bool {
+        let hops = self.hop_limit;
+        self.send_from(src, dst, next, payload, hops, now)
     }
 
     fn source_for(&self, dst: &Ip6) -> Option<Ip6> {

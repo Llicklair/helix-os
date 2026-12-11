@@ -2496,7 +2496,7 @@ lo que los programas pidieron.
 |---|---|---|
 | T3 | Las fechas de los ficheros: cada uno las suyas, y `utimensat` las cambia | construida, sin probar en una máquina (2026-12-11) |
 | K3 | `fork` con copia al escribir: las páginas se copian cuando alguien escribe, no al hacer el hijo | construida, sin probar en una máquina (2026-12-11) |
-| N2 | IPv6 en la pila de red: N2a, la capa IPv6 de la pila; N2b, UDP, TCP y los sockets `AF_INET6` | N2a construida y probada en el anfitrión (2026-12-11); N2b propuesta |
+| N2 | IPv6 en la pila de red: N2a, la capa IPv6; N2b, UDP y TCP sobre ella; N2c, los sockets `AF_INET6` | N2a y N2b construidas y probadas en el anfitrión (2026-12-11); N2c propuesta |
 | C3 | Las llamadas de Linux que aún faltan (`preadv`, `pwritev`, `getcpu`, `personality`...) | construida, sin probar en una máquina (2026-12-11) |
 | V2 | virtio-gpu: la pantalla con su driver (resolución, cursor) | propuesta |
 
@@ -2537,6 +2537,44 @@ que son piezas aparte. Lo que se hizo, todo en `linux.rs`:
 
 **Al construirlo**: el núcleo, `fs` y `linux-check` compilan, y clippy no dice nada del código
 nuevo. Nada se ha arrancado.
+
+## N2b · UDP y TCP sobre IPv6 (construida el 2026-12-11, antes de fijar su prueba)
+
+**La pila dual** (`helix-net`), como los sockets de Linux por dentro:
+- **Direcciones**: una dirección de transporte (`Addr`) son 16 bytes: las de IPv6 tal cual, las de
+  IPv4 mapeadas (`::ffff:a.b.c.d`). La usan las conexiones TCP, los sockets UDP y la API (`tcp_connect`,
+  `tcp_accept`, `udp_send_to`, `udp_recv_from`, `local`, `remote`). Las capas de IPv4 (ARP, DHCP,
+  ICMP) siguen con `Ip`.
+- **TCP**:
+  - un segmento se escribe igual para las dos familias (`link::write_tcp`);
+  - su suma de comprobación (con su pseudo-cabecera) y su envoltorio son de su familia;
+  - sobre IPv6 sale desde la dirección de la conexión (`Ipv6::send_as`);
+  - el MSS es de 1440 sobre IPv6 y 1460 sobre IPv4 (RFC 8200: su cabecera tiene 20 bytes más; con
+    1460, un segmento lleno no cabía en la trama).
+- **UDP sobre IPv6**: con su suma de comprobación siempre, y un datagrama sin ella se descarta (RFC
+  8200 8.1).
+- **Entrada**: lo que llega por IPv6 a una dirección nuestra (`Ipv6::delivered`) va a TCP o a UDP.
+- **Un mismo puerto** escucha y recibe de las dos familias.
+- **El protocolo** entre el núcleo y la tarea `net` (`net-protocol.rs`) lleva direcciones de 16
+  bytes. Las peticiones pasan de 24 a 36 bytes y las respuestas de 28 a 52 (caben en un mensaje de
+  64). El ping (ICMP en crudo) sigue siendo de IPv4.
+
+**Lo que falta** (N2c, la personalidad):
+- los sockets `AF_INET6`: `sockaddr_in6`, `IPV6_V6ONLY` y las direcciones mapeadas en un socket dual;
+- `::1`, que, como 127.0.0.1, es de la propia personalidad.
+
+Hasta entonces, el núcleo convierte en la frontera y los programas siguen viendo solo IPv4.
+
+**Al construirlo**:
+- 3 pruebas nuevas en el anfitrión (`cargo test -p helix-net --test ipv6_transport`) con dos pilas
+  en un mismo enlace, por sus direcciones de enlace local, y el descubrimiento de vecinos entre
+  ellas:
+  - UDP de ida y vuelta;
+  - TCP con 5000 bytes y una respuesta;
+  - un mismo puerto que acepta una conexión IPv4 y otra IPv6;
+- la red de pruebas reparte ahora la multidifusión de IPv6 (`33:33:...`) a todas las pilas;
+- las pruebas de antes comparan direcciones de transporte (`.into()`);
+- las 50 pruebas de `helix-net` pasan, y el núcleo y la tarea `net` compilan.
 
 ## N2a · IPv6 en la pila (construida el 2026-12-11, antes de fijar su prueba)
 

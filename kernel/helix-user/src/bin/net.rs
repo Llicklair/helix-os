@@ -18,7 +18,7 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use helix_net::{Error, Events, Handle, Stack};
+use helix_net::{Addr, Error, Events, Handle, Stack};
 use helix_user::heap::Heap;
 use helix_user::net::{
     self as proto, Answer, HEADER, RX_FREE, RX_READY, Request, SLOT_BYTES, SLOTS, TX_FREE, TX_READY, control, errno,
@@ -242,12 +242,12 @@ fn serve(stack: &mut Stack, held: &mut Held, r: &Request, now: u64) -> Answer {
                     data[i * 4..i * 4 + 4].copy_from_slice(ip);
                 }
                 data[16..20].copy_from_slice(&c.lease_secs.to_le_bytes());
-                a.ip = c.address;
+                a.ip = proto::mapped(c.address);
                 Ok(0)
             }
             None => Err(Error::NotUp),
         },
-        op::TCP_CONNECT => stack.tcp_connect(r.ip, r.port, now).map(|n| {
+        op::TCP_CONNECT => stack.tcp_connect(Addr(r.ip), r.port, now).map(|n| {
             held.add(n);
             n.0 as i64
         }),
@@ -257,7 +257,7 @@ fn serve(stack: &mut Stack, held: &mut Held, r: &Request, now: u64) -> Answer {
         }),
         op::ACCEPT => stack.tcp_accept(h).map(|(n, ip, port)| {
             held.add(n);
-            (a.peer_ip, a.peer_port) = (ip, port);
+            (a.peer_ip, a.peer_port) = (ip.0, port);
             n.0 as i64
         }),
         op::SEND => stack.send(h, &data[..len], now).map(|n| n as i64),
@@ -268,22 +268,26 @@ fn serve(stack: &mut Stack, held: &mut Held, r: &Request, now: u64) -> Answer {
             a.port = stack.local(n).map_or(0, |(_, p)| p);
             n.0 as i64
         }),
-        op::SEND_TO => stack.udp_send_to(h, r.ip, r.port, &data[..len], now).map(|n| n as i64),
+        op::SEND_TO => stack.udp_send_to(h, Addr(r.ip), r.port, &data[..len], now).map(|n| n as i64),
         op::RECV_FROM => stack.udp_recv_from(h, &mut data[..len]).map(|(n, ip, port)| {
-            (a.peer_ip, a.peer_port) = (ip, port);
+            (a.peer_ip, a.peer_port) = (ip.0, port);
             n as i64
         }),
         op::PEEK_FROM => stack.udp_peek_from(h, &mut data[..len]).map(|(n, ip, port)| {
-            (a.peer_ip, a.peer_port) = (ip, port);
+            (a.peer_ip, a.peer_port) = (ip.0, port);
             n as i64
         }),
         op::ICMP_OPEN => stack.icmp_open().map(|n| {
             held.add(n);
             n.0 as i64
         }),
-        op::ICMP_SEND => stack.icmp_send(h, r.ip, &data[..len], now).map(|n| n as i64),
+        // Raw ICMP is IPv4's (ping); an address that maps none goes nowhere.
+        op::ICMP_SEND => match proto::ipv4_of(&r.ip) {
+            Some(ip) => stack.icmp_send(h, ip, &data[..len], now).map(|n| n as i64),
+            None => Err(Error::InvalidInput),
+        },
         op::ICMP_RECV => stack.icmp_recv(h, &mut data[..len]).map(|(n, ip)| {
-            a.peer_ip = ip;
+            a.peer_ip = proto::mapped(ip);
             n as i64
         }),
         op::SHUTDOWN_WRITE => stack.shutdown_write(h, now).map(|_| 0),
@@ -294,10 +298,10 @@ fn serve(stack: &mut Stack, held: &mut Held, r: &Request, now: u64) -> Answer {
         }
         op::NAMES => {
             if let Some((ip, port)) = stack.local(h) {
-                (a.ip, a.port) = (ip, port);
+                (a.ip, a.port) = (ip.0, port);
             }
             if let Some((ip, port)) = stack.remote(h) {
-                (a.peer_ip, a.peer_port) = (ip, port);
+                (a.peer_ip, a.peer_port) = (ip.0, port);
             }
             Ok(0)
         }
