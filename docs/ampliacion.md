@@ -2496,7 +2496,7 @@ lo que los programas pidieron.
 |---|---|---|
 | T3 | Las fechas de los ficheros: cada uno las suyas, y `utimensat` las cambia | construida, sin probar en una máquina (2026-12-11) |
 | K3 | `fork` con copia al escribir: las páginas se copian cuando alguien escribe, no al hacer el hijo | construida, sin probar en una máquina (2026-12-11) |
-| N2 | IPv6 en la pila de red: N2a, la capa IPv6; N2b, UDP y TCP sobre ella; N2c, los sockets `AF_INET6` | N2a y N2b construidas y probadas en el anfitrión (2026-12-11); N2c propuesta |
+| N2 | IPv6 en la pila de red: N2a, la capa IPv6; N2b, UDP y TCP sobre ella; N2c, los sockets `AF_INET6` | construida: N2a y N2b probadas en el anfitrión, N2c sin probar en una máquina (2026-12-11) |
 | C3 | Las llamadas de Linux que aún faltan (`preadv`, `pwritev`, `getcpu`, `personality`...) | construida, sin probar en una máquina (2026-12-11) |
 | V2 | virtio-gpu: la pantalla con su driver (resolución, cursor) | propuesta |
 
@@ -2537,6 +2537,41 @@ que son piezas aparte. Lo que se hizo, todo en `linux.rs`:
 
 **Al construirlo**: el núcleo, `fs` y `linux-check` compilan, y clippy no dice nada del código
 nuevo. Nada se ha arrancado.
+
+## N2c · Los sockets `AF_INET6` (construida el 2026-12-11, antes de fijar su prueba)
+
+**Diseño**, como el `ipv6(7)` de Linux (`sockets.rs`):
+- **Las direcciones**: dentro, toda dirección IP es de 16 bytes (`Address`, la IPv4 mapeada), y se
+  pasa tal cual a la tarea `net` (N2b). Cada socket IP sabe su familia (`AF_INET` o `AF_INET6`) y
+  si es `IPV6_V6ONLY`.
+- **`socket(AF_INET6, …)`**: TCP y UDP. El ping es aún solo de IPv4, y un socket crudo de IPv6 da
+  `EPROTONOSUPPORT`.
+- **Lo que llega en un `sockaddr`**:
+  - `bind`, `connect` y `sendto` leen un `sockaddr_in` o un `sockaddr_in6` (de 24 bytes al menos,
+    `SIN6_LEN_RFC2133`) por su propia familia;
+  - la familia tiene que ser la del socket (`EAFNOSUPPORT` si no);
+  - en uno de IPv6, una dirección IPv4 mapeada vale, salvo con `IPV6_V6ONLY` (`ENETUNREACH`).
+- **Lo que se da en un `sockaddr`** (`getsockname`, `getpeername`, `accept`, `recvfrom`,
+  `recvmsg`): en la forma de la familia del socket (`sockaddr_for`, `name_of`). Un cliente IPv4 de
+  un socket IPv6 sale mapeado, y lo aceptado hereda la familia y `V6ONLY` del que escucha.
+- **El bucle local**: `::1` es la misma tubería del núcleo que 127.0.0.1, con los mismos puertos,
+  como en Linux. «Cualquiera» es `::` o 0.0.0.0.
+- **Opciones**:
+  - `IPV6_V6ONLY` se pone y se lee;
+  - `IPV6_UNICAST_HOPS`, `IPV6_MULTICAST_HOPS`, `IPV6_RECVPKTINFO`, `IPV6_TCLASS` e `IPV6_RECVERR`
+    se aceptan sin cambiar nada (como las de IPv4 de N15);
+  - `SO_DOMAIN` dice la familia.
+- **Lo que falta**: `/proc/net/if_inet6` y netlink aún no dicen las direcciones IPv6 de la tarjeta.
+  Por eso `getaddrinfo` con `AI_ADDRCONFIG` sigue prefiriendo IPv4, lo prudente mientras IPv6 no se
+  ha probado en una máquina. Quien pide IPv6 de forma explícita (`curl -6`, una dirección literal)
+  ya lo tiene.
+
+**Cómo se probará** (la propuesta): en QEMU con IPv6 en la red de usuario, `curl -6` a un servidor
+del anfitrión, y un servidor en Hélix escuchando en `::` al que se conectan un cliente IPv4 y uno
+IPv6 (con `IPV6_V6ONLY` y sin él). Además, un modo de `linux-check` con los nombres que dan
+`getsockname` y `accept` en las dos familias, comparados con Linux.
+
+**Al construirlo**: el núcleo compila, y clippy no dice nada del código nuevo. Nada se ha arrancado.
 
 ## N2b · UDP y TCP sobre IPv6 (construida el 2026-12-11, antes de fijar su prueba)
 

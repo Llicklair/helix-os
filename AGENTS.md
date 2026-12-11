@@ -695,6 +695,10 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     sus routers y su ICMPv6, y sus tramas salen por `poll` como las demás. Una prueba de
     `helix-net` que cuente las tramas que salen tiene que dejar aparte las de IPv6 (`Kind::Ipv6`):
     al encenderse se comprueba la dirección y se pregunta por routers.
+  - N2b y N2c, IPv6 para los programas: en `helix-net`, en el protocolo con `net` y en `sockets.rs`,
+    una dirección IP es de 16 bytes, con la IPv4 mapeada (`::ffff:a.b.c.d`). Cada socket IP sabe su
+    familia: lo que llega en un `sockaddr` se lee por su propia familia (`sockaddr_of`) y lo que se
+    da sale en la del socket (`name_of`). `::1` y 127.0.0.0/8 son la misma tubería del núcleo.
   - `MSG_PEEK` en un socket de red va a la pila como `PEEK`/`PEEK_FROM` y deja los bytes donde están:
     el servidor de Wine mira un byte de cada socket que se puede leer, y hasta N18 cada vistazo se
     comía uno (una descarga de `curl.exe` acababa con «~200 bytes missing»).

@@ -2071,7 +2071,7 @@ fn net(p: &mut Task, id: u64, nr: u64, f: &TrapFrame) -> Step {
             {
                 // An inet socket (127.0.0.1): a sockaddr_in, not an AF_UNIX one (the old bug).
                 let a = if got.inet {
-                    sockets::inet_sockaddr([127, 0, 0, 1], 0)
+                    sockets::loopback_name(&socket)
                 } else {
                     let mut a = vec![1u8, 0];
                     if let Some(name) = &got.from {
@@ -2159,8 +2159,8 @@ fn net_io(p: &mut Task, id: u64, nr: u64, f: &TrapFrame, socket: &Rc<RefCell<Soc
                 && n >= 0
                 && f.r8 != 0
             {
-                let (ip, port) = got.from.unwrap_or(([0; 4], 0));
-                let addr = sockets::inet_sockaddr(ip, port);
+                let (ip, port) = got.from.unwrap_or(([0; 16], 0));
+                let addr = sockets::name_of(socket, ip, port);
                 let mut room = [0u8; 4];
                 if copy_from_user(f.r9, &mut room) {
                     let k = (u32::from_le_bytes(room) as usize).min(addr.len());
@@ -2190,8 +2190,8 @@ fn net_io(p: &mut Task, id: u64, nr: u64, f: &TrapFrame, socket: &Rc<RefCell<Soc
             {
                 // The sender's address, no control data, and MSG_TRUNC if a datagram did not fit.
                 if h.name != 0 {
-                    let (ip, port) = got.from.unwrap_or(([0; 4], 0));
-                    let addr = sockets::inet_sockaddr(ip, port);
+                    let (ip, port) = got.from.unwrap_or(([0; 16], 0));
+                    let addr = sockets::name_of(socket, ip, port);
                     let k = (h.name_len as usize).min(addr.len());
                     copy_to_user(h.name, &addr[..k]);
                     copy_to_user(b + 8, &(addr.len() as u32).to_le_bytes());
@@ -5214,8 +5214,8 @@ fn recv_one(
             && n >= 0
         {
             if h.name != 0 {
-                let (ip, port) = got.from.unwrap_or(([0; 4], 0));
-                let addr = sockets::inet_sockaddr(ip, port);
+                let (ip, port) = got.from.unwrap_or(([0; 16], 0));
+                let addr = sockets::name_of(socket, ip, port);
                 let k = (h.name_len as usize).min(addr.len());
                 copy_to_user(h.name, &addr[..k]);
                 copy_to_user(msghdr + 8, &(addr.len() as u32).to_le_bytes());

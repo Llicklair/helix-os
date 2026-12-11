@@ -1,6 +1,9 @@
 //! AF_UNIX sockets of the Linux personality (hito N8), as Linux's unix(7) describes them:
 //! sockets that never leave the machine, the personality's own. There is no network (it is
 //! hito N15): AF_INET is only 127.0.0.1 (hito N13, below), and any other family is EAFNOSUPPORT.
+//! N2c (docs/ampliacion.md): AF_INET6 too, as Linux's: its own sockaddr_in6, IPv4's addresses
+//! mapped (::ffff:a.b.c.d) unless IPV6_V6ONLY, and ::1 the same in-kernel pipe as 127.0.0.1
+//! (their ports are one, as Linux's). Inside, every IP address is 16 bytes (`Address`).
 //!
 //! - Stream and datagram sockets, a connected pair (socketpair), and names in the abstract
 //!   namespace (those that start with a 0): bind, listen, connect, accept.
@@ -40,6 +43,10 @@ use crate::trap::TICKS;
 
 const AF_UNIX: u64 = 1;
 const AF_INET: u64 = 2;
+/// N2c (docs/ampliacion.md): IPv6, with IPv4's addresses mapped on a socket that is not V6ONLY.
+const AF_INET6: u64 = 10;
+const IPPROTO_IPV6: u64 = 41;
+const IPV6_V6ONLY: u64 = 26;
 const SOCK_STREAM: u64 = 1;
 const SOCK_DGRAM: u64 = 2;
 const SOCK_RAW: u64 = 3;
@@ -119,7 +126,7 @@ struct NetSock {
     handle: Option<u32>,
     connecting: bool,
     error: i64,
-    peer: Option<([u8; 4], u16)>,
+    peer: Option<(Address, u16)>,
     local_port: u16,
     listening: bool,
     law_checked: bool,
@@ -204,7 +211,10 @@ pub struct Socket {
     net: Option<NetSock>,
     /// Hito N15: a TCP socket's bind address before it listens. 0.0.0.0 or a network address
     /// listens on the stack (network peers); 127.0.0.1 stays in the kernel.
-    bind_addr: Option<([u8; 4], u16)>,
+    bind_addr: Option<(Address, u16)>,
+    /// N2c: AF_INET or AF_INET6 (an IP socket's), and IPV6_V6ONLY.
+    family: u64,
+    v6only: bool,
     /// SO_RCVTIMEO and SO_SNDTIMEO (docs/nucleo.md, N8's note of 2026-11-21): how long a receive
     /// and a send may wait, in microseconds as setsockopt gave them; 0, for ever; NO_WAIT, not at
     /// all (negative seconds, as Linux).
@@ -303,9 +313,48 @@ fn ephemeral() -> u16 {
     }
 }
 
-/// A sockaddr_in of 127.0.0.1 and `port`.
-fn inet_address(port: u16) -> Vec<u8> {
-    inet_sockaddr([127, 0, 0, 1], port)
+/// N2c: an IP address of either family, 16 bytes, IPv4's mapped (net-protocol.rs).
+pub type Address = netproto::Address;
+
+/// N2c: the address of any (0.0.0.0, or ::).
+fn is_any(a: &Address) -> bool {
+    *a == [0; 16] || netproto::ipv4_of(a) == Some([0; 4])
+}
+
+/// N2c: the loopback's (127.0.0.0/8, or ::1): the in-kernel pipe's, not the stack's.
+fn is_loopback(a: &Address) -> bool {
+    *a == LOOPBACK6 || netproto::ipv4_of(a).is_some_and(|v| v[0] == 127)
+}
+
+const LOOPBACK6: Address = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+
+/// N2c: the sockaddr of `a` and `port` for a socket of `family`: a sockaddr_in, or a
+/// sockaddr_in6 (an IPv4 address mapped in it).
+pub fn sockaddr_for(family: u64, a: Address, port: u16) -> Vec<u8> {
+    if family != AF_INET6 {
+        return inet_sockaddr(netproto::ipv4_of(&a).unwrap_or([0; 4]), port);
+    }
+    let mut b = vec![0u8; 28];
+    b[0] = AF_INET6 as u8;
+    b[2..4].copy_from_slice(&port.to_be_bytes());
+    b[8..24].copy_from_slice(&a);
+    b
+}
+
+/// N2c: the name of `a` and `port` as `socket`'s family gives it.
+pub fn name_of(socket: &Rc<RefCell<Socket>>, a: Address, port: u16) -> Vec<u8> {
+    sockaddr_for(socket.borrow().family, a, port)
+}
+
+/// The loopback's name, with `port`, in `family`'s form: 127.0.0.1, or ::1.
+fn loopback_address(family: u64, port: u16) -> Vec<u8> {
+    let a = if family == AF_INET6 { LOOPBACK6 } else { netproto::mapped([127, 0, 0, 1]) };
+    sockaddr_for(family, a, port)
+}
+
+/// The loopback's name of an IP socket (a recv from the in-kernel pipe).
+pub fn loopback_name(socket: &Rc<RefCell<Socket>>) -> Vec<u8> {
+    loopback_address(socket.borrow().family, 0)
 }
 
 /// A sockaddr_in of `ip` and `port` (hito N15: a network peer's address).
@@ -317,28 +366,63 @@ pub fn inet_sockaddr(ip: [u8; 4], port: u16) -> Vec<u8> {
     a
 }
 
-/// The (address, port) of the sockaddr_in at `at`, for a network send (hito N15); None when
-/// the call gives no address (a connected socket's send).
-pub fn inet_dest(at: u64, len: u64) -> Result<Option<([u8; 4], u16)>, i64> {
+/// The (address, port) of the sockaddr at `at`, for a network send (hito N15); None when the
+/// call gives no address (a connected socket's send). N2c: of either family, by its own.
+pub fn inet_dest(at: u64, len: u64) -> Result<Option<(Address, u16)>, i64> {
     if at == 0 || len == 0 {
         return Ok(None);
     }
-    inet_of(at, len).map(Some)
+    sockaddr_of(at, len).map(|(_, a, port)| Some((a, port)))
 }
 
-/// The address and port of the sockaddr_in at `at`.
-fn inet_of(at: u64, len: u64) -> Result<([u8; 4], u16), i64> {
-    if len < 16 {
-        return Err(-EINVAL);
+/// The family, address and port of the sockaddr at `at`: a sockaddr_in (its address mapped) or
+/// (N2c) a sockaddr_in6.
+fn sockaddr_of(at: u64, len: u64) -> Result<(u64, Address, u16), i64> {
+    let mut family = [0u8; 2];
+    if len < 2 || !copy_from_user(at, &mut family) {
+        return Err(if len < 2 { -EINVAL } else { -EFAULT });
     }
-    let mut a = [0u8; 16];
-    if !copy_from_user(at, &mut a) {
-        return Err(-EFAULT);
+    match u16::from_le_bytes(family) as u64 {
+        AF_INET => {
+            if len < 16 {
+                return Err(-EINVAL);
+            }
+            let mut a = [0u8; 16];
+            if !copy_from_user(at, &mut a) {
+                return Err(-EFAULT);
+            }
+            Ok((AF_INET, netproto::mapped([a[4], a[5], a[6], a[7]]), u16::from_be_bytes([a[2], a[3]])))
+        }
+        AF_INET6 => {
+            // SIN6_LEN_RFC2133: the 24 bytes without the scope.
+            if len < 24 {
+                return Err(-EINVAL);
+            }
+            let mut a = [0u8; 24];
+            if !copy_from_user(at, &mut a) {
+                return Err(-EFAULT);
+            }
+            Ok((AF_INET6, a[8..24].try_into().unwrap(), u16::from_be_bytes([a[2], a[3]])))
+        }
+        _ => Err(-EAFNOSUPPORT),
     }
-    if u16::from_le_bytes([a[0], a[1]]) as u64 != AF_INET {
+}
+
+/// N2c: the address and port of the sockaddr at `at` for `socket`: of its own family (an IPv4
+/// one in an IPv6 socket's, mapped, unless it is V6ONLY).
+fn inet_of_for(socket: &Rc<RefCell<Socket>>, at: u64, len: u64) -> Result<(Address, u16), i64> {
+    let (family, v6only) = {
+        let s = socket.borrow();
+        (s.family, s.v6only)
+    };
+    let (given, a, port) = sockaddr_of(at, len)?;
+    if given != family {
         return Err(-EAFNOSUPPORT);
     }
-    Ok(([a[4], a[5], a[6], a[7]], u16::from_be_bytes([a[2], a[3]])))
+    if family == AF_INET6 && v6only && netproto::ipv4_of(&a).is_some() && !is_any(&a) {
+        return Err(-ENETUNREACH);
+    }
+    Ok((a, port))
 }
 
 impl Socket {
@@ -358,6 +442,8 @@ impl Socket {
             number: NUMBERS.fetch_add(1, Ordering::Relaxed),
             inet: false,
             port: 0,
+            family: AF_INET,
+            v6only: false,
             net: None,
             bind_addr: None,
             rcv_timeout: 0,
@@ -381,7 +467,7 @@ impl Socket {
     /// first 0, or a path, with its ending 0), if it has one.
     fn address(&self) -> Vec<u8> {
         if self.inet {
-            return inet_address(self.port);
+            return loopback_address(self.family, self.port);
         }
         let mut a = vec![AF_UNIX as u8, 0];
         if let Some(name) = &self.name {
@@ -536,8 +622,8 @@ fn kind_of(domain: u64, ty: u64, protocol: u64) -> Result<Kind, i64> {
 
 /// socket(domain, type, protocol).
 pub fn socket(p: &mut Task, domain: u64, ty: u64, protocol: u64) -> i64 {
-    if domain == AF_INET {
-        return inet_socket(p, ty, protocol);
+    if domain == AF_INET || domain == AF_INET6 {
+        return inet_socket(p, domain, ty, protocol);
     }
     // ampliacion.md, R1: netlink, NETLINK_ROUTE (netif.rs).
     if domain == 16 {
@@ -557,8 +643,12 @@ pub fn socket(p: &mut Task, domain: u64, ty: u64, protocol: u64) -> i64 {
 /// datagram is always the stack (UDP; no local inet datagram existed before). A raw ICMP
 /// socket is the stack from the start (BusyBox's ping). Other families and kinds keep today's
 /// errors (IPv6, netlink, packet sockets are not here).
-fn inet_socket(p: &mut Task, ty: u64, protocol: u64) -> i64 {
+fn inet_socket(p: &mut Task, family: u64, ty: u64, protocol: u64) -> i64 {
     let base = ty & !(SOCK_NONBLOCK | SOCK_CLOEXEC);
+    // N2c: ping is IPv4's (raw ICMPv6 is not here yet).
+    if family == AF_INET6 && base == SOCK_RAW {
+        return -EPROTONOSUPPORT;
+    }
     let (kind, net) = match (base, protocol) {
         (SOCK_STREAM, 0 | IPPROTO_TCP) => (Kind::Stream, None),
         (SOCK_STREAM, _) => return -EPROTONOSUPPORT,
@@ -576,6 +666,7 @@ fn inet_socket(p: &mut Task, ty: u64, protocol: u64) -> i64 {
         let mut s = socket.borrow_mut();
         s.inet = true;
         s.net = net;
+        s.family = family;
     }
     install(p, socket, ty).map_or_else(|e| e, |fd| fd as i64)
 }
@@ -587,7 +678,7 @@ pub fn backs_network(socket: &Rc<RefCell<Socket>>) -> bool {
 
 /// socketpair(domain, type, protocol, sv): two sockets connected to each other.
 pub fn socketpair(p: &mut Task, domain: u64, ty: u64, protocol: u64, at: u64) -> i64 {
-    if domain == AF_INET {
+    if domain == AF_INET || domain == AF_INET6 {
         return -EOPNOTSUPP;
     }
     let kind = match kind_of(domain, ty, protocol) {
@@ -681,13 +772,13 @@ pub fn bind(p: &mut Task, id: u64, fd: u64, at: u64, len: u64) -> Step {
     }
     // Hito N13: a port of 127.0.0.1 (0: any one nobody has).
     if socket.borrow().inet {
-        let (addr, port) = match inet_of(at, len) {
+        let (addr, port) = match inet_of_for(&socket, at, len) {
             Ok(a) => a,
             Err(e) => return Step::Done(e),
         };
-        // Hito N15: a stream bound to 0.0.0.0 or a network address is recorded; listen then
-        // puts it on the stack. 127.0.0.0/8 is the in-kernel pipe, unchanged.
-        if addr == [0, 0, 0, 0] || addr[0] != 127 {
+        // Hito N15: a stream bound to 0.0.0.0 (N2c: or ::) or a network address is recorded;
+        // listen then puts it on the stack. The loopback is the in-kernel pipe, unchanged.
+        if is_any(&addr) || !is_loopback(&addr) {
             socket.borrow_mut().bind_addr = Some((addr, port));
             return Step::Done(0);
         }
@@ -744,7 +835,7 @@ pub fn listen(p: &mut Task, id: u64, fd: u64, backlog: u64) -> Step {
     // here does not also take a local 127.0.0.1 peer: the stack's listener gets network peers.
     let promote = {
         let s = socket.borrow();
-        s.net.is_none() && s.bind_addr.is_some_and(|(a, _)| a == [0, 0, 0, 0] || a[0] != 127)
+        s.net.is_none() && s.bind_addr.is_some_and(|(a, _)| is_any(&a) || !is_loopback(&a))
     };
     if promote {
         if !net::started() {
@@ -788,16 +879,16 @@ pub fn connect(p: &mut Task, id: u64, fd: u64, at: u64, len: u64) -> Step {
         (s.net.is_some(), s.inet)
     };
     if is_inet {
-        let (addr, port) = match inet_of(at, len) {
+        let (addr, port) = match inet_of_for(&socket, at, len) {
             Ok(a) => a,
             Err(e) => return Step::Done(e),
         };
         // Hito N15: a UDP or raw socket is already the stack's; a stream to a network address
-        // becomes one here. 127.0.0.0/8 (and 0.0.0.0) stays the in-kernel pipe (hito N13).
+        // becomes one here. The loopback (and any) stays the in-kernel pipe (hito N13).
         if is_net {
             return net_connect(p, id, &open, &socket, addr, port);
         }
-        if addr[0] != 127 {
+        if !is_loopback(&addr) && !is_any(&addr) {
             if !net::started() {
                 return Step::Done(-ENETUNREACH);
             }
@@ -893,7 +984,7 @@ pub fn accept(p: &mut Task, id: u64, fd: u64, at: u64, len_at: u64, flags: u64) 
     drop(s);
     let peer = match server.borrow().peer() {
         Some(c) => c.borrow().address(),
-        None if s_inet(&server) => inet_address(0),
+        None if s_inet(&server) => loopback_address(server.borrow().family, 0),
         None => vec![AF_UNIX as u8, 0],
     };
     if let Err(e) = put_address(at, len_at, &peer) {
@@ -1013,6 +1104,22 @@ pub fn setsockopt(p: &mut Task, fd: u64, level: u64, option: u64, value: u64, le
         // IP_RECVERR on its UDP socket and gives up the name if it is refused (the second N15
         // boot); the stack has no error queue to fill, so taking it changes nothing.
         (0, 2 | 8 | 10 | 11) => 0,
+        // N2c: IPV6_V6ONLY, of an IPv6 socket before it is bound or connected.
+        (IPPROTO_IPV6, IPV6_V6ONLY) => {
+            let mut v = [0u8; 4];
+            if len < 4 || !copy_from_user(value, &mut v) {
+                return if len < 4 { -EINVAL } else { -EFAULT };
+            }
+            let mut s = socket.borrow_mut();
+            if s.family != AF_INET6 {
+                return -ENOPROTOOPT;
+            }
+            s.v6only = u32::from_le_bytes(v) != 0;
+            0
+        }
+        // N2c: IPV6_UNICAST_HOPS, IPV6_MULTICAST_HOPS, IPV6_RECVPKTINFO, IPV6_TCLASS, IPV6_RECVERR:
+        // taken, changing nothing here (as IPv4's of hito N15).
+        (IPPROTO_IPV6, 16 | 18 | 25 | 49 | 67) => 0,
         _ => -ENOPROTOOPT,
     }
 }
@@ -1057,7 +1164,8 @@ pub fn getsockopt(p: &mut Task, fd: u64, level: u64, option: u64, at: u64, len_a
         (SOL_SOCKET, 38) => 0u32.to_le_bytes().to_vec(), // SO_PROTOCOL
         (SOL_SOCKET, 20) => timeval(s.rcv_timeout),      // SO_RCVTIMEO
         (SOL_SOCKET, 21) => timeval(s.snd_timeout),      // SO_SNDTIMEO
-        (SOL_SOCKET, 39) => ((if s.inet { AF_INET } else { AF_UNIX }) as u32).to_le_bytes().to_vec(), // SO_DOMAIN
+        (SOL_SOCKET, 39) => ((if s.inet { s.family } else { AF_UNIX }) as u32).to_le_bytes().to_vec(), // SO_DOMAIN
+        (IPPROTO_IPV6, IPV6_V6ONLY) if s.family == AF_INET6 => (s.v6only as u32).to_le_bytes().to_vec(),
         (SOL_SOCKET, 17) => {
             // SO_PEERCRED: who made the other end, and who it is (U1).
             let pid = s.peer().map_or(0, |o| o.borrow().owner);
@@ -1477,13 +1585,8 @@ pub fn destination(at: u64, len: u64) -> Result<Option<Vec<u8>>, i64> {
 
 use crate::net::protocol::{self as netproto, Request as NetRequest};
 
-fn net_request(op: u8, handle: u32, ip: [u8; 4], port: u16, length: u32) -> NetRequest {
-    NetRequest { op, slot: 0, tag: 0, handle, ip: netproto::mapped(ip), port, length }
-}
-
-/// N2b: an address of the stack's (16 bytes, IPv4's mapped) as IPv4's, for an AF_INET socket.
-fn v4(a: &netproto::Address) -> [u8; 4] {
-    netproto::ipv4_of(a).unwrap_or([0; 4])
+fn net_request(op: u8, handle: u32, ip: Address, port: u16, length: u32) -> NetRequest {
+    NetRequest { op, slot: 0, tag: 0, handle, ip, port, length }
 }
 
 /// Sends `request` to the stack and returns its answer and slot, or a Step the caller returns
@@ -1523,8 +1626,8 @@ fn ensure_handle(p: &mut Task, id: u64, socket: &Rc<RefCell<Socket>>) -> Option<
         return None;
     }
     let request = match kind {
-        NetKind::Udp => net_request(netop::UDP_BIND, 0, [0; 4], 0, 0),
-        NetKind::Icmp => net_request(netop::ICMP_OPEN, 0, [0; 4], 0, 0),
+        NetKind::Udp => net_request(netop::UDP_BIND, 0, [0; 16], 0, 0),
+        NetKind::Icmp => net_request(netop::ICMP_OPEN, 0, [0; 16], 0, 0),
         NetKind::Tcp => return Some(Step::Done(-ENOTCONN)),
     };
     match net_ask(p, id, request, &[]) {
@@ -1557,7 +1660,7 @@ fn allowed_once(socket: &Rc<RefCell<Socket>>, id: u64, port: u16) -> bool {
 
 /// connect on a network socket: a TCP handshake (waits for WRITABLE or an error; non-blocking
 /// returns EINPROGRESS), or a datagram's remembered peer.
-fn net_connect(p: &mut Task, id: u64, open: &Rc<Open>, socket: &Rc<RefCell<Socket>>, addr: [u8; 4], port: u16) -> Step {
+fn net_connect(p: &mut Task, id: u64, open: &Rc<Open>, socket: &Rc<RefCell<Socket>>, addr: Address, port: u16) -> Step {
     let kind = socket.borrow().net.as_ref().unwrap().kind;
     let nonblocking = open.nonblocking.get();
     match kind {
@@ -1619,7 +1722,7 @@ fn net_connect(p: &mut Task, id: u64, open: &Rc<Open>, socket: &Rc<RefCell<Socke
 /// bind on a network socket: UDP_BIND for a datagram (port 0 = ephemeral); a raw socket is not
 /// bound to a port.
 fn net_bind(p: &mut Task, id: u64, socket: &Rc<RefCell<Socket>>, at: u64, len: u64) -> Step {
-    let (_, port) = match inet_of(at, len) {
+    let (_, port) = match inet_of_for(socket, at, len) {
         Ok(a) => a,
         Err(e) => return Step::Done(e),
     };
@@ -1629,7 +1732,7 @@ fn net_bind(p: &mut Task, id: u64, socket: &Rc<RefCell<Socket>>, at: u64, len: u
             if socket.borrow().net.as_ref().unwrap().handle.is_some() {
                 return Step::Done(-EINVAL);
             }
-            match net_ask(p, id, net_request(netop::UDP_BIND, 0, [0; 4], port, 0), &[]) {
+            match net_ask(p, id, net_request(netop::UDP_BIND, 0, [0; 16], port, 0), &[]) {
                 Ok((answer, slot)) => {
                     net::free(slot);
                     if answer.result < 0 {
@@ -1656,7 +1759,7 @@ fn net_listen(p: &mut Task, id: u64, socket: &Rc<RefCell<Socket>>, backlog: u64)
         return Step::Done(0);
     }
     let port = socket.borrow().bind_addr.map_or(0, |(_, p)| p);
-    match net_ask(p, id, net_request(netop::TCP_LISTEN, 0, [0; 4], port, backlog.min(1024) as u32), &[]) {
+    match net_ask(p, id, net_request(netop::TCP_LISTEN, 0, [0; 16], port, backlog.min(1024) as u32), &[]) {
         Ok((answer, slot)) => {
             net::free(slot);
             if answer.result < 0 {
@@ -1690,7 +1793,7 @@ fn net_accept(
     };
     let Some(handle) = handle.filter(|_| listening) else { return Step::Done(-EINVAL) };
     let nonblocking = open.nonblocking.get() || flags & SOCK_NONBLOCK != 0;
-    match net_ask(p, id, net_request(netop::ACCEPT, handle, [0; 4], 0, 0), &[]) {
+    match net_ask(p, id, net_request(netop::ACCEPT, handle, [0; 16], 0, 0), &[]) {
         Ok((answer, slot)) => {
             net::free(slot);
             let r = answer.result;
@@ -1708,11 +1811,13 @@ fn net_accept(
             {
                 let mut s = server.borrow_mut();
                 s.inet = true;
+                // N2c: of the listener's family (an IPv4 peer of an IPv6 one, mapped).
+                (s.family, s.v6only) = (listener.borrow().family, listener.borrow().v6only);
                 let mut n = NetSock::new(NetKind::Tcp);
                 n.handle = Some(r as u32);
                 s.net = Some(n);
             }
-            if let Err(e) = put_address(at, len_at, &inet_sockaddr(v4(&answer.peer_ip), answer.peer_port)) {
+            if let Err(e) = put_address(at, len_at, &name_of(listener, answer.peer_ip, answer.peer_port)) {
                 return Step::Done(e);
             }
             match install(p, server, flags) {
@@ -1731,7 +1836,7 @@ fn net_shutdown(p: &mut Task, id: u64, socket: &Rc<RefCell<Socket>>, how: u64) -
     if how == 0 {
         return Step::Done(0); // SHUT_RD: nothing to tell the stack
     }
-    match net_ask(p, id, net_request(netop::SHUTDOWN_WRITE, handle, [0; 4], 0, 0), &[]) {
+    match net_ask(p, id, net_request(netop::SHUTDOWN_WRITE, handle, [0; 16], 0, 0), &[]) {
         Ok((answer, slot)) => {
             net::free(slot);
             Step::Done(answer.result)
@@ -1751,21 +1856,21 @@ fn net_names(p: &mut Task, id: u64, socket: &Rc<RefCell<Socket>>, at: u64, len_a
         if peer {
             return Step::Done(-ENOTCONN);
         }
-        return match put_address(at, len_at, &inet_sockaddr([0; 4], local_port)) {
+        return match put_address(at, len_at, &name_of(socket, [0; 16], local_port)) {
             Ok(()) => Step::Done(0),
             Err(e) => Step::Done(e),
         };
     };
-    match net_ask(p, id, net_request(netop::NAMES, handle, [0; 4], 0, 0), &[]) {
+    match net_ask(p, id, net_request(netop::NAMES, handle, [0; 16], 0, 0), &[]) {
         Ok((answer, slot)) => {
             net::free(slot);
             if answer.result < 0 {
                 return Step::Done(answer.result);
             }
             let a = if peer {
-                inet_sockaddr(v4(&answer.peer_ip), answer.peer_port)
+                name_of(socket, answer.peer_ip, answer.peer_port)
             } else {
-                inet_sockaddr(v4(&answer.ip), answer.port)
+                name_of(socket, answer.ip, answer.port)
             };
             match put_address(at, len_at, &a) {
                 Ok(()) => Step::Done(0),
@@ -1786,7 +1891,7 @@ pub fn net_send(
     nonblocking: bool,
     buffers: &[(u64, u64)],
     flags: u64,
-    to: Option<([u8; 4], u16)>,
+    to: Option<(Address, u16)>,
 ) -> Step {
     let step = net_send_now(p, id, socket, nonblocking, buffers, flags, to);
     timed(id, socket, step, false)
@@ -1800,7 +1905,7 @@ fn net_send_now(
     nonblocking: bool,
     buffers: &[(u64, u64)],
     flags: u64,
-    to: Option<([u8; 4], u16)>,
+    to: Option<(Address, u16)>,
 ) -> Step {
     let nonblocking = nonblocking || flags & MSG_DONTWAIT != 0;
     if let Some(step) = ensure_handle(p, id, socket) {
@@ -1814,8 +1919,20 @@ fn net_send_now(
     let total: u64 = buffers.iter().map(|&(_, len)| len).sum();
     let n = (total as usize).min(netproto::SLOT_BYTES);
     let data = gather(buffers, 0, n);
+    // N2c: an address of the socket's own family (an IPv4 one in an IPv6 socket's, mapped, unless
+    // it is V6ONLY).
+    if let Some((a, _)) = to {
+        let (family, v6only) = (socket.borrow().family, socket.borrow().v6only);
+        let mapped = netproto::ipv4_of(&a).is_some();
+        if family == AF_INET && !mapped {
+            return Step::Done(-EAFNOSUPPORT);
+        }
+        if family == AF_INET6 && v6only && mapped {
+            return Step::Done(-ENETUNREACH);
+        }
+    }
     let (op, ip, port) = match kind {
-        NetKind::Tcp => (netop::SEND, [0u8; 4], 0u16),
+        NetKind::Tcp => (netop::SEND, [0u8; 16], 0u16),
         NetKind::Udp => {
             let Some((ip, port)) = to.or(peer) else { return Step::Done(-EDESTADDRREQ) };
             if !allowed_once(socket, id, port) {
@@ -1847,7 +1964,7 @@ fn net_send_now(
 
 /// What a network receive got besides its bytes: who sent a datagram (ICMP and UDP).
 pub struct NetGot {
-    pub from: Option<([u8; 4], u16)>,
+    pub from: Option<(Address, u16)>,
     pub truncated: bool,
 }
 
@@ -1898,7 +2015,7 @@ fn net_recv_now(
         NetKind::Udp => netop::RECV_FROM,
         NetKind::Icmp => netop::ICMP_RECV,
     };
-    match net_ask(p, id, net_request(op, handle, [0; 4], 0, want as u32), &[]) {
+    match net_ask(p, id, net_request(op, handle, [0; 16], 0, want as u32), &[]) {
         Ok((answer, slot)) => {
             let r = answer.result;
             if r == -EAGAIN {
@@ -1920,7 +2037,7 @@ fn net_recv_now(
             let copied = scatter(buffers, &buf);
             if kind != NetKind::Tcp {
                 got.truncated = n > copied;
-                got.from = Some((v4(&answer.peer_ip), answer.peer_port));
+                got.from = Some((answer.peer_ip, answer.peer_port));
             }
             // MSG_TRUNC on a datagram: its whole length, even if it did not all fit.
             let reported = if kind != NetKind::Tcp && flags & MSG_TRUNC as u64 != 0 { n } else { copied };
