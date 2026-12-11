@@ -5,7 +5,8 @@ standard library and mtools only.
     n141.py <helix.img> [--first <file>]
 
 What N14.1 asks of the image itself (that QEMU boots it alone is kernel/n14.sh with IMAGE=1):
-- its three partitions, the boot one, Hélix's system and Hélix's data, and nothing else;
+- its four partitions, the boot one, Hélix's system twice (N19: slots A and B) and Hélix's data,
+  and nothing else;
 - **no test boot file**: the boot partition carries the loader (twice: where the firmware looks
   for it, and in \\HELIX\\PROGRAMS for «Instalar Hélix», N14.7) and `system.boot`, the file that
   makes a boot the system's own (startup.rs), and no other file;
@@ -32,7 +33,9 @@ import helixfs  # noqa: E402
 from i1 import ESP, HELIX_DATA, HELIX_SYSTEM, SECTOR, guid, header  # noqa: E402
 
 # What the boot partition of the image carries, and nothing else (kernel/run.sh, IMAGE=1).
-BOOT_FILES = ["EFI/BOOT/BOOTX64.EFI", "HELIX/PROGRAMS/BOOTX64.EFI", "HELIX/PROGRAMS/system.boot"]
+# N19: each slot's kernel, and the kernel by itself for «Instalar Hélix» (/dev/helix/kernel).
+BOOT_FILES = ["EFI/BOOT/BOOTX64.EFI", "HELIX/A/KERNEL", "HELIX/B/KERNEL", "HELIX/PROGRAMS/BOOTX64.EFI",
+              "HELIX/PROGRAMS/KERNEL", "HELIX/PROGRAMS/system.boot"]
 KERNEL_NAME = re.compile(r"(^|/)(vmlinu[xz][^/]*|bzImage[^/]*|initrd[^/]*|initramfs[^/]*)$|^/boot/|^/lib/modules/|^/usr/lib/modules/|\.ko(\.(xz|zst|gz))?$")
 # A Linux kernel says this of itself, with its version after it ("Linux version 6.8.0-…"): the
 # format string a program has ("Linux version %s") is not it.
@@ -108,18 +111,22 @@ def main(path, first_file):
         if parts is None:
             return 1
         kinds = sorted(p[0] for p in parts)
-        check("its partitions are the boot one, Hélix's system and Hélix's data, and no other",
-              kinds == sorted([ESP, HELIX_SYSTEM, HELIX_DATA]), f"({len(parts)} partitions)")
-        if kinds != sorted([ESP, HELIX_SYSTEM, HELIX_DATA]):
+        want = sorted([ESP, HELIX_SYSTEM, HELIX_SYSTEM, HELIX_DATA])
+        check("its partitions are the boot one, Hélix's system twice (slots A and B) and Hélix's data, and no other",
+              kinds == want, f"({len(parts)} partitions)")
+        if kinds != want:
             return 1
-        raw = {kind: read(f, first, count) for kind, first, count in parts}
+        # Slot A is the first of the system's type, the one the image's system is in.
+        raw = {}
+        for kind, first, count in parts:
+            raw.setdefault(kind, read(f, first, count))
 
     # The boot partition: the loader and system.boot, and no test file.
     with tempfile.NamedTemporaryFile(suffix=".img") as esp:
         esp.write(raw[ESP])
         esp.flush()
         boot = boot_files(esp.name)
-    check("the boot partition carries the loader and system.boot, and no test file",
+    check("the boot partition carries the loader, the slots' kernels and system.boot, and no test file",
           sorted(boot) == sorted(BOOT_FILES), f"({', '.join(sorted(boot))})")
     check("the loader «Instalar Hélix» copies is the one the firmware starts",
           "EFI/BOOT/BOOTX64.EFI" in boot and boot.get("EFI/BOOT/BOOTX64.EFI") == boot.get("HELIX/PROGRAMS/BOOTX64.EFI"))

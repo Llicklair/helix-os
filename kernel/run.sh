@@ -139,6 +139,9 @@ cp target/x86_64-unknown-linux-musl/release/helix-session target/x86_64-unknown-
 cp target/x86_64-unknown-linux-musl/release/helix-get out/
 # ampliacion.md, S2: the commit the disk is made from, for «Acerca de» (/etc/helix/version).
 git rev-parse --short HEAD > out/version 2> /dev/null || echo unknown > out/version
+# docs/nucleo.md, N19: the release, a number that only grows (/etc/helix/release): what the slots
+# of an installed disk keep, and helix-update compares. HELIX_RELEASE=N makes another (N19's test).
+echo "${HELIX_RELEASE:-1}" > out/release
 cp target/x86_64-unknown-linux-musl/release/helix-term out/
 cp target/x86_64-unknown-linux-musl/release/linux-check out/esp/HELIX/PROGRAMS/linux-check
 if [ ! -f "out/busybox/$BUSYBOX_DEB" ]; then
@@ -399,7 +402,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   files+=(--file /usr/bin/helix-sound=/out/helix-sound --file /usr/bin/helix-play=/out/helix-play)
   # ampliacion.md, S2: the volume, the clock by the network, the version, and the check of R2 and S2.
   files+=(--file /usr/bin/helix-volume=/out/helix-volume --file /usr/bin/helix-time=/out/helix-time)
-  files+=(--text /etc/helix/version=/out/version --text /usr/share/helix/settings-check.py=/k/settings-check.py)
+  files+=(--text /etc/helix/version=/out/version --text /etc/helix/release=/out/release --text /usr/share/helix/settings-check.py=/k/settings-check.py)
   # K1: the terminal on the screen.
   files+=(--file /usr/bin/helix-term=/out/helix-term)
   # Not a test: the desktop for a person (kernel/desktop.sh, kernel/preview.sh).
@@ -431,7 +434,7 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
     files+=(--file /usr/share/helix/n18/curl.exe=/out/n18/curl.exe --text /usr/share/helix/n18-steps.sh=/k/n18-steps.sh)
   fi
   # ampliacion.md, I1: the installer (its service is in services.d).
-  files+=(--file /usr/bin/helix-install=/out/helix-install)
+  files+=(--file /usr/bin/helix-install=/out/helix-install --link /usr/bin/helix-update=/usr/bin/helix-install)
   # ampliacion.md, A3: helix-get and the system s sources of packages (Ubuntu 24.04, signed).
   files+=(--file /usr/bin/helix-get=/out/helix-get --text /etc/helix/get/sources=/k/helix-get/sources)
   for f in /k/desktop.d/*; do files+=(--text "/etc/helix/desktop.d/$(basename "$f")=$f"); done
@@ -487,8 +490,11 @@ HELIX_SEAL=$(cat out/disk.seal) HELIX_USER_DIR="$HERE/target/user/x86_64-unknown
 HELIX_KERNEL_ELF="$HERE/target/x86_64-unknown-none/release/helix-kernel" \
   cargo build -q --release -p helix-boot --target x86_64-unknown-uefi
 cp target/x86_64-unknown-uefi/release/helix-boot.efi out/esp/EFI/BOOT/BOOTX64.EFI
-# ampliacion.md, I1: the medium's own loader, for the installer to copy (/dev/helix/loader).
+# ampliacion.md, I1: the medium's own loader, for the installer to copy (/dev/helix/loader); N19: and
+# its kernel by itself, for slot A of the disk it installs (/dev/helix/kernel).
 cp out/esp/EFI/BOOT/BOOTX64.EFI out/esp/HELIX/PROGRAMS/BOOTX64.EFI
+cp target/x86_64-unknown-none/release/helix-kernel out/kernel.elf
+cp out/kernel.elf out/esp/HELIX/PROGRAMS/KERNEL
 echo "[kernel] kernel $(wc -c < target/x86_64-unknown-none/release/helix-kernel) bytes, loader with it inside $(wc -c < out/esp/EFI/BOOT/BOOTX64.EFI) bytes, with the seal $(cat out/disk.seal)"
 HELIX_USER_DIR="$HERE/target/user/x86_64-unknown-none/release" \
   cargo build -q --release -p helix-kernel --target x86_64-unknown-none --target-dir target/unsealed
@@ -505,8 +511,9 @@ if [ "${IMAGE:-0}" = 1 ]; then
   rm -f out/helix.img
   MSYS_NO_PATHCONV=1 docker run --rm -v "$HERE/out:/out" helix-os-builder \
     /out/helix-install --image /out/helix.img --size $((2 << 30)) --system-image /out/disk.img \
-      --loader /out/esp/EFI/BOOT/BOOTX64.EFI --no-person --seed 14 \
-      --boot-file BOOTX64.EFI=/out/esp/EFI/BOOT/BOOTX64.EFI | grep -v "^I1 \(system\|verify\) " || exit 1
+      --loader /out/esp/EFI/BOOT/BOOTX64.EFI --kernel /out/kernel.elf --release "$(cat out/release)" --no-person --seed 14 \
+      --boot-file BOOTX64.EFI=/out/esp/EFI/BOOT/BOOTX64.EFI --boot-file KERNEL=/out/kernel.elf \
+      | grep -v "^I1 \(system\|verify\) " || exit 1
   echo "[kernel] the image: out/helix.img, SHA-256 $(sha256sum < out/helix.img | cut -d" " -f1)"
 fi
 

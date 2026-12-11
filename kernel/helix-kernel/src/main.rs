@@ -78,6 +78,7 @@ mod tests_d5;
 mod tests_d6;
 mod tests_d7;
 // ampliacion.md, D8: USB sticks.
+mod slots;
 mod tests_d8;
 mod tests_e1;
 mod tests_h1;
@@ -185,6 +186,7 @@ extern "sysv64" fn _start(info: &'static BootInfo) -> ! {
     sched::init();
     linux::set_realtime_base(info.time); // hito N13: the wall clock, from the firmware
     power::init(info.acpi); // ampliacion.md, E1: the ACPI tables
+    slots::set_booted(info.slot); // hito N19: the slot the loader chose
     smp::start(info); // mejora 13: the other CPUs start, say so and wait for threads to run
     smp::tell_firmware(); // mejora 14: what the firmware left (x2APIC, the MADT) and what started
     tests::run(info)

@@ -100,6 +100,10 @@ fn law() {
 pub fn run() -> ! {
     kprintln!("HELIX-KERNEL: the system boot (docs/ampliacion.md, B1)");
     bring_up_with(true);
+    // N19: on a disk with two slots, a version on trial is marked good once it came up well; if it
+    // does not (also if its system could not even start), the machine restarts, and the loader
+    // counts the try.
+    crate::slots::watch_boot();
     loop {
         wait_ticks(60 * SECOND);
     }

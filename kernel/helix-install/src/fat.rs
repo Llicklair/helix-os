@@ -38,6 +38,9 @@ pub struct Volume {
     pub fat_sectors: u32,
     pub clusters: u32,
     pub used: u32,
+    /// Hito N19: where each file starts, in sectors from the start of the volume (its clusters one
+    /// after another), by the path it was given: a slot's kernel is written there in place.
+    pub files: Vec<(String, u64)>,
 }
 
 /// A folder of the tree: its entries, in the order given.
@@ -222,6 +225,18 @@ fn allocate(folder: &mut Folder, root: bool, next: &mut u32, chains: &mut Vec<(u
     }
 }
 
+/// Where each file under `folder` starts: (its path from `prefix`, its first cluster).
+fn positions(folder: &Folder, prefix: &str, out: &mut Vec<(String, u32)>) {
+    for (name, node) in &folder.entries {
+        let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+        match node {
+            Node::Folder(f) => positions(f, &path, out),
+            Node::File(data, cluster) if !data.is_empty() => out.push((path, *cluster)),
+            Node::File(..) => {}
+        }
+    }
+}
+
 /// The content of `folder` (its first cluster `cluster`, its parent's `parent`: 0 for the root),
 /// and of all below it, as regions of the data area: (cluster, bytes).
 fn contents(folder: &Folder, root: bool, parent: u32, out: &mut Vec<(u32, Vec<u8>)>) {
@@ -351,7 +366,10 @@ pub fn build(sectors: u32, hidden: u32, serial: u32, files: &[(&str, &[u8])]) ->
     for (cluster, bytes) in data {
         regions.push(((first_data + cluster - 2) as u64 * SECTOR as u64, bytes));
     }
-    Ok(Volume { regions, fat_sectors: fat, clusters, used })
+    let mut clusters_of = Vec::new();
+    positions(&root, "", &mut clusters_of);
+    let files = clusters_of.into_iter().map(|(path, cluster)| (path, (first_data + cluster - 2) as u64)).collect();
+    Ok(Volume { regions, fat_sectors: fat, clusters, used, files })
 }
 
 #[cfg(test)]

@@ -4,16 +4,20 @@
 //! helix-install --list                                   the disks (/dev/helix/disks)
 //! helix-install N --user NAME [--full-name TEXT] --password-stdin [--why TEXT]
 //! helix-install --serve                                  the on-demand service `instalar` (fd 3)
-//! helix-install --image FILE --size BYTES --system-image IMAGE --loader EFI --user NAME
-//!               [--full-name TEXT] [--uid N] --password-stdin [--seed N] [--boot-file NAME=PATH ...]
-//! helix-install --image FILE --size BYTES --system-image IMAGE --loader EFI --no-person [--seed N]
+//! helix-install --image FILE --size BYTES --system-image IMAGE --loader EFI --kernel ELF --release N
+//!               --user NAME [--full-name TEXT] [--uid N] --password-stdin [--seed N] [--boot-file NAME=PATH ...]
+//! helix-install --image FILE --size BYTES --system-image IMAGE --loader EFI --kernel ELF --release N
+//!               --no-person [--seed N]
 //! helix-install --check FILE [--system-image IMAGE] [--loader EFI]
+//! helix-install --update N [--why TEXT]                  (helix-update) N19: update from disk N
+//! helix-install --make-update FILE --release N --kernel ELF --system-image IMAGE   its disk
 //! helix-install --data-volume FILE --blocks N --user NAME --uid N --accounts FOLDER
 //! ```
 //!
 //! On Hélix, it proposes `install N` (/dev/helix/proposals), waits for the person (Ctrl+Alt+H), and
 //! once approved writes the disk through /dev/helix/disk/N, with the running system's sealed image
-//! (/dev/helix/system) and its loader (/dev/helix/loader): its order and what it writes are in the
+//! (/dev/helix/system), its loader (/dev/helix/loader), its kernel for slot A (/dev/helix/kernel, and
+//! its release in /etc/helix/release: docs/nucleo.md, N19): its order and what it writes are in the
 //! library (install.rs). It says where it is, a line each step (`I1 ...`), on its output, or on the
 //! connection of the desktop's app (`--serve`). The password is read, hashed (PBKDF2) and dropped:
 //! only its entry is written, and nothing logs it.
@@ -31,19 +35,26 @@ use std::process::exit;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use helix_install::install::{self, Disk, Person, Plan, SYSTEM_BOOT, Source};
-use helix_install::{Fail, Seeded, check, hex, pbkdf2};
+use helix_install::{Fail, Seeded, check, hex, pbkdf2, update};
 
 /// What the boot file that boots the installed system says.
 const SYSTEM_BOOT_TEXT: &[u8] = b"installed\n";
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // N19: run as helix-update (a link to this program), it is `--update`.
+    let name = std::env::args().next().unwrap_or_default();
+    if name.rsplit('/').next() == Some("helix-update") && args.first().map(String::as_str) != Some("--update") {
+        args.insert(0, "--update".to_string());
+    }
     let code = match args.first().map(String::as_str) {
         Some("--list") => list(),
         Some("--serve") => serve(),
         Some("--image") => image(&args),
         Some("--check") => check_file(&args),
         Some("--data-volume") => data_volume(&args),
+        Some("--update") => update_from(&args),
+        Some("--make-update") => make_update(&args),
         Some(n) if n.parse::<usize>().is_ok() => from_terminal(&args),
         _ => {
             eprintln!(
@@ -62,6 +73,134 @@ fn opt(args: &[String], name: &str) -> Option<String> {
 
 fn has(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
+}
+
+// --- N19: helix-update -----------------------------------------------------------------------------
+
+/// `--update N`: proposes `update N`, waits for the person, and once approved applies the update on
+/// disk N to the slot not in use (update.rs). Says each step, a line each; 0 if it was written.
+fn update_from(args: &[String]) -> i32 {
+    let mut say = |line: &str| println!("{line}");
+    match try_update(args, &mut say) {
+        Ok(Some(release)) => {
+            println!("helix-update: done: version {release} boots next, on trial");
+            0
+        }
+        Ok(None) => {
+            println!("helix-update: the person rejected it: nothing written");
+            1
+        }
+        Err(e) => {
+            println!("helix-update: {e}");
+            1
+        }
+    }
+}
+
+fn try_update(args: &[String], say: &mut dyn FnMut(&str)) -> Result<Option<u64>, Fail> {
+    let n: usize = args.get(1).and_then(|n| n.parse().ok()).ok_or("--update N: the disk the update is on")?;
+    let why = opt(args, "--why").unwrap_or_else(|| "A newer version of Helix, from a disk".to_string());
+    let slots = fs::read_to_string("/dev/helix/slots").map_err(|e| format!("cannot read the slots: {e}"))?;
+    let field = |name: &str| slots.lines().find_map(|l| l.strip_prefix(name).map(|v| v.trim().to_string()));
+    let booted = field("booted ").filter(|b| b == "A" || b == "B").ok_or("this system does not run from a slot")?;
+    let number = |name: &str| field(name).and_then(|v| v.parse::<u64>().ok());
+    let running = update::Running {
+        release: number(if booted == "A" { "version-a " } else { "version-b " }).unwrap_or(0),
+        into: field("into ").and_then(|v| v.chars().next()).unwrap_or('?'),
+        slot_bytes: number("slot-bytes ").ok_or("the slots say no room")?,
+        kernel_room: number("kernel-room ").ok_or("the slots say no room for a kernel")?,
+    };
+    say(&format!("helix-update: version {} runs from slot {booted}; asking the person", running.release));
+    let id = propose_kind("update", n, &why)?;
+    say(&format!("helix-update: proposal {id} pending"));
+    match decision(id)? {
+        Decision::Approved => say("helix-update: approved"),
+        Decision::Rejected => return Ok(None),
+        Decision::Failed(why) => return Err(format!("the proposal failed: {why}")),
+    }
+    let mut disk =
+        Device(File::open(format!("/dev/helix/disk/{n}")).map_err(|e| format!("cannot open disk {n}: {e}"))?);
+    let open = |path: &str| {
+        OpenOptions::new().read(true).write(true).open(path).map_err(|e| format!("cannot open {path}: {e}"))
+    };
+    let mut slot = SlotDevices {
+        image: open("/dev/helix/slot")?,
+        kernel: open("/dev/helix/slot-kernel")?,
+        state: OpenOptions::new()
+            .write(true)
+            .open("/dev/helix/slots")
+            .map_err(|e| format!("cannot open the slots: {e}"))?,
+    };
+    update::apply(&mut disk, &running, &mut slot, say).map(Some)
+}
+
+/// N19: the slot not in use, its kernel's room and the slots' state, as Hélix gives them to the
+/// process the person approved.
+struct SlotDevices {
+    image: File,
+    kernel: File,
+    state: File,
+}
+
+impl update::Slot for SlotDevices {
+    fn write_image(&mut self, offset: u64, data: &[u8]) -> Result<(), Fail> {
+        positioned::write_all_at(&self.image, data, offset)
+            .map_err(|e| format!("cannot write the slot at {offset}: {e}"))
+    }
+    fn read_image(&mut self, offset: u64, out: &mut [u8]) -> Result<(), Fail> {
+        positioned::read_exact_at(&self.image, out, offset)
+            .map_err(|e| format!("cannot read the slot at {offset}: {e}"))
+    }
+    fn write_kernel(&mut self, offset: u64, data: &[u8]) -> Result<(), Fail> {
+        positioned::write_all_at(&self.kernel, data, offset).map_err(|e| format!("cannot write the slot's kernel: {e}"))
+    }
+    fn flush(&mut self) -> Result<(), Fail> {
+        self.image.sync_all().and_then(|_| self.kernel.sync_all()).map_err(|e| format!("the slot did not flush: {e}"))
+    }
+    fn written(&mut self, release: u64, kernel_bytes: u64) -> Result<(), Fail> {
+        self.state
+            .write_all(format!("written {release} {kernel_bytes}\n").as_bytes())
+            .map_err(|e| format!("the kernel did not take the slots' new state: {e}"))
+    }
+}
+
+/// `--make-update FILE --release N --kernel ELF --system-image IMAGE`: an update's disk (update.rs),
+/// for N19's test.
+fn make_update(args: &[String]) -> i32 {
+    let made = (|| -> Result<(), Fail> {
+        let need = |name: &str| opt(args, name).ok_or_else(|| format!("{name} is needed"));
+        let path = args.get(1).ok_or("--make-update FILE")?.clone();
+        let release: u64 = need("--release")?.parse().map_err(|_| "--release is a number")?;
+        let kernel = fs::read(need("--kernel")?).map_err(|e| format!("the kernel: {e}"))?;
+        let image = fs::read(need("--system-image")?).map_err(|e| format!("the image: {e}"))?;
+        let h = update::Header::new(
+            release,
+            (kernel.len() as u64, helix_install::sha256::hash(&kernel)),
+            (image.len() as u64, helix_install::sha256::hash(&image)),
+        );
+        let mut out = File::create(&path).map_err(|e| format!("{path}: {e}"))?;
+        let mut write = |at: u64, data: &[u8]| -> Result<(), Fail> {
+            out.seek(SeekFrom::Start(at)).and_then(|_| out.write_all(data)).map_err(|e| format!("{path}: {e}"))
+        };
+        write(0, &h.encode())?;
+        write(h.kernel.offset, &kernel)?;
+        write(h.image.offset, &image)?;
+        let end = (h.image.offset + h.image.bytes).div_ceil(1 << 20) * (1 << 20);
+        out.set_len(end).map_err(|e| format!("{path}: {e}"))?;
+        println!(
+            "helix-update: made {path}: version {release}, kernel {} bytes, image {} bytes",
+            kernel.len(),
+            image.len()
+        );
+        Ok(())
+    })();
+    match made {
+        Ok(()) => 0,
+        Err(e) => {
+            println!("helix-update: {e}");
+            1
+        }
+    }
 }
 
 /// One line of standard input: the password, without its new line.
@@ -195,7 +334,7 @@ fn prepare_and_install(
     let mut password = password.into_bytes();
     let entry = pbkdf2::entry(&password, &salt);
     password.fill(0);
-    let mut randomness = [0u8; 68];
+    let mut randomness = [0u8; 84];
     random(&mut randomness)?;
     // The person decides. (Whether it all fits is known once approved: only then may this process
     // read the system's image, and its size; nothing is written before.)
@@ -216,6 +355,7 @@ fn prepare_and_install(
     let mut system =
         DeviceSource(File::open("/dev/helix/system").map_err(|e| format!("cannot open the system's image: {e}"))?);
     let loader = fs::read("/dev/helix/loader").map_err(|e| format!("cannot read the loader: {e}"))?;
+    let kernel = fs::read("/dev/helix/kernel").map_err(|e| format!("cannot read the kernel: {e}"))?;
     let mut head = vec![0u8; 8192];
     let got = system.read_at(0, &mut head)?;
     let image_bytes = install::image_bytes(&head[..got])?;
@@ -223,6 +363,8 @@ fn prepare_and_install(
         disk_bytes: bytes,
         image_bytes,
         loader: &loader,
+        kernel: &kernel,
+        release: release(),
         boot_files: vec![(SYSTEM_BOOT.to_string(), SYSTEM_BOOT_TEXT.to_vec())],
         person: Some(Person { user: user.into(), full_name: full_name.into(), uid, entry, day: today() }),
         random: randomness,
@@ -232,15 +374,25 @@ fn prepare_and_install(
     Ok(true)
 }
 
+/// N19: the running system's release (/etc/helix/release, a number; 1 if it says none).
+fn release() -> u64 {
+    fs::read_to_string("/etc/helix/release").ok().and_then(|t| t.trim().parse().ok()).unwrap_or(1)
+}
+
 /// Proposes `install n` (P1's channel): the proposal's number, as the kernel kept it.
 fn propose(n: usize, why: &str) -> Result<u32, Fail> {
+    propose_kind("install", n, why)
+}
+
+/// Proposes `KIND n` (install, or N19's update): the proposal's number, as the kernel kept it.
+fn propose_kind(kind: &str, n: usize, why: &str) -> Result<u32, Fail> {
     let mut f = OpenOptions::new()
         .read(true)
         .write(true)
         .open("/dev/helix/proposals")
         .map_err(|e| format!("cannot propose: {e}"))?;
     let why = why.replace('\n', " ");
-    f.write_all(format!("install {n}\n{why}\n").as_bytes())
+    f.write_all(format!("{kind} {n}\n{why}\n").as_bytes())
         .map_err(|e| format!("the kernel did not take the proposal: {e}"))?;
     let mut kept = String::new();
     f.read_to_string(&mut kept).map_err(|e| format!("cannot read the proposal back: {e}"))?;
@@ -476,7 +628,7 @@ fn make_image(args: &[String]) -> Result<(), Fail> {
     let need = |name: &str| opt(args, name).ok_or_else(|| format!("{name} is needed"));
     let path = need("--image")?;
     let size: u64 = need("--size")?.parse().map_err(|_| "--size is a number of bytes")?;
-    let mut randomness = [0u8; 68 + pbkdf2::SALT];
+    let mut randomness = [0u8; 84 + pbkdf2::SALT];
     match opt(args, "--seed") {
         Some(seed) => Seeded(seed.parse::<u64>().map_err(|_| "--seed is a number")?.max(1)).fill(&mut randomness),
         None => random(&mut randomness)?,
@@ -494,11 +646,13 @@ fn make_image(args: &[String]) -> Result<(), Fail> {
             return Err("--password-stdin is needed".into());
         }
         let password = password_from_stdin()?;
-        let salt: [u8; pbkdf2::SALT] = randomness[68..].try_into().unwrap();
+        let salt: [u8; pbkdf2::SALT] = randomness[84..].try_into().unwrap();
         let entry = pbkdf2::entry(password.as_bytes(), &salt);
         Some(Person { user, full_name, uid, entry, day: today() })
     };
     let loader = fs::read(need("--loader")?).map_err(|e| format!("the loader: {e}"))?;
+    let kernel = fs::read(need("--kernel")?).map_err(|e| format!("the kernel: {e}"))?;
+    let release: u64 = need("--release")?.parse().map_err(|_| "--release is a number")?;
     let mut boot_files = vec![(SYSTEM_BOOT.to_string(), SYSTEM_BOOT_TEXT.to_vec())];
     for (i, a) in args.iter().enumerate() {
         if a == "--boot-file"
@@ -523,9 +677,11 @@ fn make_image(args: &[String]) -> Result<(), Fail> {
         disk_bytes: size,
         image_bytes,
         loader: &loader,
+        kernel: &kernel,
+        release,
         boot_files,
         person,
-        random: randomness[..68].try_into().unwrap(),
+        random: randomness[..84].try_into().unwrap(),
     };
     let mut say = |line: &str| println!("{line}");
     let done = install::install(&plan, &mut ImageFile(file), &mut source, &mut say)?;

@@ -51,6 +51,9 @@ const SECTOR: u64 = block::SECTOR;
 const MOST: u64 = block::WINDOW_PAGES * 4096;
 /// The boot file that is the loader (run.sh puts the medium's own there).
 const LOADER: &str = "BOOTX64.EFI";
+/// N19: the kernel the medium boots, by itself (its seal is the medium's image's), for slot A of
+/// the disk it installs: /dev/helix/kernel.
+const KERNEL: &str = "KERNEL";
 
 /// What a raw descriptor reads or writes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -58,6 +61,13 @@ pub enum Target {
     Disk(usize),
     System,
     Loader,
+    /// N19: the medium's kernel, for the installer.
+    Kernel,
+    /// Hito N19: the slot not in use of the running system's disk, whole; its kernel's room in the
+    /// boot partition; and the slots' state (a write is `written VERSION BYTES`).
+    Slot,
+    SlotKernel,
+    Slots,
 }
 
 /// An open raw device (linux.rs, What::Raw): what, whether it was opened to write, and where a
@@ -124,6 +134,8 @@ static THREAD: AtomicU64 = AtomicU64::new(0);
 static LISTENERS: Global<Vec<u64>> = Global::new(Vec::new());
 /// The install the person approved: (the process, the disk).
 static ALLOWED: Global<Option<(u64, usize)>> = Global::new(None);
+/// N19: the update the person approved: (the process, the disk it comes on).
+static UPDATING: Global<Option<(u64, usize)>> = Global::new(None);
 /// Who holds the one way to the disks now (a task, 0 for nobody): its job's bytes are in a window
 /// until it takes its answer.
 static LANE: AtomicU64 = AtomicU64::new(0);
@@ -187,6 +199,24 @@ pub fn allow(n: usize, pid: u64) -> bool {
     free
 }
 
+/// N19: the person approved process `pid`'s update from disk `n`: it may read that disk (only), and
+/// write the slot not in use, its kernel and the slots' state. Whether it could be allowed.
+pub fn allow_update(n: usize, pid: u64) -> bool {
+    let free = describe(n).is_some_and(|(_, _, _, free)| free);
+    let slots = crate::slots::free_part().is_some();
+    if free && slots {
+        without_interrupts(|| unsafe { *UPDATING.get() = Some((pid, n)) });
+        kprintln!(
+            "HELIX-KERNEL: N19: process {pid} may read disk {n} and write the slot not in use, as the person approved"
+        );
+    }
+    free && slots
+}
+
+fn updating(pid: u64) -> Option<usize> {
+    without_interrupts(|| unsafe { *UPDATING.get() }).filter(|&(p, _)| p == pid).map(|(_, n)| n)
+}
+
 fn allowed(pid: u64) -> Option<usize> {
     without_interrupts(|| unsafe { *ALLOWED.get() }).filter(|&(p, _)| p == pid).map(|(_, n)| n)
 }
@@ -197,6 +227,10 @@ pub fn ours(path: &[u8]) -> bool {
         || path.starts_with(b"/dev/helix/disk/")
         || path == b"/dev/helix/system"
         || path == b"/dev/helix/loader"
+        || path == b"/dev/helix/kernel"
+        || path == b"/dev/helix/slot"
+        || path == b"/dev/helix/slot-kernel"
+        || path == b"/dev/helix/slots"
 }
 
 /// What opening `path` (one of `ours`) is for task `id` of process `p`: the listing (made the
@@ -212,9 +246,18 @@ pub fn open(p: &Task, id: u64, path: &[u8], flags: u64) -> Result<crate::linux::
         }
         return Ok(crate::linux::What::Made(core::cell::RefCell::new((listing(), 0)), path.to_vec()));
     }
+    // N19: the slots' state is anyone's to read, as the kernel last read it.
+    if path == b"/dev/helix/slots" && !writes {
+        let text = crate::slots::describe().into_bytes();
+        return Ok(crate::linux::What::Made(core::cell::RefCell::new((text, 0)), path.to_vec()));
+    }
     let target = match path {
         b"/dev/helix/system" => Target::System,
         b"/dev/helix/loader" => Target::Loader,
+        b"/dev/helix/kernel" => Target::Kernel,
+        b"/dev/helix/slot" => Target::Slot,
+        b"/dev/helix/slot-kernel" => Target::SlotKernel,
+        b"/dev/helix/slots" => Target::Slots,
         _ => {
             let n = core::str::from_utf8(&path[b"/dev/helix/disk/".len()..]).ok().and_then(|n| n.parse().ok());
             match n {
@@ -223,12 +266,28 @@ pub fn open(p: &Task, id: u64, path: &[u8], flags: u64) -> Result<crate::linux::
             }
         }
     };
+    // N19: the updating process reads its update's disk, and writes the slot not in use.
+    if let Some(update) = updating(p.pid) {
+        return match target {
+            Target::Disk(n) if n == update && !writes => {
+                Ok(crate::linux::What::Raw(Raw { target, writable: false, position: Cell::new(0) }))
+            }
+            Target::Slot | Target::SlotKernel | Target::Slots => {
+                Ok(crate::linux::What::Raw(Raw { target, writable: writes, position: Cell::new(0) }))
+            }
+            _ => Err(Step::Done(-EACCES)),
+        };
+    }
+    if matches!(target, Target::Slot | Target::SlotKernel | Target::Slots) {
+        return Err(Step::Done(-EACCES));
+    }
     let Some(disk) = allowed(p.pid) else { return Err(Step::Done(-EACCES)) };
     match target {
         Target::Disk(n) if n != disk => return Err(Step::Done(-EACCES)),
         Target::Disk(_) => {}
-        Target::System | Target::Loader if writes => return Err(Step::Done(-EROFS)),
+        Target::System | Target::Loader | Target::Kernel if writes => return Err(Step::Done(-EROFS)),
         Target::Loader if files::get(LOADER).is_none() => return Err(Step::Done(-ENOENT)),
+        Target::Kernel if files::get(KERNEL).is_none() => return Err(Step::Done(-ENOENT)),
         _ => {}
     }
     Ok(crate::linux::What::Raw(Raw { target, writable: writes, position: Cell::new(0) }))
@@ -279,8 +338,9 @@ pub fn read(p: &mut Task, id: u64, r: &Raw, buffers: &[(u64, u64)], at: Option<u
     let _ = p;
     let position = at.unwrap_or(r.position.get());
     let room: u64 = buffers.iter().map(|b| b.1).sum();
-    if let Target::Loader = r.target {
-        let Some((bytes, _)) = files::get(LOADER) else { return Step::Done(-ENOENT) };
+    if let Target::Loader | Target::Kernel = r.target {
+        let name = if r.target == Target::Loader { LOADER } else { KERNEL };
+        let Some((bytes, _)) = files::get(name) else { return Step::Done(-ENOENT) };
         let from = (position as usize).min(bytes.len());
         let n = (room as usize).min(bytes.len() - from);
         if !copy_bytes(buffers, &bytes[from..from + n]) {
@@ -323,12 +383,31 @@ pub fn read(p: &mut Task, id: u64, r: &Raw, buffers: &[(u64, u64)], at: Option<u
 /// position; the process waits while the thread writes them.
 pub fn write(p: &mut Task, id: u64, r: &Raw, buffers: &[(u64, u64)], at: Option<u64>) -> Step {
     let _ = p;
-    if !r.writable || !matches!(r.target, Target::Disk(_)) {
+    if !r.writable || !matches!(r.target, Target::Disk(_) | Target::Slot | Target::SlotKernel | Target::Slots) {
         return Step::Done(-EBADF);
     }
     let position = at.unwrap_or(r.position.get());
     let length: u64 = buffers.iter().map(|b| b.1).sum();
-    let asked = match bounds(r.target, Kind::Write, position, length) {
+    // N19: `written VERSION BYTES`, once the slot and its kernel are written: the version, in the
+    // job's position, and the kernel's length, in its length (the thread writes the state).
+    let asked = if r.target == Target::Slots {
+        let mut text = [0u8; 64];
+        let n = (length as usize).min(text.len());
+        if !copy_from_buffers(buffers, &mut text[..n]) {
+            return Step::Done(-EFAULT);
+        }
+        let text = core::str::from_utf8(&text[..n]).unwrap_or("").trim();
+        let mut w = text.split_whitespace();
+        match (w.next(), w.next().and_then(|v| v.parse::<u64>().ok()), w.next().and_then(|v| v.parse::<u64>().ok())) {
+            (Some("written"), Some(version), Some(bytes)) => {
+                Ok(Some(Asked { target: Target::Slots, kind: Kind::Write, position: version, length: bytes }))
+            }
+            _ => Err(-EINVAL),
+        }
+    } else {
+        bounds(r.target, Kind::Write, position, length)
+    };
+    let asked = match asked {
         Ok(Some(asked)) => asked,
         Ok(None) => return Step::Done(-28), // ENOSPC: past the end
         Err(e) => return Step::Done(e),
@@ -337,19 +416,41 @@ pub fn write(p: &mut Task, id: u64, r: &Raw, buffers: &[(u64, u64)], at: Option<
         Some(n) => {
             LANE.store(0, Ordering::Release);
             wake_waiting();
+            if r.target == Target::Slots {
+                return Step::Done(if n < 0 { n } else { length as i64 });
+            }
             if n > 0 && at.is_none() {
                 r.position.set(position + n as u64);
             }
             Step::Done(n)
         }
         None if waiting(id) => Step::Block,
+        None if r.target == Target::Slots => ask(id, asked, None),
         None => ask(id, asked, Some(buffers)),
     }
 }
 
+/// The first bytes of the user's buffers, into `out`.
+fn copy_from_buffers(buffers: &[(u64, u64)], out: &mut [u8]) -> bool {
+    let mut done = 0;
+    for &(at, len) in buffers {
+        if done == out.len() {
+            break;
+        }
+        let n = (len as usize).min(out.len() - done);
+        if !copy_from_user(at, &mut out[done..done + n]) {
+            return false;
+        }
+        done += n;
+    }
+    true
+}
+
 /// fsync of a raw device: of disk N, the driver's FLUSH; of the others, nothing to keep.
 pub fn flush(id: u64, r: &Raw) -> Step {
-    let Target::Disk(_) = r.target else { return Step::Done(0) };
+    if !matches!(r.target, Target::Disk(_) | Target::Slot | Target::SlotKernel) {
+        return Step::Done(0);
+    }
     let asked = Asked { target: r.target, kind: Kind::Flush, position: 0, length: 0 };
     match answer(id, asked) {
         Some(n) => {
@@ -369,7 +470,9 @@ fn bounds(target: Target, kind: Kind, position: u64, length: u64) -> Result<Opti
     let (unit, size) = match target {
         Target::Disk(n) => (SECTOR, describe(n).map(|d| d.1).ok_or(-EIO)?),
         Target::System => (4096, u64::MAX),
-        Target::Loader => return Err(-EINVAL),
+        Target::Loader | Target::Kernel | Target::Slots => return Err(-EINVAL),
+        Target::Slot => (SECTOR, crate::slots::free_part().map(|p| p.1 * SECTOR).ok_or(-EIO)?),
+        Target::SlotKernel => (SECTOR, crate::slots::free_kernel().map(|k| k.1 * SECTOR).ok_or(-EIO)?),
     };
     if position % unit != 0 || length % unit != 0 {
         return Err(-EINVAL);
@@ -419,10 +522,13 @@ fn copy_frames(buffers: &[(u64, u64)], frames: &[u64], length: usize, to_user: b
 /// `each` of the pages of `target`'s window (a free disk's driver's, or those lent for the
 /// system's image).
 fn window_of(target: Target, each: impl FnOnce(&[u64]) -> bool) -> bool {
-    let frames: Vec<u64> = without_interrupts(|| match target {
-        Target::Disk(n) => disks().get(n).map(|d| d.window.clone()).unwrap_or_default(),
-        _ => unsafe { (*SYSTEM_FRAMES.get()).clone() },
-    });
+    let frames: Vec<u64> = match target {
+        Target::Slot | Target::SlotKernel | Target::Slots => crate::slots::window(),
+        _ => without_interrupts(|| match target {
+            Target::Disk(n) => disks().get(n).map(|d| d.window.clone()).unwrap_or_default(),
+            _ => unsafe { (*SYSTEM_FRAMES.get()).clone() },
+        }),
+    };
     !frames.is_empty() && each(&frames)
 }
 
@@ -716,7 +822,38 @@ fn run(asked: Asked) -> i64 {
             }
             result
         }
-        Target::Loader => -EINVAL,
+        Target::Loader | Target::Kernel => -EINVAL,
+        // N19: through the kernel's own window to the system disk's driver (slots.rs).
+        Target::Slot | Target::SlotKernel => {
+            let part =
+                if asked.target == Target::Slot { crate::slots::free_part() } else { crate::slots::free_kernel() };
+            let Some((first, _)) = part else { return -EIO };
+            let kind = match asked.kind {
+                Kind::Read => crate::slots::Io::Read,
+                Kind::Write => crate::slots::Io::Write,
+                Kind::Flush => crate::slots::Io::Flush,
+            };
+            let (sector, sectors) = if asked.kind == Kind::Flush {
+                (0, 0)
+            } else {
+                (first + asked.position / SECTOR, asked.length / SECTOR)
+            };
+            match crate::slots::io(kind, sector, sectors) {
+                Ok(()) if asked.kind == Kind::Flush => 0,
+                Ok(()) => asked.length as i64,
+                Err(why) => {
+                    kprintln!("HELIX-KERNEL: N19: the slot not in use: {why}");
+                    -EIO
+                }
+            }
+        }
+        Target::Slots => match crate::slots::written(asked.position, asked.length) {
+            Ok(()) => 0,
+            Err(why) => {
+                kprintln!("HELIX-KERNEL: N19: the update was not marked written: {why}");
+                -EINVAL
+            }
+        },
     }
 }
 

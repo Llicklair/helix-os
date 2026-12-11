@@ -92,6 +92,10 @@ pub struct BootInfo {
     /// The physical address of a page below 1 MiB, of type `MEMORY_TRAMPOLINE`, for the code the
     /// other CPUs start in (a start-up IPI names a page there); 0 if none.
     pub trampoline: u64,
+    /// Hito N19: the slot of an installed disk this kernel was loaded from (1 is A, 2 is B), by
+    /// the slots' state (kernel/slots-protocol.rs); 0 for the kernel the loader carries (a medium,
+    /// or a disk with no slots).
+    pub slot: u64,
 }
 
 /// One UEFI memory descriptor.

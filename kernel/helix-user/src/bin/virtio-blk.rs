@@ -47,6 +47,8 @@ const WINDOW: usize = 2;
 const DMA_PAGES: usize = WINDOW + WINDOW_PAGES as usize;
 /// I1: the second client's window, after the first's DMA pages.
 const SECOND_AT: u64 = DMA_AT + DMA_PAGES as u64 * 4096;
+/// N19: the kernel's window (its third client), after the second's.
+const THIRD_AT: u64 = SECOND_AT + WINDOW_PAGES * 4096;
 const QUEUE_SIZE: u16 = 64;
 /// I1: a client that is whoever asks (one client, as before).
 const ANYONE: u64 = u64::MAX;
@@ -180,9 +182,10 @@ struct Driver {
     layout: Layout,
     virt: [u64; DMA_PAGES],
     phys: [u64; DMA_PAGES],
-    /// I1: the second client's window, once a LAYOUT has two: its pages, here and for the device.
-    second_virt: [u64; WINDOW_PAGES as usize],
-    second_phys: [u64; WINDOW_PAGES as usize],
+    /// I1: the second client's window, once a LAYOUT has two, and N19's third, the kernel's: their
+    /// pages, here and for the device (windows 1 and 2).
+    extra_virt: [[u64; WINDOW_PAGES as usize]; 2],
+    extra_phys: [[u64; WINDOW_PAGES as usize]; 2],
     notify_at: u64,
     next_avail: u16,
     last_used: u16,
@@ -211,7 +214,11 @@ impl Driver {
 
     /// Page `p` of window `w`: (here, for the device).
     fn window_page(&self, w: usize, p: usize) -> (u64, u64) {
-        if w == 0 { (self.virt[WINDOW + p], self.phys[WINDOW + p]) } else { (self.second_virt[p], self.second_phys[p]) }
+        if w == 0 {
+            (self.virt[WINDOW + p], self.phys[WINDOW + p])
+        } else {
+            (self.extra_virt[w - 1][p], self.extra_phys[w - 1][p])
+        }
     }
 
     /// Resets the device, says what it is, takes nothing but virtio 1.0, sets up queue 0 on
@@ -271,8 +278,8 @@ impl Driver {
             layout,
             virt,
             phys,
-            second_virt: [0; WINDOW_PAGES as usize],
-            second_phys: [0; WINDOW_PAGES as usize],
+            extra_virt: [[0; WINDOW_PAGES as usize]; 2],
+            extra_phys: [[0; WINDOW_PAGES as usize]; 2],
             notify_at,
             next_avail: 0,
             last_used: 0,
@@ -414,7 +421,7 @@ impl Driver {
 
     /// I1: what is at the start of the disk, and the device's serial number (zeros if it gives
     /// none), for the kernel.
-    fn probe(&mut self) -> block::Probed {
+    fn probe(&mut self) -> (block::Probed, Option<[u8; 64]>) {
         let mut serial = [0u8; 20];
         self.submit(GET_ID, 0, 0, 0);
         if self.finish() == 0 {
@@ -428,28 +435,34 @@ impl Driver {
         let first = unsafe { core::slice::from_raw_parts(self.virt[WINDOW] as *const u8, (n * SECTOR) as usize) };
         let f = gpt::probe(first, self.sectors);
         let flag = |on: bool, bit: u8| if on { bit } else { 0 };
-        block::Probed {
+        // N19: two system partitions (the slots), and where the boot partition is.
+        let more = f.system2.map(|b| block::probed_more(b, f.esp.unwrap_or((0, 0))));
+        let probed = block::Probed {
             found: flag(f.empty, block::found::EMPTY)
                 | flag(f.gpt, block::found::GPT)
                 | flag(f.helixfs, block::found::HELIXFS)
-                | flag(self.read_only, block::found::READ_ONLY),
+                | flag(self.read_only, block::found::READ_ONLY)
+                | flag(more.is_some(), block::found::MORE),
             serial,
             sectors: self.sectors,
             system: f.system.unwrap_or((0, 0)),
             data: f.data.unwrap_or((0, 0)),
-        }
+        };
+        (probed, more)
     }
 
-    /// I1: the second client's window, fresh pages for the device's DMA.
-    fn second_window(&mut self) {
-        if self.second_virt[0] != 0 {
+    /// I1: window `w` (1, the second client's; N19: 2, the kernel's), fresh pages for the
+    /// device's DMA.
+    fn extra_window(&mut self, w: usize) {
+        let (at, i) = if w == 1 { (SECOND_AT, 0) } else { (THIRD_AT, 1) };
+        if self.extra_virt[i][0] != 0 {
             return;
         }
-        if dma(DEVICE, SECOND_AT, &mut self.second_phys) != WINDOW_PAGES as i64 {
-            fail("virtio-blk: no pages for a second window");
+        if dma(DEVICE, at, &mut self.extra_phys[i]) != WINDOW_PAGES as i64 {
+            fail("virtio-blk: no pages for another window");
         }
-        for (i, v) in self.second_virt.iter_mut().enumerate() {
-            *v = SECOND_AT + i as u64 * 4096;
+        for (n, v) in self.extra_virt[i].iter_mut().enumerate() {
+            *v = at + n as u64 * 4096;
         }
     }
 }
@@ -459,7 +472,7 @@ const GET_ID: u8 = 0xf0;
 
 /// I1: the kernel's LAYOUT, once it comes: whom to serve. What came before it was for a driver
 /// that ended (each asks again when it sees this one's READY); a FAIL_AFTER is kept.
-fn wait_for_layout(driver: &mut Driver, fail_after: &mut Option<u64>) -> ([Served; 2], usize) {
+fn wait_for_layout(driver: &mut Driver, fail_after: &mut Option<u64>) -> ([Served; 3], usize) {
     let mut message = [0u8; 64];
     loop {
         let got = receive(REQUESTS, &mut message);
@@ -479,7 +492,7 @@ fn wait_for_layout(driver: &mut Driver, fail_after: &mut Option<u64>) -> ([Serve
         if !clients[..n].iter().all(fits) {
             fail("virtio-blk: a LAYOUT past the disk's end");
         }
-        let mut served = [Served { task: 0, first: 0, sectors: 0, read_only: true, answers: ANSWERS, window: 0 }; 2];
+        let mut served = [Served { task: 0, first: 0, sectors: 0, read_only: true, answers: ANSWERS, window: 0 }; 3];
         for (i, c) in clients[..n].iter().enumerate() {
             served[i] = Served {
                 task: c.task,
@@ -494,7 +507,15 @@ fn wait_for_layout(driver: &mut Driver, fail_after: &mut Option<u64>) -> ([Serve
             // The second client's answers go on the capability that came with the LAYOUT.
             let Some(slot) = got.cap else { fail("virtio-blk: a LAYOUT of two without the second's channel") };
             served[1].answers = slot;
-            driver.second_window();
+            driver.extra_window(1);
+        }
+        if block::layout_has_kernel(m) {
+            // N19: the kernel, the whole disk, answered (and its window shared) on the report
+            // channel; it keeps to the slots itself.
+            served[n] =
+                Served { task: 0, first: 0, sectors: driver.sectors, read_only: false, answers: REPORTS, window: 2 };
+            driver.extra_window(2);
+            return (served, n + 1);
         }
         return (served, n);
     }
@@ -513,12 +534,15 @@ pub extern "C" fn _start(arg: u64) -> ! {
     // As before: one client, the whole disk, whoever asks.
     let whole =
         Served { task: ANYONE, first: 0, sectors: driver.sectors, read_only: false, answers: ANSWERS, window: 0 };
-    let (mut served, mut count) = ([whole; 2], 1);
+    let (mut served, mut count) = ([whole; 3], 1);
     // I1: what is on the disk, first; with Hélix's system on it, whom to serve comes from the kernel.
     let mut wait = arg & start::LAYOUT != 0;
     if arg & start::PROBE != 0 {
-        let probed = driver.probe();
+        let (probed, more) = driver.probe();
         send(REPORTS, &block::probed(&probed));
+        if let Some(more) = more {
+            send(REPORTS, &more);
+        }
         wait |= probed.system.1 != 0;
     }
     if wait {

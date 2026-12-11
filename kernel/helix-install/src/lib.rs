@@ -24,6 +24,8 @@ pub mod helixfs;
 pub mod install;
 pub mod layout;
 pub mod pbkdf2;
+/// N19: an update's disk, and helix-update's checks and writing.
+pub mod update;
 
 /// What a failure says, for a person (and the program's `I1 error` line).
 pub type Fail = String;

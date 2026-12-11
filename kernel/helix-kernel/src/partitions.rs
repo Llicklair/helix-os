@@ -45,6 +45,8 @@ static SPARES: Global<Vec<Spare>> = Global::new(Vec::new());
 /// The system's disk, when it has partitions: whom its driver serves, how many, and the data
 /// volume's answers channel (granted to the driver with the LAYOUT).
 static LAYOUT: Global<Option<([block::Client; 2], usize, u16)>> = Global::new(None);
+/// N19: whether the LAYOUT has the kernel as the driver's third client (a disk with two slots).
+static KERNEL_CLIENT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// What every probe found so far: (device, probe).
 pub fn probes() -> Vec<(u16, Probe)> {
@@ -145,10 +147,55 @@ fn second(device: u16) -> Result<bool, &'static str> {
     }
 }
 
+/// N19: after a PROBED that says `found::MORE`, the PROBED_MORE: slot B's partition and the boot
+/// partition (5 s at most; anything else on the channel stays, in its order).
+fn more(reports: u16) -> Option<((u64, u64), (u64, u64))> {
+    let until = trap::TICKS.load(core::sync::atomic::Ordering::Relaxed) + 5 * SECOND;
+    while trap::TICKS.load(core::sync::atomic::Ordering::Relaxed) < until {
+        let mut others = Vec::new();
+        let mut found = None;
+        while let Some(m) = ipc::pop(reports) {
+            match block::read_probed_more(&m.data[..m.len]) {
+                Some(f) if found.is_none() => found = Some(f),
+                _ => others.push(m),
+            }
+        }
+        for m in others {
+            ipc::push(reports, m);
+        }
+        if found.is_some() {
+            return found;
+        }
+        sched::sleep(1);
+    }
+    None
+}
+
 /// The system's disk has Hélix's partitions: the system volume is its system partition, and the
 /// data volume its data partition, both served by `d`'s driver.
-fn partitioned(d: Disk, p: Probe) -> Result<(), &'static str> {
+fn partitioned(d: Disk, mut p: Probe) -> Result<(), &'static str> {
     let (device, to_driver, reports, driver) = (d.device, d.to_driver, d.reports, d.driver);
+    // N19: two slots. The system volume is the slot the loader booted this kernel from; the seal
+    // this kernel carries decides whether its file server serves it (fs.rs). The kernel is the
+    // driver's third client, for the slots' state and the slot not in use (slots.rs).
+    if p.found & block::found::MORE != 0 {
+        match more(reports) {
+            Some((system2, esp)) if system2.1 != 0 && esp.1 != 0 => {
+                let slots = [p.system, system2];
+                let slot = crate::slots::booted().unwrap_or(0);
+                p.system = slots[slot as usize];
+                crate::slots::found(to_driver, reports, esp, slots);
+                KERNEL_CLIENT.store(true, core::sync::atomic::Ordering::Relaxed);
+                kprintln!(
+                    "HELIX-KERNEL: disk: two slots of Hélix's system, A at sector {} and B at sector {}: slot {} is this kernel's",
+                    slots[0].0,
+                    slots[1].0,
+                    crate::slots::protocol::letter(slot)
+                );
+            }
+            _ => kprintln!("HELIX-KERNEL: disk: the driver said there were two slots, but not where: slot A only"),
+        }
+    }
     kprintln!(
         "HELIX-KERNEL: disk: Hélix's partitions, found by their types: the system at sector {}, {} sectors; the data volume {}",
         p.system.0,
@@ -187,7 +234,7 @@ fn partitioned(d: Disk, p: Probe) -> Result<(), &'static str> {
 /// Tells the system's driver whom it serves (the LAYOUT), with the data volume's answers channel.
 fn tell(to_driver: u16) {
     let Some((clients, count, answers)) = layout() else { return };
-    let data = block::layout(&clients[..count]);
+    let data = block::layout_with(&clients[..count], KERNEL_CLIENT.load(core::sync::atomic::Ordering::Relaxed));
     let cap = (count == 2).then_some(Cap { channel: answers, rights: SEND });
     let mut message = Message { len: data.len(), data: [0; MESSAGE], from: 0, cap, grant: None };
     message.data[..data.len()].copy_from_slice(&data);

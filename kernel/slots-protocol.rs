@@ -88,7 +88,11 @@ impl State {
         if b[8] > 1 || !slot(b[9]) || !slot(b[12]) {
             return None;
         }
-        let kernel = |i: usize| Kernel { first: word(b, 32 + i * 24), sectors: word(b, 40 + i * 24), bytes: word(b, 48 + i * 24) };
+        let kernel = |i: usize| Kernel {
+            first: word(b, 32 + i * 24),
+            sectors: word(b, 40 + i * 24),
+            bytes: word(b, 48 + i * 24),
+        };
         Some(State {
             boot: b[8],
             good: b[9],

@@ -1,9 +1,12 @@
 //! An installation, in its order (docs/ampliacion.md, I1), onto any disk that can be read and
 //! written at byte offsets: on Hélix, /dev/helix/disk/N; on the host, an image file.
 //!
-//! 1. the ESP (FAT32), with the loader and the boot files;
-//! 2. the sealed image, from the running system's volume, to the end of its helixfs, with its
-//!    SHA-256;
+//! 1. the ESP (FAT32), with the loader and the boot files, and (docs/nucleo.md, N19) each slot's
+//!    kernel, \HELIX\A\KERNEL with the running system's and \HELIX\B\KERNEL empty, each a whole
+//!    file of slots::KERNEL_SECTORS in one run; then the slots' state in its sector 2 (slot A, the
+//!    good one, with the running system's release);
+//! 2. the sealed image, from the running system's volume, to the end of its helixfs, into slot A,
+//!    with its SHA-256;
 //! 3. the data volume, with the first person's account and home;
 //! 4. a flush, and the system's partition read back: its SHA-256 has to be the image's;
 //! 5. the partition table, last: its backup at the end of the disk, then the protective MBR, the
@@ -14,6 +17,7 @@
 
 use crate::layout::{self, Layout};
 use crate::sha256::Sha256;
+use crate::slots::{self, Kernel, State};
 use crate::{Fail, fat, gpt, helixfs};
 
 /// The most bytes one read or write moves: the disk driver's window on Hélix.
@@ -98,17 +102,24 @@ fn write_all(disk: &mut dyn Disk, offset: u64, data: &[u8]) -> Result<(), Fail> 
     Ok(())
 }
 
+/// Hito N19: each slot's kernel, on the ESP.
+pub const KERNEL_FILES: [&str; 2] = ["HELIX/A/KERNEL", "HELIX/B/KERNEL"];
+
 /// What the installation needs besides the disk: its size, the system's volume and its size, the
 /// loader, the boot files, the first person, and random bytes for the GUIDs and the FAT's serial.
 pub struct Plan<'a> {
     pub disk_bytes: u64,
     pub image_bytes: u64,
     pub loader: &'a [u8],
+    /// N19: the running system's kernel (its seal is the image's), for slot A, and its release.
+    pub kernel: &'a [u8],
+    pub release: u64,
     pub boot_files: Vec<(String, Vec<u8>)>,
     /// None: a data volume with nobody (N14.1, the image a person boots: its first boot makes the
     /// first person, N14.2).
     pub person: Option<Person>,
-    pub random: [u8; 68],
+    /// The disk's GUID and its four partitions', then the FAT's serial number.
+    pub random: [u8; 84],
 }
 
 /// What it did: where everything went, and the image's SHA-256.
@@ -127,11 +138,20 @@ pub fn install(
     let l = layout::plan(plan.disk_bytes, plan.image_bytes)?;
     let r = &plan.random;
     let guid = |i: usize| crate::guid_v4(r[i * 16..i * 16 + 16].try_into().unwrap());
-    let (disk_guid, unique) = (guid(0), [guid(1), guid(2), guid(3)]);
-    let serial = u32::from_le_bytes(r[64..68].try_into().unwrap());
+    let (disk_guid, unique) = (guid(0), [guid(1), guid(2), guid(3), guid(4)]);
+    let serial = u32::from_le_bytes(r[80..84].try_into().unwrap());
 
-    // 1. The ESP.
+    // 1. The ESP, with each slot's kernel (N19), each its whole room.
+    let room = (slots::KERNEL_SECTORS * layout::SECTOR) as usize;
+    if plan.kernel.is_empty() || plan.kernel.len() > room {
+        return Err(format!("the kernel is {} bytes; a slot has room for {room}", plan.kernel.len()));
+    }
+    let mut kernel_a = plan.kernel.to_vec();
+    kernel_a.resize(room, 0);
+    let kernel_b = vec![0u8; room];
     let mut files: Vec<(String, &[u8])> = vec![("EFI/BOOT/BOOTX64.EFI".to_string(), plan.loader)];
+    files.push((KERNEL_FILES[0].to_string(), &kernel_a));
+    files.push((KERNEL_FILES[1].to_string(), &kernel_b));
     for (name, data) in &plan.boot_files {
         files.push((format!("HELIX/PROGRAMS/{name}"), data));
     }
@@ -142,6 +162,17 @@ pub fn install(
         write_all(disk, l.esp.offset() + at, bytes)?;
         esp_bytes += bytes.len();
     }
+    // N19: the slots' state, in the ESP's sector 2 (FAT32 does not use it): slot A, the good one.
+    let first = |path: &str| esp.files.iter().find(|(p, _)| p == path).map(|(_, f)| *f);
+    let (Some(a), Some(b)) = (first(KERNEL_FILES[0]), first(KERNEL_FILES[1])) else {
+        return Err("the slots' kernels are not on the boot partition".to_string());
+    };
+    let kernels = [
+        Kernel { first: a, sectors: slots::KERNEL_SECTORS, bytes: plan.kernel.len() as u64 },
+        Kernel { first: b, sectors: slots::KERNEL_SECTORS, bytes: 0 },
+    ];
+    let state = State::installed(plan.release, kernels);
+    write_all(disk, l.esp.offset() + slots::STATE_SECTOR * layout::SECTOR, &state.encode())?;
     say(&format!("I1 esp {esp_bytes}"));
 
     // 2. The sealed image, byte for byte, with its SHA-256.
@@ -288,9 +319,11 @@ mod tests {
             disk_bytes: 300 << 20,
             image_bytes: image.len() as u64,
             loader: b"MZ loader",
+            kernel: b"\x7fELF the kernel",
+            release: 1,
             boot_files: vec![(SYSTEM_BOOT.to_string(), b"installed\n".to_vec())],
             person: Some(person),
-            random: [0x5a; 68],
+            random: [0x5a; 84],
         };
         let mut disk = Memory(vec![0u8; 300 << 20]);
         let mut said = Vec::new();

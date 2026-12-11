@@ -67,6 +67,9 @@ pub enum Kind {
     /// ampliacion.md, A3: user `target` removed a package: its approvals go, at once. Taking away
     /// needs no person (R3 asks one only to relax), and the listing keeps it said.
     Forget,
+    /// Hito N19: Hélix updated from disk `target` (disks.rs), by the process proposing: it reads
+    /// that disk, and writes the slot not in use, its kernel and the slots' state (slots.rs).
+    Update,
 }
 
 impl Kind {
@@ -84,6 +87,7 @@ impl Kind {
             Kind::Install => "install",
             Kind::Package => "package",
             Kind::Forget => "forget",
+            Kind::Update => "update",
         }
     }
 
@@ -101,6 +105,7 @@ impl Kind {
             Kind::Install,
             Kind::Package,
             Kind::Forget,
+            Kind::Update,
         ]
         .into_iter()
         .find(|k| k.name() == word)
@@ -189,9 +194,9 @@ pub fn propose(bytes: &[u8], pid: u64, by: &str) -> Result<Vec<u8>, i64> {
             Some("off") => 0,
             _ => return Err(-EINVAL),
         },
-        // I1: `install N`.
-        (false, Some(n)) if kind == Kind::Install => n.parse::<u64>().map_err(|_| -EINVAL)?,
-        (false, None) if kind != Kind::Network && kind != Kind::Clock && kind != Kind::Install => 0,
+        // I1: `install N`; N19: `update N`.
+        (false, Some(n)) if matches!(kind, Kind::Install | Kind::Update) => n.parse::<u64>().map_err(|_| -EINVAL)?,
+        (false, None) if !matches!(kind, Kind::Network | Kind::Clock | Kind::Install | Kind::Update) => 0,
         _ => return Err(-EINVAL),
     };
     if words.next().is_some() || why.is_empty() || why.len() > WHY_MOST || text.len() > TEXT_MOST {
@@ -199,9 +204,19 @@ pub fn propose(bytes: &[u8], pid: u64, by: &str) -> Result<Vec<u8>, i64> {
     }
     // I1: what the kernel knows of the disk, not what the writer says: a free one, or nothing.
     let disk_text;
-    let text = if kind == Kind::Install {
+    let text = if matches!(kind, Kind::Install | Kind::Update) {
         let Some((model, bytes, found, true)) = crate::disks::describe(target as usize) else { return Err(-EINVAL) };
-        disk_text = format!("disk {target}\nmodel {model}\nsize {bytes} bytes\nhas {found}");
+        // N19: an update is of a system with two slots, into the one not in use; the version it
+        // says it brings is the writer's (`version N` in its text), checked again when written.
+        if kind == Kind::Update && crate::slots::free_part().is_none() {
+            return Err(-EINVAL);
+        }
+        let brings = text.lines().find(|l| l.starts_with("version ")).unwrap_or("version ?");
+        disk_text = if kind == Kind::Update {
+            format!("disk {target}\nmodel {model}\nsize {bytes} bytes\n{brings}")
+        } else {
+            format!("disk {target}\nmodel {model}\nsize {bytes} bytes\nhas {found}")
+        };
         disk_text.as_str()
     } else {
         text
@@ -474,7 +489,7 @@ fn title(p: &Proposal) -> String {
     if p.kind == Kind::Forget {
         return format!("forget {}", field(&p.text, "name "));
     }
-    if p.kind.on_task() || p.kind == Kind::Install {
+    if p.kind.on_task() || matches!(p.kind, Kind::Install | Kind::Update) {
         format!("{} {}", p.kind.name(), p.target)
     } else if p.kind == Kind::Network {
         format!("network {}", if p.target == 1 { "on" } else { "off" })
@@ -536,9 +551,9 @@ pub fn states() -> Vec<(u32, State)> {
 /// `next_id`), so this holds for the task that proposed it and for no other.
 pub fn vouched(pid: u64) -> bool {
     without_interrupts(|| {
-        proposals()
-            .iter()
-            .any(|p| p.pid == pid && p.state == State::Approved && matches!(p.kind, Kind::Install | Kind::Package))
+        proposals().iter().any(|p| {
+            p.pid == pid && p.state == State::Approved && matches!(p.kind, Kind::Install | Kind::Package | Kind::Update)
+        })
     })
 }
 
@@ -707,6 +722,9 @@ fn carry_out(p: &Proposal) -> State {
         // I1: that process, and no other, may write that disk whole.
         Kind::Install if crate::disks::allow(p.target as usize, p.pid) => State::Approved,
         Kind::Install => State::Failed("the disk is not there, or the system uses it".to_string()),
+        // N19: that process, and no other, may read that disk and write the slot not in use.
+        Kind::Update if crate::disks::allow_update(p.target as usize, p.pid) => State::Approved,
+        Kind::Update => State::Failed("the disk is not there, or this system has no slot to update".to_string()),
         // A3: every file's SHA-256, with its package and the user who installs it.
         Kind::Package => {
             let files = package_files(&p.text);
@@ -832,9 +850,26 @@ fn change(p: &Proposal) -> Vec<String> {
             out
         }
         Kind::Install => install_change(p),
+        Kind::Update => update_change(p),
         Kind::Package => package_change(p),
         Kind::Forget => p.text.lines().map(|l| format!("  {l}")).collect(),
     }
+}
+
+/// N19: what updating from the disk would do: which disk, the version it brings, and into which
+/// slot, the one in use untouched.
+fn update_change(p: &Proposal) -> Vec<String> {
+    let field = |name: &str| {
+        p.text.lines().find_map(|l| l.strip_prefix(name).map(|v| v.trim().to_string())).unwrap_or_default()
+    };
+    let running = crate::slots::booted().map_or('-', crate::slots::protocol::letter);
+    let into = crate::slots::booted().map_or('-', |s| crate::slots::protocol::letter(1 - s));
+    alloc::vec![
+        format!("Helix would be updated from disk {}: {}.", p.target, field("model ")),
+        format!("It brings version {}, which would be written into slot {into},", field("version ")),
+        format!("with 3 tries; slot {running}, the one running now, is not touched."),
+        "If the new version does not come up well, the machine goes back to this one by itself.".to_string(),
+    ]
 }
 
 /// I1: what installing on the disk would do: which disk (its model and size, as the kernel knows

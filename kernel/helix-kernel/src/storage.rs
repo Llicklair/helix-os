@@ -633,8 +633,19 @@ pub fn ask_stick_to_write(at: u64) -> Option<u8> {
 /// The driver's self-test report, once it has come.
 pub fn report() -> Option<block::Report> {
     let d = disk()?;
-    let m = ipc::pop(d.reports)?;
-    let report = block::read_report(&m.data[..m.len])?;
+    // Anything else on the report channel (N19: the kernel's window, its answers) stays, in order.
+    let mut others = Vec::new();
+    let mut found = None;
+    while let Some(m) = ipc::pop(d.reports) {
+        match block::read_report(&m.data[..m.len]) {
+            Some(r) if found.is_none() => found = Some(r),
+            _ => others.push(m),
+        }
+    }
+    for m in others {
+        ipc::push(d.reports, m);
+    }
+    let report = found?;
     d.disk_bytes = report.bytes;
     Some(report)
 }

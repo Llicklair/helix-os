@@ -64,6 +64,9 @@ pub mod kind {
     pub const PROBED: u8 = 9;
     /// The kernel to the driver (I1): whom it serves, each in its part of the disk.
     pub const LAYOUT: u8 = 10;
+    /// Driver to the kernel (N19), right after a PROBED that says `found::MORE`: the second
+    /// partition of Hélix's system type (slot B) and the boot partition.
+    pub const PROBED_MORE: u8 = 11;
 }
 
 /// What a PROBED says of the disk (its second byte).
@@ -76,6 +79,8 @@ pub mod found {
     pub const HELIXFS: u8 = 4;
     /// The device cannot be written.
     pub const READ_ONLY: u8 = 8;
+    /// N19: a PROBED_MORE follows, with a second system partition and the boot partition.
+    pub const MORE: u8 = 16;
 }
 
 /// What a probe found (I1): what the disk has (`found`), the device's serial number as it says
@@ -113,6 +118,22 @@ pub fn read_probed(b: &[u8]) -> Option<Probed> {
     })
 }
 
+/// N19: what a PROBED_MORE says: slot B's partition and the boot partition, (first sector,
+/// sectors), (0, 0) for none.
+pub fn probed_more(system2: (u64, u64), esp: (u64, u64)) -> [u8; 64] {
+    let mut b = [0u8; 64];
+    b[0] = kind::PROBED_MORE;
+    put(&mut b, 8, system2.0);
+    put(&mut b, 16, system2.1);
+    put(&mut b, 24, esp.0);
+    put(&mut b, 32, esp.1);
+    b
+}
+
+pub fn read_probed_more(b: &[u8]) -> Option<((u64, u64), (u64, u64))> {
+    (b.len() >= 64 && b[0] == kind::PROBED_MORE).then(|| ((word(b, 8), word(b, 16)), (word(b, 24), word(b, 32))))
+}
+
 /// One of the driver's clients in a LAYOUT (I1): the task it is (as the kernel sets every
 /// message's sender; 0 is the kernel itself), its part of the disk (first sector, sectors) and
 /// whether it may only read. The first answers on the driver's second capability; the second, on
@@ -127,8 +148,16 @@ pub struct Client {
 
 /// A LAYOUT of one or two clients.
 pub fn layout(clients: &[Client]) -> [u8; 64] {
+    layout_with(clients, false)
+}
+
+/// N19: a LAYOUT, and with `kernel` the kernel too (its third client: the whole disk, its sender
+/// 0, its requests tagged KERNEL_TAG, answered and its window shared on the report channel). The
+/// kernel itself keeps to the slots' state, the slots' kernels and the slot not in use.
+pub fn layout_with(clients: &[Client], kernel: bool) -> [u8; 64] {
     let mut b = [0u8; 64];
     b[0] = kind::LAYOUT;
+    b[4] = kernel as u8;
     b[1] = clients.len().min(2) as u8;
     for (i, c) in clients.iter().take(2).enumerate() {
         b[2 + i] = c.read_only as u8;
@@ -137,6 +166,11 @@ pub fn layout(clients: &[Client]) -> [u8; 64] {
         put(&mut b, 24 + i * 24, c.sectors);
     }
     b
+}
+
+/// Whether a LAYOUT has the kernel as a client too (N19).
+pub fn layout_has_kernel(b: &[u8]) -> bool {
+    b.len() >= 64 && b[0] == kind::LAYOUT && b[4] != 0
 }
 
 /// The clients of a LAYOUT, and how many.

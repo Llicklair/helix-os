@@ -19,6 +19,13 @@ use helix_bootinfo::{self as bi, BootInfo, File, Framebuffer, MemoryDescriptor, 
 
 static KERNEL: &[u8] = include_bytes!(env!("HELIX_KERNEL_ELF"));
 
+/// Hito N19: the two slots of an installed disk (kernel/slots-protocol.rs, the kernel's and the
+/// installer's too).
+#[allow(dead_code)]
+mod slots {
+    include!("../../slots-protocol.rs");
+}
+
 type Handle = *mut c_void;
 type Status = usize;
 const SUCCESS: Status = 0;
@@ -33,6 +40,8 @@ struct Guid(u32, u16, u16, [u8; 8]);
 const GRAPHICS_OUTPUT: Guid = Guid(0x9042_a9de, 0x23dc, 0x4a38, [0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a]);
 const LOADED_IMAGE: Guid = Guid(0x5b1b_31a1, 0x9562, 0x11d2, [0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
 const SIMPLE_FILE_SYSTEM: Guid = Guid(0x964e_5b22, 0x6459, 0x11d2, [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
+// Hito N19: the partition helix-boot came from, sector by sector (the slots' state, in sector 2).
+const BLOCK_IO: Guid = Guid(0x964e_5b21, 0x6459, 0x11d2, [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b]);
 // ampliacion.md, E1: ACPI's tables, 2.0 and later, and 1.0 (mejora 13 reads the MADT in them).
 const ACPI_20: Guid = Guid(0x8868_e871, 0xe4f1, 0x11d3, [0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81]);
 const ACPI_10: Guid = Guid(0xeb9d_2d30, 0x2d88, 0x11d3, [0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d]);
@@ -196,6 +205,28 @@ struct LoadedImage {
     device: Handle,
 }
 
+/// EFI_BLOCK_IO_PROTOCOL (UEFI 2.10, 13.9), and the start of its media.
+#[repr(C)]
+struct BlockIo {
+    _revision: u64,
+    media: *const BlockIoMedia,
+    _reset: usize,
+    read_blocks: unsafe extern "efiapi" fn(*mut BlockIo, u32, u64, usize, *mut u8) -> Status,
+    write_blocks: unsafe extern "efiapi" fn(*mut BlockIo, u32, u64, usize, *const u8) -> Status,
+    flush_blocks: unsafe extern "efiapi" fn(*mut BlockIo) -> Status,
+}
+
+#[repr(C)]
+struct BlockIoMedia {
+    media_id: u32,
+    _removable: u8,
+    _present: u8,
+    _logical_partition: u8,
+    read_only: u8,
+    _write_caching: u8,
+    block_size: u32,
+}
+
 #[repr(C)]
 struct FileSystem {
     _revision: u64,
@@ -316,6 +347,110 @@ const PROGRAMS: [u16; 16] = {
     name
 };
 
+/// A path as UEFI names files (UTF-16, ended by 0), from ASCII.
+const fn utf16<const N: usize>(ascii: &[u8]) -> [u16; N] {
+    let mut name = [0u16; N];
+    let mut i = 0;
+    while i < ascii.len() && i < N - 1 {
+        name[i] = ascii[i] as u16;
+        i += 1;
+    }
+    name
+}
+
+/// Hito N19: each slot's kernel, on the boot partition.
+const SLOT_KERNELS: [[u16; 16]; 2] = [utf16(b"\\HELIX\\A\\KERNEL"), utf16(b"\\HELIX\\B\\KERNEL")];
+
+/// Hito N19: on a disk with two slots, the kernel of the slot the state in sector 2 of this
+/// partition says (kernel/slots-protocol.rs), the state written back first if choosing changed it
+/// (a try spent, or the way back to the good slot); and which slot (1 A, 2 B). None with no state
+/// there: the kernel helix-boot carries (a medium, or a disk installed before N19).
+fn slot_kernel(boot: &Loader, image: Handle) -> Option<(&'static [u8], u64)> {
+    let bs = boot.bs;
+    let mut loaded: *mut c_void = ptr::null_mut();
+    let mut block: *mut c_void = ptr::null_mut();
+    let device = unsafe {
+        if (bs.handle_protocol)(image, &LOADED_IMAGE, &mut loaded) != SUCCESS {
+            return None;
+        }
+        (*(loaded as *const LoadedImage)).device
+    };
+    if unsafe { (bs.handle_protocol)(device, &BLOCK_IO, &mut block) } != SUCCESS {
+        return None;
+    }
+    let block = block as *mut BlockIo;
+    let (media_id, block_size, read_only) = unsafe {
+        let media = &*(*block).media;
+        (media.media_id, media.block_size, media.read_only != 0)
+    };
+    if block_size as usize != slots::STATE_BYTES {
+        return None;
+    }
+    let page = boot.pages(1, LOADER_DATA) as *mut u8;
+    let sector = unsafe {
+        if ((*block).read_blocks)(block, media_id, slots::STATE_SECTOR, slots::STATE_BYTES, page) != SUCCESS {
+            return None;
+        }
+        core::slice::from_raw_parts_mut(page, slots::STATE_BYTES)
+    };
+    let mut state = slots::State::decode(sector)?;
+    let before = state;
+    let slot = state.choose();
+    if state != before {
+        sector.copy_from_slice(&state.encode());
+        let written = !read_only
+            && unsafe {
+                ((*block).write_blocks)(block, media_id, slots::STATE_SECTOR, slots::STATE_BYTES, page) == SUCCESS
+                    && ((*block).flush_blocks)(block) == SUCCESS
+            };
+        if !written {
+            say!("helix-boot: slots: the state could not be written back");
+        }
+        if state.last == slots::last::ROLLED_BACK && before.last != slots::last::ROLLED_BACK {
+            say!(
+                "helix-boot: slots: slot {} (version {}) used up its {} tries: back to slot {} by itself",
+                slots::letter(state.from),
+                state.versions[state.from as usize],
+                slots::TRIES,
+                slots::letter(slot)
+            );
+        }
+    }
+    say!(
+        "helix-boot: slots: booting slot {} (version {}){}",
+        slots::letter(slot),
+        state.versions[slot as usize],
+        if slot != state.good { ", on trial" } else { "" }
+    );
+    // Its kernel, the file the installer made in one run (its length, the state's).
+    let length = state.kernels[slot as usize].bytes;
+    let mut fs: *mut c_void = ptr::null_mut();
+    let mut volume: *mut FileHandle = ptr::null_mut();
+    let mut file: *mut FileHandle = ptr::null_mut();
+    unsafe {
+        if (bs.handle_protocol)(device, &SIMPLE_FILE_SYSTEM, &mut fs) != SUCCESS
+            || ((*(fs as *mut FileSystem)).open_volume)(fs as *mut FileSystem, &mut volume) != SUCCESS
+            || ((*volume).open)(volume, &mut file, SLOT_KERNELS[slot as usize].as_ptr(), READ_ONLY, 0) != SUCCESS
+        {
+            fail("the slot's kernel is not on the boot partition");
+        }
+    }
+    let at = boot.pages(length.div_ceil(PAGE).max(1), LOADER_DATA);
+    let mut done = 0;
+    while done < length {
+        let mut n = (length - done) as usize;
+        if unsafe { ((*file).read)(file, &mut n, (at + done) as *mut u8) } != SUCCESS || n == 0 {
+            fail("the slot's kernel could not be read whole");
+        }
+        done += n as u64;
+    }
+    unsafe {
+        ((*file).close)(file);
+        ((*volume).close)(volume);
+    }
+    Some((unsafe { core::slice::from_raw_parts(at as *const u8, length as usize) }, slot as u64 + 1))
+}
+
 /// Reads every file of `\HELIX\PROGRAMS` on the partition helix-boot came from, whole, into
 /// pages of its own; says how many. No such folder is no files.
 fn read_programs(boot: &Loader, image: Handle, files: &mut [File; bi::MAX_FILES]) -> usize {
@@ -411,9 +546,16 @@ extern "efiapi" fn efi_main(image: Handle, system: *const SystemTable) -> Status
     // The firmware's watchdog resets the machine after 5 minutes in a boot application.
     unsafe { (bs.set_watchdog_timer)(0, 0, 0, ptr::null()) };
     say!("helix-boot: kernel of {} bytes inside", KERNEL.len());
+    // Hito N19: on a disk with two slots, the kernel of the slot the state chooses.
+    let (elf, slot) = match slot_kernel(&boot, image) {
+        Some((kernel, slot)) => {
+            say!("helix-boot: the slot's kernel, {} bytes", kernel.len());
+            (kernel, slot)
+        }
+        None => (KERNEL, 0),
+    };
 
     // --- The kernel's segments (an ELF64 executable for x86_64 at fixed addresses).
-    let elf = KERNEL;
     if elf.len() < 64 || elf[0..4] != *b"\x7fELF" || elf[4] != 2 || u16_at(elf, 16) != 2 || u16_at(elf, 18) != 0x3e {
         fail("the kernel is not an x86_64 ELF64 executable");
     }
@@ -550,6 +692,7 @@ extern "efiapi" fn efi_main(image: Handle, system: *const SystemTable) -> Status
         time,
         acpi: acpi_at,
         trampoline,
+        slot,
     };
     // The kernel's view of the stack and of this information: through PHYSICAL_OFFSET. A
     // function expects its stack 8 bytes off a 16-byte boundary (a return address on it).

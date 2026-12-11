@@ -332,6 +332,10 @@ pub struct Found {
     /// says can be used: (first sector, sectors).
     pub system: Option<(u64, u64)>,
     pub data: Option<(u64, u64)>,
+    /// N19: a second partition of Hélix's system type (slot B; `system` is slot A), and the boot
+    /// partition (the EFI system partition's type), where the slots' state and kernels are.
+    pub system2: Option<(u64, u64)>,
+    pub esp: Option<(u64, u64)>,
 }
 
 /// What `first` (the disk's first PROBE_SECTORS sectors, or all of a smaller disk) says of a disk
@@ -349,8 +353,14 @@ pub fn probe(first: &[u8], sectors: u64) -> Found {
         if !inside {
             continue;
         }
+        if e.kind == HELIX_SYSTEM && found.system.is_some() && found.system2.is_none() {
+            found.system2 = Some((e.first, e.sectors()));
+        }
         if e.kind == HELIX_SYSTEM && found.system.is_none() {
             found.system = Some((e.first, e.sectors()));
+        }
+        if e.kind == ESP && found.esp.is_none() {
+            found.esp = Some((e.first, e.sectors()));
         }
         if e.kind == HELIX_DATA && found.data.is_none() {
             found.data = Some((e.first, e.sectors()));
