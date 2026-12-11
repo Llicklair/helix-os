@@ -113,6 +113,17 @@ fn try_update(args: &[String], say: &mut dyn FnMut(&str)) -> Result<Option<u64>,
         slot_bytes: number("slot-bytes ").ok_or("the slots say no room")?,
         kernel_room: number("kernel-room ").ok_or("the slots say no room for a kernel")?,
     };
+    // The disks the kernel knows (it takes the proposal only of a free one it has listed): disk N's
+    // line, said.
+    let disks = fs::read_to_string("/dev/helix/disks").map_err(|e| format!("cannot list the disks: {e}"))?;
+    let line = disks
+        .lines()
+        .find(|l| l.split_whitespace().next() == Some(&n.to_string()))
+        .ok_or_else(|| format!("there is no disk {n}"))?;
+    if line.split_whitespace().nth(1) != Some("free") {
+        return Err(format!("disk {n} is not a free disk: {line}"));
+    }
+    say(&format!("helix-update: disk {n}: {line}"));
     say(&format!("helix-update: version {} runs from slot {booted}; asking the person", running.release));
     let id = propose_kind("update", n, &why)?;
     say(&format!("helix-update: proposal {id} pending"));
