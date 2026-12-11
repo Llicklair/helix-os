@@ -180,6 +180,7 @@ derecho.
 | N16 | Un driver de Linux, sin tocar, como proceso aislado bajo la ley y el sistema inmune (`8139cp.ko` de Ubuntu, con `linuxkpi`) | — |
 | N17 | Un driver de Windows, sin tocar, como proceso aislado bajo la ley y el sistema inmune (NetKVM de `virtio-win`, con `ndiskpi`) | — |
 | N18 | **La unificación**: un programa de Linux y uno de Windows, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, en el sistema sellado, y medidos frente a cada sistema original | — |
+| N19 | **Actualizar sin miedo** (el hito J de Hélix Live, en el núcleo propio): dos ranuras del sistema sellado, la versión nueva en la que no está en uso con la aprobación de la persona, y vuelta atrás sola si no arranca bien | — |
 
 Desde el 2026-11-07, a petición de Marcos, se construye primero y las tandas medidas se pasan
 juntas más adelante: drivers, servicios, una API y un servidor MCP, en
@@ -3956,6 +3957,49 @@ Windows con ventana sobre la red (W2 y J1 van aparte); el hardware de verdad.
 
 - **Falta**: N18.6 (la tanda de todo lo demás, que es también la W6 de N17) y la tanda medida de
   N18.7, con el Mac libre.
+
+## Hito N19 · actualizar sin miedo en el núcleo propio (fijado el 2026-12-11, antes de construirlo)
+
+Con N18 construido se acabó la hoja de ruta. Lo siguiente, a petición de Marcos el 2026-12-11, es lo
+que N14 dejó para después: los hitos J, K y M de Hélix Live (actualizar con dos ranuras y volver
+atrás, el arranque verificado con las claves de la persona y el rescate), que en Hélix Live hacían
+systemd y el núcleo Linux, y en el núcleo propio no existen. N19 es el J; el K y el M vendrán
+después, cada uno con sus criterios. Marcos acordó la propuesta tal cual, criterios incluidos.
+
+Hoy (I1, N14.7) el disco instalado tiene la partición de arranque, la del sistema sellado y la de
+datos, y el cargador lleva dentro el núcleo con el sello de ese sistema: una versión nueva es otro
+núcleo y otro sistema a la vez, y no hay dónde ponerla sin perder la que funciona.
+
+**Diseño**:
+- **El disco**: la partición de arranque, **Sistema A**, **Sistema B** (dos ranuras selladas, del
+  mismo tamaño) y **Datos**. El núcleo de cada ranura, con su sello, está en la partición de arranque
+  (`\HELIX\A`, `\HELIX\B`), junto a un fichero pequeño con el estado: qué ranura arrancar, los
+  intentos que le quedan y cuál es la buena.
+- **El cargador** elige la ranura por ese fichero y gasta un intento antes de arrancarla. El núcleo
+  reconoce su sistema por su sello: de las dos particiones, la que cuadra con él.
+- **Actualizar** (`helix-update`): una actualización llega en un disco (sin red, R9) con la versión,
+  la imagen sellada y el núcleo, y el SHA-256 de cada pieza. Con la aprobación de la persona (P1, como
+  instalar), la comprueba y la escribe en la ranura que no está en uso, con 3 intentos. No toca la
+  ranura en uso.
+- **Arrancar bien**: el arranque del sistema llega a la pantalla de entrada, con los servicios en
+  marcha y el sistema inmune vigilando con lo aprendido. Entonces el núcleo marca buena la ranura; si
+  no llega, se reinicia solo, y con los 3 intentos gastados el cargador vuelve a la buena.
+
+En QEMU con OVMF, sin red:
+
+| # | Criterio |
+|---|---|
+| N19.1 | **El disco.** La instalación deja la partición de arranque, Sistema A, Sistema B y Datos, y arranca de A con la versión 1 |
+| N19.2 | **Actualizar.** Aprobado por la persona, `helix-update` comprueba la versión 2 y la escribe en B, con 3 intentos, sin tocar A (su SHA-256, antes y después). El arranque siguiente es de B, con la versión 2 |
+| N19.3 | **Nada se pierde.** En la versión 2 el sistema inmune no vuelve a aprender, y siguen la persona, su contraseña y sus ficheros |
+| N19.4 | **La buena se queda.** La versión 2 arranca bien, queda marcada buena, y el arranque siguiente vuelve a ser de ella, sin contar |
+| N19.5 | **Vuelta atrás sola.** La versión 3 arranca, pero no bien (un servicio que necesita está roto). El equipo se reinicia solo, la intenta 3 veces y vuelve solo a la 2, que dice que la 3 no arrancó bien, en el puerto serie y en «Acerca de este equipo», sin perder nada de la persona |
+| N19.6 | **Solo lo comprobado.** Una actualización con una pieza cambiada (su SHA-256 no cuadra), una que no es más nueva y una que la persona no aprobó se rechazan, sin escribir nada |
+| N19.7 | **Lo demás, igual.** N11 (el sello), N14 (el primer arranque, instalar, apagar) y los demás arranques siguen pasando |
+
+**Lo que N19 no cubre, y se dice**: quién hizo la actualización (firmarla con las claves de la persona
+es N20, el hito K); actualizar el propio cargador; bajar las actualizaciones (llegan en un disco); un
+fallo antes de que corra el núcleo.
 
 ## Mejora 13 · varios núcleos de la CPU, con un cerrojo grande (fijada el 2026-11-06, antes de escribir el código)
 
