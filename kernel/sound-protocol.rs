@@ -10,18 +10,32 @@
 //
 // What the device does (its parameters, prepare, start, stop): the kernel's commands, on the
 // driver's control channel (its third capability), each answered with DONE.
+//
+// G2 (docs/ampliacion.md): recording. A driver whose device has an input stream says so with
+// READY_IN after its READY, and shares SHARED_PAGES_CAPTURE pages instead: after the playback
+// buffer, the capture buffer. Each command says its stream (`Command::capture`). The driver hands
+// the device the capture buffer's periods, and tells the kernel in a CAPTURED message how many
+// bytes came; the kernel says in the control page how far it has read (TAKEN), and the driver
+// hands a period again only once it has been read. A driver without one (hda) changes nothing.
 
 /// The buffer: 64 KiB at most.
 pub const BUFFER_PAGES: u64 = 16;
 pub const BUFFER_MAX: usize = BUFFER_PAGES as usize * 4096;
 /// What the driver shares with the kernel: the control page, then the buffer.
 pub const SHARED_PAGES: u64 = 1 + BUFFER_PAGES;
+/// G2: with an input stream, the capture buffer after the playback one.
+pub const SHARED_PAGES_CAPTURE: u64 = 1 + 2 * BUFFER_PAGES;
+/// G2: the capture buffer's first page, among the shared ones.
+pub const CAPTURE_FIRST: usize = 1 + BUFFER_PAGES as usize;
 
 /// The control page.
 pub mod control {
     /// The kernel to the driver, a u64: bytes of the stream given since the last PREPARE, always
     /// whole periods (DRAIN completes the last one with silence). Written after the samples.
     pub const GIVEN: usize = 0;
+    /// G2, the kernel to the driver, a u64: bytes of the capture stream the kernel has read since
+    /// the last PREPARE of it. The driver hands the device a period again only once it is read.
+    pub const TAKEN: usize = 8;
 }
 
 pub mod kind {
@@ -32,6 +46,11 @@ pub mod kind {
     pub const DONE: u8 = 2;
     /// The driver to the kernel: bytes the device has played since a PREPARE (its tag).
     pub const PLAYED: u8 = 3;
+    /// G2, the driver to the kernel: bytes the device has captured since a PREPARE of the capture
+    /// stream (its tag), in the capture buffer.
+    pub const CAPTURED: u8 = 4;
+    /// G2, the driver to the kernel, after READY: what its input stream can do (as READY says).
+    pub const READY_IN: u8 = 5;
     /// The kernel to the driver: the stream's parameters (VIRTIO_SND_R_PCM_SET_PARAMS).
     pub const SET_PARAMS: u8 = 10;
     /// Releases what the device still holds if it was started since, then prepares the stream;
@@ -73,6 +92,8 @@ pub struct Command {
     pub channels: u8,
     pub format: u8,
     pub rate: u8,
+    /// G2: for the capture stream (byte 19, which was 0: playback).
+    pub capture: bool,
 }
 
 fn word32(b: &[u8], at: usize) -> u32 {
@@ -98,8 +119,16 @@ pub fn ready(info: &Info) -> [u8; 32] {
     m[25] = info.channels_max;
     m
 }
+/// G2: READY_IN, what the input stream can do.
+pub fn ready_in(info: &Info) -> [u8; 32] {
+    let mut m = ready(info);
+    m[0] = kind::READY_IN;
+    m
+}
+
+/// What a READY or a READY_IN says.
 pub fn read_ready(m: &[u8]) -> Option<Info> {
-    (m.len() >= 32 && m[0] == kind::READY).then(|| Info {
+    (m.len() >= 32 && (m[0] == kind::READY || m[0] == kind::READY_IN)).then(|| Info {
         stream: word32(m, 4),
         formats: word64(m, 8),
         rates: word64(m, 16),
@@ -132,6 +161,17 @@ pub fn read_played(m: &[u8]) -> Option<(u32, u64)> {
     (m.len() >= 16 && m[0] == kind::PLAYED).then(|| (word32(m, 4), word64(m, 8)))
 }
 
+/// G2: CAPTURED, bytes captured since the capture stream's PREPARE (its tag).
+pub fn captured(prepare: u32, bytes: u64) -> [u8; 16] {
+    let mut m = played(prepare, bytes);
+    m[0] = kind::CAPTURED;
+    m
+}
+/// (the PREPARE's tag, bytes)
+pub fn read_captured(m: &[u8]) -> Option<(u32, u64)> {
+    (m.len() >= 16 && m[0] == kind::CAPTURED).then(|| (word32(m, 4), word64(m, 8)))
+}
+
 impl Command {
     pub fn encode(&self) -> [u8; 20] {
         let mut m = [0u8; 20];
@@ -142,6 +182,7 @@ impl Command {
         m[16] = self.channels;
         m[17] = self.format;
         m[18] = self.rate;
+        m[19] = self.capture as u8;
         m
     }
     pub fn decode(m: &[u8]) -> Option<Command> {
@@ -153,6 +194,7 @@ impl Command {
             channels: m[16],
             format: m[17],
             rate: m[18],
+            capture: m[19] == 1,
         })
     }
 }

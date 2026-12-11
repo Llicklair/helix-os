@@ -120,7 +120,8 @@ pub(crate) enum What {
     /// /dev/input/eventN: a keyboard's or a mouse's events, as Linux's evdev (input.rs).
     Event(usize),
     /// /dev/snd/pcmC0D0p: ALSA's device to play sound (sound.rs, ampliacion.md D4).
-    Sound,
+    /// G2: and /dev/snd/pcmC0D0c, to record: its direction (sound::PLAYBACK, sound::CAPTURE).
+    Sound(usize),
     /// /dev/helix/proposals (person.rs, ampliacion.md P1): what reading it gives (every
     /// proposal when it was opened, or the last one this descriptor made), and how much was read.
     Proposals(RefCell<(Vec<u8>, usize)>),
@@ -180,7 +181,7 @@ impl Drop for Open {
             What::Disk { handle, .. } => storage::close_handle(*handle),
             What::Reads(pipe) => pipe.borrow_mut().close_reader(),
             What::Writes(pipe) => pipe.borrow_mut().close_writer(),
-            What::Sound => crate::sound::close(),
+            What::Sound(dir) => crate::sound::close(*dir),
             What::PtyMaster(t) => crate::tty::close_master(t),
             What::PtySlave(t) => crate::tty::close_slave(t),
             _ => {}
@@ -1240,8 +1241,9 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
             }
             // ampliacion.md, D4: ALSA's calls, to play sound. They may wait (for the device, for
             // room in the buffer, for the end of a drain) and are made again.
-            (Some(open), _) if matches!(open.what, What::Sound) => {
-                let step = crate::sound::ioctl(id, b, c, open.nonblocking.get(), p.written);
+            (Some(open), _) if matches!(open.what, What::Sound(_)) => {
+                let dir = if let What::Sound(d) = open.what { d } else { crate::sound::PLAYBACK };
+                let step = crate::sound::ioctl(dir, id, b, c, open.nonblocking.get(), p.written);
                 if let Step::Done(_) = step {
                     p.written = 0;
                 }
@@ -2720,18 +2722,24 @@ fn open_path(p: &mut Task, id: u64, program: &'static str, full: Vec<u8>, folder
         return Step::Done(fd as i64);
     }
     // ampliacion.md, D4: ALSA's device to play, one at a time: a second open with O_NONBLOCK
-    // gives EBUSY, and without it waits for the first to close it, as snd_pcm_open.
-    if full == b"/dev/snd/pcmC0D0p" && crate::sound::present() {
+    // gives EBUSY, and without it waits for the first to close it, as snd_pcm_open. G2: and the
+    // one to record, if the card has an input stream.
+    let pcm = match full.as_slice() {
+        b"/dev/snd/pcmC0D0p" => Some(crate::sound::PLAYBACK),
+        b"/dev/snd/pcmC0D0c" => Some(crate::sound::CAPTURE),
+        _ => None,
+    };
+    if let Some(dir) = pcm.filter(|&d| crate::sound::present(d)) {
         if p.free_fd(0).is_none() {
             return Step::Done(-EMFILE);
         }
-        match crate::sound::open(id, flags & O_NONBLOCK != 0) {
+        match crate::sound::open(dir, id, flags & O_NONBLOCK != 0) {
             Err(e) => return Step::Done(e),
             Ok(false) => return Step::Block,
             Ok(true) => {}
         }
         let fd = p.free_fd(0).expect("checked above");
-        let open = Open::new(What::Sound);
+        let open = Open::new(What::Sound(dir));
         open.nonblocking.set(flags & O_NONBLOCK != 0);
         p.put(fd, Fd { open, cloexec: flags & O_CLOEXEC != 0 });
         return Step::Done(fd as i64);
@@ -3224,10 +3232,11 @@ fn fstat(p: &mut Task, id: u64, fd: u64, at: u64) -> Step {
         st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
         return Step::Done(if copy_to_user(at, &st) { 0 } else { -EFAULT });
     }
-    if let What::Framebuffer | What::Event(_) | What::Sound | What::PtyMaster(_) | What::PtySlave(_) = what {
+    if let What::Framebuffer | What::Event(_) | What::Sound(_) | What::PtyMaster(_) | What::PtySlave(_) = what {
         let rdev: u64 = match what {
             What::Event(n) => 13 << 8 | (64 + *n as u64),
-            What::Sound => 116 << 8 | 16,
+            // ALSA's minors: pcmC0D0p 16, pcmC0D0c 24.
+            What::Sound(dir) => 116 << 8 | if *dir == crate::sound::CAPTURE { 24 } else { 16 },
             What::PtyMaster(_) => 5 << 8 | 2,
             What::PtySlave(t) => 136 << 8 | t.borrow().number as u64,
             _ => 29 << 8,
@@ -3940,7 +3949,7 @@ fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
         // ampliacion.md, B1: POLLPRI when its console came to the front or went behind.
         Some(What::Framebuffer) => events & 5 | if crate::consoles::changed(p.pid) { events & 2 } else { 0 },
         // ampliacion.md, D4: POLLOUT with room in the buffer, POLLERR when it ran dry.
-        Some(What::Sound) => crate::sound::poll(events),
+        Some(What::Sound(dir)) => crate::sound::poll(*dir, events),
         Some(What::PtyMaster(t)) => crate::tty::poll(t, true, events),
         Some(What::PtySlave(t)) => crate::tty::poll(t, false, events),
         Some(What::Made(..) | What::MadeFolder(_) | What::Random | What::Proposals(_)) => events & 5,
@@ -4448,7 +4457,7 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
                 | What::Framebuffer
                 | What::Counter(_)
                 | What::Random
-                | What::Sound
+                | What::Sound(_)
                 | What::Proposals(_)
                 | What::PtyMaster(_)
                 | What::PtySlave(_) => {
