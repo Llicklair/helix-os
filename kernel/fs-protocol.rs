@@ -109,7 +109,8 @@ pub mod op {
     pub const SYMLINK: u8 = 19;
     /// Where the link at the path points: in the slot's data; its length.
     pub const READLINK: u8 = 20;
-    /// The permissions become `position`: the handle's (with no path) or the path's.
+    /// The permissions become `position`: the handle's (with no path) or the path's (C3: with
+    /// `length` 1, its last link not followed: NOT_SUPPORTED if it is one, as Linux's).
     pub const CHMOD: u8 = 21;
     /// A socket's name at the path (bind of an AF_UNIX socket), with `position` as its
     /// permissions; its attributes, at the slot's start. With `length` 1 (F2), a named pipe's
@@ -355,6 +356,8 @@ pub mod error {
     pub const CONFINED: i64 = -1013;
     /// U1: what only root could do (EPERM), which nobody is.
     pub const NOT_PERMITTED: i64 = -1;
+    /// C3: what the file system does not do (fchmodat2 of a link).
+    pub const NOT_SUPPORTED: i64 = -95;
 }
 
 #[derive(Clone, Copy)]

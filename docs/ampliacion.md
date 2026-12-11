@@ -2497,8 +2497,46 @@ lo que los programas pidieron.
 | T3 | Las fechas de los ficheros: cada uno las suyas, y `utimensat` las cambia | construida, sin probar en una máquina (2026-12-11) |
 | K3 | `fork` con copia al escribir: las páginas se copian cuando alguien escribe, no al hacer el hijo | construida, sin probar en una máquina (2026-12-11) |
 | N2 | IPv6 en la pila de red: N2a, la capa IPv6 de la pila; N2b, UDP, TCP y los sockets `AF_INET6` | N2a construida y probada en el anfitrión (2026-12-11); N2b propuesta |
-| C3 | Las llamadas de Linux que aún faltan (`preadv`, `pwritev`, `getcpu`, `personality`...) | propuesta |
+| C3 | Las llamadas de Linux que aún faltan (`preadv`, `pwritev`, `getcpu`, `personality`...) | construida, sin probar en una máquina (2026-12-11) |
 | V2 | virtio-gpu: la pantalla con su driver (resolución, cursor) | propuesta |
+
+## C3 · Las llamadas que faltaban (construida el 2026-12-11, antes de fijar su prueba)
+
+Un repaso de las llamadas de Linux que la personalidad aún no tenía y que usan programas de
+verdad. Se descartaron las de depuración (`ptrace`, `process_vm_readv`), `io_uring` y `seccomp`,
+que son piezas aparte. Lo que se hizo, todo en `linux.rs`:
+- **Lecturas y escrituras**:
+  - `preadv` y `pwritev`, en un desplazamiento;
+  - `preadv2` y `pwritev2`: con -1 son `readv` y `writev`; sus banderas `RWF_*` se aceptan, y las
+    que Linux no tiene dan `EOPNOTSUPP`.
+- **Ficheros**:
+  - `sync_file_range`: lo escrito llega al disco con su commit, como con `fsync`;
+  - `readahead`: no hace nada que se note, como en un sistema de ficheros en memoria;
+  - `fchmodat2`, el de la glibc 2.39 para `chmod -h`. `fs` no sigue el último enlace con `CHMOD` y
+    `length` 1, y a un enlace le da `EOPNOTSUPP`, como Linux.
+- **El proceso**:
+  - `getcpu`: la CPU en que corre, y el nodo 0;
+  - `personality`: se guarda y se dice, sin cambiar nada (`setarch` y `gdb` la ponen);
+  - `ioprio_get` e `ioprio_set`: todos son `IOPRIO_CLASS_BE` 4, la de Linux; la clase pedida se
+    toma sin efecto, y tiempo real pide una capacidad que nadie tiene;
+  - `sched_getattr` y `sched_setattr`: `SCHED_OTHER` (también `BATCH` e `IDLE`); las de tiempo
+    real, `EPERM`;
+  - `vhangup`: `EPERM`.
+- **`membarrier`**, que usan los JIT (.NET, Java) y liburcu:
+  - las órdenes globales y privadas, con su registro previo como en Linux;
+  - la barrera es un vaciado de TLB a cada CPU que corre el proceso, cuya interrupción serializa
+    (`tlb.rs`).
+- **NUMA**: `get_mempolicy`, `set_mempolicy` y `mbind`, con un solo nodo y `MPOL_DEFAULT`
+  (Java y .NET los piden al arrancar).
+- **`epoll_pwait2`**: `epoll_pwait` con un `timespec`, que se lee solo la primera vez, como el
+  límite de `epoll_pwait`.
+- **N4.3**: `linux-check odd` sabe que 441 y 452 existen ya.
+
+**Cómo se probará** (la propuesta): un modo de `linux-check` con cada llamada contra Linux
+(`ONLY=BOTH PIECE=C3`): sus resultados y errores, no sus tiempos.
+
+**Al construirlo**: el núcleo, `fs` y `linux-check` compilan, y clippy no dice nada del código
+nuevo. Nada se ha arrancado.
 
 ## N2a · IPv6 en la pila (construida el 2026-12-11, antes de fijar su prueba)
 

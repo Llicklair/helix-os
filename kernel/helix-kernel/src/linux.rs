@@ -274,6 +274,8 @@ pub struct Process {
     pub creds: crate::users::Credentials,
     /// C2: the CPU's time it has had, and its children's.
     pub cpu: Cpu,
+    /// C3: its execution domain (personality(2)): kept and told, changing nothing here.
+    pub personality: u32,
 }
 
 /// C2 (docs/ampliacion.md): a process's CPU time, in timer ticks (`sched::tick` counts them, as
@@ -446,6 +448,7 @@ impl Task {
             stop: StopState::default(),
             creds: Default::default(),
             cpu: Cpu::default(),
+            personality: 0,
         };
         process.start_image(program_end, stack_low);
         Task::of(Rc::new(UnsafeCell::new(process)), Mask::new())
@@ -511,6 +514,7 @@ impl Task {
             stop: StopState::default(),
             creds: p.creds,
             cpu: Cpu::default(),
+            personality: p.personality,
         };
         Task::of(Rc::new(UnsafeCell::new(process)), self.signals.forked())
     }
@@ -750,6 +754,26 @@ const RENAMEAT: u64 = 264;
 const SYMLINKAT: u64 = 266;
 const FCHMODAT: u64 = 268;
 const UTIMENSAT: u64 = 280;
+// C3 (docs/ampliacion.md): what was left of Linux's calls.
+const PREADV: u64 = 295;
+const PWRITEV: u64 = 296;
+const PREADV2: u64 = 327;
+const PWRITEV2: u64 = 328;
+const GETCPU: u64 = 309;
+const PERSONALITY: u64 = 135;
+const SYNC_FILE_RANGE: u64 = 277;
+const READAHEAD: u64 = 187;
+const IOPRIO_SET: u64 = 251;
+const IOPRIO_GET: u64 = 252;
+const SCHED_SETATTR: u64 = 314;
+const SCHED_GETATTR: u64 = 315;
+const MEMBARRIER: u64 = 324;
+const MBIND: u64 = 237;
+const SET_MEMPOLICY: u64 = 238;
+const GET_MEMPOLICY: u64 = 239;
+const VHANGUP: u64 = 153;
+const EPOLL_PWAIT2: u64 = 441;
+const FCHMODAT2: u64 = 452;
 // T3: the older ways to set a file's dates.
 const UTIME: u64 = 132;
 const UTIMES: u64 = 235;
@@ -1100,6 +1124,26 @@ pub const IMPLEMENTED: &[u64] = &[
     UTIME,
     UTIMES,
     FUTIMESAT,
+    // C3: what was left.
+    PREADV,
+    PWRITEV,
+    PREADV2,
+    PWRITEV2,
+    GETCPU,
+    PERSONALITY,
+    SYNC_FILE_RANGE,
+    READAHEAD,
+    IOPRIO_SET,
+    IOPRIO_GET,
+    SCHED_SETATTR,
+    SCHED_GETATTR,
+    MEMBARRIER,
+    MBIND,
+    SET_MEMPOLICY,
+    GET_MEMPOLICY,
+    VHANGUP,
+    EPOLL_PWAIT2,
+    FCHMODAT2,
     // S3: copies in the kernel.
     SENDFILE,
     SPLICE,
@@ -1300,7 +1344,8 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         | CHMOD | FCHMOD | MKDIRAT | UNLINKAT | RENAMEAT | SYMLINKAT | FCHMODAT | UTIMENSAT | RENAMEAT2 | SYNC
         | SYNCFS | MEMFD_CREATE | FALLOCATE | STATX | STATFS | CHOWN | FCHOWN | LCHOWN | FCHOWNAT | SETXATTR
         | LSETXATTR | GETXATTR | LGETXATTR | LISTXATTR | LLISTXATTR | REMOVEXATTR | LREMOVEXATTR | MKNOD | MKNODAT
-        | LINK | LINKAT | SENDFILE | SPLICE | TEE | COPY_FILE_RANGE | UTIME | UTIMES | FUTIMESAT => {
+        | LINK | LINKAT | SENDFILE | SPLICE | TEE | COPY_FILE_RANGE | UTIME | UTIMES | FUTIMESAT | PREADV | PWRITEV
+        | PREADV2 | PWRITEV2 | SYNC_FILE_RANGE | READAHEAD | FCHMODAT2 => {
             let step = files(p, id, name, nr, f);
             return finish(p, frame, step);
         }
@@ -1361,7 +1406,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         }
         EPOLL_CREATE | EPOLL_CREATE1 => epoll_create(p, nr, a),
         EPOLL_CTL => epoll_ctl(p, a, b, c, d),
-        EPOLL_WAIT | EPOLL_PWAIT => return epoll_wait(p, frame, nr),
+        EPOLL_WAIT | EPOLL_PWAIT | EPOLL_PWAIT2 => return epoll_wait(p, frame, nr),
         IOCTL => match (p.file(a), b) {
             (None, _) => -EBADF,
             // FIONBIO: O_NONBLOCK, as fcntl's F_SETFL (hito N9: Rust's standard library sets it
@@ -1479,6 +1524,39 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
             Ok(pid) => return signals::kill(frame, id, pid, b),
             Err(e) => e,
         },
+        // C3: what was left of Linux's calls.
+        GETCPU => {
+            let cpu: u32 = crate::arch::without_interrupts(|| crate::smp::this().index);
+            if (a != 0 && !copy_to_user(a, &cpu.to_le_bytes())) || (b != 0 && !copy_to_user(b, &0u32.to_le_bytes())) {
+                -EFAULT
+            } else {
+                0
+            }
+        }
+        PERSONALITY => {
+            let old = p.personality;
+            if a as u32 != u32::MAX {
+                p.personality = a as u32;
+            }
+            old as i64
+        }
+        IOPRIO_GET | IOPRIO_SET if !(1..=3).contains(&a) => -EINVAL,
+        // Every process is IOPRIO_CLASS_BE, level 4 (Linux's IOPRIO_DEFAULT); the scheduler has no
+        // classes of input and output, so a class asked for is taken and changes nothing. RT
+        // needs a capability nobody has.
+        IOPRIO_GET => (2 << 13) | 4,
+        IOPRIO_SET if c >> 13 > 3 || c & 0x1fff >= 8 => -EINVAL,
+        IOPRIO_SET if c >> 13 == 1 => -EPERM,
+        IOPRIO_SET => 0,
+        SCHED_GETATTR => sched_getattr(p, a, b, c, d),
+        SCHED_SETATTR => sched_setattr(p, a, b, c),
+        MEMBARRIER => membarrier(p, a, b),
+        GET_MEMPOLICY => get_mempolicy(a, b, c, f.r8),
+        SET_MEMPOLICY if (a & !(0b111 << 13)) > 6 => -EINVAL,
+        SET_MEMPOLICY => 0,
+        MBIND if a % PAGE != 0 || (c & !(0b111 << 13)) > 6 => -EINVAL,
+        MBIND => 0,        // one node: every policy keeps memory where it is
+        VHANGUP => -EPERM, // CAP_SYS_TTY_CONFIG
         // I2: inotify.
         INOTIFY_INIT => crate::inotify::init(p, 0),
         INOTIFY_INIT1 => crate::inotify::init(p, a),
@@ -3806,6 +3884,54 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
             Some(_) => Step::Done(0), // a pipe, a socket: nothing to keep
             None => Step::Done(-EBADF),
         },
+        // C3: what was left of Linux's calls.
+        PREADV | PREADV2 if (d as i64) < -1 || (nr == PREADV && (d as i64) < 0) => Step::Done(-EINVAL),
+        PREADV2 | PWRITEV2 if f.r9 & !0x1f != 0 => Step::Done(-EOPNOTSUPP),
+        PREADV | PREADV2 => match iovecs(b, c) {
+            Ok(v) => read(p, id, a, &v, ((d as i64) >= 0).then_some(d)),
+            Err(e) => Step::Done(e),
+        },
+        PWRITEV | PWRITEV2 if (d as i64) < -1 || (nr == PWRITEV && (d as i64) < 0) => Step::Done(-EINVAL),
+        PWRITEV2 if d as i64 == -1 => match iovecs(b, c) {
+            Ok(v) => write(p, id, a, &v),
+            Err(e) => Step::Done(e),
+        },
+        PWRITEV | PWRITEV2 => match (iovecs(b, c), p.what(a)) {
+            (Err(e), _) => Step::Done(e),
+            (Ok(_), None) => Step::Done(-EBADF),
+            (Ok(_), Some(What::Disk { access: 0, .. })) => Step::Done(-EBADF),
+            (Ok(_), Some(What::Disk { directory: true, .. })) => Step::Done(-EISDIR),
+            (Ok(v), Some(What::Disk { handle, path, .. })) => {
+                let (handle, path) = (*handle, path.clone());
+                modified(write_disk(p, id, handle, &v, Some(d)), &path)
+            }
+            (Ok(_), Some(_)) => Step::Done(-ESPIPE),
+        },
+        SYNC_FILE_RANGE if (b as i64) < 0 || (c as i64) < 0 || d & !7 != 0 => Step::Done(-EINVAL),
+        SYNC_FILE_RANGE => Step::Done(match p.what(a) {
+            Some(What::Disk { .. }) => 0, // what is written reaches the disk with its commit
+            Some(What::Reads(_) | What::Writes(_) | What::Fifo(_)) => -ESPIPE,
+            Some(_) => -EINVAL,
+            None => -EBADF,
+        }),
+        READAHEAD => Step::Done(match p.what(a) {
+            Some(What::Disk { directory: false, .. }) => 0,
+            Some(_) => -EINVAL,
+            None => -EBADF,
+        }),
+        FCHMODAT2 if f.r10 & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 => Step::Done(-EINVAL),
+        FCHMODAT2 if f.r10 & AT_EMPTY_PATH != 0 && path(b).is_ok_and(|n| n.is_empty()) => match p.what(a) {
+            Some(What::Disk { handle, path, directory, .. }) => {
+                let (handle, path, folder) = (*handle, path.clone(), *directory);
+                attrib(done(p, id, request(op::CHMOD, handle, c & 0o7777, 0), None), &path, folder)
+            }
+            Some(_) => Step::Done(0),
+            None => Step::Done(-EBADF),
+        },
+        FCHMODAT2 => {
+            let nofollow = (f.r10 & AT_SYMLINK_NOFOLLOW != 0) as u64;
+            on_path(p, id, program, a, b, request(op::CHMOD, 0, c & 0o7777, nofollow))
+        }
         // S3: copies in the kernel.
         SENDFILE => crate::copy::sendfile(p, id, a, b, c, d),
         SPLICE => crate::copy::splice(p, id, (a, b), (c, d), f.r8, f.r9),
@@ -3849,6 +3975,102 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
         }
         _ => Step::Done(-ENOSYS),
     }
+}
+
+/// C3: sched_getattr(pid, attr, size, flags): SCHED_OTHER, as every thread is (struct sched_attr,
+/// its first VER1 56 bytes).
+fn sched_getattr(p: &Task, pid: u64, at: u64, size: u64, flags: u64) -> i64 {
+    if flags != 0 || (pid as i64) < 0 || size < 48 {
+        return -EINVAL;
+    }
+    if pid != 0 && pid != p.pid && sched::linux_of(pid).is_none() {
+        return -ESRCH;
+    }
+    let n = size.min(56) as usize;
+    let mut attr = [0u8; 56];
+    attr[..4].copy_from_slice(&(n as u32).to_le_bytes());
+    attr[52..56].copy_from_slice(&1024u32.to_le_bytes()); // sched_util_max
+    if copy_to_user(at, &attr[..n]) { 0 } else { -EFAULT }
+}
+
+/// C3: sched_setattr(pid, attr, flags): SCHED_OTHER, SCHED_BATCH and SCHED_IDLE are taken (the
+/// scheduler treats all alike); the real-time ones need a capability nobody has.
+fn sched_setattr(p: &Task, pid: u64, at: u64, flags: u64) -> i64 {
+    if flags != 0 || (pid as i64) < 0 {
+        return -EINVAL;
+    }
+    if pid != 0 && pid != p.pid && sched::linux_of(pid).is_none() {
+        return -ESRCH;
+    }
+    let mut head = [0u8; 8];
+    if !copy_from_user(at, &mut head) {
+        return -EFAULT;
+    }
+    let size = u32::from_le_bytes(head[..4].try_into().unwrap());
+    if size != 0 && size < 48 {
+        return -7; // E2BIG
+    }
+    match u32::from_le_bytes(head[4..].try_into().unwrap()) {
+        0 | 3 | 5 => 0,
+        1 | 2 | 6 => -EPERM,
+        _ => -EINVAL,
+    }
+}
+
+/// C3: membarrier(cmd, flags): each thread of the process that runs on another CPU now goes
+/// through a barrier before the call returns: a flush of its CPU's TLB (tlb.rs), whose interrupt
+/// is a serializing one. The private commands need their registration first, as Linux's.
+fn membarrier(p: &Task, cmd: u64, flags: u64) -> i64 {
+    use crate::arch::Global;
+    use alloc::collections::BTreeMap;
+    static REGISTERED: Global<BTreeMap<u64, u64>> = Global::new(BTreeMap::new());
+    let registered = unsafe { &mut *REGISTERED.get() };
+    registered.retain(|&pid, _| sched::linux_of(pid).is_some());
+    const SUPPORTED: u64 = 1 | 2 | 4 | 8 | 16 | 32 | 64;
+    if flags != 0 {
+        return -EINVAL;
+    }
+    let mine = registered.get(&p.pid).copied().unwrap_or(0);
+    match cmd {
+        0 => return SUPPORTED as i64,
+        512 => return mine as i64, // MEMBARRIER_CMD_GET_REGISTRATIONS
+        4 | 16 | 64 => {
+            *registered.entry(p.pid).or_default() |= cmd;
+            return 0;
+        }
+        8 if mine & 16 == 0 => return -EPERM,
+        32 if mine & 64 == 0 => return -EPERM,
+        2 if mine & 4 == 0 => return -EPERM,
+        1 | 2 | 8 | 32 => {}
+        _ => return -EINVAL,
+    }
+    if crate::tlb::remote(p.root) {
+        crate::tlb::changed(p.root);
+    }
+    0
+}
+
+/// C3: get_mempolicy(mode, nodemask, maxnode, addr, flags): one node, 0, and MPOL_DEFAULT.
+fn get_mempolicy(mode: u64, mask: u64, maxnode: u64, flags: u64) -> i64 {
+    // MPOL_F_NODE (1) asks for the node instead of the mode: 0 either way.
+    const MPOL_F_MEMS_ALLOWED: u64 = 4;
+    if flags & !7 != 0 {
+        return -EINVAL;
+    }
+    if mode != 0 && !copy_to_user(mode, &0i32.to_le_bytes()) {
+        return -EFAULT;
+    }
+    if mask != 0 && maxnode > 0 {
+        let words = maxnode.div_ceil(64) as usize;
+        let mut bits = vec![0u8; words * 8];
+        if flags & MPOL_F_MEMS_ALLOWED != 0 {
+            bits[0] = 1;
+        }
+        if !copy_to_user(mask, &bits) {
+            return -EFAULT;
+        }
+    }
+    0
 }
 
 /// T3: utimensat's two timespecs at `at` (none: both now), as (seconds, nanoseconds), checked.
@@ -4747,12 +4969,38 @@ fn epoll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
     let Some(open) = p.file(epfd) else { return signals::done(frame, -EBADF) };
     let What::Epoll(epoll) = &open.what else { return signals::done(frame, -EINVAL) };
     let now = TICKS.load(Ordering::Relaxed);
-    let masked = nr == EPOLL_PWAIT && f.r8 != 0;
+    let masked = (nr == EPOLL_PWAIT || nr == EPOLL_PWAIT2) && f.r8 != 0;
     let until = match p.poll_until {
         Some(until) => until,
         None => {
-            let ms = f.r10 as i32;
-            let until = (ms >= 0).then(|| now + (ms as u64 * 1_000_000).div_ceil(NS_PER_TICK));
+            let until = if nr == EPOLL_PWAIT2 {
+                // C3: a timespec (none: no limit), read only this first time.
+                match f.r10 {
+                    0 => None,
+                    at => {
+                        let mut ts = [0u8; 16];
+                        if !copy_from_user(at, &mut ts) {
+                            return signals::done(frame, -EFAULT);
+                        }
+                        let (s, ns) = (
+                            i64::from_le_bytes(ts[..8].try_into().unwrap()),
+                            i64::from_le_bytes(ts[8..].try_into().unwrap()),
+                        );
+                        if s < 0 || !(0..1_000_000_000).contains(&ns) {
+                            return signals::done(frame, -EINVAL);
+                        }
+                        Some(
+                            now + (s as u64)
+                                .saturating_mul(1_000_000_000)
+                                .saturating_add(ns as u64)
+                                .div_ceil(NS_PER_TICK),
+                        )
+                    }
+                }
+            } else {
+                let ms = f.r10 as i32;
+                (ms >= 0).then(|| now + (ms as u64 * 1_000_000).div_ceil(NS_PER_TICK))
+            };
             if masked {
                 if f.r9 != 8 {
                     return signals::done(frame, -EINVAL);

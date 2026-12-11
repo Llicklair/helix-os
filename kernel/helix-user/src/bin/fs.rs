@@ -2140,8 +2140,15 @@ impl Server {
                         Err(e) => Err(e),
                     }
                 } else {
-                    self.resolve(&path, true)
-                        .and_then(|found| self.may_own(found.node))
+                    // C3: fchmodat2's AT_SYMLINK_NOFOLLOW (length 1): a link's permissions, never.
+                    let nofollow = r.op == op::CHMOD && r.length == 1;
+                    self.resolve(&path, !nofollow)
+                        .and_then(|found| {
+                            if nofollow && self.is_symlink(found.node) {
+                                return Err(error::NOT_SUPPORTED);
+                            }
+                            self.may_own(found.node)
+                        })
                         .and_then(|_| self.upper_of_path(&path))
                 };
                 id.and_then(|id| {
