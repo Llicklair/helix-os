@@ -64,6 +64,8 @@ const SA_RESETHAND: u64 = 0x8000_0000;
 pub const SI_USER: i32 = 0;
 pub const SI_TKILL: i32 = -6;
 pub const SI_KERNEL: i32 = 0x80;
+/// T2: sent by a POSIX timer that ran out (timer_create).
+pub const SI_TIMER: i32 = -2;
 pub const CLD_EXITED: i32 = 1;
 pub const CLD_KILLED: i32 = 2;
 pub const CLD_STOPPED: i32 = 5;
@@ -99,6 +101,9 @@ pub struct Info {
     pub code: i32,
     pub pid: u32,
     pub status: i32,
+    /// T2: a timer's sigval (sigev_value), with SI_TIMER: then `pid` is the timer and `status`
+    /// its overruns.
+    pub value: u64,
 }
 
 /// A process's signals: their actions, and what is pending for the process (kill).
@@ -278,6 +283,23 @@ fn settle(t: &mut Task) {
     }
 }
 
+/// T2: a timer ran out again (`by` times) while its last signal is still pending (for thread
+/// `tid`, or for its process): that signal counts them as overruns (si_overrun), and no other is
+/// sent. Whether it was so.
+pub fn overran(tid: u64, thread: bool, sig: u8, timer: u32, by: i32) -> bool {
+    let Some(t) = sched::linux_of(tid) else { return false };
+    let (pending, info) = if thread {
+        (t.signals.pending, &mut t.signals.info[sig as usize - 1])
+    } else {
+        (t.actions.pending, &mut t.actions.info[sig as usize - 1])
+    };
+    if pending & bit(sig) == 0 || info.code != SI_TIMER || info.pid != timer {
+        return false;
+    }
+    info.status = info.status.saturating_add(by);
+    true
+}
+
 /// Takes `sig` off what thread `t` has pending (its own first, as Linux): what came with it.
 fn dequeue(t: &mut Task, sig: u8) -> Info {
     if t.signals.pending & bit(sig) != 0 {
@@ -328,7 +350,7 @@ pub fn ignores_or_blocks(t: &Task, sig: u8) -> bool {
 pub fn send_kernel(pid: u64, sig: u8) {
     if let Some(t) = sched::linux_of(pid).filter(|t| t.pid == pid) {
         let pid = t.pid;
-        if let Some(taker) = send_process(pid, sig, Info { code: SI_KERNEL, pid: 0, status: 0 }) {
+        if let Some(taker) = send_process(pid, sig, Info { code: SI_KERNEL, pid: 0, status: 0, value: 0 }) {
             sched::interrupt(taker);
         }
     }
@@ -352,7 +374,7 @@ pub fn send_group(pgid: u64, sig: u8) {
 fn tell_parent(pid: u64, parent: u64, code: i32, sig: u8) {
     let Some(pp) = sched::linux_of(parent).filter(|_| parent != 0 && parent != processes::ORPHAN) else { return };
     if pp.actions.actions[SIGCHLD as usize - 1].flags & SA_NOCLDSTOP == 0 {
-        send_process(parent, SIGCHLD, Info { code, pid: pid as u32, status: sig as i32 });
+        send_process(parent, SIGCHLD, Info { code, pid: pid as u32, status: sig as i32, value: 0 });
     }
     for waiter in processes::threads(parent) {
         sched::wake_task(waiter);
@@ -535,8 +557,8 @@ fn signal(frame: *mut TrapFrame, me: u64, pid: u64, sig: u64, thread: Option<Opt
         return done(frame, 0);
     }
     let woken = match thread {
-        Some(_) => send_thread(pid, sig as u8, Info { code: SI_TKILL, pid: me_pid(me), status: 0 }),
-        None => send_process(process, sig as u8, Info { code: SI_USER, pid: me_pid(me), status: 0 }),
+        Some(_) => send_thread(pid, sig as u8, Info { code: SI_TKILL, pid: me_pid(me), status: 0, value: 0 }),
+        None => send_process(process, sig as u8, Info { code: SI_USER, pid: me_pid(me), status: 0, value: 0 }),
     };
     match woken {
         Some(taker) => {
@@ -583,7 +605,7 @@ fn kill_many(
         }
         sent = true;
         if sig != 0 {
-            let taker = send_process(target, sig, Info { code: SI_USER, pid: me_pid(me), status: 0 });
+            let taker = send_process(target, sig, Info { code: SI_USER, pid: me_pid(me), status: 0, value: 0 });
             woken = woken.or(taker);
         }
     }
@@ -895,7 +917,7 @@ pub fn fault(frame: *mut TrapFrame, vector: u64, error: u64, address: u64) -> bo
             );
         }
     }
-    let info = Info { code, pid: 0, status: 0 };
+    let info = Info { code, pid: 0, status: 0, value: 0 };
     let address = if vector == 14 { address } else { 0 };
     push_frame(t, frame, sig, action, info, Some((vector, error, address)))
 }
@@ -992,6 +1014,11 @@ fn push_frame(
             put(MCONTEXT + 20 * 8, vector);
             put(MCONTEXT + 22 * 8, address);
             put(SIGINFO + 16, address); // si_addr
+        }
+        // T2: a timer's si_timerid, si_overrun and si_value.
+        None if info.code == SI_TIMER => {
+            put(SIGINFO + 16, info.pid as u64 | (info.status as u32 as u64) << 32);
+            put(SIGINFO + 24, info.value);
         }
         None => {
             put(SIGINFO + 16, info.pid as u64 | (crate::linux::UID << 32));

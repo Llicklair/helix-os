@@ -664,6 +664,10 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
   - P2, pidfds y `waitid`: un pidfd es `What::Pidfd(pid)` y se puede leer cuando el proceso ha
     terminado. Quien espera en `poll` lo despierta `processes::ended`, por `pidfd::ended`. `wait4`
     y `waitid` comparten `usage_of` y `account` (el tiempo de los hijos, C2).
+  - T2, los temporizadores de POSIX: los guarda `alarms.rs`, con el mismo hilo que `setitimer`, por
+    `(pid, número)`. Se ponen en marcha con `kick`, que lo despierta. Su señal lleva `SI_TIMER`, y
+    entonces `Info::pid` es el número del temporizador, `Info::status` sus vencimientos de más y
+    `Info::value` su `sigval`. `execve` los borra (`alarms::forget`).
   - `MSG_PEEK` en un socket de red va a la pila como `PEEK`/`PEEK_FROM` y deja los bytes donde están:
     el servidor de Wine mira un byte de cada socket que se puede leer, y hasta N18 cada vistazo se
     comía uno (una descarga de `curl.exe` acababa con «~200 bytes missing»).

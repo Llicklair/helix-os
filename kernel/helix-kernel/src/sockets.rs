@@ -1118,7 +1118,7 @@ fn send_now(
     };
     let broken = |p: &mut Task| {
         if flags & MSG_NOSIGNAL == 0 {
-            signals::send_thread(id, SIGPIPE, Info { code: SI_USER, pid: p.pid as u32, status: 0 });
+            signals::send_thread(id, SIGPIPE, Info { code: SI_USER, pid: p.pid as u32, status: 0, value: 0 });
         }
         Step::Done(if done > 0 { done as i64 } else { -EPIPE })
     };

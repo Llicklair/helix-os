@@ -411,6 +411,7 @@ pub fn execve(frame: *mut TrapFrame) -> *mut TrapFrame {
     release_vfork(p);
     p.start_image(image.end, image.stack_low);
     p.close_on_exec();
+    crate::alarms::forget(p.pid); // T2: execve deletes the POSIX timers
     p.actions.exec();
     p.signals.altstack = None;
     p.exe = image.exe;
@@ -903,7 +904,7 @@ pub fn ended(id: u64, ending: Ending) {
         Ending::Ended => (CLD_KILLED, SIGKILL as i32),
     };
     if exit_signal != 0 {
-        signals::send_process(parent, exit_signal, Info { code, pid: pid as u32, status });
+        signals::send_process(parent, exit_signal, Info { code, pid: pid as u32, status, value: 0 });
     }
     for waiter in threads(parent) {
         sched::wake_task(waiter);

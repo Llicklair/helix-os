@@ -2497,7 +2497,7 @@ diario. Como las anteriores de este día, cada pieza se construye antes de fijar
 |---|---|---|
 | I2 | inotify: los programas se enteran de lo que cambia en los ficheros (GLib, dbus-daemon, WebKit) | construida, su lógica probada en el anfitrión, sin probar en una máquina (2026-12-11) |
 | P2 | pidfd y waitid: esperar a un proceso por un descriptor (GLib, Python) | construida, sin probar en una máquina (2026-12-11) |
-| T2 | Los temporizadores de POSIX (`timer_create` y los suyos) | propuesta |
+| T2 | Los temporizadores de POSIX (`timer_create` y los suyos) | construida, sin probar en una máquina (2026-12-11) |
 | F2 | Tuberías con nombre (`mkfifo`) | propuesta |
 | L2 | Enlaces duros en la capa escribible (`link`, `linkat`) | propuesta |
 | M2 | Memoria compartida de System V (`shmget`; el MIT-SHM de X11) | propuesta |
@@ -2556,6 +2556,36 @@ Linux (`kernel/inotify-test.rs`; `check.sh` las corre). Prueban:
 - una memoria USB que se va.
 
 El núcleo y `fs` compilan, y clippy no dice nada del código nuevo. Nada se ha arrancado.
+
+## T2 · Los temporizadores de POSIX (construida el 2026-12-11, antes de fijar su prueba)
+
+`timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun` y `timer_delete` daban
+`ENOSYS`. Los usan la glibc para `SIGEV_THREAD` (un hilo suyo al que el núcleo manda la señal) y
+programas que miden o repiten algo cada poco.
+
+**Diseño**, como Linux 6.8, en `alarms.rs`, con el mismo hilo que el temporizador de `setitimer`:
+- **De quién son**: cada temporizador es de un proceso, numerado desde 0. Un hijo no tiene ninguno, y
+  `execve` los borra.
+- **Relojes**: `CLOCK_REALTIME` (con `TIMER_ABSTIME`, sin el tiempo del firmware al arrancar),
+  `CLOCK_MONOTONIC` y `CLOCK_BOOTTIME`. Los de CPU dan `EINVAL` (aún no), y los de alarma `EPERM`,
+  como a quien no tiene `CAP_WAKE_ALARM`.
+- **Qué hace al vencer**:
+  - una señal al proceso (`SIGEV_SIGNAL`);
+  - una señal a uno de sus hilos (`SIGEV_THREAD_ID`, lo que usa la glibc);
+  - o nada (`SIGEV_NONE`).
+
+  La señal lleva `SI_TIMER`, el número del temporizador, sus vencimientos de más y su `sigval`
+  entero (la glibc pone ahí un puntero). `signals::Info` lleva ahora ese `value`.
+- **Vencimientos de más**: si vence mientras su señal anterior sigue pendiente, esa señal cuenta uno
+  más (`si_overrun`, `signals::overran`) y no se manda otra. `timer_getoverrun` los dice.
+- **Sin retraso**: poner uno despierta al hilo (`kick`), que ahora duerme con `sched::nap`. Antes
+  podía tardar hasta 100 tics.
+
+**Cómo se probará** (la propuesta): un modo de `linux-check` con temporizadores de cada clase (uno
+absoluto, uno periódico que vence de más mientras la señal está bloqueada, uno a un hilo) en Hélix
+y en Linux (`ONLY=BOTH PIECE=T2`), comparando señales, `si_*` y vencimientos de más, no los tiempos.
+
+**Al construirlo**: el núcleo compila, y clippy no dice nada del código nuevo. Nada se ha arrancado.
 
 ## P2 · pidfd y waitid (construida el 2026-12-11, antes de fijar su prueba)
 

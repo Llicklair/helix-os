@@ -832,6 +832,12 @@ const INOTIFY_INIT1: u64 = 294;
 const WAITID: u64 = 247;
 const PIDFD_SEND_SIGNAL: u64 = 424;
 const PIDFD_OPEN: u64 = 434;
+// T2: POSIX's timers (alarms.rs).
+const TIMER_CREATE: u64 = 222;
+const TIMER_SETTIME: u64 = 223;
+const TIMER_GETTIME: u64 = 224;
+const TIMER_GETOVERRUN: u64 = 225;
+const TIMER_DELETE: u64 = 226;
 
 /// Every call the personality answers (published with hito N4.3; hito N7's at the end).
 pub const IMPLEMENTED: &[u64] = &[
@@ -1045,6 +1051,12 @@ pub const IMPLEMENTED: &[u64] = &[
     WAITID,
     PIDFD_SEND_SIGNAL,
     PIDFD_OPEN,
+    // T2: POSIX's timers.
+    TIMER_CREATE,
+    TIMER_SETTIME,
+    TIMER_GETTIME,
+    TIMER_GETOVERRUN,
+    TIMER_DELETE,
 ];
 
 // Linux's error numbers, returned negated.
@@ -1395,6 +1407,12 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         MUNMAP => munmap(p, a, b),
         MREMAP => mremap(p, a, b, c, d, f.r8),
         MSYNC => msync(p, a, b, c),
+        // T2: POSIX's timers.
+        TIMER_CREATE => crate::alarms::timer_create(p, a, b, c),
+        TIMER_SETTIME => crate::alarms::timer_settime(p, a, b, c, d),
+        TIMER_GETTIME => crate::alarms::timer_gettime(p, a, b),
+        TIMER_GETOVERRUN => crate::alarms::timer_getoverrun(p, a),
+        TIMER_DELETE => crate::alarms::timer_delete(p, a),
         // P2: waitid and pidfds.
         WAITID => return processes::waitid(frame),
         PIDFD_OPEN => crate::pidfd::open(p, a, b),
@@ -2616,7 +2634,7 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
                 Err(done) => {
                     // Nobody can read it: EPIPE, and SIGPIPE, which ends the writer by default.
                     p.written = 0;
-                    signals::send_thread(id, SIGPIPE, Info { code: SI_USER, pid: p.pid as u32, status: 0 });
+                    signals::send_thread(id, SIGPIPE, Info { code: SI_USER, pid: p.pid as u32, status: 0, value: 0 });
                     Step::Done(if done > 0 { done as i64 } else { -EPIPE })
                 }
             }
