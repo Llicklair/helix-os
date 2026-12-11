@@ -12,7 +12,11 @@ HELIXEXT
 IFDIR
 IFMT
 IFREG
+INDX
+Interix
+LZNT
 MAYMOVE
+OneDrive
 aarch
 abajo
 abbr
@@ -75,6 +79,7 @@ ajustar
 ajustes
 alarma
 alarmas
+aleatorio
 alemán
 alertable
 algo
@@ -392,6 +397,7 @@ composicion
 composición
 compositionend
 compra
+comprimido
 comprobando
 comprobar
 comprobó
@@ -833,6 +839,7 @@ firmware
 firmó
 firstboot
 fixup
+fixups
 flipped
 flistxattr
 fluido
@@ -1287,6 +1294,7 @@ libhunspell
 libjavascriptcoregtk
 liblzma
 libm
+libntfs
 libpcap
 libpulse
 librar
@@ -1429,7 +1437,9 @@ menú
 mergeable
 merkle
 metadata
+metaficheros
 metavar
+mezcla
 mfondo
 microsoft
 micrófono
@@ -1459,6 +1469,7 @@ mkfifo
 mkfs
 mknod
 mknodat
+mkntfs
 mksock
 mktemp
 mlock
@@ -1662,6 +1673,12 @@ nsswitch
 ntddndis
 ntdef
 ntercera
+ntfscat
+ntfsck
+ntfsfix
+ntfsinfo
+ntfslabel
+ntfsls
 nthe
 ntoa
 ntohs
@@ -1779,6 +1796,7 @@ pbkdf
 pcap
 pcid
 pclmulqdq
+pclose
 pcmpeqd
 pdcm
 pdev
@@ -2027,6 +2045,7 @@ readv
 realpath
 realtek
 realtime
+reanálisis
 reboot
 rebooting
 reboots
@@ -2138,6 +2157,7 @@ saliendo
 salir
 saltar
 saltarse
+salteado
 saludo
 sata
 sbin
@@ -2488,6 +2508,7 @@ trbs
 tres
 truecolor
 trunc
+truncate
 tryexec
 tseconds
 tukaani

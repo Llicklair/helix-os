@@ -1,7 +1,7 @@
 //! USB sticks (docs/ampliacion.md, D8): the kernel passes messages and nothing more. The xHCI
 //! driver (helix-user's xhci, D5) speaks USB mass storage and says on a notices channel when a
 //! stick is ready, pulled out or ejected (media-protocol.rs); a file server of its own, `fat`
-//! (FAT32 and exFAT; since E2, ext2, ext3 and ext4 read only), serves it as the stick's volume
+//! (FAT32 and exFAT; since E2 and E3, ext2 to ext4 and NTFS read only), serves it as the stick's volume
 //! (storage.rs, MEDIA), at /media/<name>.
 //!
 //! A kernel thread, `media`, looks at the notices every 100 ms:
@@ -267,7 +267,7 @@ fn attach(l: Lane, a: Attached) {
         }
         Ok((n, slot)) => {
             storage::free(slot);
-            kprintln!("HELIX-KERNEL: media: stick {}: no FAT32, exFAT or ext on it ({n}); not mounted", a.number);
+            kprintln!("HELIX-KERNEL: media: stick {}: no FAT32, exFAT, ext or NTFS on it ({n}); not mounted", a.number);
             None
         }
         Err(why) => {

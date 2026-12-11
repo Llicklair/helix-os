@@ -2375,7 +2375,7 @@ pruebas van juntas al integrar.
 |---|---|---|
 | G2 | Grabar sonido: el micrófono, para las llamadas y los programas de Windows | construida, sin probar en una máquina (2026-12-11) |
 | E2 | Leer discos y memorias de Linux (ext4, solo lectura), con un servidor como el `fat` de D8 | construida, probada en el anfitrión, sin probar en una máquina (2026-12-11) |
-| E3 | Leer discos de Windows (NTFS, solo lectura) | propuesta |
+| E3 | Leer discos de Windows (NTFS, solo lectura) | construida, probada en el anfitrión, sin probar en una máquina (2026-12-11) |
 | C2 | Lo que los programas de Linux aún piden y se les niega (`mremap` da `ENOSYS`, entre otras) | construida, sin probar en una máquina (2026-12-11) |
 
 ## G2 · Grabar sonido (construida el 2026-12-11, antes de fijar su prueba)
@@ -2484,6 +2484,69 @@ formateada en Linux.
   - un nombre de 255 bytes.
 - **Las fechas**: `mke2fs -d` (1.47) no guarda los nanosegundos y corta en 2038. El guion las vuelve
   a escribir con `debugfs` como las escribe Linux.
+
+El servidor y el núcleo compilan. Nada se ha arrancado.
+
+## E3 · Leer discos y memorias de Windows (construida el 2026-12-11, antes de fijar su prueba)
+
+Un disco externo que viene de Windows lleva NTFS, y Hélix no lo leía.
+
+**Diseño**:
+- **Dónde**: es el cuarto sistema de ficheros del servidor `fat` (`helix-user/src/bin/fat/ntfs.rs`,
+  lógica pura), siempre de solo lectura, como ext4.
+- **Qué lee**, tal como lo escribe Windows y lo leen ntfs-3g y el `ntfs3` de Linux:
+  - el sector de arranque, y la MFT donde dice su propio `$DATA`, también en trozos;
+  - cada registro con su secuencia de actualización (*fixups*);
+  - atributos residentes o no, sus listas de tramos (con huecos) y las listas de atributos, que
+    reparten un fichero por varios registros;
+  - las fechas de `$STANDARD_INFORMATION`, en unidades de 100 ns;
+  - el `$DATA` sin nombre: dentro del registro, en clusters, disperso, con ceros pasado su tamaño
+    inicializado, o comprimido con LZNT1, por unidades de 16 clusters;
+  - las carpetas, por su índice `$I30`: la raíz y los bloques INDX, un árbol B recorrido en orden.
+- **Lo que no muestra**:
+  - los metaficheros (`$MFT`, `$Volume`, `$Extend` y demás registros por debajo del 16);
+  - los nombres DOS (un fichero con nombre largo y corto sale una vez);
+  - los enlaces: puntos de reanálisis de tipo enlace simbólico o unión, y los ficheros especiales
+    de Interix que ntfs-3g lee como enlaces, tuberías o dispositivos. libntfs-3g hace así sus
+    enlaces simbólicos.
+- **Lo que lista y no puede leer** (`EIO`): ficheros cifrados (EFS), y los que tienen los datos en
+  otra parte (los compactos de Windows, los marcadores de OneDrive).
+- **Lo que ven los programas**:
+  - el modo y los enlaces, como en FAT: carpetas 0700 y ficheros 0600 (0400 si son de solo
+    lectura), de la persona;
+  - los nombres, tal cual, distinguiendo mayúsculas, como ntfs-3g y `ntfs3` por defecto;
+  - el número de serie, los 64 bits en hexadecimal, como `blkid`;
+  - en `media-protocol.rs`, el tipo `MEDIUM_NTFS`.
+- **Cómo lee**: un fichero de NTFS se lee con `Ntfs::read`, no por el camino de clusters de los
+  demás. Los datos residentes están dentro del registro, cuyos últimos bytes en el disco son los
+  *fixups*, y los comprimidos hay que descomprimirlos.
+
+**Cómo se probará** (la propuesta): `ONLY=D8` con una memoria NTFS. Hélix y Linux (`ntfs3`) muestran
+lo mismo de ella. En una máquina, un disco de verdad de Windows 11, con sus ficheros compactos.
+
+**Al construirlo** se probó en el anfitrión.
+- **Las imágenes** (`kernel/e3-images.sh`, en un contenedor de `helix-os-builder`, sin FUSE):
+  - las hacen el `mkntfs` y la libntfs-3g de Ubuntu (`kernel/e3-tools.txt`, con su SHA-256);
+  - libntfs-3g se llama desde Python con `ctypes` (`kernel/e3-fill.py`), sin compilador;
+  - son cuatro: clusters de 4 KiB, la misma en una partición MBR, clusters de 512 bytes y de
+    64 KiB (en esta, un bloque de índice es menor que un cluster, y sus VCN cuentan 512 bytes);
+  - ntfs-3g comprueba cada una (`ntfsfix -n`) y dice que están las partes difíciles (`ntfsinfo`):
+    un fichero comprimido, uno disperso y uno con lista de atributos.
+- **Lo que comprueban las pruebas**
+  (`target/fat-tests e3_`, 6 pruebas): cada fichero y cada carpeta de las cuatro contra lo que
+  libntfs-3g escribió, con modo, enlaces, tamaño, fecha y SHA-256. En ellas hay:
+  - ficheros dentro del registro y en clusters;
+  - uno disperso;
+  - una carpeta comprimida (una unidad que comprime, una que no y una de ceros);
+  - un fichero de 900 islas cuya lista de tramos necesita una lista de atributos;
+  - una carpeta de 3000 ficheros (un índice de más de un nivel);
+  - un nombre de 255 caracteres, un enlace duro, un enlace simbólico y un nombre DOS;
+  - los atributos de solo lectura y oculto;
+  - fechas de 1969 y de 2040.
+
+  Además, LZNT1 y las listas de tramos con vectores hechos a mano.
+- **Lo que salió al probar**: los enlaces simbólicos de libntfs-3g son de Interix, no puntos de
+  reanálisis, y el lector los mostraba como ficheros.
 
 El servidor y el núcleo compilan. Nada se ha arrancado.
 

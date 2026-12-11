@@ -105,13 +105,15 @@ pub mod param {
 }
 
 /// What the server's MEDIUM answer says, in the slot's data: the file system (1 FAT32, 2 exFAT;
-/// since E2, 3 to 5 ext2, ext3 and ext4, always read only), whether it is mounted read-only, its
-/// label (UTF-8) and its serial number as blkid writes it ("ABCD-1234"; ext4's, its UUID).
+/// since E2, 3 to 5 ext2, ext3 and ext4, and since E3, 6 NTFS, always read only), whether it is
+/// mounted read-only, its label (UTF-8) and its serial number as blkid writes it ("ABCD-1234";
+/// ext4's, its UUID; NTFS's, 16 hexadecimal digits).
 pub const MEDIUM_FAT32: u8 = 1;
 pub const MEDIUM_EXFAT: u8 = 2;
 pub const MEDIUM_EXT2: u8 = 3;
 pub const MEDIUM_EXT3: u8 = 4;
 pub const MEDIUM_EXT4: u8 = 5;
+pub const MEDIUM_NTFS: u8 = 6;
 
 /// A MEDIUM kind's name, as blkid says it.
 pub fn medium_name(kind: u8) -> &'static str {
@@ -121,13 +123,14 @@ pub fn medium_name(kind: u8) -> &'static str {
         MEDIUM_EXT2 => "ext2",
         MEDIUM_EXT3 => "ext3",
         MEDIUM_EXT4 => "ext4",
+        MEDIUM_NTFS => "NTFS",
         _ => "unknown",
     }
 }
 
 /// A MEDIUM kind, from its name.
 pub fn medium_kind(name: &str) -> u8 {
-    [MEDIUM_FAT32, MEDIUM_EXFAT, MEDIUM_EXT2, MEDIUM_EXT3, MEDIUM_EXT4]
+    [MEDIUM_FAT32, MEDIUM_EXFAT, MEDIUM_EXT2, MEDIUM_EXT3, MEDIUM_EXT4, MEDIUM_NTFS]
         .into_iter()
         .find(|&k| medium_name(k) == name)
         .unwrap_or(0)

@@ -1,0 +1,6 @@
+# E3 (docs/ampliacion.md): Ubuntu 24.04's ntfs-3g, to make the NTFS sticks of kernel/e3-images.sh
+# without FUSE: mkntfs and ntfslabel, and libntfs-3g called from Python (kernel/e3-fill.py).
+# SHA-256 and path in the archive (noble-security, 1:2022.10.3-1.2ubuntu3.2).
+4ae668265884cbccb44d01a389cee7909343916627d21b04a7f202719d916071 pool/main/n/ntfs-3g/libntfs-3g89t64_2022.10.3-1.2ubuntu3.2_amd64.deb
+3a34223b68b55596eb91768b9c879b8a740b16467f56673ea2b1c0e8093d678e pool/main/n/ntfs-3g/ntfs-3g_2022.10.3-1.2ubuntu3.2_amd64.deb
+1f61fcd95d86e15fb9110461007203015dbcad2d7f93e91ed3383da154c2cb07 pool/main/n/ntfs-3g/ntfs-3g-dev_2022.10.3-1.2ubuntu3.2_amd64.deb

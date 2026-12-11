@@ -1,5 +1,5 @@
-//! A USB stick's file server (docs/ampliacion.md, D8): FAT32, read and written, and exFAT and (E2)
-//! ext2, ext3 and ext4, read, as a task in ring 3, as `fs` is for helixfs. It asks the stick's driver (`xhci`) for sectors
+//! A USB stick's file server (docs/ampliacion.md, D8): FAT32, read and written, and exFAT, (E2)
+//! ext2, ext3 and ext4, and (E3) NTFS, read, as a task in ring 3, as `fs` is for helixfs. It asks the stick's driver (`xhci`) for sectors
 //! with the block protocol (block-protocol.rs) and answers the kernel's requests about files
 //! (fs-protocol.rs); it knows nothing of Linux or of USB. What is FAT or exFAT is in fat/: pure
 //! logic, tested on the host over images made by mkfs (fat/tests.rs).
@@ -36,6 +36,9 @@ mod fat32;
 #[allow(dead_code)]
 #[path = "fat/names.rs"]
 mod names;
+#[allow(dead_code)]
+#[path = "fat/ntfs.rs"]
+mod ntfs;
 #[allow(dead_code)]
 #[path = "fat/volume.rs"]
 mod volume;

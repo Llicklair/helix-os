@@ -1,5 +1,5 @@
-//! A FAT32 or exFAT volume (docs/ampliacion.md, D8), or since E2 an ext2, ext3 or ext4 one, read
-//! only: where it is on the stick (the whole stick, or the first partition of its MBR or its GPT
+//! A FAT32 or exFAT volume (docs/ampliacion.md, D8), or since E2 an ext2, ext3 or ext4 one and
+//! since E3 an NTFS one, both read only: where it is on the stick (the whole stick, or the first partition of its MBR or its GPT
 //! that has one), and what the `fat` server asks of it, whichever it is: finding names, listing
 //! folders, reading, and on FAT32 writing, making, removing and renaming. What a file or folder
 //! looks like to programs (owner, mode, links) is the server's; here, sizes and dates as Linux's
@@ -15,6 +15,7 @@ use crate::exfat::{self, Exfat};
 use crate::ext4::{self, Ext4};
 use crate::fat32::{self, Fat32};
 use crate::names;
+use crate::ntfs::{self, Ntfs};
 
 /// Where an entry is in its folder: the folder's first cluster, and the index of its first and
 /// last 32-byte entries (FAT: its long name's first, and its short entry; exFAT: its set).
@@ -97,16 +98,17 @@ pub enum Fs {
     Fat32(Fat32),
     Exfat(Exfat),
     Ext4(Ext4),
+    Ntfs(Ntfs),
 }
 
 pub struct Volume<D: Device> {
     pub disk: Disk<D>,
     pub fs: Fs,
-    /// The stick says it cannot be written, or the file system is exFAT or ext4.
+    /// The stick says it cannot be written, or the file system is exFAT, ext4 or NTFS.
     pub read_only: bool,
 }
 
-/// What starts a volume: FAT's boot sector, or ext4's superblock (its byte 1024 on).
+/// What starts a volume: FAT's or NTFS's boot sector, or ext4's superblock (its byte 1024 on).
 enum Start {
     Boot(Vec<u8>),
     Super(Vec<u8>),
@@ -116,7 +118,7 @@ enum Start {
 fn probe<D: Device>(dev: &mut D, start: u64) -> Result<Option<Start>, i64> {
     let mut s = vec![0u8; SECTOR];
     dev.read(start, &mut s)?;
-    if fat32::is_fat32(&s) || exfat::is_exfat(&s) {
+    if fat32::is_fat32(&s) || exfat::is_exfat(&s) || ntfs::is_ntfs(&s) {
         return Ok(Some(Start::Boot(s)));
     }
     if start + 4 <= dev.sectors() {
@@ -130,11 +132,11 @@ fn probe<D: Device>(dev: &mut D, start: u64) -> Result<Option<Start>, i64> {
 }
 
 /// The first sector of a volume on `dev`, and what starts it: the stick's sector 0 itself, or the
-/// first partition of its MBR, or of its GPT, with FAT32, exFAT or ext4.
+/// first partition of its MBR, or of its GPT, with FAT32, exFAT, ext4 or NTFS.
 fn find<D: Device>(dev: &mut D) -> Result<(u64, Start), i64> {
     let mut b = vec![0u8; SECTOR];
     dev.read(0, &mut b)?;
-    if fat32::is_fat32(&b) || exfat::is_exfat(&b) {
+    if fat32::is_fat32(&b) || exfat::is_exfat(&b) || ntfs::is_ntfs(&b) {
         return Ok((0, Start::Boot(b)));
     }
     if b[510] != 0x55 || b[511] != 0xaa {
@@ -193,6 +195,7 @@ impl<D: Device> Volume<D> {
         let fs = match start {
             Start::Super(sb) => Fs::Ext4(Ext4::mount(&mut disk, &sb)?),
             Start::Boot(boot) if exfat::is_exfat(&boot) => Fs::Exfat(Exfat::mount(&mut disk, &boot)?),
+            Start::Boot(boot) if ntfs::is_ntfs(&boot) => Fs::Ntfs(Ntfs::mount(&mut disk, &boot)?),
             Start::Boot(boot) => Fs::Fat32(Fat32::mount(&mut disk, &boot)?),
         };
         let read_only = read_only || !matches!(fs, Fs::Fat32(_));
@@ -204,6 +207,7 @@ impl<D: Device> Volume<D> {
             Fs::Fat32(_) => "FAT32",
             Fs::Exfat(_) => "exFAT",
             Fs::Ext4(x) => x.kind,
+            Fs::Ntfs(_) => "NTFS",
         }
     }
 
@@ -212,15 +216,18 @@ impl<D: Device> Volume<D> {
             Fs::Fat32(f) => f.label.clone(),
             Fs::Exfat(x) => x.label.clone(),
             Fs::Ext4(x) => x.label.clone(),
+            Fs::Ntfs(x) => x.label.clone(),
         }
     }
 
-    /// Its serial number as blkid and udisks write it: ABCD-1234; ext4's, its UUID.
+    /// Its serial number as blkid and udisks write it: ABCD-1234; ext4's, its UUID; NTFS's, its
+    /// 64 bits in hexadecimal.
     pub fn serial(&self) -> String {
         let s = match &self.fs {
             Fs::Fat32(f) => f.serial,
             Fs::Exfat(x) => x.serial,
             Fs::Ext4(x) => return x.uuid_text(),
+            Fs::Ntfs(x) => return format!("{:016X}", x.serial),
         };
         format!("{:04X}-{:04X}", s >> 16, s & 0xffff)
     }
@@ -230,6 +237,7 @@ impl<D: Device> Volume<D> {
             Fs::Fat32(f) => f.cluster_bytes,
             Fs::Exfat(x) => x.cluster_bytes,
             Fs::Ext4(x) => x.block,
+            Fs::Ntfs(x) => x.cluster,
         }
     }
 
@@ -238,6 +246,7 @@ impl<D: Device> Volume<D> {
             Fs::Fat32(f) => f.root_entry(),
             Fs::Exfat(x) => x.root_entry(),
             Fs::Ext4(x) => x.root.clone(),
+            Fs::Ntfs(x) => x.root.clone(),
         }
     }
 
@@ -249,6 +258,7 @@ impl<D: Device> Volume<D> {
             Fs::Fat32(f) => f.list(&mut self.disk, dir),
             Fs::Exfat(x) => x.list(&mut self.disk, dir),
             Fs::Ext4(x) => x.list(&mut self.disk, dir),
+            Fs::Ntfs(x) => x.list(&mut self.disk, dir),
         }
     }
 
@@ -257,7 +267,7 @@ impl<D: Device> Volume<D> {
         match &self.fs {
             Fs::Fat32(_) => names::same(a, b),
             Fs::Exfat(x) => x.same(a, b),
-            Fs::Ext4(_) => a == b,
+            Fs::Ext4(_) | Fs::Ntfs(_) => a == b,
         }
     }
 
@@ -290,6 +300,7 @@ impl<D: Device> Volume<D> {
             Fs::Exfat(_) if e.size == 0 => Ok(Vec::new()),
             Fs::Exfat(x) => x.runs(&mut self.disk, e.first, e.contiguous, e.size),
             Fs::Ext4(x) => x.runs(&mut self.disk, e.first),
+            Fs::Ntfs(x) => x.runs(&mut self.disk, e),
         }
     }
 
@@ -300,7 +311,7 @@ impl<D: Device> Volume<D> {
         }
         match &self.fs {
             Fs::Exfat(x) if e.at.is_none() => x.root_size(&mut self.disk),
-            Fs::Exfat(_) | Fs::Ext4(_) => Ok(e.size),
+            Fs::Exfat(_) | Fs::Ext4(_) | Fs::Ntfs(_) => Ok(e.size),
             Fs::Fat32(_) => {
                 let runs = self.runs(e)?;
                 Ok(runs.iter().map(|r| r.1 as u64).sum::<u64>() * self.cluster_bytes())
@@ -332,6 +343,7 @@ impl<D: Device> Volume<D> {
                     Fs::Exfat(x) => x.offset(c),
                     Fs::Ext4(_) if c == 0 => return Some((None, run - skip)),
                     Fs::Ext4(x) => x.offset(c),
+                    Fs::Ntfs(x) => c as u64 * x.cluster,
                 };
                 return Some((Some(at + skip), run - skip));
             }
@@ -348,6 +360,10 @@ impl<D: Device> Volume<D> {
         }
         if pos >= e.size {
             return Ok(0);
+        }
+        // E3: NTFS reads its own (resident and compressed data are not where runs say).
+        if let Fs::Ntfs(x) = &self.fs {
+            return x.read(&mut self.disk, e, pos, out);
         }
         let n = ((e.size - pos) as usize).min(out.len());
         let valid = e.valid.min(e.size);
@@ -383,7 +399,7 @@ impl<D: Device> Volume<D> {
         }
         match &mut self.fs {
             Fs::Fat32(f) => Ok((f, &mut self.disk)),
-            Fs::Exfat(_) | Fs::Ext4(_) => Err(err::READ_ONLY),
+            Fs::Exfat(_) | Fs::Ext4(_) | Fs::Ntfs(_) => Err(err::READ_ONLY),
         }
     }
 

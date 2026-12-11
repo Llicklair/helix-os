@@ -96,6 +96,8 @@ MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W)/kernel/out:/out" -v "$(pwd -W)/
 rustc --edition 2024 --test kernel/helix-user/src/bin/fat/tests.rs -o target/fat-tests && target/fat-tests   # D8, el servidor fat sobre ellas
 bash kernel/e2-images.sh                        # E2: las memorias ext2, ext3 y ext4 (e2fsprogs; en el Mac, brew install e2fsprogs), en kernel/out/e2
 target/fat-tests e2_                            # E2: solo las pruebas de ext, tras compilar las de D8
+docker run --rm --platform linux/amd64 -v "$(pwd)/kernel/out:/out" -v "$(pwd)/kernel:/k:ro" helix-os-builder bash /k/e3-images.sh   # E3: las memorias NTFS (libntfs-3g desde Python, sin FUSE), en kernel/out/e3
+target/fat-tests e3_                            # E3: solo las pruebas de NTFS
 (cd kernel && cargo test -q -p helix-install)   # I1: GPT, CRC32, FAT32, el volumen de datos, PBKDF2
 (cd kernel && cargo test -q -p helix-get)       # A3: versiones y dependencias de Debian, índices, ar, tar, gzip, zstd y xz
 ONLY=A3 RUNS=0 bash kernel/run.sh               # A3: helix-get instala, con el espejo de prueba (kernel/a3-archive.sh) y QMP de persona
@@ -780,6 +782,12 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     compara con el árbol del que salen las imágenes (`kernel/e2-images.sh`, `tree.list`), no con un
     Linux montado: `mke2fs -d` pierde los nanosegundos y lo que pasa de 2038, y el guion los vuelve a
     poner con `debugfs`.
+  - E3, NTFS, solo lectura: el cuarto sistema de ficheros de `fat` (`fat/ntfs.rs`). Lee sus
+    ficheros él mismo (`Ntfs::read`), no por el camino de clusters de `volume.rs`. Las imágenes de
+    prueba las escribe la libntfs-3g de Ubuntu llamada desde Python (`kernel/e3-fill.py`).
+    libntfs-3g da `EBUSY` o pierde cambios si una carpeta está abierta dos veces: el guion cierra
+    cada fichero por su carpeta (`ntfs_inode_close_in_dir`) y hace el enlace duro al final, con
+    todo cerrado. Sus enlaces simbólicos son de Interix: el lector los esconde como ntfs-3g.
   - El núcleo tiene un tercer volumen, MEDIA (`storage.rs`), y `media.rs` lo monta en
     `/media/<etiqueta>`: `/media` está en el disco sellado, es de 0 y es un sitio de datos, así que
     solo el núcleo hace ahí la carpeta de cada memoria. Los *handles* de una memoria llevan el número

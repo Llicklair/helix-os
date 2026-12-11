@@ -25,6 +25,9 @@ mod exfat;
 #[path = "ext4.rs"]
 #[allow(dead_code)]
 mod ext4;
+#[path = "ntfs.rs"]
+#[allow(dead_code)]
+mod ntfs;
 #[path = "fat32.rs"]
 #[allow(dead_code)]
 mod fat32;
@@ -548,4 +551,151 @@ fn e2_refuses_what_it_does_not_read() {
     let f = u32::from_le_bytes(bytes[incompat..incompat + 4].try_into().unwrap()) | 0x8000;
     bytes[incompat..incompat + 4].copy_from_slice(&f.to_le_bytes());
     assert_eq!(Volume::mount(Image { bytes }, false).err(), Some(disk::err::INVALID));
+}
+
+// E3: NTFS, read only.
+
+fn e3_folder() -> PathBuf {
+    for f in ["kernel/out/e3", "out/e3", "../out/e3"] {
+        let p = PathBuf::from(f);
+        if p.join("e3-ntfs.img").exists() {
+            return p;
+        }
+    }
+    panic!("no kernel/out/e3/e3-ntfs.img: make the sticks first with kernel/e3-images.sh");
+}
+
+fn e3_mount(name: &str) -> Volume<Image> {
+    let bytes = std::fs::read(e3_folder().join(name)).unwrap();
+    Volume::mount(Image { bytes }, false).unwrap()
+}
+
+/// What e3-fill.py put in the stick: its listing, without blocks nor folders' sizes.
+fn e3_expected(name: &str) -> Vec<Row> {
+    let text = std::fs::read_to_string(e3_folder().join(name)).unwrap();
+    text.lines()
+        .map(|l| {
+            let n = |k: &str| field(l, k).unwrap().parse::<i64>().unwrap();
+            Row {
+                path: field(l, "path").unwrap(),
+                mode: n("mode") as u32,
+                nlink: n("nlink") as u32,
+                size: n("size") as u64,
+                blocks: 0,
+                mtime: n("mtime"),
+                mtime_ns: n("mtime_ns") as u32,
+                sha256: field(l, "sha256"),
+            }
+        })
+        .collect()
+}
+
+fn e3_same(image: &str, label: &str, serial: &str) {
+    let mut v = e3_mount(image);
+    assert_eq!((v.kind(), v.label().as_str(), v.serial().as_str()), ("NTFS", label, serial), "{image}");
+    assert!(v.read_only, "{image}: NTFS is read only");
+    let ours: Vec<Row> = walk(&mut v)
+        .into_iter()
+        .filter(|r| !r.path.is_empty())
+        .map(|r| {
+            let folder = r.mode & 0o040000 != 0;
+            Row { blocks: 0, size: if folder { 0 } else { r.size }, ..r }
+        })
+        .collect();
+    let list = image.replace(".img", ".list");
+    let made = e3_expected(&list);
+    for (a, b) in ours.iter().zip(made.iter()) {
+        assert_eq!(a, b, "{image}: the server and what libntfs-3g wrote differ");
+    }
+    assert_eq!(ours.len(), made.len(), "{image}");
+}
+
+#[test]
+fn e3_ntfs_reads_as_libntfs_wrote_it() {
+    e3_same("e3-ntfs.img", "Disco de Windows", "4845584E54465331");
+}
+
+#[test]
+fn e3_ntfs_in_a_partition() {
+    e3_same("e3-ntfs-mbr.img", "Disco de Windows", "4845584E54465331");
+}
+
+#[test]
+fn e3_ntfs_with_small_clusters() {
+    e3_same("e3-ntfs-512.img", "pequeño", "4845584E54465332");
+}
+
+#[test]
+fn e3_ntfs_with_large_clusters() {
+    e3_same("e3-ntfs-64k.img", "grande", "4845584E54465333");
+}
+
+#[test]
+fn e3_ntfs_details() {
+    let mut v = e3_mount("e3-ntfs.img");
+    let root = v.root();
+    let names: Vec<String> = v.list(&root).unwrap().into_iter().map(|e| e.name).collect();
+    // No metafiles, no symbolic link, and a file with a DOS name listed once, by its long one.
+    for hidden in ["$MFT", "$Volume", "$Extend", ".", "enlace", "DOCUME~1.TXT"] {
+        assert!(!names.contains(&hidden.to_string()), "{hidden} is listed: {names:?}");
+    }
+    assert_eq!(names.iter().filter(|n| *n == "Documento largo de Windows.txt").count(), 1);
+    assert!(names.contains(&"oculto.txt".to_string()), "hidden files are shown, as ntfs-3g does");
+    // A folder of 3000: an index of more than one level, in order.
+    let (_, muchos) = at(&mut v, "muchos");
+    let list = v.list(&muchos).unwrap();
+    assert_eq!(list.len(), 3000);
+    assert!(list.windows(2).all(|w| w[0].name < w[1].name), "the index's order");
+    // Names are as they are: case counts.
+    assert_eq!(v.find(&root, "HOLA.TXT").unwrap_err(), disk::err::NOT_FOUND);
+    // A hard link: one record, one open file.
+    let (_, a) = at(&mut v, "hola.txt");
+    let (_, b) = at(&mut v, "docs/duro.txt");
+    assert_eq!((a.first, a.at), (b.first, b.at));
+    // Resident: its data in the record.
+    assert!(v.runs(&a).unwrap().is_empty());
+    assert_eq!(whole(&mut v, &a), b"Hola, NTFS\n");
+    // Sparse: holes as runs of cluster 0, read as zeros, across an island's end.
+    let (_, d) = at(&mut v, "disperso.bin");
+    let runs = v.runs(&d).unwrap();
+    assert!(runs.iter().any(|r| r.0 == 0) && runs.iter().any(|r| r.0 != 0), "{runs:?}");
+    let mut out = [0xffu8; 16];
+    assert_eq!(v.read(&d, &runs, 8192 - 8, &mut out).unwrap(), 16);
+    assert!(out[8..].iter().all(|&b| b == 0) && out[..8].iter().any(|&b| b != 0), "{out:?}");
+    // A run list in pieces over several records (an attribute list): every piece.
+    let (_, s) = at(&mut v, "fragmentos/salteado.bin");
+    let runs = v.runs(&s).unwrap();
+    assert!(runs.len() > 1000, "{} runs", runs.len());
+    // Compressed, read from the middle of a unit.
+    let (_, t) = at(&mut v, "comprimido/texto.txt");
+    let all = whole(&mut v, &t);
+    let runs = v.runs(&t).unwrap();
+    let mut part = vec![0u8; 1000];
+    assert_eq!(v.read(&t, &runs, 70_000, &mut part).unwrap(), 1000);
+    assert_eq!(part, all[70_000..71_000]);
+    // Nothing is written.
+    assert_eq!(v.create(&root, "nuevo.txt", false, NOW).unwrap_err(), disk::err::READ_ONLY);
+}
+
+#[test]
+fn e3_lznt1_and_runs() {
+    // A run list: 0x21 = one byte of length, two of offset; a hole (0x01); a negative offset.
+    let runs = ntfs::run_list(&[0x21, 0x10, 0x00, 0x01, 0x01, 0x05, 0x11, 0x08, 0xf0, 0x00], 0).unwrap();
+    assert_eq!(
+        runs,
+        [
+            ntfs::Run { vcn: 0, lcn: Some(256), len: 16 },
+            ntfs::Run { vcn: 16, lcn: None, len: 5 },
+            ntfs::Run { vcn: 21, lcn: Some(240), len: 8 },
+        ]
+    );
+    // LZNT1: "abc" then a back-reference of 9 bytes from 3 back, in one compressed chunk.
+    let mut out = Vec::new();
+    let chunk = [0x08u8, b'a', b'b', b'c', 0x06, 0x20];
+    let header = (0x8000u16 | (chunk.len() as u16 - 1)).to_le_bytes();
+    let src = [&header[..], &chunk[..]].concat();
+    ntfs::lznt1(&src[..], &mut out, 12).unwrap();
+    assert_eq!(out, b"abcabcabcabc");
+    // Windows' time.
+    assert_eq!(ntfs::unix_of(116_444_736_000_000_000 + 15), (0, 1500));
 }
