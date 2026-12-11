@@ -4011,6 +4011,44 @@ En QEMU con OVMF, sin red:
 es N20, el hito K); actualizar el propio cargador; bajar las actualizaciones (llegan en un disco); un
 fallo antes de que corra el núcleo.
 
+**Al construirlo** (2026-12-11), lo que se decidió por el camino:
+- **El estado** está en el sector 2 de la partición de arranque: FAT32 se guarda 32 sectores y usa
+  el 0, el 1, el 6 y el 7. El cargador lo lee y lo escribe con el Block I/O de UEFI, y el núcleo por
+  el driver del disco, sin tocar la FAT. Lo dice `kernel/slots-protocol.rs` (qué ranura arranca,
+  cuál es la buena, los intentos, qué hizo el cargador la última vez y desde qué ranura, la versión
+  de cada una y dónde está su núcleo, con un CRC-32), que incluyen el cargador, el núcleo, el
+  instalador y `helix-update`; sus pruebas están en `helix-install`.
+- **El núcleo de cada ranura** es un fichero de la partición de arranque (`\HELIX\A\KERNEL`,
+  `\HELIX\B\KERNEL`) de 16 MiB enteros, hecho al instalar en un solo tramo de sectores: una versión
+  nueva se escribe en su sitio, sin escribir la FAT desde Hélix. Su longitud la dice el estado.
+- **Cada ranura** tiene el tamaño de la imagen más un cuarto, en MiB enteros, para una versión
+  algo mayor: con la imagen de hoy (740 MB) las dos caben aún en un disco de 2 GiB.
+- **El driver** sabe ver la segunda partición del tipo del sistema y la de arranque (un mensaje más,
+  `PROBED_MORE`: el de siempre estaba lleno), y sirve al núcleo como tercer cliente, todo el disco,
+  con una ventana suya y las respuestas por el canal de informes, como el `xhci` de la mejora 14. El
+  núcleo (`slots.rs`) solo escribe el estado, los núcleos de las ranuras y la ranura que no está en
+  uso.
+- **Qué ranura sirve el núcleo**: la que dice el cargador; su sello decide si `fs` la sirve.
+- **Arrancar bien**: la pantalla de entrada (`helix-display`, `helix-session` y `helix-kiosk`) y el
+  sistema inmune vigilando, medio minuto seguido, antes de diez minutos. Si no, el núcleo reinicia y
+  el cargador cuenta el intento.
+- **La versión** es `/etc/helix/release`, un número que solo crece (`run.sh` lo pone con
+  `HELIX_RELEASE`); `/etc/helix/version` sigue siendo el commit, para «Acerca de este equipo».
+- **`helix-update` es `helix-install`** con otro nombre (un enlace en el disco): tiene ya la
+  propuesta a la persona, los dispositivos y la escritura por trozos. Una actualización es un disco
+  con una cabecera de texto (la versión, y cada pieza con su sitio, su longitud y su SHA-256) y las
+  piezas; `helix-install --make-update` lo hace. Lo comprueba entero (la versión más nueva, que cada
+  pieza quepa y su SHA-256) antes de escribir nada; luego escribe la imagen y el núcleo, relee la
+  ranura, y solo entonces cambia el estado (`written`), por `/dev/helix/slots`.
+- **La propuesta `update N` no dice qué versión trae**: nadie lee el disco antes de que la persona
+  apruebe. Su consola dice la versión que corre, que la nueva tiene que ser más nueva y que se
+  comprueba entera antes de escribir.
+- **La imagen que arranca una persona (N14.1)** sale del código del instalador, así que también
+  tiene las dos ranuras, y su cargador arranca el núcleo de la ranura A; el núcleo va además suelto
+  en `\HELIX\PROGRAMS\KERNEL`, para que «Instalar Hélix» lo copie (`/dev/helix/kernel`).
+- **«Acerca de este equipo»** usa la forma que tenía para el hito J de Hélix Live: la versión, su
+  ranura y cómo fue la última actualización, ahora de `/dev/helix/slots`.
+
 ## Mejora 13 · varios núcleos de la CPU, con un cerrojo grande (fijada el 2026-11-06, antes de escribir el código)
 
 Hoy el núcleo corre en una sola CPU, y está hecho para eso:
