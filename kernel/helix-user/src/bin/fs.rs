@@ -1409,6 +1409,9 @@ impl Server {
     // --- Requests ------------------------------------------------------------------------------
 
     fn open(&mut self, path: &[u8], must_be_folder: bool, page: &mut [u8]) -> Result<i64, i64> {
+        // Nothing resolved yet: a refusal on the way (a folder it may not search) says no path,
+        // and the kernel never reads what is left of the request there as one.
+        put_path(page, b"");
         let found = self.resolve(path, true)?;
         // The path it is, before anything may refuse it: when a profile or the permissions do,
         // the kernel's law still sees what was asked for (N18: Wine's /etc/shadow through
