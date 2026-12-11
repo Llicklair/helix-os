@@ -370,6 +370,8 @@ pub struct Task {
     pub thread_cpu: (u64, u64),
     /// F2: the open of a named pipe it waits in, with its end held (fifo.rs).
     pub fifo_pending: Option<crate::fifo::Pending>,
+    /// S3: the sendfile, splice, tee or copy_file_range it is in the middle of (copy.rs).
+    pub copying: Option<crate::copy::Copying>,
 }
 
 impl Deref for Task {
@@ -470,6 +472,7 @@ impl Task {
             approved_map: None,
             thread_cpu: (0, 0),
             fifo_pending: None,
+            copying: None,
         }
     }
 
@@ -854,6 +857,11 @@ const MKNODAT: u64 = 259;
 // L2: hard links.
 const LINK: u64 = 86;
 const LINKAT: u64 = 265;
+// S3: copies in the kernel (copy.rs).
+const SENDFILE: u64 = 40;
+const SPLICE: u64 = 275;
+const TEE: u64 = 276;
+const COPY_FILE_RANGE: u64 = 326;
 // M2: System V shared memory (shm.rs).
 const SHMGET: u64 = 29;
 const SHMAT: u64 = 30;
@@ -1084,6 +1092,11 @@ pub const IMPLEMENTED: &[u64] = &[
     // L2: hard links.
     LINK,
     LINKAT,
+    // S3: copies in the kernel.
+    SENDFILE,
+    SPLICE,
+    TEE,
+    COPY_FILE_RANGE,
     // M2: System V shared memory.
     SHMGET,
     SHMAT,
@@ -1279,7 +1292,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         | CHMOD | FCHMOD | MKDIRAT | UNLINKAT | RENAMEAT | SYMLINKAT | FCHMODAT | UTIMENSAT | RENAMEAT2 | SYNC
         | SYNCFS | MEMFD_CREATE | FALLOCATE | STATX | STATFS | CHOWN | FCHOWN | LCHOWN | FCHOWNAT | SETXATTR
         | LSETXATTR | GETXATTR | LGETXATTR | LISTXATTR | LLISTXATTR | REMOVEXATTR | LREMOVEXATTR | MKNOD | MKNODAT
-        | LINK | LINKAT => {
+        | LINK | LINKAT | SENDFILE | SPLICE | TEE | COPY_FILE_RANGE => {
             let step = files(p, id, name, nr, f);
             return finish(p, frame, step);
         }
@@ -2740,7 +2753,7 @@ pub enum Step {
 /// The file server's answer to this very call, if the task asked it before and the answer
 /// has come; otherwise the request goes now, and the task waits. Gives (result, slot): the
 /// caller frees the slot.
-fn ask(p: &mut Task, id: u64, request: Request, path: Option<&[u8]>) -> Result<(i64, u8), Step> {
+pub(crate) fn ask(p: &mut Task, id: u64, request: Request, path: Option<&[u8]>) -> Result<(i64, u8), Step> {
     ask_with(p, id, request, path, &[])
 }
 
@@ -2783,7 +2796,7 @@ pub(crate) fn ask_with(
     }
 }
 
-fn request(op: u8, handle: u64, position: u64, length: u64) -> Request {
+pub(crate) fn request(op: u8, handle: u64, position: u64, length: u64) -> Request {
     Request { op, slot: 0, tag: 0, handle, position, length, path: 0, confined: 0, cred: 0 }
 }
 
@@ -3780,6 +3793,11 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
             Some(_) => Step::Done(0), // a pipe, a socket: nothing to keep
             None => Step::Done(-EBADF),
         },
+        // S3: copies in the kernel.
+        SENDFILE => crate::copy::sendfile(p, id, a, b, c, d),
+        SPLICE => crate::copy::splice(p, id, (a, b), (c, d), f.r8, f.r9),
+        TEE => crate::copy::tee(p, id, a, b, c, d),
+        COPY_FILE_RANGE => crate::copy::copy_file_range(p, id, (a, b), (c, d), f.r8, f.r9),
         LINK => link(p, id, program, (AT_FDCWD as u64, a), (AT_FDCWD as u64, b), 0),
         LINKAT => link(p, id, program, (a, b), (c, d), f.r8),
         MKNOD => mknod(p, id, program, AT_FDCWD as u64, a, b),

@@ -678,6 +678,10 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
   - M2, la memoria compartida de System V: los segmentos y las uniones `(pid, dirección)` están en
     `shm.rs`, y mapear y desmapear en `linux.rs` (`attach_frames`, `detach_frames`, marca `SHM`).
     `fork`, `execve` y el final del proceso avisan a `shm` (`forked`, `gone`).
+  - S3, las copias dentro del núcleo (`copy.rs`): una llamada que hace varias peticiones al
+    servidor guarda en la tarea qué petición espera (`Task::copying`). Al repetirse, `ask` da la
+    respuesta pendiente a cualquiera que la pida. Una llamada nueva que encadene peticiones tiene
+    que hacer lo mismo (lo hacen `read_disk` y `write_disk` con `disk_done`).
   - `MSG_PEEK` en un socket de red va a la pila como `PEEK`/`PEEK_FROM` y deja los bytes donde están:
     el servidor de Wine mira un byte de cada socket que se puede leer, y hasta N18 cada vistazo se
     comía uno (una descarga de `curl.exe` acababa con «~200 bytes missing»).

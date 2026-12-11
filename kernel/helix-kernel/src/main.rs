@@ -19,6 +19,7 @@ mod apic;
 mod arch;
 mod bkl;
 mod clock;
+mod copy;
 mod cpuinfo;
 mod fifo;
 mod files;

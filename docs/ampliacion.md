@@ -2501,7 +2501,7 @@ diario. Como las anteriores de este día, cada pieza se construye antes de fijar
 | F2 | Tuberías con nombre (`mkfifo`) | construida, sin probar en una máquina (2026-12-11) |
 | L2 | Enlaces duros en la capa escribible (`link`, `linkat`) | construida, sin probar en una máquina (2026-12-11) |
 | M2 | Memoria compartida de System V (`shmget`; el MIT-SHM de X11) | construida, sin probar en una máquina (2026-12-11) |
-| S3 | `sendfile`, `splice` y `copy_file_range` dentro del núcleo | propuesta |
+| S3 | `sendfile`, `splice` y `copy_file_range` dentro del núcleo | construida, sin probar en una máquina (2026-12-11) |
 
 ## I2 · inotify (construida el 2026-12-11, antes de fijar su prueba)
 
@@ -2556,6 +2556,41 @@ Linux (`kernel/inotify-test.rs`; `check.sh` las corre). Prueban:
 - una memoria USB que se va.
 
 El núcleo y `fs` compilan, y clippy no dice nada del código nuevo. Nada se ha arrancado.
+
+## S3 · Copias dentro del núcleo (construida el 2026-12-11, antes de fijar su prueba)
+
+`sendfile`, `splice`, `tee` y `copy_file_range` daban `ENOSYS`. Las piden:
+- el `cp` de coreutils 9 (primero `copy_file_range`);
+- el `shutil` de Python y el `cat` de BusyBox (`sendfile`: 31 veces en los arranques).
+
+Con `ENOSYS` copiaban por un búfer suyo: funcionaba, pero cada byte pasaba dos veces por su memoria.
+
+**Diseño** (`copy.rs`):
+- **Entre qué**: ficheros del disco (por el servidor de ficheros, 64 KiB por petición) y tuberías,
+  con nombre o sin él (`pipes.rs` tiene ahora `take` y `put` para el núcleo). Con un socket dan
+  `EINVAL`: el programa lo copia él, como cuando Linux se lo dice.
+- **Cada llamada, como en Linux**:
+  - `sendfile`: de un fichero a un fichero o a una tubería;
+  - `copy_file_range`: de fichero a fichero;
+  - `splice`: con una tubería en algún lado (y no la misma en los dos);
+  - `tee`: de tubería a tubería, dejando lo copiado en la primera.
+
+  Con un desplazamiento dado, se lee o se escribe allí (como `pread`/`pwrite`) y se avanza; sin él,
+  por la posición del fichero.
+- **Varias peticiones y esperas**: lo hecho, lo leído aún sin poner y la petición que se espera son
+  de la tarea (`Task::copying`). La llamada, repetida, sigue donde iba, porque `ask` da la respuesta
+  pendiente a quien la pida. Lo leído nunca se pierde: espera a que haya sitio.
+- **Señales**: una señal antes de esperar termina la llamada con lo movido (`EINTR` si nada), y no
+  deja estado viejo.
+- **inotify**: `IN_ACCESS` para el fichero leído, `IN_MODIFY` para el escrito.
+
+**Cómo se probará** (la propuesta): un modo de `linux-check` con las cuatro llamadas entre ficheros y
+tuberías, con y sin desplazamiento, con la tubería llena y `SPLICE_F_NONBLOCK`, en Hélix y en Linux
+(`ONLY=BOTH PIECE=S3`). Además, `cp` de un fichero grande da lo mismo byte a byte.
+
+**Al construirlo**: el núcleo compila, y clippy no dice nada del código nuevo. Nada se ha arrancado.
+
+Con S3 queda construida la séptima tanda entera.
 
 ## M2 · Memoria compartida de System V (construida el 2026-12-11, antes de fijar su prueba)
 
