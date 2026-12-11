@@ -298,6 +298,10 @@ impl Server {
             size,
             mtime: root_date.unwrap_or(e.mtime),
             mtime_ns: e.mtime_ns,
+            atime: 0,
+            atime_ns: 0,
+            ctime: 0,
+            ctime_ns: 0,
             blocks: (size.div_ceil(cb) * cb / 512).min(u32::MAX as u64) as u32,
         })
     }

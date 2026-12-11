@@ -248,9 +248,9 @@ fn put_record(
     (mode, uid, gid): (u16, u32, u32),
     links: u32,
     size: u64,
-    first: u64,
-    blocks: u64,
+    (first, blocks): (u64, u64),
     sha: &[u8; 32],
+    (mtime, mtime_ns): (i64, u32),
 ) {
     let b = &mut table[(n as usize - 1) * INODE..n as usize * INODE];
     b.fill(0);
@@ -260,7 +260,8 @@ fn put_record(
     b[8..12].copy_from_slice(&gid.to_le_bytes());
     b[12..16].copy_from_slice(&links.to_le_bytes());
     b[16..24].copy_from_slice(&size.to_le_bytes());
-    b[24..32].copy_from_slice(&MTIME.to_le_bytes());
+    b[24..32].copy_from_slice(&mtime.to_le_bytes());
+    b[32..36].copy_from_slice(&mtime_ns.to_le_bytes()); // T3: its own date
     b[40..48].copy_from_slice(&first.to_le_bytes());
     b[48..56].copy_from_slice(&blocks.to_le_bytes());
     b[56..88].copy_from_slice(sha);
@@ -637,6 +638,10 @@ impl Server {
         for path in &self.whiteouts {
             folders.insert(split_last(path).0);
         }
+        // T3: and the disk's folders whose dates changed.
+        for (_, path) in self.dir_times.values() {
+            folders.insert(path.clone());
+        }
         let mut contents = Vec::new();
         let mut dropped: BTreeSet<u32> = BTreeSet::new();
         let mut listed: BTreeSet<u32> = BTreeSet::new();
@@ -693,7 +698,16 @@ impl Server {
                     (first, blocks)
                 }
             };
-            put_record(&mut table, number, DIRECTORY, mode, 2 + subfolders, size, first, blocks, &sha);
+            // T3: its date, the layer's or the disk's (changed, or as it was).
+            let date = match found.node {
+                Node::Upper(id) => self.upper(id).times[1],
+                Node::Lower(n) => self
+                    .dir_times
+                    .get(&n)
+                    .map(|t| t.0[1])
+                    .unwrap_or_else(|| self.inode(n).map_or((MTIME, 0), |i| (i.mtime, i.mtime_ns))),
+            };
+            put_record(&mut table, number, DIRECTORY, mode, 2 + subfolders, size, (first, blocks), &sha, date);
         }
 
         // 3. The files and links of the layer, written whole: all but those kept by the last
@@ -722,7 +736,7 @@ impl Server {
             let mode = (u.mode, u.uid, u.gid);
             let blocks = size.div_ceil(BLOCK);
             let first = take_run(&mut free, blocks).ok_or(error::NO_SPACE)?;
-            put_record(&mut table, n, kind, mode, name_count[id], size, first, blocks, &sha);
+            put_record(&mut table, n, kind, mode, name_count[id], size, (first, blocks), &sha, u.times[1]);
             contents.push(Content { first, blocks, size, source });
         }
 
@@ -960,6 +974,7 @@ impl Server {
             self.maybe_free(id);
         }
         self.whiteouts.clear();
+        self.dir_times.clear(); // T3: written into their inodes
         self.changed = self.any_mapped();
         self.commits += 1;
         self.last_requests = self.requests;

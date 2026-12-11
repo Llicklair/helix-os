@@ -2487,6 +2487,57 @@ formateada en Linux.
 
 El servidor y el núcleo compilan. Nada se ha arrancado.
 
+## La octava tanda: un sistema que se usa de verdad (desde el 2026-12-11)
+
+Con la séptima tanda construida, la octava busca huecos del día a día al mirar el código, no solo
+lo que los programas pidieron.
+
+| Pieza | Qué es | Estado |
+|---|---|---|
+| T3 | Las fechas de los ficheros: cada uno las suyas, y `utimensat` las cambia | construida, sin probar en una máquina (2026-12-11) |
+| K3 | `fork` con copia al escribir: las páginas se copian cuando alguien escribe, no al hacer el hijo | propuesta |
+| N2 | IPv6 en la pila de red | propuesta |
+| C3 | Las llamadas de Linux que aún faltan (`preadv`, `pwritev`, `getcpu`, `personality`...) | propuesta |
+| V2 | virtio-gpu: la pantalla con su driver (resolución, cursor) | propuesta |
+
+## T3 · Las fechas de los ficheros (construida el 2026-12-11, antes de fijar su prueba)
+
+Todos los ficheros de la capa escribible tenían la misma fecha, la del disco (`MTIME`, el
+2026-11-02), y `utimensat` no cambiaba nada. Así no funcionaban:
+- `make`, que compara fechas;
+- `rsync`, `tar` y `cp -p`, que las guardan;
+- las vigilancias de GLib que miran cada poco;
+- `ls -l`, que daba la misma fecha a todo.
+
+**Diseño**:
+- **La hora**: el núcleo pone la hora (`CLOCK_REALTIME`) en cada mensaje de petición al servidor de
+  ficheros, tras los 48 bytes de la petición (`NOW_AT`). No hacía falta cambiar `Request`, que
+  tiene 36 literales.
+- **Las tres fechas**: los atributos tienen ahora también el último acceso y el último cambio de
+  estado (`ATTRIBUTES` pasa de 48 a 72 bytes). Un servidor que no las guarda (`fat`) da 0, que el
+  núcleo lee como «la de modificación».
+- **En `fs`**: cada nodo de la capa tiene sus tres fechas, que cambian como en Linux:
+  - escribir o vaciar cambia modificación y estado;
+  - hacer, quitar o renombrar algo cambia las de su carpeta;
+  - `chmod`, `chown`, `link` y renombrar cambian el estado de lo tocado;
+  - una carpeta del disco que cambia guarda sus fechas aparte (`dir_times`) hasta el commit.
+- **`SETTIMES`** (para `utimensat`, `futimens`, `utimes`, `utime` y `futimesat`):
+  - pone acceso y modificación, con `UTIME_NOW` y `UTIME_OMIT`;
+  - fechas explícitas solo las pone el dueño; «ahora», también quien puede escribir el fichero;
+  - un fichero del disco se copia antes a la capa.
+- **En el disco** (mejora 7): el commit escribe la fecha de modificación de cada fichero y de cada
+  carpeta (antes, `MTIME`). El disco no tiene sitio para las otras dos: tras reiniciar, son la de
+  modificación.
+
+**Cómo se probará** (la propuesta): un modo de `linux-check` que escribe, renombra, cambia permisos y
+pone fechas, y compara con `stat` qué fechas avanzan y cuáles no, en Hélix y en Linux
+(`ONLY=BOTH PIECE=T3`; las horas no, el orden sí). Y `make` de un proyecto de dos ficheros, dos
+veces.
+
+**Al construirlo**: el núcleo, `fs` y `fat` compilan, y clippy no dice nada del código nuevo. Nada
+se ha arrancado. Ojo al integrar: las pruebas que comparan un disco tras un commit con uno esperado
+(la mejora 7) verán fechas de verdad donde antes estaba `MTIME`.
+
 ## La séptima tanda: lo que los programas de Linux esperan del núcleo (desde el 2026-12-11)
 
 Con la sexta tanda construida, Marcos pidió seguir sin parar. Esta tanda sale, como C2, de lo que

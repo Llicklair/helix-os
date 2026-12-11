@@ -55,7 +55,7 @@ use crate::seal;
 use crate::signals::{self, Actions, Info, Mask, SI_USER, SIGPIPE};
 use crate::sockets::{self, Extra, Got, Socket};
 use crate::storage::protocol::{
-    Attributes, LAYER_INODES, NO_FOLLOW, Request, SLOT_DATA, TO_CONNECT, VOLUME_INODES, op,
+    Attributes, LAYER_INODES, NO_FOLLOW, Request, SLOT_DATA, TO_CONNECT, UTIME_NOW, UTIME_OMIT, VOLUME_INODES, op,
 };
 use crate::storage::{self, NotSent, Pages};
 use crate::syscall::{copy_from_user, copy_to_user, copy_user};
@@ -750,6 +750,10 @@ const RENAMEAT: u64 = 264;
 const SYMLINKAT: u64 = 266;
 const FCHMODAT: u64 = 268;
 const UTIMENSAT: u64 = 280;
+// T3: the older ways to set a file's dates.
+const UTIME: u64 = 132;
+const UTIMES: u64 = 235;
+const FUTIMESAT: u64 = 261;
 const RENAMEAT2: u64 = 316;
 // Hito N10: what Wine asks for besides.
 const MINCORE: u64 = 27;
@@ -1092,6 +1096,10 @@ pub const IMPLEMENTED: &[u64] = &[
     // L2: hard links.
     LINK,
     LINKAT,
+    // T3: dates.
+    UTIME,
+    UTIMES,
+    FUTIMESAT,
     // S3: copies in the kernel.
     SENDFILE,
     SPLICE,
@@ -1292,7 +1300,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         | CHMOD | FCHMOD | MKDIRAT | UNLINKAT | RENAMEAT | SYMLINKAT | FCHMODAT | UTIMENSAT | RENAMEAT2 | SYNC
         | SYNCFS | MEMFD_CREATE | FALLOCATE | STATX | STATFS | CHOWN | FCHOWN | LCHOWN | FCHOWNAT | SETXATTR
         | LSETXATTR | GETXATTR | LGETXATTR | LISTXATTR | LLISTXATTR | REMOVEXATTR | LREMOVEXATTR | MKNOD | MKNODAT
-        | LINK | LINKAT | SENDFILE | SPLICE | TEE | COPY_FILE_RANGE => {
+        | LINK | LINKAT | SENDFILE | SPLICE | TEE | COPY_FILE_RANGE | UTIME | UTIMES | FUTIMESAT => {
             let step = files(p, id, name, nr, f);
             return finish(p, frame, step);
         }
@@ -3367,9 +3375,14 @@ fn stat_of(a: &Attributes) -> [u8; 144] {
     put(56, PAGE); // st_blksize
     // D8: the blocks the server says it takes (FAT: whole clusters), else its pages.
     put(64, if a.blocks != 0 { a.blocks as u64 } else { a.size.div_ceil(PAGE) * (PAGE / 512) }); // st_blocks
-    for at in [72, 88, 104] {
-        put(at, a.mtime as u64); // access, change and change of status: the same date
-        put(at + 8, a.mtime_ns as u64);
+    // T3: access, modification and change of status; a server that keeps only the second gives
+    // it for all three.
+    let or_mtime = |t: i64, ns: u32| if t == 0 && ns == 0 { (a.mtime, a.mtime_ns) } else { (t, ns) };
+    for (at, (t, ns)) in
+        [(72, or_mtime(a.atime, a.atime_ns)), (88, (a.mtime, a.mtime_ns)), (104, or_mtime(a.ctime, a.ctime_ns))]
+    {
+        put(at, t as u64);
+        put(at + 8, ns as u64);
     }
     st[24..28].copy_from_slice(&a.mode.to_le_bytes());
     st[28..32].copy_from_slice(&a.uid.to_le_bytes());
@@ -3809,23 +3822,128 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
         RENAMEAT2 if f.r8 != 0 => Step::Done(-EINVAL), // RENAME_NOREPLACE and the others: not yet
         RENAMEAT2 => rename(p, id, program, a, b, c, d),
         // utimensat: the dates stay those of the disk (2026-11-02): the path has to be there.
-        UTIMENSAT if b == 0 => {
-            // I2: IN_ATTRIB.
-            if let Some(What::Disk { path, directory, .. }) = p.what(a) {
-                let (path, folder) = (path.clone(), *directory);
-                return attrib(Step::Done(0), &path, folder);
-            }
-            Step::Done(if p.open(a) { 0 } else { -EBADF })
-        }
-        UTIMENSAT => match look_up(p, id, a, b, d & AT_SYMLINK_NOFOLLOW == 0) {
-            Ok(found) => {
-                let full = path(b).and_then(|name| absolute(p, a, &name)).map(|(full, _)| full).unwrap_or_default();
-                attrib(Step::Done(0), &full, found.is_directory())
-            }
-            Err(step) => step,
+        // T3: the dates, kept by the file server: utimensat (futimens without a path), utimes,
+        // utime and futimesat.
+        UTIMENSAT => match timespecs(c) {
+            Ok(times) => set_times(p, id, program, a, b, times, d),
+            Err(e) => Step::Done(e),
         },
+        UTIMES | FUTIMESAT => {
+            let (dirfd, at, tv) = if nr == UTIMES { (AT_FDCWD as u64, a, b) } else { (a, b, c) };
+            match timevals(tv) {
+                Ok(times) => set_times(p, id, program, dirfd, at, times, 0),
+                Err(e) => Step::Done(e),
+            }
+        }
+        UTIME => {
+            let mut buf = [0u8; 16];
+            let times = if b == 0 {
+                [(0, UTIME_NOW); 2]
+            } else if copy_from_user(b, &mut buf) {
+                let w = |i: usize| i64::from_le_bytes(buf[i..i + 8].try_into().unwrap());
+                [(w(0), 0), (w(8), 0)]
+            } else {
+                return Step::Done(-EFAULT);
+            };
+            set_times(p, id, program, AT_FDCWD as u64, a, times, 0)
+        }
         _ => Step::Done(-ENOSYS),
     }
+}
+
+/// T3: utimensat's two timespecs at `at` (none: both now), as (seconds, nanoseconds), checked.
+fn timespecs(at: u64) -> Result<[(i64, i64); 2], i64> {
+    if at == 0 {
+        return Ok([(0, UTIME_NOW); 2]);
+    }
+    let mut b = [0u8; 32];
+    if !copy_from_user(at, &mut b) {
+        return Err(-EFAULT);
+    }
+    let w = |i: usize| i64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+    let times = [(w(0), w(8)), (w(16), w(24))];
+    if times.iter().any(|&(_, ns)| !(0..1_000_000_000).contains(&ns) && ns != UTIME_NOW && ns != UTIME_OMIT) {
+        return Err(-EINVAL);
+    }
+    Ok(times)
+}
+
+/// T3: utimes' and futimesat's two timevals (seconds, microseconds), as timespecs.
+fn timevals(at: u64) -> Result<[(i64, i64); 2], i64> {
+    if at == 0 {
+        return Ok([(0, UTIME_NOW); 2]);
+    }
+    let mut b = [0u8; 32];
+    if !copy_from_user(at, &mut b) {
+        return Err(-EFAULT);
+    }
+    let w = |i: usize| i64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+    let times = [(w(0), w(8)), (w(16), w(24))];
+    if times.iter().any(|&(_, us)| !(0..1_000_000).contains(&us)) {
+        return Err(-EINVAL);
+    }
+    Ok(times.map(|(s, us)| (s, us * 1000)))
+}
+
+/// T3: sets the dates (access, modification) of the path at `at` from `dirfd`, or (no path) of
+/// the file `dirfd` has open, as the file server keeps them (SETTIMES). Both left as they are
+/// (UTIME_OMIT) changes nothing.
+fn set_times(
+    p: &mut Task,
+    id: u64,
+    program: &'static str,
+    dirfd: u64,
+    at: u64,
+    times: [(i64, i64); 2],
+    flags: u64,
+) -> Step {
+    if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 {
+        return Step::Done(-EINVAL);
+    }
+    let mut data = [0u8; 32];
+    for (i, (s, ns)) in times.iter().enumerate() {
+        data[i * 16..i * 16 + 8].copy_from_slice(&s.to_le_bytes());
+        data[i * 16 + 8..i * 16 + 16].copy_from_slice(&ns.to_le_bytes());
+    }
+    let name = if at == 0 { Vec::new() } else { path(at).unwrap_or_default() };
+    if at == 0 || (name.is_empty() && flags & AT_EMPTY_PATH != 0) {
+        // futimens: the file the descriptor has open; a pipe's or a socket's: nothing kept.
+        let (handle, path, folder) = match p.what(dirfd) {
+            Some(What::Disk { handle, path, directory, .. }) => (*handle, path.clone(), *directory),
+            Some(_) => return Step::Done(0),
+            None => return Step::Done(-EBADF),
+        };
+        if times.iter().all(|&(_, ns)| ns == UTIME_OMIT) {
+            return Step::Done(0);
+        }
+        let step = match ask_with(p, id, request(op::SETTIMES, handle, 0, 0), None, &data) {
+            Ok((result, slot)) => {
+                storage::free(slot);
+                Step::Done(errno(result))
+            }
+            Err(step) => step,
+        };
+        return attrib(step, &path, folder);
+    }
+    let full = match to_write(p, id, program, dirfd, &name) {
+        Ok(full) => full,
+        Err(e) => return Step::Done(e),
+    };
+    if times.iter().all(|&(_, ns)| ns == UTIME_OMIT) {
+        return match look_up_name(p, id, dirfd, &name, flags & AT_SYMLINK_NOFOLLOW == 0) {
+            Ok(_) => Step::Done(0),
+            Err(step) => step,
+        };
+    }
+    let asked = request(op::SETTIMES, 0, 0, (flags & AT_SYMLINK_NOFOLLOW != 0) as u64);
+    let step = match ask_with(p, id, asked, Some(&full), &data) {
+        Ok((result, slot)) => {
+            storage::free(slot);
+            Step::Done(errno(result))
+        }
+        Err(step) => step,
+    };
+    attrib(step, &full, false)
 }
 
 /// Asks the server `request` (with `path` in its slot) and gives its result.

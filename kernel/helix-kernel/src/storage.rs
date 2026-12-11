@@ -1011,8 +1011,12 @@ fn send_to(
 
 fn message_of(request: &Request) -> Message {
     let data = request.encode();
-    let mut message = Message { len: data.len(), data: [0; MESSAGE], from: HOLDER, cap: None, grant: None };
+    // T3: and the time, for the server's dates.
+    let now = crate::linux::realtime_ns() as i64;
+    let at = crate::storage::protocol::NOW_AT;
+    let mut message = Message { len: at + 8, data: [0; MESSAGE], from: HOLDER, cap: None, grant: None };
     message.data[..data.len()].copy_from_slice(&data);
+    message.data[at..at + 8].copy_from_slice(&now.to_le_bytes());
     message
 }
 

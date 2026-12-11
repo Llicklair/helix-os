@@ -199,6 +199,11 @@ pub mod op {
     /// open (an O_TMPFILE's). NOT_PERMITTED for a folder, or for who may not read and write it;
     /// EXISTS if the name is taken.
     pub const LINK: u8 = 46;
+    /// T3: the dates of the handle's file (no path) or the path's (its last link followed but
+    /// with `length` 1): the slot's data has two timespecs, access and modification (seconds and
+    /// nanoseconds, i64 each), with UTIME_NOW or UTIME_OMIT in the nanoseconds as Linux's. Only
+    /// its owner sets them; who may write it, only to now.
+    pub const SETTIMES: u8 = 47;
 }
 
 /// One snapshot in SNAPSHOTS's answer (and in the disk's list, docs/helixfs.md).
@@ -458,9 +463,23 @@ pub struct Attributes {
     /// ampliacion.md, D8: the 512-byte blocks it takes (st_blocks), for a server whose files take
     /// more than their size rounded up to pages (FAT: to clusters); 0, that rounding.
     pub blocks: u32,
+    /// T3: its last access and the last change of its status (its permissions, owner, names,
+    /// dates); 0 from a server that does not keep them: the same as `mtime`.
+    pub atime: i64,
+    pub atime_ns: u32,
+    pub ctime: i64,
+    pub ctime_ns: u32,
 }
 
-pub const ATTRIBUTES: usize = 48;
+pub const ATTRIBUTES: usize = 72;
+
+/// T3: where in a request's message the kernel puts the time (CLOCK_REALTIME, in nanoseconds
+/// since 1970, an i64), after the request's own bytes: what the file server dates files with.
+pub const NOW_AT: usize = REQUEST;
+
+/// T3: utimensat's "now" and "leave it as it is", in a timespec's nanoseconds.
+pub const UTIME_NOW: i64 = (1 << 30) - 1;
+pub const UTIME_OMIT: i64 = (1 << 30) - 2;
 
 impl Attributes {
     pub fn is_directory(&self) -> bool {
@@ -502,6 +521,10 @@ impl Attributes {
         b[32..40].copy_from_slice(&self.mtime.to_le_bytes());
         b[40..44].copy_from_slice(&self.mtime_ns.to_le_bytes());
         b[44..48].copy_from_slice(&self.blocks.to_le_bytes());
+        b[48..56].copy_from_slice(&self.atime.to_le_bytes());
+        b[56..60].copy_from_slice(&self.atime_ns.to_le_bytes());
+        b[60..68].copy_from_slice(&self.ctime.to_le_bytes());
+        b[68..72].copy_from_slice(&self.ctime_ns.to_le_bytes());
         b
     }
 
@@ -518,6 +541,10 @@ impl Attributes {
             mtime: u64_at(32) as i64,
             mtime_ns: u32_at(40),
             blocks: u32_at(44),
+            atime: u64_at(48) as i64,
+            atime_ns: u32_at(56),
+            ctime: u64_at(60) as i64,
+            ctime_ns: u32_at(68),
         }
     }
 }

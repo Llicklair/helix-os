@@ -682,6 +682,10 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     servidor guarda en la tarea qué petición espera (`Task::copying`). Al repetirse, `ask` da la
     respuesta pendiente a cualquiera que la pida. Una llamada nueva que encadene peticiones tiene
     que hacer lo mismo (lo hacen `read_disk` y `write_disk` con `disk_done`).
+  - T3, las fechas: el núcleo pone la hora en cada mensaje de petición a `fs`, tras la petición
+    (`NOW_AT`). `fs` guarda tres fechas por nodo (`Upper::times`; las de las carpetas del disco que
+    cambian, en `dir_times`), y el commit escribe la de modificación. `ATTRIBUTES` mide 72: un
+    servidor que deja `atime` y `ctime` a 0 da la de modificación para las tres.
   - `MSG_PEEK` en un socket de red va a la pila como `PEEK`/`PEEK_FROM` y deja los bytes donde están:
     el servidor de Wine mira un byte de cada socket que se puede leer, y hasta N18 cada vistazo se
     comía uno (una descarga de `curl.exe` acababa con «~200 bytes missing»).
