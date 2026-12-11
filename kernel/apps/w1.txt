@@ -1,0 +1,14 @@
+# ampliacion.md, W1: what libpulse 16.1 of Ubuntu 24.04 needs for Wine's winepulse.drv (it links
+# libpulse.so.0), and the desktop's tree has not: libpulse0, libasyncns0, and libsndfile1 with its
+# codecs, as their Depends say (main, noble and noble-updates, 2026-12-11). The rest (D-Bus, systemd,
+# X11, xcb, AppArmor) the tree has already.
+b8d52aa6c2f74ae99e749c9f98d6ad2dbf924fd422371ac469725245cdd919fc pool/main/p/pulseaudio/libpulse0_16.1+dfsg1-2ubuntu10.1_amd64.deb
+f8483917fd216e248143eba1c80dfc9384b94fb4dac402194a98c11505674269 pool/main/liba/libasyncns/libasyncns0_0.8-6build4_amd64.deb
+ee0d03d217e5478154c559938160363dbc27218d69570c2b1954bc4c283d4f63 pool/main/libs/libsndfile/libsndfile1_1.2.2-1ubuntu5.24.04.3_amd64.deb
+f2396692573407b2fbc92cd83148342d4aec717d42d5e24ac64c471204a0b7a9 pool/main/f/flac/libflac12t64_1.4.3+ds-2.1ubuntu2_amd64.deb
+d739e9a3565f98b8b72a9e203a9a537bd1090af6cafb94c98adf8e27f9d3fb94 pool/main/l/lame/libmp3lame0_3.100-6build1_amd64.deb
+bbe32128e3358f141f9f58ef6e76a7bef3e07d09165203665d30fdc27372b418 pool/main/m/mpg123/libmpg123-0t64_1.32.5-1ubuntu1.1_amd64.deb
+fbdb2fedbafb02c3f07f2c2ddeb4018b5e94e13462f93fbececdcefc06fe2ac1 pool/main/libo/libogg/libogg0_1.3.5-3build1_amd64.deb
+6d8da32a832e655c9603543b47a0bc90c6f60bdee0c00fe7499bd50acad566cf pool/main/o/opus/libopus0_1.4-1build1_amd64.deb
+d704ac0a5dd7a9797a2f2dc86fc8333c9973023b98b3510dcd2f1cc00da3624d pool/main/libv/libvorbis/libvorbis0a_1.3.7-1build3_amd64.deb
+866c561fe81d4430a48c820f4e62f3cd138f4c8c7664f9203f02c1ced2eb55d4 pool/main/libv/libvorbis/libvorbisenc2_1.3.7-1build3_amd64.deb

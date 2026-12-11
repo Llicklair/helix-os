@@ -215,6 +215,11 @@ pub fn spawn_with(
         return Err("a Hélix program has no interpreter");
     }
     for &(virt, frame, flags) in pages {
+        // Hito N17: the page Windows shares with its drivers, for ndiskpi (memory.rs).
+        if virt == memory::WINDOWS_SHARED_PAGE {
+            memory::map_windows_page(root, frame, flags);
+            continue;
+        }
         if virt < OWNER_PAGE || virt >= STACK_GUARD || memory::page(root, virt).is_some() {
             memory::destroy_address_space(root);
             return Err("a page given to it is out of its place");

@@ -12,6 +12,8 @@
 //! S2: a client that starts with "HVOL" instead asks for the volume or changes it (`volume`).
 
 pub mod alsa;
+/// W1: PulseAudio's native protocol, on the same socket.
+pub mod pulse;
 pub mod volume;
 pub mod wav;
 

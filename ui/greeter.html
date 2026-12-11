@@ -20,6 +20,15 @@
     <div class="row"><button type="button" id="back" class="btn">Volver</button><button type="submit" id="go" class="btn primary">Entrar</button></div>
     <p id="said" class="said" role="status" aria-live="polite"></p>
   </form>
+  <form id="first" hidden>
+    <p class="lead muted">Es el primer arranque y aún no hay nadie: crea tu cuenta.</p>
+    <input id="first-full" type="text" autocomplete="name" maxlength="64" aria-label="Tu nombre" placeholder="Tu nombre">
+    <input id="first-name" type="text" autocomplete="username" maxlength="31" aria-label="Nombre de la cuenta" placeholder="Nombre de la cuenta">
+    <input id="first-password" type="password" autocomplete="new-password" aria-label="Contraseña" placeholder="Contraseña (4 caracteres o más)">
+    <input id="first-again" type="password" autocomplete="new-password" aria-label="Repite la contraseña" placeholder="Repite la contraseña">
+    <div class="row"><button type="submit" id="first-go" class="btn primary">Crear y entrar</button></div>
+    <p id="first-said" class="said" role="status" aria-live="polite"></p>
+  </form>
 </main>
 <script type="module" src="/greeter.js"></script>
 </body>

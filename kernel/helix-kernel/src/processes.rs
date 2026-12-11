@@ -27,7 +27,7 @@ use crate::arch::{Global, without_interrupts};
 use crate::linux::{self, Output, Task};
 use crate::memory;
 use crate::sched::{self, Ending, Personality};
-use crate::signals::{self, CLD_EXITED, CLD_KILLED, Info, SIGCHLD, SIGKILL, SIGSEGV};
+use crate::signals::{self, CLD_CONTINUED, CLD_EXITED, CLD_KILLED, CLD_STOPPED, Info, SIGCHLD, SIGKILL, SIGSEGV};
 use crate::syscall::{copy_from_user, copy_to_user, copy_user};
 use crate::task::{self, Program};
 use crate::trap::TrapFrame;
@@ -173,6 +173,7 @@ pub fn fork(p: &mut Task, frame: &TrapFrame, clone: bool) -> i64 {
     let _ = me;
     let Some(id) = sched::fork_current(&registers, root, child) else { return -EAGAIN };
     immune::appears(id, name, Personality::Linux);
+    crate::shm::forked(p.pid, id); // M2: its System V attachments, the parent's
     let tid = (id as u32).to_le_bytes();
     if flags & CLONE_CHILD_SETTID != 0 && child_tid != 0 {
         write_in(root, child_tid, &tid);
@@ -260,6 +261,8 @@ fn clone_thread(
 fn write_in(root: u64, at: u64, bytes: &[u8]) {
     for (i, &byte) in bytes.iter().enumerate() {
         let a = at + i as u64;
+        // K3: a page fork shares gets its own frame first, or the write would reach the other's.
+        memory::break_cow(root, a & !(memory::PAGE - 1));
         if let Some(phys) = memory::user_page(root, a & !(memory::PAGE - 1), true) {
             unsafe { *memory::virt(phys + (a & (memory::PAGE - 1))) = byte };
         }
@@ -370,6 +373,25 @@ pub fn execve(frame: *mut TrapFrame) -> *mut TrapFrame {
         p.execing = true;
         return signals::wait(frame, false);
     }
+    let Some(loaded_well) = without_interrupts(|| unsafe { (*LOADED.get()).get(&id).map(|l| l.is_ok()) }) else {
+        return signals::wait(frame, false);
+    };
+    // From here on there is no going back: the other threads end, and the old program goes.
+    // Mejora 13: another CPU may still run one of them, on the old address space, until its next
+    // entry to the kernel (the end sent it a WAKE): the call is made again until none does.
+    let pid = p.pid;
+    if loaded_well {
+        for other in threads(pid) {
+            if other != id {
+                sched::end_thread(other, Ending::Ended);
+            }
+        }
+        // (A child of CLONE_VFORK runs in its parent's memory, which stays: the parent's own
+        // threads may run it elsewhere.)
+        if !p.borrowed_root && crate::tlb::remote(p.root) {
+            return sched::retry_later(frame);
+        }
+    }
     let Some(loaded) = without_interrupts(|| unsafe { (*LOADED.get()).remove(&id) }) else {
         return signals::wait(frame, false);
     };
@@ -378,15 +400,10 @@ pub fn execve(frame: *mut TrapFrame) -> *mut TrapFrame {
         Ok(image) => image,
         Err(errno) => return signals::done(frame, -errno),
     };
-    // From here on there is no going back: the other threads end, and the old program goes.
-    let pid = p.pid;
-    for other in threads(pid) {
-        if other != id {
-            sched::end_thread(other, Ending::Ended);
-        }
-    }
+    p.max_kib(); // C2: the old program's memory counts for ru_maxrss, as on Linux
     let old = p.root;
     p.root = image.root;
+    let before = sched::current_task().1;
     sched::replace_image(image.root, image.name);
     // A child of CLONE_VFORK ran in its parent's memory: that stays, and the parent goes on.
     if p.borrowed_root {
@@ -397,6 +414,8 @@ pub fn execve(frame: *mut TrapFrame) -> *mut TrapFrame {
     release_vfork(p);
     p.start_image(image.end, image.stack_low);
     p.close_on_exec();
+    crate::alarms::forget(p.pid); // T2: execve deletes the POSIX timers
+    crate::shm::gone(p.pid); // M2: and the System V attachments end, with the old memory
     p.actions.exec();
     p.signals.altstack = None;
     p.exe = image.exe;
@@ -406,8 +425,7 @@ pub fn execve(frame: *mut TrapFrame) -> *mut TrapFrame {
     p.confinement = image.confinement; // mejora 10: its profiles, and the new program's
     p.exec_path = Vec::new();
     p.clear_tid = 0;
-    immune::ended(id, Personality::Linux);
-    immune::appears(id, image.name, Personality::Linux);
+    immune::exec(id, before, image.name, Personality::Linux);
     *f = TrapFrame {
         rip: image.start,
         rsp: image.sp,
@@ -549,7 +567,7 @@ pub fn wait4(frame: *mut TrapFrame) -> *mut TrapFrame {
     let Some(child) = ended else {
         if let Some((c, status, stop)) = changed() {
             if (status_at != 0 && !copy_to_user(status_at, &status.to_le_bytes()))
-                || (usage_at != 0 && !copy_to_user(usage_at, &[0; 144]))
+                || (usage_at != 0 && !copy_to_user(usage_at, &usage_of(c)))
             {
                 return signals::done(frame, -EFAULT);
             }
@@ -572,6 +590,8 @@ pub fn wait4(frame: *mut TrapFrame) -> *mut TrapFrame {
     {
         return signals::done(frame, -EFAULT);
     }
+    let usage = usage_of(child);
+    account(child);
     let status = match sched::reap(child) {
         Some(Ending::Exited(code)) => ((code & 0xff) << 8) as i32,
         Some(Ending::Signaled(sig)) => sig as i32,
@@ -582,9 +602,161 @@ pub fn wait4(frame: *mut TrapFrame) -> *mut TrapFrame {
         copy_to_user(status_at, &status.to_le_bytes());
     }
     if usage_at != 0 {
-        copy_to_user(usage_at, &[0; 144]);
+        copy_to_user(usage_at, &usage);
     }
     signals::done(frame, child as i64)
+}
+
+/// C2: a child's rusage, as Linux's wait4 gives it: its own and its reaped children's.
+fn usage_of(c: u64) -> [u8; 144] {
+    sched::linux_of(c).map_or([0; 144], |t| {
+        let kib = t.max_kib();
+        let cpu = t.cpu;
+        crate::linux::rusage(
+            cpu.user + cpu.children_user,
+            cpu.system + cpu.children_system,
+            kib.max(cpu.children_max_kib),
+        )
+    })
+}
+
+/// C2: what a child about to be reaped had goes to its parent's children's time (times,
+/// getrusage).
+fn account(child: u64) {
+    let child_cpu = sched::linux_of(child).map(|t| t.cpu);
+    if let (Some(c), Some(me)) = (child_cpu, sched::linux_task()) {
+        me.cpu.children_user += c.user + c.children_user;
+        me.cpu.children_system += c.system + c.children_system;
+        me.cpu.children_max_kib = me.cpu.children_max_kib.max(c.max_kib).max(c.children_max_kib);
+    }
+}
+
+const P_ALL: u64 = 0;
+const P_PID: u64 = 1;
+const P_PGID: u64 = 2;
+const P_PIDFD: u64 = 3;
+const WSTOPPED: u64 = 2;
+const WEXITED: u64 = 4;
+const WNOWAIT: u64 = 0x0100_0000;
+const WAITID_OPTIONS: u64 =
+    WNOHANG | WSTOPPED | WEXITED | WCONTINUED | WNOWAIT | 0x2000_0000 | 0x4000_0000 | 0x8000_0000;
+const SIGCONT: i32 = 18;
+
+/// P2 (docs/ampliacion.md): waitid(idtype, id, infop, options, rusage), as Linux 6.8's: a child
+/// (any, by its pid, by its group, or by a pidfd) that ended (WEXITED), stopped (WSTOPPED) or went
+/// on (WCONTINUED), told in a siginfo_t (SIGCHLD, CLD_*, its pid, uid and status), and reaped
+/// unless WNOWAIT says to leave it. With WNOHANG and none, 0 and a siginfo with si_pid 0; by a
+/// pidfd opened with PIDFD_NONBLOCK, EAGAIN.
+pub fn waitid(frame: *mut TrapFrame) -> *mut TrapFrame {
+    let f = unsafe { &mut *frame };
+    let Some((me, my_group)) = sched::linux_task().map(|t| (t.pid, t.pgid)) else { return frame };
+    let (idtype, id, info_at, options, usage_at) = (f.rdi, f.rsi, f.rdx, f.r10, f.r8);
+    if options & !WAITID_OPTIONS != 0 || options & (WEXITED | WSTOPPED | WCONTINUED) == 0 {
+        return signals::done(frame, -EINVAL);
+    }
+    let mut nonblocking = false;
+    let wanted: &dyn Fn(u64, &Task) -> bool = match idtype {
+        P_ALL => &|_, _| true,
+        P_PID if (id as i32) <= 0 => return signals::done(frame, -EINVAL),
+        P_PID => &move |c, _| c == id as u32 as u64,
+        P_PGID => {
+            let group = if id == 0 { my_group } else { id as u32 as u64 };
+            &move |_, t| t.pgid == group
+        }
+        P_PIDFD => {
+            let Some(me_task) = sched::linux_task() else { return frame };
+            match crate::pidfd::pid_of(me_task, id) {
+                Ok((pid, nb)) => {
+                    nonblocking = nb;
+                    &move |c, _| c == pid
+                }
+                Err(e) => return signals::done(frame, e),
+            }
+        }
+        _ => return signals::done(frame, -EINVAL),
+    };
+    let mut children = Vec::new();
+    without_interrupts(|| {
+        sched::each_linux(|cid, _, c| {
+            if cid == c.pid && c.parent == me && wanted(cid, c) {
+                children.push(cid);
+            }
+        })
+    });
+    if children.is_empty() {
+        return signals::done(frame, -ECHILD);
+    }
+    children.sort_unstable();
+    let ended = (options & WEXITED != 0)
+        .then(|| children.iter().copied().find(|&c| sched::ended(c) && threads(c).is_empty()))
+        .flatten();
+    // (child, si_code, si_status, a stop or a going on to mark seen)
+    let found: Option<(u64, i32, i32, Option<bool>)> = match ended {
+        Some(c) => {
+            let ending = sched::linux_of(c).and_then(|t| t.status);
+            let (code, status) = match ending {
+                Some(Ending::Exited(code)) => (CLD_EXITED, (code & 0xff) as i32),
+                Some(Ending::Signaled(sig)) => (CLD_KILLED, sig as i32),
+                Some(Ending::Stopped { vector, .. }) => (CLD_KILLED, fault_signal(vector) as i32),
+                _ => (CLD_KILLED, SIGKILL as i32),
+            };
+            Some((c, code, status, None))
+        }
+        None => children.iter().copied().find_map(|c| {
+            let t = sched::linux_of(c)?;
+            if options & WSTOPPED != 0
+                && t.stop.unseen_stop
+                && let Some(sig) = t.stop.stopped
+            {
+                return Some((c, CLD_STOPPED, sig as i32, Some(true)));
+            }
+            (options & WCONTINUED != 0 && t.stop.unseen_continue).then_some((c, CLD_CONTINUED, SIGCONT, Some(false)))
+        }),
+    };
+    let Some((child, code, status, mark)) = found else {
+        if options & WNOHANG != 0 {
+            if info_at != 0 && !copy_to_user(info_at, &[0u8; 128]) {
+                return signals::done(frame, -EFAULT);
+            }
+            return signals::done(frame, 0);
+        }
+        if nonblocking {
+            return signals::done(frame, -EAGAIN);
+        }
+        return signals::block(frame, true);
+    };
+    let mut info = [0u8; 128];
+    if let Some(t) = sched::linux_of(child) {
+        let hz = |ticks: u64| crate::linux::user_hz(ticks).to_le_bytes();
+        info[0..4].copy_from_slice(&(SIGCHLD as i32).to_le_bytes());
+        info[8..12].copy_from_slice(&code.to_le_bytes());
+        info[16..20].copy_from_slice(&(child as i32).to_le_bytes());
+        info[20..24].copy_from_slice(&t.creds.uid.to_le_bytes());
+        info[24..28].copy_from_slice(&status.to_le_bytes());
+        info[32..40].copy_from_slice(&hz(t.cpu.user + t.cpu.children_user));
+        info[40..48].copy_from_slice(&hz(t.cpu.system + t.cpu.children_system));
+    }
+    if (info_at != 0 && !copy_to_user(info_at, &info)) || (usage_at != 0 && !copy_to_user(usage_at, &usage_of(child))) {
+        return signals::done(frame, -EFAULT);
+    }
+    if options & WNOWAIT == 0 {
+        match mark {
+            Some(stop) => {
+                if let Some(t) = sched::linux_of(child) {
+                    if stop {
+                        t.stop.unseen_stop = false;
+                    } else {
+                        t.stop.unseen_continue = false;
+                    }
+                }
+            }
+            None => {
+                account(child);
+                sched::reap(child);
+            }
+        }
+    }
+    signals::done(frame, 0)
 }
 
 /// G1: setpgid(pid, pgid), as Linux: for the caller (0) or a child of its session that has not
@@ -717,6 +889,8 @@ pub fn ended(id: u64, ending: Ending) {
         wake_keeper_to_free();
     }
     sched::wake_waiter(pid);
+    crate::pidfd::ended(pid); // P2: its pidfds are readable now
+    crate::shm::gone(pid); // M2: its System V attachments end
     if parent == 0 {
         return;
     }
@@ -735,7 +909,7 @@ pub fn ended(id: u64, ending: Ending) {
         Ending::Ended => (CLD_KILLED, SIGKILL as i32),
     };
     if exit_signal != 0 {
-        signals::send_process(parent, exit_signal, Info { code, pid: pid as u32, status });
+        signals::send_process(parent, exit_signal, Info { code, pid: pid as u32, status, value: 0 });
     }
     for waiter in threads(parent) {
         sched::wake_task(waiter);

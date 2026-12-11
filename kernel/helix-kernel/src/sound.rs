@@ -7,12 +7,16 @@
 //! Linux's virtio_snd makes of what the device says (sound/virtio/virtio_pcm.c), with a buffer
 //! of 64 KiB at most. One at a time opens it.
 //!
+//! G2 (ampliacion.md): recording. A card whose driver says it has an input stream (READY_IN)
+//! has a second device, /dev/snd/pcmC0D0c, with the same calls and READI_FRAMES to read. Each
+//! direction is a `Pcm` of its own; they share the driver and its pages (sound-protocol.rs).
+//!
 //! On a PC (ampliacion.md, H1) the card is an Intel HD Audio controller, and its driver
 //! helix-user's hda, which speaks the same protocol and says what it can do with virtio's numbers:
 //! nothing here knows which card is below, but for INFO's name.
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU8, AtomicU16, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 use crate::arch::{Global, without_interrupts};
 use crate::ipc::{self, Cap, DEVICE, GRANT, MESSAGE, Message, RECEIVE, SEND};
@@ -26,7 +30,7 @@ pub mod protocol {
     include!("../../sound-protocol.rs");
 }
 
-use protocol::{BUFFER_MAX, Command, Info, SHARED_PAGES, control, kind};
+use protocol::{BUFFER_MAX, CAPTURE_FIRST, Command, Info, SHARED_PAGES, SHARED_PAGES_CAPTURE, control, kind};
 
 /// virtio-sound (virtio 1.2, a modern device).
 const VENDOR: u16 = 0x1af4;
@@ -73,6 +77,8 @@ mod call {
     pub const DROP: u64 = 0x4143;
     pub const DRAIN: u64 = 0x4144;
     pub const WRITEI_FRAMES: u64 = 0x4018_4150;
+    /// G2: reading what was captured (struct snd_xferi, as WRITEI).
+    pub const READI_FRAMES: u64 = 0x8018_4151;
 }
 
 /// SNDRV_PCM_VERSION of Linux 6.8: 2.0.17.
@@ -176,7 +182,14 @@ pub struct Setup {
     pub buffer: u64,
 }
 
+/// G2: the two directions, each a `Pcm`.
+pub const PLAYBACK: usize = 0;
+pub const CAPTURE: usize = 1;
+
 struct Pcm {
+    /// G2: whether it is the capture stream, and its buffer's first page among the shared ones.
+    capture: bool,
+    base: usize,
     driver: u64,
     /// The driver's commands go here.
     commands: u16,
@@ -190,11 +203,11 @@ struct Pcm {
     setup: Option<Setup>,
     start_threshold: u64,
     stop_threshold: u64,
-    /// Frames written, played, and given to the driver, since the last PREPARE.
+    /// Frames written, played, and given to the driver, since the last PREPARE (capture: read,
+    /// captured; `given` unused).
     appl: u64,
     hw: u64,
     given: u64,
-    next_tag: u32,
     /// The last PREPARE's tag: the driver's PLAYED messages of another are old.
     generation: u32,
     /// The command a task waits for (its tag and kind), and its answer when it came.
@@ -205,35 +218,42 @@ struct Pcm {
     waiting: Vec<u64>,
 }
 
-static PCM: Global<Pcm> = Global::new(Pcm {
-    driver: 0,
-    commands: 0,
-    info: None,
-    frames: Vec::new(),
-    open: false,
-    openers: Vec::new(),
-    state: State::Open,
-    setup: None,
-    start_threshold: 1,
-    stop_threshold: 0,
-    appl: 0,
-    hw: 0,
-    given: 0,
-    next_tag: 1,
-    generation: 0,
-    pending: None,
-    answer: None,
-    stale: None,
-    waiting: Vec::new(),
-});
+/// A direction's stream, closed.
+const fn new_pcm(capture: bool, base: usize) -> Pcm {
+    Pcm {
+        capture,
+        base,
+        driver: 0,
+        commands: 0,
+        info: None,
+        frames: Vec::new(),
+        open: false,
+        openers: Vec::new(),
+        state: State::Open,
+        setup: None,
+        start_threshold: 1,
+        stop_threshold: 0,
+        appl: 0,
+        hw: 0,
+        given: 0,
+        generation: 0,
+        pending: None,
+        answer: None,
+        stale: None,
+        waiting: Vec::new(),
+    }
+}
+static PCMS: Global<[Pcm; 2]> = Global::new([new_pcm(false, 1), new_pcm(true, CAPTURE_FIRST)]);
+/// The commands' tags, both directions': a DONE says only its tag.
+static NEXT_TAG: AtomicU32 = AtomicU32::new(1);
 /// The channel the driver speaks on, which only the kernel takes (u16::MAX: none).
 static CHANNEL: AtomicU16 = AtomicU16::new(u16::MAX);
 static DRIVER: AtomicU64 = AtomicU64::new(0);
 /// Which driver was started (H1): 0 none, 1 virtio-snd, 2 hda.
 static KIND: AtomicU8 = AtomicU8::new(0);
 
-fn pcm() -> &'static mut Pcm {
-    unsafe { &mut *PCM.get() }
+fn pcm(dir: usize) -> &'static mut Pcm {
+    unsafe { &mut (*PCMS.get())[dir & 1] }
 }
 
 /// The name of the driver that was started, if one was.
@@ -268,8 +288,10 @@ pub fn start() -> Result<u64, &'static str> {
     )?;
     DRIVER.store(driver, Ordering::Relaxed);
     without_interrupts(|| {
-        let p = pcm();
-        (p.driver, p.commands) = (driver, commands);
+        for dir in [PLAYBACK, CAPTURE] {
+            let p = pcm(dir);
+            (p.driver, p.commands) = (driver, commands);
+        }
     });
     Ok(driver)
 }
@@ -284,21 +306,28 @@ pub fn rogue() -> Result<u64, &'static str> {
 
 /// What the driver said its output stream can do, once it is ready.
 pub fn info() -> Option<Info> {
-    without_interrupts(|| pcm().info.filter(|_| pcm().frames.len() == SHARED_PAGES as usize))
+    without_interrupts(|| pcm(PLAYBACK).info.filter(|_| pcm(PLAYBACK).frames.len() >= SHARED_PAGES as usize))
 }
 
-/// Whether there is a device to open (/dev/snd/pcmC0D0p is there).
-pub fn present() -> bool {
-    info().is_some()
+/// G2: what its input stream can do, if it has one and shared the capture buffer.
+pub fn capture_info() -> Option<Info> {
+    without_interrupts(|| pcm(CAPTURE).info.filter(|_| pcm(CAPTURE).frames.len() == SHARED_PAGES_CAPTURE as usize))
 }
 
-/// What poll says of the device: POLLOUT with room for a frame, POLLERR after it ran dry.
-pub fn poll(events: u16) -> u16 {
+/// Whether there is a device to open in direction `dir` (/dev/snd/pcmC0D0p, G2: pcmC0D0c).
+pub fn present(dir: usize) -> bool {
+    if dir == CAPTURE { capture_info().is_some() } else { info().is_some() }
+}
+
+/// What poll says of the device: POLLOUT with room for a frame (G2: POLLIN with a frame to
+/// read), POLLERR after it ran dry (or over).
+pub fn poll(dir: usize, events: u16) -> u16 {
     without_interrupts(|| {
-        let p = pcm();
+        let p = pcm(dir);
         match (p.state, p.setup) {
             (State::Xrun, _) => 8,
-            (State::Prepared | State::Running, Some(s)) if s.buffer > p.appl - p.hw => events & 4,
+            (State::Prepared | State::Running, Some(_)) if p.capture && p.hw > p.appl => events & 1,
+            (State::Prepared | State::Running, Some(s)) if !p.capture && s.buffer > p.appl - p.hw => events & 4,
             _ => 0,
         }
     })
@@ -317,32 +346,49 @@ pub fn deliver(m: &Message) {
     let data = &m.data[..m.len.min(MESSAGE)];
     let grant = m.grant.map(ipc::take_grant);
     without_interrupts(|| {
-        let p = pcm();
         match data.first().copied() {
             Some(kind::READY) => {
+                let p = pcm(PLAYBACK);
                 if let (Some(info), Some(g)) = (protocol::read_ready(data), grant)
-                    && g.count == SHARED_PAGES as usize
+                    && (g.count == SHARED_PAGES as usize || g.count == SHARED_PAGES_CAPTURE as usize)
                 {
                     for &f in &p.frames {
                         memory::let_go(f);
                     }
                     p.frames = g.frames[..g.count].to_vec();
                     p.info = Some(info);
+                    // G2: the capture stream's pages come with READY_IN, if it has one.
+                    let c = pcm(CAPTURE);
+                    (c.frames, c.info) = (Vec::new(), None);
                     return;
+                }
+            }
+            // G2: the input stream, on the same pages (they had room for its buffer).
+            Some(kind::READY_IN) => {
+                let frames = pcm(PLAYBACK).frames.clone();
+                if let Some(info) = protocol::read_ready(data)
+                    && frames.len() == SHARED_PAGES_CAPTURE as usize
+                {
+                    let c = pcm(CAPTURE);
+                    (c.frames, c.info) = (frames, Some(info));
                 }
             }
             Some(kind::DONE) => {
                 let Some((tag, status)) = protocol::read_done(data) else { return };
-                if p.stale == Some(tag) {
-                    p.stale = None;
-                } else if let Some((waited, what)) = p.pending
-                    && waited == tag
-                {
-                    p.pending = None;
-                    p.answer = Some((what, status));
+                for dir in [PLAYBACK, CAPTURE] {
+                    let p = pcm(dir);
+                    if p.stale == Some(tag) {
+                        p.stale = None;
+                    } else if let Some((waited, what)) = p.pending
+                        && waited == tag
+                    {
+                        p.pending = None;
+                        p.answer = Some((what, status));
+                    }
                 }
             }
             Some(kind::PLAYED) => {
+                let p = pcm(PLAYBACK);
                 let Some((generation, bytes)) = protocol::read_played(data) else { return };
                 let Some(s) = p.setup else { return };
                 if generation != p.generation || !matches!(p.state, State::Running | State::Draining) {
@@ -362,15 +408,32 @@ pub fn deliver(m: &Message) {
                     command(p, kind::STOP);
                 }
             }
+            // G2: what the device captured. More than the buffer unread is an overrun (an xrun):
+            // stopped until another PREPARE, as ALSA has it.
+            Some(kind::CAPTURED) => {
+                let p = pcm(CAPTURE);
+                let Some((generation, bytes)) = protocol::read_captured(data) else { return };
+                let Some(s) = p.setup else { return };
+                if generation != p.generation || p.state != State::Running {
+                    return;
+                }
+                p.hw = p.hw.max(bytes / s.frame_bytes);
+                if p.hw - p.appl > s.buffer {
+                    p.state = State::Xrun;
+                    command(p, kind::STOP);
+                }
+            }
             _ => {}
         }
-        for id in p.waiting.drain(..) {
-            sched::wake_task(id);
+        for dir in [PLAYBACK, CAPTURE] {
+            for id in pcm(dir).waiting.drain(..) {
+                sched::wake_task(id);
+            }
         }
     });
     // Pages that came with anything else are not kept.
     if let Some(g) = grant
-        && without_interrupts(|| pcm().frames.first() != g.frames.first())
+        && without_interrupts(|| pcm(PLAYBACK).frames.first() != g.frames.first())
     {
         for &f in &g.frames[..g.count] {
             memory::let_go(f);
@@ -380,9 +443,8 @@ pub fn deliver(m: &Message) {
 
 /// Sends the driver a command of `kind` (for SET_PARAMS, with the setup): its tag.
 fn command(p: &mut Pcm, what: u8) -> u32 {
-    let tag = p.next_tag;
-    p.next_tag = p.next_tag.wrapping_add(1).max(1);
-    let mut c = Command { kind: what, tag, ..Command::default() };
+    let tag = NEXT_TAG.fetch_add(1, Ordering::Relaxed).max(1);
+    let mut c = Command { kind: what, tag, capture: p.capture, ..Command::default() };
     if what == kind::SET_PARAMS
         && let Some(s) = p.setup
     {
@@ -421,11 +483,12 @@ fn ask(p: &mut Pcm, id: u64, what: u8) -> Option<u32> {
     None
 }
 
-/// Opening /dev/snd/pcmC0D0p: Ok(true) if it is the caller's now; Ok(false) if it waits for
-/// whoever has it (and makes the call again); EBUSY with O_NONBLOCK, as ALSA's snd_pcm_open.
-pub fn open(id: u64, nonblocking: bool) -> Result<bool, i64> {
+/// Opening /dev/snd/pcmC0D0p (G2: or pcmC0D0c, `dir`): Ok(true) if it is the caller's now;
+/// Ok(false) if it waits for whoever has it (and makes the call again); EBUSY with O_NONBLOCK, as
+/// ALSA's snd_pcm_open.
+pub fn open(dir: usize, id: u64, nonblocking: bool) -> Result<bool, i64> {
     without_interrupts(|| {
-        let p = pcm();
+        let p = pcm(dir);
         if !p.open {
             p.open = true;
             p.openers.retain(|&o| o != id);
@@ -445,10 +508,11 @@ pub fn open(id: u64, nonblocking: bool) -> Result<bool, i64> {
     })
 }
 
-/// The last descriptor of it closed: what plays stops (DROP), and whoever waits to open it may.
-pub fn close() {
+/// The last descriptor of it closed: what plays (or records) stops (DROP), and whoever waits to
+/// open it may.
+pub fn close(dir: usize) {
     without_interrupts(|| {
-        let p = pcm();
+        let p = pcm(dir);
         if matches!(p.state, State::Running | State::Draining) {
             command(p, kind::STOP);
         }
@@ -687,7 +751,10 @@ fn copy_in(p: &Pcm, s: &Setup, from: u64, n: u64) -> bool {
         let page = (at / 4096) as usize;
         let len = left.min(4096 - at % 4096).min(buffer_bytes - at);
         let to = unsafe {
-            core::slice::from_raw_parts_mut(memory::virt(p.frames[1 + page]).add((at % 4096) as usize), len as usize)
+            core::slice::from_raw_parts_mut(
+                memory::virt(p.frames[p.base + page]).add((at % 4096) as usize),
+                len as usize,
+            )
         };
         if !copy_from_user(from, to) {
             return false;
@@ -712,10 +779,38 @@ fn fill_silence(p: &Pcm, s: &Setup, upto: u64) {
             // The unsigned formats' silence is their middle: 0x80 at the top byte of each sample.
             let top = (i + 1) % (s.width as u64 / 8) == 0;
             let v = if matches!(s.format, 4 | 8 | 12) && top { 0x80 } else { silent };
-            unsafe { *memory::virt(p.frames[1 + (byte / 4096) as usize]).add((byte % 4096) as usize) = v };
+            unsafe { *memory::virt(p.frames[p.base + (byte / 4096) as usize]).add((byte % 4096) as usize) = v };
         }
         frame += 1;
     }
+}
+
+/// G2: copies `n` frames of the capture buffer, where the stream is read up to, to the program at
+/// `to`: false if its memory cannot be written.
+fn copy_out(p: &Pcm, s: &Setup, to: u64, n: u64) -> bool {
+    let buffer_bytes = s.buffer * s.frame_bytes;
+    let mut at = p.appl % s.buffer * s.frame_bytes;
+    let (mut to, mut left) = (to, n * s.frame_bytes);
+    while left > 0 {
+        let page = (at / 4096) as usize;
+        let len = left.min(4096 - at % 4096).min(buffer_bytes - at);
+        let from = unsafe {
+            core::slice::from_raw_parts(memory::virt(p.frames[p.base + page]).add((at % 4096) as usize), len as usize)
+        };
+        if !copy_to_user(to, from) {
+            return false;
+        }
+        (to, left, at) = (to + len, left - len, (at + len) % buffer_bytes);
+    }
+    true
+}
+
+/// G2: the control page's TAKEN: how far the capture stream is read, for the driver to hand the
+/// device those periods again.
+fn take(p: &mut Pcm) {
+    let Some(s) = p.setup else { return };
+    let at = memory::virt(p.frames[0]) as usize + control::TAKEN;
+    unsafe { &*(at as *const AtomicU64) }.store(p.appl * s.frame_bytes, Ordering::Release);
 }
 
 /// Starts the stream (SNDRV_PCM_TRIGGER_START).
@@ -724,11 +819,11 @@ fn start_stream(p: &mut Pcm) {
     command(p, kind::START);
 }
 
-/// An ioctl on /dev/snd/pcmC0D0p by task `id`; `written`: the frames of a WRITEI_FRAMES that
-/// waited for room, written already.
-pub fn ioctl(id: u64, request: u64, at: u64, nonblocking: bool, written: u64) -> Step {
+/// An ioctl on /dev/snd/pcmC0D0p (G2: pcmC0D0c, `dir`) by task `id`; `written`: the frames of a
+/// WRITEI_FRAMES (or READI_FRAMES) that waited, done already.
+pub fn ioctl(dir: usize, id: u64, request: u64, at: u64, nonblocking: bool, written: u64) -> Step {
     without_interrupts(|| {
-        let p = pcm();
+        let p = pcm(dir);
         let Some(info) = p.info else { return Step::Done(-EIO) };
         let state = p.state;
         let done = |r: i64| Step::Done(r);
@@ -746,6 +841,7 @@ pub fn ioctl(id: u64, request: u64, at: u64, nonblocking: bool, written: u64) ->
                 i[16..16 + id.len()].copy_from_slice(id);
                 i[80..80 + name.len()].copy_from_slice(name);
                 i[160..172].copy_from_slice(b"subdevice #0");
+                put32(&mut i, 8, p.capture as u32); // stream: SNDRV_PCM_STREAM_PLAYBACK or _CAPTURE
                 put32(&mut i, 200, 1); // subdevices_count; none available, it is open
                 done(if copy_to_user(at, &i) { 0 } else { -EFAULT })
             }
@@ -817,7 +913,11 @@ pub fn ioctl(id: u64, request: u64, at: u64, nonblocking: bool, written: u64) ->
                 _ => {
                     if p.pending.is_none() && p.answer.is_none() {
                         (p.appl, p.hw) = (0, 0);
-                        give(p, 0);
+                        if p.capture {
+                            take(p);
+                        } else {
+                            give(p, 0);
+                        }
                     }
                     match ask(p, id, kind::PREPARE) {
                         None => Step::Block,
@@ -830,6 +930,11 @@ pub fn ioctl(id: u64, request: u64, at: u64, nonblocking: bool, written: u64) ->
                 }
             },
             call::START => match state {
+                // G2: a capture stream starts with nothing written, as on Linux.
+                State::Prepared if p.capture => {
+                    start_stream(p);
+                    done(0)
+                }
                 State::Prepared if p.appl == 0 => done(-EPIPE),
                 State::Prepared => {
                     start_stream(p);
@@ -848,6 +953,18 @@ pub fn ioctl(id: u64, request: u64, at: u64, nonblocking: bool, written: u64) ->
                     for w in p.waiting.drain(..) {
                         sched::wake_task(w);
                     }
+                    done(0)
+                }
+            },
+            // G2: a capture stream's drain stops it (what was captured stays to be read until
+            // another PREPARE).
+            call::DRAIN if p.capture => match state {
+                State::Open => done(-EBADFD),
+                _ => {
+                    if state == State::Running {
+                        command(p, kind::STOP);
+                    }
+                    p.state = State::Setup;
                     done(0)
                 }
             },
@@ -882,7 +999,8 @@ pub fn ioctl(id: u64, request: u64, at: u64, nonblocking: bool, written: u64) ->
             }
             call::DELAY => match state {
                 State::Prepared | State::Running | State::Draining => {
-                    let delay = (p.appl - p.hw) as i64;
+                    // G2: for capture, what is captured and not read yet.
+                    let delay = if p.capture { (p.hw - p.appl) as i64 } else { (p.appl - p.hw) as i64 };
                     done(if copy_to_user(at, &delay.to_le_bytes()) { 0 } else { -EFAULT })
                 }
                 State::Xrun => done(-EPIPE),
@@ -893,7 +1011,9 @@ pub fn ioctl(id: u64, request: u64, at: u64, nonblocking: bool, written: u64) ->
                 State::Xrun => done(-EPIPE),
                 _ => done(-EBADFD),
             },
-            call::WRITEI_FRAMES => write_frames(p, id, at, nonblocking, written),
+            call::WRITEI_FRAMES if !p.capture => write_frames(p, id, at, nonblocking, written),
+            call::READI_FRAMES if p.capture => read_frames(p, id, at, nonblocking, written),
+            call::WRITEI_FRAMES | call::READI_FRAMES => done(-EBADFD),
             _ => done(-ENOTTY),
         }
     })
@@ -951,6 +1071,57 @@ fn write_frames(p: &mut Pcm, id: u64, at: u64, nonblocking: bool, written: u64) 
         if p.state == State::Prepared && p.appl >= p.start_threshold {
             start_stream(p);
         }
+    }
+    finish(done, 0)
+}
+
+/// G2: READI_FRAMES (struct snd_xferi), as snd_pcm_lib_read1: what is captured, and waits for
+/// more until all asked is read; a prepared stream starts on the first read. Waiting, it has read
+/// `read` frames already.
+fn read_frames(p: &mut Pcm, id: u64, at: u64, nonblocking: bool, read: u64) -> Step {
+    let mut x = [0u8; 24];
+    if !copy_from_user(at, &mut x) {
+        return Step::Done(-EFAULT);
+    }
+    let (to, frames) = (get64(&x, 8), get64(&x, 16));
+    let Some(s) = p.setup else { return Step::Done(-EBADFD) };
+    let finish = |n: u64, error: i64| -> Step {
+        if n == 0 && error != 0 {
+            return Step::Done(error);
+        }
+        let mut x = x;
+        put64(&mut x, 0, n);
+        Step::Done(if copy_to_user(at, &x) { 0 } else { -EFAULT })
+    };
+    match p.state {
+        State::Prepared => start_stream(p),
+        State::Running => {}
+        State::Xrun => return finish(read, -EPIPE),
+        _ => return finish(read, -EBADFD),
+    }
+    let mut done = read;
+    while done < frames {
+        let avail = p.hw - p.appl;
+        if avail == 0 {
+            if nonblocking {
+                return finish(done, -EAGAIN);
+            }
+            if !p.waiting.contains(&id) {
+                p.waiting.push(id);
+            }
+            // As far as it got, should a signal cut it short.
+            let mut x = x;
+            put64(&mut x, 0, done);
+            copy_to_user(at, &x);
+            return if done == 0 { Step::Block } else { Step::Wrote(done) };
+        }
+        let n = avail.min(frames - done);
+        if !copy_out(p, &s, to + done * s.frame_bytes, n) {
+            return finish(done, -EFAULT);
+        }
+        p.appl += n;
+        done += n;
+        take(p);
     }
     finish(done, 0)
 }

@@ -2,6 +2,7 @@
 //! (x86_64), without alsa-lib: what helix-sound uses, and `linux-check sonido` (ampliacion.md,
 //! D4), the same on Hélix and on Linux. Errors are Linux's numbers, negative.
 
+#[cfg(target_arch = "x86_64")]
 use std::arch::asm;
 use std::ffi::CString;
 
@@ -19,6 +20,10 @@ const START: u64 = 0x4142;
 const DROP: u64 = 0x4143;
 const DRAIN: u64 = 0x4144;
 const WRITEI_FRAMES: u64 = 0x4018_4150;
+/// G2: reading what the device recorded (struct snd_xferi).
+const READI_FRAMES: u64 = 0x8018_4151;
+/// G2: the device to record (the kernel's sound.rs, ALSA's pcmC0D0c).
+pub const CAPTURE_DEVICE: &str = "/dev/snd/pcmC0D0c";
 
 // struct snd_pcm_hw_params: its masks, from 4 (32 bytes each), and its intervals, from 260
 // (12 bytes each, from SAMPLE_BITS on).
@@ -39,6 +44,7 @@ const O_RDWR: u64 = 2;
 const O_NONBLOCK: u64 = 0o4000;
 const O_CLOEXEC: u64 = 0o2000000;
 
+#[cfg(target_arch = "x86_64")]
 unsafe fn syscall3(n: u64, a: u64, b: u64, c: u64) -> i64 {
     let r: i64;
     unsafe {
@@ -46,6 +52,12 @@ unsafe fn syscall3(n: u64, a: u64, b: u64, c: u64) -> i64 {
              out("rcx") _, out("r11") _, options(nostack));
     }
     r
+}
+
+/// W1: the library is also built on the host, for its tests (pulse); there is no device there.
+#[cfg(not(target_arch = "x86_64"))]
+unsafe fn syscall3(_: u64, _: u64, _: u64, _: u64) -> i64 {
+    -38 // ENOSYS
 }
 
 /// What the device offers: its formats (a mask of ALSA's), its rates and its channels.
@@ -126,6 +138,11 @@ impl Pcm {
             0 => Ok(()),
             e => Err(e),
         }
+    }
+
+    /// Its descriptor, for poll (G2: the server waits on what it records).
+    pub fn fd(&self) -> i32 {
+        self.fd
     }
 
     /// The protocol's version: (major, minor, subminor).
@@ -217,6 +234,17 @@ impl Pcm {
         x[1] = samples.as_ptr() as u64;
         x[2] = frames;
         self.ioctl_ok(WRITEI_FRAMES, x.as_mut_ptr() as u64)?;
+        Ok(x[0])
+    }
+
+    /// G2: reads interleaved samples, `channels` to a frame (READI_FRAMES), into `out`: how many
+    /// frames came. Opened with O_NONBLOCK, as many as there are, and EAGAIN (-11) with none.
+    pub fn read(&self, out: &mut [i16], channels: usize) -> Result<u64, i64> {
+        let frames = (out.len() / channels) as u64;
+        let mut x = [0u64; 3];
+        x[1] = out.as_mut_ptr() as u64;
+        x[2] = frames;
+        self.ioctl_ok(READI_FRAMES, x.as_mut_ptr() as u64)?;
         Ok(x[0])
     }
 }

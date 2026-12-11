@@ -9,6 +9,9 @@
 //! (xhci/hid.rs), and GONE when it is unplugged. Slot 0: to the kernel. Slot 1: the controller.
 //! Started with ROGUE, it touches the byte after its controller's registers and is stopped there.
 //!
+//! Started with STICK (mejora 14, docs/nucleo.md), it also takes a USB stick, and serves its
+//! second partition as the disk (xhci/stick.rs, with slots 2 to 4).
+//!
 //! Not here: hubs (only what is on a root port), other classes of device, isochronous transfers.
 #![no_std]
 #![no_main]
@@ -17,7 +20,10 @@ extern crate alloc;
 
 #[path = "xhci/hid.rs"]
 mod hid;
-// ampliacion.md, D8: USB sticks (mass storage, Bulk-Only, SCSI).
+// Mejora 14: the system's own disk on a USB stick (started with STICK).
+#[path = "xhci/stick.rs"]
+mod stick;
+// ampliacion.md, D8: a person's USB sticks (mass storage, Bulk-Only, SCSI).
 #[path = "xhci/storage.rs"]
 mod storage;
 
@@ -26,8 +32,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{Ordering, fence};
 
+use helix_user::block::{self, WINDOW_PAGES};
 use helix_user::heap::Heap;
 use helix_user::input::{self, KEY_BITS};
+use helix_user::irq::Interrupts;
 use helix_user::{device_config, dma, exit, map_device, send, sleep_until, time, write, yield_now};
 
 #[global_allocator]
@@ -47,14 +55,21 @@ const MOST_HID: usize = 3;
 /// Its DMA pages: the device context base addresses (DCBAA), with the scratchpads' list and the
 /// event ring's segment table; the command ring; the event ring; the input context; a page for
 /// what control transfers carry. Then two a device: its output context with its reports'
-/// buffers, and its rings (endpoint 0's, and one for each HID interface).
+/// buffers, and its rings (endpoint 0's, and one for each HID interface, or the stick's two).
+/// Then the stick's (xhci/stick.rs): a page for Bulk-Only's wrappers, and the window it reads
+/// into, shared with the one it serves.
 const P_BASE: usize = 0;
 const P_COMMANDS: usize = 1;
 const P_EVENTS: usize = 2;
 const P_INPUT: usize = 3;
 const P_CONTROL: usize = 4;
 const P_DEVICES: usize = 5;
-const DMA_PAGES: usize = P_DEVICES + 2 * MOST_DEVICES;
+const P_BOT: usize = P_DEVICES + 2 * MOST_DEVICES;
+const P_WINDOW: usize = P_BOT + 1;
+/// And the pages the kernel's log is copied into, to be written on the stick (P2).
+const P_LOG: usize = P_WINDOW + WINDOW_PAGES as usize;
+const LOG_PAGES: usize = 8;
+const DMA_PAGES: usize = P_LOG + LOG_PAGES;
 const SCRATCH_LIST: u64 = 0x800;
 const ERST: u64 = 0xc00;
 /// A ring's TRBs on a device's ring page (the last of each is the link back).
@@ -83,12 +98,20 @@ const DCBAAP: u64 = 0x30;
 const CONFIG: u64 = 0x38;
 const PORTS: u64 = 0x400;
 // Interrupter 0's registers, in the runtime ones.
+/// D3: its management (IP, write 1 to clear; IE) and moderation.
+const IMAN: u64 = 0x20;
+const IMAN_IP: u32 = 1;
+const IMAN_IE: u32 = 1 << 1;
 const ERSTSZ: u64 = 0x28;
 const ERSTBA: u64 = 0x30;
 const ERDP: u64 = 0x38;
 
 const CMD_RUN: u32 = 1;
 const CMD_RESET: u32 = 2;
+/// D3: the controller's interrupts on (USBCMD), and its event-interrupt flag (USBSTS, write 1 to
+/// clear).
+const CMD_INTE: u32 = 1 << 2;
+const STS_EINT: u32 = 1 << 3;
 const STS_HALTED: u32 = 1;
 const STS_NOT_READY: u32 = 1 << 11;
 
@@ -123,6 +146,7 @@ const TRB_PORT_CHANGE: u32 = 34;
 // TRB flags.
 const TRB_TOGGLE: u32 = 1 << 1;
 const TRB_SHORT_OK: u32 = 1 << 2;
+const TRB_CHAIN: u32 = 1 << 4;
 const TRB_IOC: u32 = 1 << 5;
 const TRB_IMMEDIATE: u32 = 1 << 6;
 const TRB_IN: u32 = 1 << 16;
@@ -207,11 +231,12 @@ impl Ring {
         write32(at + 12, control | self.cycle);
         self.next += 1;
         if self.next == self.size - 1 {
+            // A link in the middle of a chained transfer is part of it (xHCI 4.11.5.1).
             let link = self.virt + self.next as u64 * 16;
             write64(link, self.phys);
             write32(link + 8, 0);
             fence(Ordering::SeqCst);
-            write32(link + 12, TRB_LINK << 10 | TRB_TOGGLE | self.cycle);
+            write32(link + 12, TRB_LINK << 10 | TRB_TOGGLE | (control & TRB_CHAIN) | self.cycle);
             self.next = 0;
             self.cycle ^= 1;
         }
@@ -309,6 +334,15 @@ struct Xhci {
     stick: Option<storage::Stick>,
     window: Option<[u64; helix_user::block::WINDOW_PAGES as usize]>,
     next_stick: u32,
+    /// Mejora 14: whether it takes a USB stick (STICK), the stick once it is set up, and the
+    /// first byte after its registers (N5.5: where a driver stopped mid-request touches).
+    /// (Named apart from D8's `stick`, which is a person's stick under /media: this one is the
+    /// system's own disk, and only in mejora 14's boot from the stick.)
+    takes_stick: bool,
+    system_stick: Option<stick::Stick>,
+    beyond: u64,
+    /// D3: the controller's interrupts (interrupter 0), if it sends them.
+    interrupts: Interrupts,
 }
 
 /// The bits of PORTSC to write to leave port `p` as it is, besides `bits`.
@@ -319,13 +353,13 @@ fn port_write(regs: u64, bits: u32) {
 
 /// UTF-16LE (a string descriptor's) as UTF-8.
 fn utf16(bytes: &[u8]) -> String {
-    let units = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
+    let units = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]]));
     char::decode_utf16(units).map(|c| c.unwrap_or('\u{fffd}')).collect()
 }
 
 impl Xhci {
     /// Takes the controller from the firmware, resets it, and gives it its rings and contexts.
-    fn start() -> Xhci {
+    fn start(takes_stick: bool) -> Xhci {
         let mut config = [0u8; 256];
         if device_config(DEVICE, &mut config) != 256 {
             fail("no controller");
@@ -338,6 +372,9 @@ impl Xhci {
             fail("cannot map the controller's registers");
         }
         let regs = DEVICE_AT;
+        // D3: the controller's interrupts: MSI-X entry 0 (or its MSI), for interrupter 0. Never
+        // a reason to fail: without them, it polls.
+        let mut interrupts = Interrupts::with_entry_zero(DEVICE, &config, |bar| bar == 0);
         let cap = |at: u64| read32(regs + at);
         let op = regs + (cap(CAPLENGTH) & 0xff) as u64;
         let run = regs + (cap(RTSOFF) & !0x1f) as u64;
@@ -397,7 +434,13 @@ impl Xhci {
         write32(run + ERSTSZ, 1);
         write64(run + ERDP, phys[P_EVENTS]);
         write64(run + ERSTBA, phys[P_BASE] + ERST);
-        write32(op + USBCMD, CMD_RUN);
+        // D3: interrupter 0 interrupts (IE), and the controller does (INTE), if the message is in
+        // place; otherwise neither, and the driver polls.
+        interrupts.set_on(interrupts.ready());
+        if interrupts.on() {
+            write32(run + IMAN, IMAN_IE | IMAN_IP);
+        }
+        write32(op + USBCMD, CMD_RUN | if interrupts.on() { CMD_INTE } else { 0 });
         if !wait_for(100, || read32(op + USBSTS) & STS_HALTED == 0) {
             fail("the controller did not start");
         }
@@ -436,6 +479,30 @@ impl Xhci {
             stick: None,
             window: None,
             next_stick: 1,
+            takes_stick,
+            system_stick: None,
+            beyond: DEVICE_AT + size as u64,
+            interrupts,
+        }
+    }
+
+    /// D3: waits for the controller's next interrupt, `until` at most (without interrupts, as
+    /// before: sleeping until then). Its flags are cleared first, so that the next event
+    /// interrupts again (xHCI 1.2, 4.17.2: IP and EINT, written 1).
+    fn wait_until(&self, until: u64) {
+        if self.interrupts.on() {
+            write32(self.op + USBSTS, STS_EINT);
+            write32(self.run + IMAN, IMAN_IE | IMAN_IP);
+        }
+        self.interrupts.wait_until(until);
+    }
+
+    /// D3: as `wait_until`, a tick at most; without interrupts, the turn given up, as before.
+    fn wait_a_little(&self) {
+        if self.interrupts.on() {
+            self.wait_until(time() + 1);
+        } else {
+            yield_now();
         }
     }
 
@@ -476,7 +543,7 @@ impl Xhci {
             if time() > end {
                 return None;
             }
-            yield_now();
+            self.wait_a_little();
         }
     }
 
@@ -702,6 +769,10 @@ impl Xhci {
     fn unplugged(&mut self, d: usize) {
         self.stick_gone(d);
         let Some(usb) = self.devices[d].take() else { return };
+        if self.system_stick.as_ref().is_some_and(|s| s.slot == usb.slot) {
+            // The disk went: nothing can be served any more.
+            fail("the stick was unplugged");
+        }
         self.command(0, TRB_DISABLE_SLOT << 10 | (usb.slot as u32) << 24);
         write64(self.virt[P_BASE] + usb.slot as u64 * 8, 0);
         for h in &usb.hids {
@@ -801,11 +872,19 @@ impl Xhci {
         let total = u16_at(&head, 2).clamp(9, 4096);
         let config =
             self.descriptor(d, 0x80, DESC_CONFIG << 8, 0, total).map_err(|c| format!("no configuration ({c})"))?;
-        // D8: a USB stick.
+        let interfaces = hid_interfaces(&config, speed);
+        // Mejora 14: not HID, but the stick, if this driver takes one and has none yet.
+        if interfaces.is_empty()
+            && self.takes_stick
+            && self.system_stick.is_none()
+            && let Some(f) = stick::interface(&config)
+        {
+            return self.set_up_stick(d, port, speed, &config, f);
+        }
+        // D8: a person's USB stick (any other, or every one when this driver takes none).
         if let Some(found) = storage::interface(&config) {
             return self.stick_set_up(d, port, speed, vendor, product, &config, found);
         }
-        let interfaces = hid_interfaces(&config, speed);
         if interfaces.is_empty() {
             return Err(format!("{vendor:04x}:{product:04x}, of class {:02x}, has no HID interface", dev[4]));
         }
@@ -1011,7 +1090,7 @@ pub extern "C" fn _start(arg: u64) -> ! {
         let byte = unsafe { ((DEVICE_AT + size as u64) as *const u8).read_volatile() };
         exit(byte as u64);
     }
-    let mut x = Xhci::start();
+    let mut x = Xhci::start(arg & block::start::STICK != 0);
     // D8: a stick's requests come one after the other: for a while after one, it looks again at once.
     let mut busy = 0;
     loop {
@@ -1030,11 +1109,17 @@ pub extern "C" fn _start(arg: u64) -> ! {
             any = true;
             busy = time() + 2 * TICKS_PER_MS;
         }
+        // Mejora 14: the stick, opened once it is there, its requests answered, and the
+        // kernel's log saved on it (P2).
+        x.open_and_serve(arg);
+        any |= x.serve();
+        any |= x.save_log();
         if !any && !x.rescan {
             if time() < busy {
-                yield_now();
+                x.wait_a_little();
             } else {
-                sleep_until(time() + LOOK_EVERY);
+                // D3: until an event (its interrupt), LOOK_EVERY at most, as before.
+                x.wait_until(time() + LOOK_EVERY);
             }
         }
     }

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://raw.githubusercontent.com/streetsidesoftware/cspell/main/cspell.schema.json",
+  "version": "0.2",
+  "language": "en,es",
+  "dictionaryDefinitions": [
+    { "name": "helix", "path": "./.cspell/helix-words.txt", "addWords": true }
+  ],
+  "dictionaries": ["helix", "softwareTerms", "rust", "python", "bash", "cpp", "node"],
+  "ignorePaths": [
+    "target/**",
+    "kernel/target/**",
+    "kernel/out/**",
+    "os/out/**",
+    "lab/data/**",
+    "lab/out/**",
+    "docs/evidence/**",
+    "**/*.log",
+    "**/*.json",
+    "**/Cargo.lock",
+    "**/*.pdf",
+    "**/*.png",
+    ".cspell/**"
+  ],
+  "ignoreRegExpList": ["/\\b[A-Z][A-Z0-9_]{2,}\\b/g", "/\\b0x[0-9a-fA-F_]+\\b/g", "/\\b[0-9a-f]{32,}\\b/g"]
+}

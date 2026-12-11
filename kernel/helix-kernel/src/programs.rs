@@ -23,6 +23,8 @@ program!(TAKER, "taker");
 program!(SENDER, "sender");
 program!(ROGUE, "rogue");
 program!(FPU, "fpu");
+// Mejora 13: x87, SSE and AVX values (or none) kept across switches and CPUs (M13.3-dev).
+program!(FPU_WIDE, "fpu-wide");
 // Hito N5: the disk's driver and file server, and two tasks that share pages.
 program!(VIRTIO_BLK, "virtio-blk");
 // ampliacion.md, D1: the driver of an NVMe disk, which speaks to `fs` as virtio-blk does.
@@ -51,3 +53,7 @@ program!(VIRTIO_NET, "virtio-net");
 program!(NET, "net");
 // ampliacion.md, D2: the driver of Intel's e1000 cards, which speaks to `net` as virtio-net does.
 program!(E1000, "e1000");
+// Mejora 14: the internal disks' drivers, which only read: no command of theirs writes
+// (tests_m14.rs; check.sh looks). D1's `nvme` and D6's `ahci` also write.
+program!(NVME_READ, "nvme-read");
+program!(AHCI_READ, "ahci-read");

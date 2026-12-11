@@ -42,7 +42,7 @@ struct Device {
 }
 
 /// /dev/input/event`n`, if it is a USB device: it, its name and its four numbers.
-fn usb(n: u32) -> Option<(File, String, [u16; 4])> {
+pub(crate) fn usb(n: u32) -> Option<(File, String, [u16; 4])> {
     let file =
         std::fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(format!("/dev/input/event{n}")).ok()?;
     let fd = file.as_raw_fd() as u64;
@@ -109,7 +109,7 @@ pub fn teclas(expected: usize, bus: u16) -> ! {
             loop {
                 match d.file.read(&mut buf) {
                     Ok(n) if n > 0 => {
-                        for e in buf[..n - n % 24].chunks_exact(24) {
+                        for e in buf[..n - n % 24].as_chunks::<24>().0 {
                             let kind = u16::from_le_bytes([e[16], e[17]]);
                             let code = u16::from_le_bytes([e[18], e[19]]);
                             let value = i32::from_le_bytes([e[20], e[21], e[22], e[23]]);

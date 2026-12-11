@@ -16,11 +16,13 @@
 
 extern crate alloc;
 
+pub mod codec;
 pub mod engine;
 pub mod explain;
 mod math;
 pub mod memory;
 pub mod profile;
+pub mod recorder;
 pub mod response;
 mod syscall_table;
 pub mod syscalls;
@@ -29,6 +31,7 @@ pub mod training;
 pub use engine::{Engine, Event, HumanAuthorization, Scorer};
 pub use memory::{Memory, Signature};
 pub use profile::{Model, Profile};
+pub use recorder::Recorder;
 pub use response::{Escalation, Level, Reason, Thresholds};
 pub use syscalls::Abi;
 pub use training::{Calibration, Settings, calibrate_held_out, train_and_calibrate};

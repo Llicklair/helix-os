@@ -44,6 +44,29 @@ step "the Hélix kernel, its UEFI loader and its test programs build, with no pa
   # tar, gzip, zstd and xz against the reference tools' vectors), on the host.
   cargo test -q -p helix-get 2>&1 | grep -E '^test result|FAILED|panicked' | grep -v ' 0 passed' | sed 's/^/  /'
   cargo test -q -p helix-get > /dev/null 2>&1
+  # Hito N16: linuxkpi's loader of Linux's modules (a module made in the test; Ubuntu's
+  # 8139too.ko too if LINUXKPI_KO names it), on the host, and its lints.
+  cargo clippy -q -p linuxkpi --all-targets -- -D warnings
+  # And linuxkpi the program, for ring 3, as kernel/run.sh builds it.
+  RUSTFLAGS="-C relocation-model=static" \
+    cargo clippy -q -p linuxkpi --features ring3 --target x86_64-unknown-none --target-dir target/user -- -D warnings
+  cargo test -q -p linuxkpi 2>&1 | grep -E '^test result|FAILED|panicked' | grep -v ' 0 passed' | sed 's/^/  /'
+  cargo test -q -p linuxkpi > /dev/null 2>&1
+  # Hito N17: ndiskpi's loader of Windows's drivers (virtio-win's netkvm.sys too if NDISKPI_SYS
+  # names it), on the host, and its lints.
+  cargo clippy -q -p ndiskpi --all-targets -- -D warnings
+  cargo test -q -p ndiskpi 2>&1 | grep -E '^test result|FAILED|panicked' | grep -v ' 0 passed' | sed 's/^/  /'
+  cargo test -q -p ndiskpi > /dev/null 2>&1
+  # W1: helix-sound's PulseAudio protocol against a client written as libpulse 16.1 reads and
+  # writes it, its frames and its conversion of formats, on the host, and its lints.
+  cargo clippy -q -p helix-sound --lib -- -D warnings
+  cargo test -q -p helix-sound --lib 2>&1 | grep -E '^test result|FAILED|panicked' | grep -v ' 0 passed' | sed 's/^/  /'
+  cargo test -q -p helix-sound --lib > /dev/null 2>&1
+  # Hito N20: helix-sign (RSA, DER, PEM, EFI's db, the signed kernel) against openssl's signatures,
+  # on the host, and its lints.
+  cargo clippy -q -p helix-sign --all-targets -- -D warnings
+  cargo test -q -p helix-sign 2>&1 | grep -E '^test result|FAILED|panicked' | grep -v ' 0 passed' | sed 's/^/  /'
+  cargo test -q -p helix-sign > /dev/null 2>&1
 )
 # H1's codec logic and U2's merge of the accounts, which touch no hardware: plain rustc tests.
 mkdir -p target/hda-tests target/accounts-tests
@@ -53,6 +76,11 @@ rustc --edition 2024 --test kernel/accounts-test.rs --out-dir target/accounts-te
 target/accounts-tests/accounts-test -q 2>&1 | grep -E '^test result|FAILED|panicked' | sed 's/^/  /'
 target/hda-tests/tests -q > /dev/null 2>&1
 target/accounts-tests/accounts-test -q > /dev/null 2>&1
+# I2: inotify's logic.
+mkdir -p target/inotify-tests
+rustc --edition 2024 --test kernel/inotify-test.rs --out-dir target/inotify-tests
+target/inotify-tests/inotify-test -q 2>&1 | grep -E '^test result|FAILED|panicked' | sed 's/^/  /'
+target/inotify-tests/inotify-test -q > /dev/null 2>&1
 if grep -q '^source = ' kernel/Cargo.lock; then
   echo "  kernel/Cargo.lock has packages from outside the repository:"
   grep -B2 '^source = ' kernel/Cargo.lock | grep '^name' | sed 's/^/    /'
@@ -71,6 +99,35 @@ while IFS=: read -r file line _; do
     bad=1
   fi
 done < <(grep -rn "HumanAuthorization::from_person" crates kernel --include=*.rs --exclude-dir=target --exclude-dir=out || true)
+if [ "$bad" = 0 ]; then echo "  ok"; else exit 1; fi
+
+step "mejora 14, P5: the internal disks' drivers have no command that writes (docs/nucleo.md)"
+# Each driver's commands are in its `mod command`, and only those listed here are there.
+commands() { awk '/^mod command \{/ { on = 1; next } on && /^\}/ { on = 0 } on && /pub const/ { sub(/^ +/, ""); print }' "$1"; }
+nvme=kernel/helix-user/src/bin/nvme-read.rs
+ahci=kernel/helix-user/src/bin/ahci-read.rs
+bad=0
+if [ "$(commands $nvme)" != "$(printf '%s\n' 'pub const IDENTIFY: u8 = 0x06;' 'pub const CREATE_IO_CQ: u8 = 0x05;' \
+  'pub const CREATE_IO_SQ: u8 = 0x01;' 'pub const READ: u8 = 0x02;')" ]; then
+  echo "  $nvme: its commands are not just IDENTIFY, CREATE I/O CQ, CREATE I/O SQ and READ"
+  bad=1
+fi
+if [ "$(commands $ahci)" != "$(printf '%s\n' 'pub const IDENTIFY_DEVICE: u8 = 0xec;' 'pub const READ_DMA_EXT: u8 = 0x25;')" ]; then
+  echo "  $ahci: its commands are not just IDENTIFY DEVICE and READ DMA EXT"
+  bad=1
+fi
+# nvme: every command is one of those, and the I/O queue gets one, READ.
+if grep 'words\[0\] =' $nvme | grep -qv 'command::' || [ "$(grep -c 'self\.io\.run(' $nvme)" != 1 ] ||
+  ! grep -B40 'self\.io\.run(' $nvme | grep 'words\[0\] =' | tail -1 | grep -q 'command::READ as u32'; then
+  echo "  $nvme: something other than its READ goes on the I/O queue"
+  bad=1
+fi
+# ahci: every command issued is one of those, and the one command header never has the write bit.
+if grep '\.run(dma, ' $ahci | grep -qv 'command::' || [ "$(grep -c 'write32(header,' $ahci)" != 1 ] ||
+  ! grep -q '^ *write32(header, (pages as u32) << 16 | 5);$' $ahci; then
+  echo "  $ahci: a command it issues is not its own, or its header could say write"
+  bad=1
+fi
 if [ "$bad" = 0 ]; then echo "  ok"; else exit 1; fi
 
 step "LF line endings (a CR breaks the lab scripts inside Linux)"

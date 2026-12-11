@@ -98,7 +98,7 @@ motor (`no_std`) corre ya dentro de él.
 >
 >   Hasta N11, en 16 095 líneas. Su objetivo es **la unificación**: los programas y los drivers de
 >   Linux y de Windows sobre un solo núcleo y un solo modelo de seguridad, con lo mejor de macOS
->   dentro (hitos N4 a N17). De macOS se toman sus ideas, no sus programas: sin un Mac no se
+>   dentro (hitos N4 a N18). De macOS se toman sus ideas, no sus programas: sin un Mac no se
 >   pueden hacer ni comparar (decidido el 2026-11-02).
 >
 >   Después de N11 (del 2026-11-04 al 2026-11-28):
@@ -214,6 +214,7 @@ pueda usarlas:
 | Todo lo que no se nombra abajo: el núcleo (`kernel/`), `crates/helix`, Hélix Live (`os/`), el escritorio (`ui/`), el laboratorio y la documentación | [GPL-3.0-or-later](LICENSE) |
 | Las bibliotecas [`helix-immune`](crates/helix-immune), [`helix-policy`](crates/helix-policy) y [`helix-audit`](crates/helix-audit) | [MIT](LICENSES/MIT.txt) o [Apache-2.0](LICENSES/Apache-2.0.txt), a elegir |
 | El sensor ([`sensor/`](sensor)) y el enforcer ([`enforcer/`](enforcer)) | [GPL-2.0-only](LICENSES/GPL-2.0-only.txt): el kernel de Linux solo carga programas LSM-BPF con una licencia compatible con la GPL. `helix` los ejecuta como programas aparte |
+| [`kernel/linuxkpi`](kernel/linuxkpi) | [GPL-2.0-only](LICENSES/GPL-2.0-only.txt): corre en el mismo espacio que un driver de Linux (hito N16). Del resto del sistema solo toma el protocolo con el que hablan sus tareas (`kernel/net-protocol.rs`), por decisión de su autor |
 
 Los programas de Ubuntu que corren sobre Hélix (BusyBox, la glibc, Wine, WebKit...) no están en
 este repositorio: los guiones los descargan con su SHA-256 fijado, y cada uno conserva su

@@ -43,6 +43,10 @@
 //! - ampliacion.md, P1 (p1.rs): `reloj <file>`, `pulsadas <device> <file>` and `intenta`.
 //! - ampliacion.md, G1 (g1.rs): `grupos`, process groups, sessions, stop and continue (said the same
 //!   on Hélix and Linux).
+//! - nucleo.md, mejora 14, P4 (m14.rs): `frase [seconds]`, what is typed on a USB keyboard until
+//!   Enter.
+//! - mejora 13 (m13.rs), several CPUs: `calc <threads> <cpus>` and `pin <cpus> <program>...`
+//!   (S2 and S6, on Hélix and Linux), `tlb munmap|mprotect` (S3) and `shadow <cpu>` (S4).
 
 mod d4;
 mod d5;
@@ -51,9 +55,12 @@ mod e1;
 mod g1;
 mod m10;
 mod m11;
+mod m13;
+mod m14;
 mod m7;
 mod m9;
 mod n13;
+mod n14;
 mod n8;
 mod n9;
 mod p1;
@@ -143,6 +150,7 @@ fn main() {
         Some("pide") => m9::pide(args.get(2).map_or("", |s| s), args.get(3).map_or("hola", |s| s)),
         Some("caja") => m10::caja(&args[2..]),
         Some("saludo") => sys::saludo(),
+        Some("intruso") => n14::intruso(args.get(2).map_or("", |s| s)),
         Some("escucha") => m10::escucha(
             args.get(2).map_or("/tmp/fuera.sock", |s| s),
             args.get(3).and_then(|n| n.parse().ok()).unwrap_or(10),
@@ -158,6 +166,7 @@ fn main() {
         ),
         Some("reescribe") => m11::reescribe(args.get(2).map_or("/tmp/m11.txt", |s| s)),
         Some("modulo") => modulo(args.get(2).map_or("", |s| s)),
+        Some("frase") => m14::frase(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(600)),
         Some("teclas") => d5::teclas(
             args.get(2).and_then(|n| n.parse().ok()).unwrap_or(3),
             args.get(3).and_then(|n| n.parse().ok()).unwrap_or(3),
@@ -171,6 +180,17 @@ fn main() {
         }
         Some("intenta") => p1::intenta(),
         Some("grupos") => g1::grupos(),
+        Some("calc") => m13::calc(
+            args.get(2).and_then(|n| n.parse().ok()).unwrap_or(4),
+            args.get(3).and_then(|n| n.parse().ok()).unwrap_or(4),
+        ),
+        Some("pin") => m13::pin(
+            args.get(2).and_then(|n| n.parse().ok()).unwrap_or(1),
+            args.get(3).map_or("", |s| s),
+            &args[4.min(args.len())..],
+        ),
+        Some("tlb") => m13::tlb(args.get(2).map_or("munmap", |s| s)),
+        Some("shadow") => m13::shadow(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(0)),
         Some("tty") => y1::tty(),
         Some("apaga") => e1::apaga(),
         Some("casa") => v1::casa(args.get(2).and_then(|n| n.parse().ok()).unwrap_or(1)),
@@ -218,8 +238,10 @@ fn plain(args: &[String]) -> ! {
 }
 
 /// Every number from 335 to 511, and one no system has: each one Hélix does not have has
-/// to be ENOSYS. Two it has: faccessat2 (439), which with no path is an error of its own, and
-/// close_range (436, hito N13), which with fds 0..0 closes fd 0 here and says 0.
+/// to be ENOSYS. Those it has: faccessat2 (439), which with no path is an error of its own;
+/// close_range (436, hito N13), which with fds 0..0 closes fd 0 here and says 0; and (P2,
+/// docs/ampliacion.md) pidfd_send_signal (424) and pidfd_open (434), whose zeros are an error of
+/// their own (EBADF, EINVAL); and (C3) epoll_pwait2 (441) and fchmodat2 (452) (EINVAL, EFAULT).
 fn odd() {
     let mut wrong = 0;
     for nr in (335..=511).chain([u64::MAX - 7]) {
@@ -227,7 +249,7 @@ fn odd() {
             continue; // close_range(0, 0, 0) would close this program's standard input
         }
         let r = unsafe { syscall(nr, 0, 0, 0, 0, 0, 0) };
-        if nr != 439 && r != ENOSYS {
+        if ![439, 424, 434, 441, 452].contains(&nr) && r != ENOSYS {
             println!("call {nr}: {r}");
             wrong += 1;
         }

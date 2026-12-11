@@ -275,7 +275,7 @@ fn main() {
             if n <= 0 {
                 continue;
             }
-            for e in events[..n as usize - n as usize % 24].chunks_exact(24) {
+            for e in events[..n as usize - n as usize % 24].as_chunks::<24>().0 {
                 let (kind, code) = (u16::from_le_bytes([e[16], e[17]]), u16::from_le_bytes([e[18], e[19]]));
                 let value = i32::from_le_bytes(e[20..24].try_into().unwrap());
                 if kind != EV_KEY || value == 2 {

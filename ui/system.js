@@ -41,9 +41,13 @@ export function aboutPage(el) {
     const h = s.helix;
     const live = h ? [row("Versión de Hélix", `${h.version} · ranura ${h.slot}`), row("Actualizaciones", h.update?.text ?? "", `update ${h.update?.state ?? ""}`)] : [];
     const own = s.own ? [row("Versión", s.version ? `commit ${s.version}` : "sin versión (el disco no la dice)", "about-version")] : [];
+    // N20: Secure Boot, and whose key signed the kernel that runs.
+    const sb = s.secure;
+    const signed = sb?.signer && sb.signer !== "loader" ? `el cargador comprobó el núcleo, firmado por «${sb.signer}»` : "el núcleo va dentro del cargador";
+    const secure = sb ? [row("Arranque verificado", sb.on ? `Activo: el firmware solo arranca lo firmado con sus claves, y ${signed}.` : "Apagado: el firmware no comprueba lo que arranca.", `about-secure ${sb.on ? "on" : "off"}`)] : [];
     const volumes = (s.volumes || []).map((v) => row(`${v.name} (${v.path})`, `${bytes(v.total)} · ${bytes(v.free)} libres`, "about-volume"));
     machine.replaceChildren(el("h3", { text: "Este equipo" }), el("dl", { class: "facts" },
-      row("Nombre", s.hostname), row("Sistema", s.system), ...own, ...live, row("Núcleo", s.machine ? `${s.kernel} (${s.machine})` : s.kernel),
+      row("Nombre", s.hostname), row("Sistema", s.system), ...own, ...live, ...secure, row("Núcleo", s.machine ? `${s.kernel} (${s.machine})` : s.kernel),
       row("Procesador", `${s.cpu} · ${s.cpus} ${s.cpus === 1 ? "núcleo" : "núcleos"}`, "about-cpu"),
       row("Memoria", `${bytes(s.memory_total)} · ${bytes(s.memory_available)} libres`, "about-memory"),
       ...(volumes.length ? volumes : [row("Disco", `${bytes(s.disk_total)} · ${bytes(s.disk_free)} libres`)]),

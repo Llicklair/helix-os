@@ -35,6 +35,15 @@ const SLEEP: u64 = 14;
 /// ampliacion.md, D7: a port of a legacy device's (the i8042's 0x60 and 0x64), read and written.
 const PORT_IN: u64 = 15;
 const PORT_OUT: u64 = 16;
+/// Hito N16: pages of the task's own memory become its code (`code_call`).
+const CODE: u64 = 17;
+/// Hito N16: the thread's GS base, as Linux's arch_prctl ARCH_SET_GS gives its own tasks (N9). A
+/// driver of Linux reads its stack canary at %gs:0x28 (linuxkpi).
+const GS: u64 = 18;
+/// D3 (irq.rs): the device's interrupts on (irq_enable(slot)), and waiting for one, no later than
+/// a tick (irq_wait(slot, until)): woken, the call runs again.
+const IRQ_ENABLE: u64 = 19;
+const IRQ_WAIT: u64 = 20;
 
 const NO_RIGHT: i64 = -1;
 const BAD_CAP: i64 = -9;
@@ -56,7 +65,13 @@ const NONE: u64 = u64::MAX;
 pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     let f = unsafe { &mut *frame };
     // A receive that waited and runs again is not a new call: not counted twice.
-    if sched::count_syscall() {
+    // A run of waits (yield, or sleep, the same one again and again) is told to the immune engine
+    // as one: a driver that polls waits so by the hundred thousand, as many as the time it waits,
+    // which says nothing of what it does (docs/nucleo.md, N14: they filled what the first boot
+    // keeps, and virtio-blk was limited for a yield more). A cycle of different calls, as N3.4's
+    // rogue service spinning on time, nothing and yield, is told whole. All are counted as the
+    // task's calls.
+    if sched::count_syscall() && sched::told(f.rax, matches!(f.rax, YIELD | SLEEP)) {
         let (id, name) = sched::current_task();
         immune::syscall(id, name, f.rax, Personality::Helix);
     }
@@ -81,6 +96,12 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
         SHARE => share(f),
         UNMAP => unmap(f.rdi, f.rsi),
         MEMORY => memory_call(f.rdi, f.rsi),
+        CODE => code_call(f.rdi, f.rsi),
+        GS if f.rdi < USER_END => {
+            sched::set_gs_base(f.rdi);
+            0
+        }
+        GS => INVALID,
         PORT_IN => match legacy_port(f.rdi, f.rsi) {
             Some(port) => crate::arch::inb(port) as i64,
             None => NO_RIGHT,
@@ -91,6 +112,17 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
                 0
             }
             None => NO_RIGHT,
+        },
+        IRQ_ENABLE => match device(f.rdi) {
+            Some(n) => crate::irq::enable(n),
+            None => BAD_CAP,
+        },
+        IRQ_WAIT => match device(f.rdi) {
+            Some(n) => match crate::irq::wait(n, f.rsi, frame) {
+                Ok(result) => result,
+                Err(next) => return next,
+            },
+            None => BAD_CAP,
         },
         SLEEP if TICKS.load(Ordering::Relaxed) < f.rdi => return sched::wait_until(f.rdi, frame),
         SLEEP => 0,
@@ -322,20 +354,22 @@ fn map_device(slot: u64, bar: u64, at: u64) -> i64 {
 }
 
 /// dma(slot, at, pages, addresses): fresh pages for the device's DMA at `at`, and their
-/// physical addresses written to `addresses` (8 bytes each).
+/// physical addresses written to `addresses` (8 bytes each). With pci::CONTIGUOUS in `pages`
+/// (hito N16), they are one run of frames, below 4 GiB.
 #[inline(never)]
 fn dma(slot: u64, at: u64, pages: u64, out: u64) -> i64 {
     let Some(n) = device(slot) else { return BAD_CAP };
-    if pages == 0 || pages > pci::MAX_DMA_PAGES || !copy_user(out, pages * 8, true, |_, _, _| {}) {
+    let count = pages & !pci::CONTIGUOUS;
+    if count == 0 || count > pci::MAX_DMA_PAGES || !copy_user(out, count * 8, true, |_, _, _| {}) {
         return INVALID;
     }
-    let mut phys = Vec::with_capacity(pages as usize);
+    let mut phys = Vec::with_capacity(count as usize);
     if !pci::dma(n, sched::current_task().0, sched::current_root(), at, pages, &mut phys) {
         return NO_ROOM;
     }
     let bytes: Vec<u8> = phys.iter().flat_map(|p| p.to_le_bytes()).collect();
     copy_to_user(out, &bytes);
-    pages as i64
+    count as i64
 }
 
 /// share(slot, data, length, at, pages, writable): a message, as `send`, that brings
@@ -418,6 +452,43 @@ fn memory_call(at: u64, pages: u64) -> i64 {
         };
         unsafe { core::ptr::write_bytes(memory::virt(frame), 0, PAGE as usize) };
         memory::map(root, at + p * PAGE, frame, memory::USER | memory::WRITABLE | memory::NO_EXECUTE);
+    }
+    0
+}
+
+/// Hito N16: `pages` pages at `at`, of the task's own memory (`memory`: its own frames, writable,
+/// not running), become code it can run and can no longer write. One way only: a page is never
+/// writable and runnable at once (W^X), and nothing makes code writable again; to change it, a
+/// task unmaps it and asks for fresh memory. `linuxkpi` loads a Linux driver so, untouched: it
+/// writes the module's sections and their relocations, then makes them code.
+///
+/// Only the task's own frames: not a device's registers, a boot file's pages (BORROWED), nor
+/// memory it shares with another task or was given by one (SHARED, RECEIVED), which another
+/// holder could go on writing after it became code here.
+fn code_call(at: u64, pages: u64) -> i64 {
+    if at % PAGE != 0
+        || at < PAGE
+        || pages == 0
+        || pages > 4096
+        || at.checked_add(pages * PAGE).is_none_or(|e| e > USER_END)
+    {
+        return INVALID;
+    }
+    let root = sched::current_root();
+    let own = |flags: u64| {
+        flags & (memory::USER | memory::WRITABLE | memory::NO_EXECUTE)
+            == memory::USER | memory::WRITABLE | memory::NO_EXECUTE
+            && flags & (memory::BORROWED | memory::SHARED | memory::RECEIVED) == 0
+    };
+    let mut found = alloc::vec::Vec::with_capacity(pages as usize);
+    for p in 0..pages {
+        match memory::page(root, at + p * PAGE) {
+            Some((frame, flags)) if own(flags) => found.push((frame, flags)),
+            _ => return INVALID,
+        }
+    }
+    for (p, (frame, flags)) in found.into_iter().enumerate() {
+        memory::remap(root, at + p as u64 * PAGE, frame, flags & !(memory::WRITABLE | memory::NO_EXECUTE));
     }
     0
 }

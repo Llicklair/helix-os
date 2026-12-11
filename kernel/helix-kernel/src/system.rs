@@ -83,7 +83,7 @@ pub fn stop() {
     STOPPING.store(true, Ordering::SeqCst);
     let id = RUNNING.load(Ordering::SeqCst);
     if id != 0 {
-        signals::send_process(id, SIGTERM, Info { code: SI_USER, pid: 0, status: 0 });
+        signals::send_process(id, SIGTERM, Info { code: SI_USER, pid: 0, status: 0, value: 0 });
     }
 }
 

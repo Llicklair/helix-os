@@ -23,6 +23,7 @@ use core::fmt::Write as _;
 use core::sync::atomic::{Ordering, fence};
 
 use helix_user::block::{self, SECTOR, WINDOW_PAGES, WINDOW_SECTORS, start};
+use helix_user::irq::Interrupts;
 use helix_user::sha256::Sha256;
 use helix_user::{cycles, device_config, dma, exit, map_device, receive, send, share, time, write, yield_now};
 
@@ -56,6 +57,11 @@ const IS: u64 = 0x08;
 const PI: u64 = 0x0c;
 const VS: u64 = 0x10;
 const GHC_RESET: u32 = 1;
+/// D3: the controller's interrupts on (GHC.IE).
+const GHC_IE: u32 = 1 << 1;
+/// D3: what interrupts on the port served (PxIE): a register FIS from the device (DHRS), a PIO
+/// setup (PSS), a DMA setup (DSS), set device bits (SDBS), and the errors IS_ERRORS reads.
+const IE_DONE: u32 = 0xf | 1 << 30 | 1 << 29 | 1 << 28 | 1 << 27;
 const GHC_AHCI: u32 = 1 << 31;
 /// CAP: it can address 64 bits.
 const CAP_64: u32 = 1 << 31;
@@ -186,6 +192,8 @@ struct Driver {
     /// The port served (its registers), and its disk.
     port: u64,
     disk: Disk,
+    /// D3: the controller's interrupts (MSI, or MSI-X entry 0), on once the port is chosen.
+    interrupts: Interrupts,
 }
 
 impl Driver {
@@ -202,6 +210,9 @@ impl Driver {
         if size <= 0 {
             fail("ahci: cannot map the controller's registers");
         }
+        // D3: the controller's interrupts, turned on for the port it serves below. Never a reason
+        // to fail: without them, it polls.
+        let interrupts = Interrupts::with_entry_zero(DEVICE, &config, |bar| bar as u64 == ABAR);
         // AHCI mode, then the whole controller reset (10.4.3), before any memory is given to
         // it: the kernel lets go of the pages a driver before this one had only now, when the
         // controller can no longer write to them.
@@ -229,7 +240,7 @@ impl Driver {
             unsafe { core::ptr::write_bytes(*v as *mut u8, 0, 4096) };
         }
         let none = Disk { sectors: 0, per_lba: 1, flush: None, model: [b' '; 40] };
-        let mut driver = Driver { beyond: DEVICE_AT + size as u64, virt, phys, port: 0, disk: none };
+        let mut driver = Driver { beyond: DEVICE_AT + size as u64, virt, phys, port: 0, disk: none, interrupts };
 
         // Every port with an ATA disk, in turn: what it is, and whether helixfs is on it.
         let mut line = Line { buf: [0; 240], len: 0 };
@@ -262,16 +273,30 @@ impl Driver {
             fail("ahci: IDENTIFY DEVICE failed");
         };
         driver.disk = disk;
+        driver.interrupts_on();
         let model = core::str::from_utf8(&disk.model).unwrap_or("?").trim();
-        let _ = write!(
+        let _ = writeln!(
             line,
-            "; serving port {n} ({}): \"{model}\", {} sectors of {} bytes, write cache {}\n",
+            "; serving port {n} ({}): \"{model}\", {} sectors of {} bytes, write cache {}",
             if first_helixfs.is_some() { "helixfs on it" } else { "no disk with helixfs: the first" },
             disk.sectors / disk.per_lba,
             disk.per_lba * SECTOR,
             if disk.flush.is_some() { "on" } else { "off" }
         );
         (driver, line)
+    }
+
+    /// D3: the port served interrupts (PxIE), and the controller does (GHC.IE), if the message is
+    /// in place; then `finish` waits for them. Its flags are clear first.
+    fn interrupts_on(&mut self) {
+        if !self.interrupts.ready() || self.port == 0 {
+            return;
+        }
+        write32(self.port + P_IS, u32::MAX);
+        write32(DEVICE_AT + IS, u32::MAX);
+        write32(self.port + P_IE, IE_DONE);
+        write32(DEVICE_AT + GHC, read32(DEVICE_AT + GHC) | GHC_IE);
+        self.interrupts.set_on(true);
     }
 
     /// Gives the port the command list and where the device's FISes come, lets it receive them
@@ -354,6 +379,10 @@ impl Driver {
         let port = self.port;
         wait(5 * SECOND, || read32(port + P_TFD) & (TFD_BSY | TFD_DRQ) == 0);
         write32(port + P_IS, u32::MAX);
+        // D3: the controller's flag for the port cleared too, so that its completion interrupts.
+        if self.interrupts.on() {
+            write32(DEVICE_AT + IS, u32::MAX);
+        }
         write32(port + P_CI, 1);
     }
 
@@ -361,7 +390,14 @@ impl Driver {
     /// ready for the next (6.2.2.1: the engine stopped, the errors cleared, started again).
     fn finish(&mut self) -> bool {
         let port = self.port;
-        let done = wait(30 * SECOND, || read32(port + P_CI) & 1 == 0 || read32(port + P_IS) & IS_ERRORS != 0);
+        // D3: waiting for its interrupt, a tick at most each time (without them, as before).
+        let interrupts = self.interrupts;
+        let end = time() + 30 * SECOND;
+        let finished = || read32(port + P_CI) & 1 == 0 || read32(port + P_IS) & IS_ERRORS != 0;
+        while !finished() && time() < end {
+            interrupts.wait();
+        }
+        let done = finished();
         fence(Ordering::SeqCst);
         let well = done && read32(port + P_IS) & IS_ERRORS == 0 && read32(port + P_TFD) & (TFD_ERR | TFD_BSY) == 0;
         if !well {
@@ -451,8 +487,8 @@ impl Driver {
         if sectors == 0
             || sectors > WINDOW_SECTORS
             || sector.checked_add(sectors).is_none_or(|e| e > self.disk.sectors)
-            || sector % per_lba != 0
-            || sectors % per_lba != 0
+            || !sector.is_multiple_of(per_lba)
+            || !sectors.is_multiple_of(per_lba)
         {
             return BAD_REQUEST;
         }

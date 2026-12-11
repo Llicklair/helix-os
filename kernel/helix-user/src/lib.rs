@@ -12,6 +12,8 @@
 use core::arch::asm;
 
 pub mod heap;
+/// D3: a device's interrupts, from its driver's side.
+pub mod irq;
 pub mod sha256;
 
 /// How a block driver and whoever it serves talk (hito N5).
@@ -67,6 +69,11 @@ pub mod call {
     pub const SLEEP: u64 = 14;
     pub const PORT_IN: u64 = 15;
     pub const PORT_OUT: u64 = 16;
+    pub const CODE: u64 = 17;
+    pub const GS: u64 = 18;
+    /// D3: a device's interrupts (irq.rs).
+    pub const IRQ_ENABLE: u64 = 19;
+    pub const IRQ_WAIT: u64 = 20;
 }
 
 /// What a capability lets its holder do with the channel.
@@ -203,12 +210,33 @@ pub fn map_device(slot: u64, bar: u64, at: u64) -> i64 {
 /// `phys.len()` fresh pages at `at` for the DMA of the device in `slot`, with their physical
 /// addresses in `phys`; how many, or an error.
 pub fn dma(slot: u64, at: u64, phys: &mut [u64]) -> i64 {
+    dma_with(slot, at, 0, phys)
+}
+
+/// In `dma_with`'s flags: the pages are one run of frames, below 4 GiB (hito N16).
+pub const CONTIGUOUS: u64 = 1 << 63;
+
+/// As `dma`, with `flags` (CONTIGUOUS).
+pub fn dma_with(slot: u64, at: u64, flags: u64, phys: &mut [u64]) -> i64 {
     let r: i64;
     unsafe {
-        asm!("syscall", inlateout("rax") call::DMA as i64 => r, in("rdi") slot, in("rsi") at, in("rdx") phys.len(),
-             in("r10") phys.as_mut_ptr(), out("rcx") _, out("r11") _, options(nostack));
+        asm!("syscall", inlateout("rax") call::DMA as i64 => r, in("rdi") slot, in("rsi") at,
+             in("rdx") phys.len() as u64 | flags, in("r10") phys.as_mut_ptr(), out("rcx") _, out("r11") _,
+             options(nostack));
     }
     r
+}
+
+/// Makes `pages` of the program's own pages at `at` code: run, never written again (hito N16; the
+/// kernel refuses pages it borrowed, shared or received). 0 or an error.
+pub fn code(at: u64, pages: u64) -> i64 {
+    unsafe { syscall(call::CODE, at, pages, 0) }
+}
+
+/// Points the program's GS at `at` (hito N16: what a foreign driver's code reads there). 0 or an
+/// error.
+pub fn gs_base(at: u64) -> i64 {
+    unsafe { syscall(call::GS, at, 0, 0) }
 }
 
 /// Sends `data` on the channel in `slot`, sharing `pages` of the program's own pages from

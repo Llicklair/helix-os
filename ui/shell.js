@@ -225,6 +225,10 @@ function askGrant(id, then) {
       el("button", { class: "btn", type: "button", text: "Ahora no", on: { click: () => { $("dialog").hidden = true; } } })));
   $("dialog").replaceChildren(box);
   $("dialog").hidden = false;
+  // The keyboard reaches it: the focus on «Ahora no», the answer that grants nothing, so that an
+  // Enter meant for something else never gives a permission; Shift+Tab is «Permitir». Without a
+  // focus here, the dialog could only be answered with the pointer (seen on 2026-12-10, N14).
+  box.querySelector(".row .btn:not(.primary)").focus();
 }
 
 function openApp(id, geom, arg) {
@@ -701,6 +705,41 @@ async function lock() {
   }
 }
 
+// N14.4: unlocking loads the page again (session.js: everything comes from the server again), and
+// the windows the person had open went with it (seen on 2026-12-10). When the person locks, the
+// windows open then (which app, where, whether minimized) are kept in the page's sessionStorage,
+// which outlives the reload, under the person's name; and opened again once, by them only.
+const OPEN_KEY = "helix-open-at-lock";
+
+function keepOpenForUnlock() {
+  const open = [...windows.entries()].map(([app, { win }]) => ({
+    app,
+    x: parseFloat(win.style.left) || 0,
+    y: parseFloat(win.style.top) || 0,
+    w: parseFloat(win.style.width) || 680,
+    h: parseFloat(win.style.height) || 460,
+    minimized: win.classList.contains("minimized"),
+  }));
+  try {
+    sessionStorage.setItem(OPEN_KEY, JSON.stringify({ user: comp?.user || "", open }));
+  } catch { /* no storage: the windows are not kept */ }
+}
+
+function reopenAfterLock() {
+  let kept = null;
+  try {
+    kept = JSON.parse(sessionStorage.getItem(OPEN_KEY) || "null");
+    sessionStorage.removeItem(OPEN_KEY);
+  } catch { return; }
+  if (!kept || kept.user !== (comp?.user || "") || !Array.isArray(kept.open)) return;
+  for (const o of kept.open) {
+    if (!APPS[o.app] || windows.has(o.app)) continue;
+    openApp(o.app, { x: o.x, y: o.y, w: o.w, h: o.h });
+    if (o.minimized) windows.get(o.app)?.win.classList.add("minimized");
+  }
+  renderTaskbar();
+}
+
 /** Alt+Tab: the next window (Shift+Alt+Tab, the one before), brought back if minimized. */
 function cycleWindows(back) {
   const ids = [...windows.keys()];
@@ -756,6 +795,7 @@ async function main() {
   ]);
   render();
   for (const o of comp.open || []) if (APPS[o.app]) openApp(o.app, o);
+  reopenAfterLock();
   $("start-button").append(icon("helix", 22, "Inicio"));
   $("start-button").addEventListener("click", () => ($("start").hidden ? openStart() : closeStart()));
   $("search-glyph").append(icon("sparkle", 18));
@@ -811,6 +851,20 @@ async function main() {
   $("start-input").addEventListener("input", (e) => filterStart(e.target.value));
   $("start-input").addEventListener("keydown", (e) => {
     if (e.key !== "Enter") return;
+    // The same order as the search bar below (`searchItems`): what the agent knows as an order
+    // («apagar», «modo claro») is the agent's; otherwise, if what was typed names an app of this
+    // desktop, Enter opens it, which is the one the tiles below are already showing; and only
+    // what is neither goes to the agent. Without this, typing an app's name here and pressing
+    // Enter answered «todavía no entiendo eso» with the app in sight, and the start menu had no
+    // way at all of opening an app from the keyboard (seen on 2026-12-07, building N14.7).
+    const s = norm(e.target.value);
+    const app = s && !COMMAND.test(s + " ")
+      && Object.keys(APPS).find((id) => norm(APPS[id].name).includes(s) || APPS[id].aliases.some((a) => norm(a).includes(s)));
+    if (app) {
+      closeStart();
+      openApp(app);
+      return;
+    }
     const r = understand(e.target.value);
     if (r) $("start-result").replaceChildren(r);
   });
@@ -841,12 +895,18 @@ async function main() {
   let superAlone = false;
   let superHeld = false;
   window.addEventListener("blur", () => { superAlone = superHeld = false; });
+  // Super, and Super+L, before the window with the focus sees the key (a window may keep keys to
+  // itself: the Terminal does, and Super+L in it was an «l»). The other keys come after, so that a
+  // window can keep Ctrl+K and the like.
   document.addEventListener("keydown", (e) => {
-    const key = e.key.toLowerCase();
     if (isSuper(e)) { superAlone = superHeld = true; return; }
     superAlone = false;
+    if ((e.metaKey || superHeld) && e.key.toLowerCase() === "l") { e.preventDefault(); e.stopPropagation(); lock(); }
+  }, { capture: true });
+  document.addEventListener("keydown", (e) => {
+    const key = e.key.toLowerCase();
+    if (isSuper(e)) return;
     const meta = e.metaKey || superHeld;
-    if (meta && key === "l") { e.preventDefault(); lock(); return; }
     if (e.altKey && e.key === "Tab") { e.preventDefault(); closeSearch(); cycleWindows(e.shiftKey); return; }
     if (e.ctrlKey && e.altKey && key === "t") { e.preventDefault(); closeStart(); closeSearch(); openApp("terminal"); return; }
     if ((e.ctrlKey || meta) && key === "k") { e.preventDefault(); closeStart(); $("search-input").focus(); }
@@ -859,7 +919,7 @@ async function main() {
   });
   renderTray();
   setInterval(renderTray, 15000);
-  watchUse(() => comp.user, flush);
+  watchUse(() => comp.user, async () => { keepOpenForUnlock(); await flush(); });
   initClock((title, text) => notify({ title, text, alert: true }));
   initTime();
   // For looking at the shell while working on it: ?open=files,settings opens those apps,

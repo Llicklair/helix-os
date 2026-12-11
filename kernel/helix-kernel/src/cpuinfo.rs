@@ -1,6 +1,7 @@
 //! /proc/cpuinfo of the Linux personality (docs/ampliacion.md, S2): what «Acerca de» and programs
-//! read of the processor, from CPUID, in proc(5)'s form. Hélix runs on one CPU (procfs.rs: online
-//! is 0), so there is one block: processor 0.
+//! read of the processor, from CPUID, in proc(5)'s form: a block for each CPU the kernel started
+//! (mejora 13, smp::online_mask: the same as /sys/devices/system/cpu/online), each with its number;
+//! they are all the same processor, so CPUID is read once, on the CPU that asks.
 //!
 //! - vendor_id: leaf 0 (EBX, EDX, ECX);
 //! - cpu family, model and stepping: leaf 1's EAX, with the extended family added when the family
@@ -172,9 +173,14 @@ pub fn text() -> Vec<u8> {
         named(cpuid(7)[1], &LEAF7_EBX, &mut flags);
     }
     let name = brand().unwrap_or_else(|| format!("{vendor} family {family} model {model}"));
-    format!(
-        "processor\t: 0\nvendor_id\t: {vendor}\ncpu family\t: {family}\nmodel\t\t: {model}\nmodel name\t: {name}\nstepping\t: {stepping}\ncpu cores\t: 1\nflags\t\t: {}\n\n",
-        flags.join(" ")
-    )
-    .into_bytes()
+    let flags = flags.join(" ");
+    let online = crate::smp::online_mask().max(1);
+    let cores = online.count_ones();
+    let mut out = String::new();
+    for cpu in (0..64).filter(|i| online & 1 << i != 0) {
+        out += &format!(
+            "processor\t: {cpu}\nvendor_id\t: {vendor}\ncpu family\t: {family}\nmodel\t\t: {model}\nmodel name\t: {name}\nstepping\t: {stepping}\ncpu cores\t: {cores}\nflags\t\t: {flags}\n\n"
+        );
+    }
+    out.into_bytes()
 }

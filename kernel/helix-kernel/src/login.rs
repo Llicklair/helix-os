@@ -137,6 +137,8 @@ pub(crate) fn check(user: &[u8], password: &[u8]) -> Result<Credentials, i64> {
         }
     }
     groups.truncate(MAX_GROUPS);
+    // N14.3: the first boot learns a person's use from when they first enter.
+    crate::learning::entered(uid);
     Ok(Credentials::of(uid, gid, &groups))
 }
 

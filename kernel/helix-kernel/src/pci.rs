@@ -27,6 +27,8 @@ const BUS_MASTER: u32 = 1 << 2;
 const MAX_BAR: u64 = 16 << 20;
 /// The most pages for DMA one call gives.
 pub const MAX_DMA_PAGES: u64 = 64;
+/// Hito N16: in `dma`'s count of pages, asks for them as one run of frames, below 4 GiB.
+pub const CONTIGUOUS: u64 = 1 << 63;
 /// ampliacion.md, D7: the PC's i8042 keyboard controller, not a PCI device: a device
 /// capability with this number gives its two ports (syscall.rs, PORT_IN and PORT_OUT), and
 /// nothing else (no registers to map, no DMA).
@@ -204,6 +206,24 @@ pub fn map_bar(n: u16, bar: u64, root: u64, at: u64) -> Option<u64> {
     if (0..pages).any(|p| memory::page(root, at + p * PAGE).is_some()) {
         return None;
     }
+    // Hito N16: a window is mapped by whole pages, so a window of less than a page brings the rest
+    // of its page with it. If another device has registers there, its driver would reach them
+    // (the RTL8139's window is 256 bytes): refused, and said, rather than given.
+    let (first, end) = (phys & !(PAGE - 1), (phys + size).next_multiple_of(PAGE));
+    let shared =
+        devices().iter().enumerate().filter(|&(m, _)| m != n as usize).find_map(|(_, other)| {
+            other.bars.iter().find(|&&(b, s)| s != 0 && b < end && b + s > first).map(|_| other)
+        });
+    if let Some(other) = shared {
+        kprintln!(
+            "HELIX-KERNEL: pci: {:04x}:{:04x}'s BAR {bar} ({phys:#x}, {size} bytes) shares its page with {:04x}:{:04x}'s registers: not mapped",
+            d.vendor,
+            d.device,
+            other.vendor,
+            other.device
+        );
+        return None;
+    }
     for p in 0..pages {
         memory::map(root, at + p * PAGE, phys + p * PAGE, USER | WRITABLE | NO_EXECUTE | UNCACHED | BORROWED);
     }
@@ -216,6 +236,9 @@ pub fn map_bar(n: u16, bar: u64, root: u64, at: u64) -> Option<u64> {
 /// `owner`, their physical addresses in `phys`. The frames given to earlier holders of the
 /// device that have ended are let go first.
 pub fn dma(n: u16, owner: u64, root: u64, at: u64, pages: u64, phys: &mut Vec<u64>) -> bool {
+    // Hito N16: with CONTIGUOUS, the pages are one run of frames, below 4 GiB (memory::alloc_run).
+    let contiguous = pages & CONTIGUOUS != 0;
+    let pages = pages & !CONTIGUOUS;
     let Some(d) = devices().get_mut(n as usize) else { return false };
     if pages == 0 || pages > MAX_DMA_PAGES || at % PAGE != 0 || at < PAGE {
         return false;
@@ -234,8 +257,19 @@ pub fn dma(n: u16, owner: u64, root: u64, at: u64, pages: u64, phys: &mut Vec<u6
     if memory::frame_counts().0 < pages + 256 {
         return false;
     }
+    let run = if contiguous {
+        match memory::alloc_run(pages as usize) {
+            Some(first) => Some(first),
+            None => return false,
+        }
+    } else {
+        None
+    };
     for p in 0..pages {
-        let frame = memory::alloc_frame().expect("frames were counted");
+        let frame = match run {
+            Some(first) => first + p * PAGE,
+            None => memory::alloc_frame().expect("frames were counted"),
+        };
         unsafe { core::ptr::write_bytes(memory::virt(frame), 0, PAGE as usize) };
         // Two holders: the driver's page, and the device.
         memory::map(root, at + p * PAGE, frame, USER | WRITABLE | NO_EXECUTE | SHARED);
@@ -251,7 +285,83 @@ pub fn stop(n: u16) {
     if let Some(d) = get(n) {
         let command = read(d.bus, d.slot, d.function, COMMAND);
         write(d.bus, d.slot, d.function, COMMAND, command & !BUS_MASTER & 0xffff);
+        // D3: how many interrupts it had (none: its driver polled, or they never came).
+        let fired = crate::irq::count(n);
+        if fired > 0 {
+            kprintln!("HELIX-KERNEL: irq: {:04x}:{:04x} had {fired} interrupts", d.vendor, d.device);
+        }
     }
+}
+
+/// D3: how device `n` interrupts, once the kernel turned it on (irq.rs).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Interrupts {
+    /// MSI-X: on in its capability, with its table to be written by the driver (in the BAR the
+    /// capability names, which it maps), entry by entry.
+    MsiX,
+    /// MSI: written here whole, in the capability.
+    Msi,
+}
+
+const STATUS: u8 = 0x06;
+const CAPABILITIES: u8 = 0x34;
+const CAP_MSI: u8 = 0x05;
+const CAP_MSIX: u8 = 0x11;
+/// The command register's bit that turns the old interrupt line (INTx) off.
+const INTX_DISABLE: u32 = 1 << 10;
+
+/// Where capability `id` of device `n` starts in its configuration space, if it has one.
+fn capability(n: u16, id: u8) -> Option<u8> {
+    let d = get(n)?;
+    let status = read(d.bus, d.slot, d.function, STATUS & 0xfc) >> 16;
+    if status & (1 << 4) == 0 {
+        return None;
+    }
+    let mut at = (read(d.bus, d.slot, d.function, CAPABILITIES) & 0xfc) as u8;
+    // At most 48 capabilities fit in 256 bytes: a list that loops ends here.
+    for _ in 0..48 {
+        if at < 0x40 {
+            return None;
+        }
+        let head = read(d.bus, d.slot, d.function, at);
+        if head as u8 == id {
+            return Some(at);
+        }
+        at = ((head >> 8) & 0xfc) as u8;
+    }
+    None
+}
+
+/// D3: device `n`'s interrupts on, to the message (`address`, `data`): MSI-X if it has it (its
+/// table entries are the driver's to write, all masked until then), else MSI (written here).
+/// The old interrupt line goes off. None if it has neither: its driver polls, as before.
+pub fn enable_interrupts(n: u16, address: u32, data: u16) -> Option<Interrupts> {
+    let d = get(n)?;
+    let (b, s, f) = (d.bus, d.slot, d.function);
+    let interrupts = if let Some(at) = capability(n, CAP_MSIX) {
+        // Message control, the capability's upper half: enabled (bit 15), not masked as a
+        // whole (bit 14). Each entry stays masked until the driver writes it.
+        let head = read(b, s, f, at);
+        write(b, s, f, at, (head & 0x3fff_ffff) | (1 << 31));
+        Interrupts::MsiX
+    } else {
+        let at = capability(n, CAP_MSI)?;
+        let head = read(b, s, f, at);
+        let wide = head & (1 << 23) != 0; // 64-bit address capable
+        write(b, s, f, at + 4, address);
+        if wide {
+            write(b, s, f, at + 8, 0);
+            write(b, s, f, at + 12, data as u32);
+        } else {
+            write(b, s, f, at + 8, data as u32);
+        }
+        // Enabled (bit 16), one message (bits 20 to 22 at 0).
+        write(b, s, f, at, (head & !(0x7 << 20)) | (1 << 16));
+        Interrupts::Msi
+    };
+    let command = read(b, s, f, COMMAND);
+    write(b, s, f, COMMAND, (command | INTX_DISABLE) & 0xffff);
+    Some(interrupts)
 }
 
 /// Frames given for DMA and not let go yet.

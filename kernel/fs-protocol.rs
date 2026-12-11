@@ -85,8 +85,9 @@ pub mod op {
     /// Opens the path in the slot to write (and read), as `length` says with Unix's open
     /// flags (O_ACCMODE, O_CREAT, O_EXCL, O_TRUNC, O_APPEND, O_DIRECTORY, O_NOFOLLOW), making
     /// it with `position` as its permissions if O_CREAT asks: a handle, and its attributes, and
-    /// after them the path it is, as OPEN. With O_TMPFILE (hito N12), the path is a folder,
-    /// and the file made in it has no name: it is there while a handle has it.
+    /// after them the path it is, as OPEN; and (I2) after the path's ending 0, a byte: 1 if this
+    /// made the file. With O_TMPFILE (hito N12), the path is a folder, and the file made in it has
+    /// no name: it is there while a handle has it.
     pub const CREATE: u8 = 12;
     /// Writes the slot's first `length` data bytes where the handle is (at the end with
     /// O_APPEND), which moves past them: how many.
@@ -108,10 +109,12 @@ pub mod op {
     pub const SYMLINK: u8 = 19;
     /// Where the link at the path points: in the slot's data; its length.
     pub const READLINK: u8 = 20;
-    /// The permissions become `position`: the handle's (with no path) or the path's.
+    /// The permissions become `position`: the handle's (with no path) or the path's (C3: with
+    /// `length` 1, its last link not followed: NOT_SUPPORTED if it is one, as Linux's).
     pub const CHMOD: u8 = 21;
     /// A socket's name at the path (bind of an AF_UNIX socket), with `position` as its
-    /// permissions; its attributes, at the slot's start.
+    /// permissions; its attributes, at the slot's start. With `length` 1 (F2), a named pipe's
+    /// (mkfifo) instead.
     pub const MKSOCK: u8 = 22;
     /// The pages of the file the handle has open, `length` of them from page `position`,
     /// made if missing (a mapping past the end gets zeros): where they are in the server, a
@@ -191,6 +194,17 @@ pub mod op {
     /// D8: everything written is on the stick and it is marked clean; from then on the server
     /// answers IO to everything. BUSY if something is open, unless `length` is 1.
     pub const UNMOUNT: u8 = 45;
+    /// L2: another name for a file (link, linkat): the slot has its path and the new one, each
+    /// with its ending 0, as RENAME, and with `length` 1 the first's last link is followed
+    /// (AT_SYMLINK_FOLLOW); or, with `position` 1, the new one alone, for the file `handle` has
+    /// open (an O_TMPFILE's). NOT_PERMITTED for a folder, or for who may not read and write it;
+    /// EXISTS if the name is taken.
+    pub const LINK: u8 = 46;
+    /// T3: the dates of the handle's file (no path) or the path's (its last link followed but
+    /// with `length` 1): the slot's data has two timespecs, access and modification (seconds and
+    /// nanoseconds, i64 each), with UTIME_NOW or UTIME_OMIT in the nanoseconds as Linux's. Only
+    /// its owner sets them; who may write it, only to now.
+    pub const SETTIMES: u8 = 47;
 }
 
 /// One snapshot in SNAPSHOTS's answer (and in the disk's list, docs/helixfs.md).
@@ -342,6 +356,8 @@ pub mod error {
     pub const CONFINED: i64 = -1013;
     /// U1: what only root could do (EPERM), which nobody is.
     pub const NOT_PERMITTED: i64 = -1;
+    /// C3: what the file system does not do (fchmodat2 of a link).
+    pub const NOT_SUPPORTED: i64 = -95;
 }
 
 #[derive(Clone, Copy)]
@@ -432,6 +448,8 @@ pub const MODE_DIRECTORY: u32 = 0o040000;
 /// Hito N9: a symbolic link, and a socket's name.
 pub const MODE_SYMLINK: u32 = 0o120000;
 pub const MODE_SOCKET: u32 = 0o140000;
+/// F2: a named pipe.
+pub const MODE_FIFO: u32 = 0o010000;
 
 /// What the server says of a file, at the start of the slot.
 #[derive(Clone, Copy, Default)]
@@ -448,9 +466,23 @@ pub struct Attributes {
     /// ampliacion.md, D8: the 512-byte blocks it takes (st_blocks), for a server whose files take
     /// more than their size rounded up to pages (FAT: to clusters); 0, that rounding.
     pub blocks: u32,
+    /// T3: its last access and the last change of its status (its permissions, owner, names,
+    /// dates); 0 from a server that does not keep them: the same as `mtime`.
+    pub atime: i64,
+    pub atime_ns: u32,
+    pub ctime: i64,
+    pub ctime_ns: u32,
 }
 
-pub const ATTRIBUTES: usize = 48;
+pub const ATTRIBUTES: usize = 72;
+
+/// T3: where in a request's message the kernel puts the time (CLOCK_REALTIME, in nanoseconds
+/// since 1970, an i64), after the request's own bytes: what the file server dates files with.
+pub const NOW_AT: usize = REQUEST;
+
+/// T3: utimensat's "now" and "leave it as it is", in a timespec's nanoseconds.
+pub const UTIME_NOW: i64 = (1 << 30) - 1;
+pub const UTIME_OMIT: i64 = (1 << 30) - 2;
 
 impl Attributes {
     pub fn is_directory(&self) -> bool {
@@ -463,6 +495,11 @@ impl Attributes {
 
     pub fn is_socket(&self) -> bool {
         self.mode & 0o170000 == MODE_SOCKET
+    }
+
+    /// F2: a named pipe.
+    pub fn is_fifo(&self) -> bool {
+        self.mode & 0o170000 == MODE_FIFO
     }
 
     /// Of the writable layer, so its pages can change (hito N9); of either volume (V1).
@@ -487,6 +524,10 @@ impl Attributes {
         b[32..40].copy_from_slice(&self.mtime.to_le_bytes());
         b[40..44].copy_from_slice(&self.mtime_ns.to_le_bytes());
         b[44..48].copy_from_slice(&self.blocks.to_le_bytes());
+        b[48..56].copy_from_slice(&self.atime.to_le_bytes());
+        b[56..60].copy_from_slice(&self.atime_ns.to_le_bytes());
+        b[60..68].copy_from_slice(&self.ctime.to_le_bytes());
+        b[68..72].copy_from_slice(&self.ctime_ns.to_le_bytes());
         b
     }
 
@@ -503,6 +544,10 @@ impl Attributes {
             mtime: u64_at(32) as i64,
             mtime_ns: u32_at(40),
             blocks: u32_at(44),
+            atime: u64_at(48) as i64,
+            atime_ns: u32_at(56),
+            ctime: u64_at(60) as i64,
+            ctime_ns: u32_at(68),
         }
     }
 }
@@ -516,6 +561,8 @@ pub const KIND_DIRECTORY: u8 = 4;
 pub const KIND_FILE: u8 = 8;
 pub const KIND_SYMLINK: u8 = 10;
 pub const KIND_SOCKET: u8 = 12;
+/// F2: a named pipe (DT_FIFO).
+pub const KIND_FIFO: u8 = 1;
 
 pub fn entry_length(name: usize) -> usize {
     (19 + name + 1).next_multiple_of(8)

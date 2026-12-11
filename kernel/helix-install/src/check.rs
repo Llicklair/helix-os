@@ -1,7 +1,9 @@
 //! An installed disk read back with code of its own (docs/ampliacion.md, I1): `helix-install
 //! --check`, and the host's check of what the installer wrote. It reads:
 //! - the protective MBR, both GPT headers and both copies of the entries, with their CRC32s;
-//! - the three partitions, by their types, inside what the table says can be used, apart;
+//! - the four partitions, by their types, inside what the table says can be used, apart: the ESP,
+//!   the system's two slots (docs/nucleo.md, N19: the first is A) and the data volume;
+//! - the slots' state, in the ESP's sector 2, and slot A's kernel where it says;
 //! - the ESP as FAT32: its boot sector, and its files from the root down (long names too);
 //! - the system: the helixfs image (its superblock's size), and its SHA-256;
 //! - the data volume: its good superblock of version 3, and its inode table against its SHA-256.
@@ -16,6 +18,9 @@ pub struct Found {
     pub sectors: u64,
     pub esp: (u64, u64),
     pub system: (u64, u64),
+    /// N19: slot B, and the slots' state.
+    pub system_b: (u64, u64),
+    pub slots: Option<crate::slots::State>,
     pub data: (u64, u64),
     /// Every file of the ESP: its path and its size.
     pub esp_files: Vec<(String, u64)>,
@@ -70,23 +75,36 @@ pub fn check(disk: &mut dyn Disk, bytes: u64) -> Result<Found, Fail> {
     let used: Vec<gpt::Entry> =
         entries.chunks_exact(gpt::ENTRY_SIZE).map(gpt::read_entry).filter(|e| e.kind != gpt::UNUSED).collect();
     let find = |kind| used.iter().find(|e| e.kind == kind).map(|e| (e.first, e.sectors()));
-    let (Some(esp), Some(system), Some(data)) = (find(gpt::ESP), find(gpt::HELIX_SYSTEM), find(gpt::HELIX_DATA)) else {
-        return Err(format!("the table has {} partitions, not the ESP, the system and the data volume", used.len()));
+    let systems: Vec<(u64, u64)> =
+        used.iter().filter(|e| e.kind == gpt::HELIX_SYSTEM).map(|e| (e.first, e.sectors())).collect();
+    let (Some(esp), Some(data), [system, system_b]) = (find(gpt::ESP), find(gpt::HELIX_DATA), systems.as_slice())
+    else {
+        return Err(format!(
+            "the table has {} partitions, not the ESP, the system's two slots and the data volume",
+            used.len()
+        ));
     };
-    if used.len() != 3 {
-        return Err(format!("the table has {} partitions, not 3", used.len()));
+    let (system, system_b) = (*system, *system_b);
+    if used.len() != 4 {
+        return Err(format!("the table has {} partitions, not 4", used.len()));
     }
-    let mut parts = [esp, system, data];
+    let mut parts = [esp, system, system_b, data];
     parts.sort();
     for (a, b) in parts.iter().zip(parts.iter().skip(1)) {
         if a.0 + a.1 > b.0 {
             return Err("two partitions overlap".into());
         }
     }
-    if parts[0].0 < h.first_usable || parts[2].0 + parts[2].1 - 1 > h.last_usable {
+    if parts[0].0 < h.first_usable || parts[3].0 + parts[3].1 - 1 > h.last_usable {
         return Err("a partition outside what the table says can be used".into());
     }
-    let mut found = Found { sectors, esp, system, data, ..Found::default() };
+    let mut found = Found { sectors, esp, system, system_b, data, ..Found::default() };
+    // N19: the slots' state, in the ESP's sector 2.
+    found.slots = crate::slots::State::decode(&read(
+        disk,
+        (esp.0 + crate::slots::STATE_SECTOR) * gpt::SECTOR as u64,
+        crate::slots::STATE_BYTES,
+    )?);
 
     // The ESP.
     let fat = Fat::open(disk, esp.0 * gpt::SECTOR as u64, esp.1)?;
@@ -315,15 +333,17 @@ mod tests {
             disk_bytes: 300 << 20,
             image_bytes: image.len() as u64,
             loader: &loader,
+            kernel: b"\x7fELF the kernel",
+            release: 1,
             boot_files: vec![(SYSTEM_BOOT.to_string(), b"installed\n".to_vec())],
-            person: Person {
+            person: Some(Person {
                 user: "marcos".into(),
                 full_name: "Marcos".into(),
                 uid: 1002,
                 entry: "$e$".into(),
                 day: 1,
-            },
-            random: [7; 68],
+            }),
+            random: [7; 84],
         };
         let mut disk = Memory(vec![0u8; 300 << 20]);
         install(&plan, &mut disk, &mut Image(image.clone()), &mut |_| {}).unwrap();
@@ -331,8 +351,16 @@ mod tests {
         assert_eq!(found.image_sha256, crate::sha256::hash(&image));
         assert_eq!(found.loader_sha256, crate::sha256::hash(&loader));
         let names: Vec<&str> = found.esp_files.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["EFI/BOOT/BOOTX64.EFI", "HELIX/PROGRAMS/system.boot"]);
+        assert_eq!(names, ["EFI/BOOT/BOOTX64.EFI", "HELIX/A/KERNEL", "HELIX/B/KERNEL", "HELIX/PROGRAMS/system.boot"]);
         assert_eq!(found.data_inodes, 6);
+        // N19: slot A is the good one, with release 1 and its kernel; B is there, empty.
+        let state = found.slots.expect("the slots' state");
+        assert_eq!((state.boot, state.good, state.tries, state.versions), (0, 0, [crate::slots::TRIES, 0], [1, 0]));
+        assert_eq!(state.kernels[0].bytes, b"\x7fELF the kernel".len() as u64);
+        assert_eq!(found.system_b.1, found.system.1);
+        let kernel_at = (found.esp.0 + state.kernels[0].first) * 512;
+        let kernel = b"\x7fELF the kernel";
+        assert_eq!(&disk.0[kernel_at as usize..kernel_at as usize + kernel.len()], kernel);
         // A byte changed in the backup's entries: not the primary's copy any more.
         let at = ((300u64 << 20) - 33 * 512) as usize;
         disk.0[at] ^= 1;

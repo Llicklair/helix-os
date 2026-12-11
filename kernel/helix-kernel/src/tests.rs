@@ -11,7 +11,7 @@ use helix_bootinfo::BootInfo;
 
 use crate::arch::{self, EXIT_FAIL, EXIT_PASS};
 use crate::memory::{self, PAGE, WRITABLE};
-use crate::{heap, sched, screen, trap};
+use crate::{heap, sched, trap};
 
 const STRESS_ALLOCATIONS: u64 = 100_000;
 const STRESS_SWITCHES: u64 = 10_000;
@@ -21,28 +21,10 @@ pub struct Report {
 }
 
 impl Report {
-    /// Check `n` of hito `hito` ("N1", "N2"): a line on the serial port and a bar on screen.
+    /// Check `n` of hito `hito` ("N1", "N2"): a line on the serial port, which the screen shows
+    /// too (screen.rs, mejora 14).
     pub fn check(&mut self, hito: &str, n: u32, name: &str, ok: bool, detail: core::fmt::Arguments) {
         kprintln!("HELIX-KERNEL: {hito}.{n} {name}: {} ({detail})", if ok { "PASS" } else { "FAIL" });
-        let bar = match hito {
-            "N1" => n - 1,
-            "N2" => 6 + n - 1,
-            "N3" => 12 + n - 1,
-            "N4" => 18 + n - 1,
-            "N5" => 24 + n - 1,
-            "N6" => 30 + n - 1,
-            "N7" => 42 + n - 1,
-            "N8" => 48 + n - 1,
-            "N9" => 54 + n - 1,
-            "N10" => 59 + n - 1,
-            "N11" => 64 + n - 1,
-            _ => 36 + n - 1,
-        };
-        if ok {
-            screen::passed(bar)
-        } else {
-            screen::failed(bar)
-        }
         self.failed |= !ok;
     }
 
@@ -213,6 +195,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_i1::run(&mut r, boot);
         verdict(r)
     }
+    // docs/nucleo.md, N21: the rescue, which the loader starts when no slot can boot: not a test,
+    // and before the system boot, whose system.boot its boot partition has too.
+    if crate::slots::rescue() {
+        arch::enable_interrupts();
+        crate::rescue::run();
+    }
     // ampliacion.md, B1: the system boot (system.boot), the one a person uses: not a test.
     if crate::startup::boot() {
         arch::enable_interrupts();
@@ -288,10 +276,34 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_d4::run(&mut r);
         verdict(r)
     }
+    // Hito N16: the boot of a driver of Linux, untouched (kernel/n16.sh).
+    if crate::tests_n16::boot() {
+        arch::enable_interrupts();
+        crate::tests_n16::run(&mut r);
+        verdict(r)
+    }
+    // Hito N17: the boot of a driver of Windows, untouched (kernel/n17.sh).
+    if crate::tests_n17::boot() {
+        arch::enable_interrupts();
+        crate::tests_n17::run(&mut r);
+        verdict(r)
+    }
+    // Hito N18: the boot of the unification, two foreign drivers and two programs (kernel/n18.sh).
+    if crate::tests_n18::boot() {
+        arch::enable_interrupts();
+        crate::tests_n18::run(&mut r);
+        verdict(r)
+    }
     // ampliacion.md, H1: the boot of sound on HD Audio (kernel/h1.sh).
     if crate::tests_h1::boot() {
         arch::enable_interrupts();
         crate::tests_h1::run(&mut r);
+        verdict(r)
+    }
+    // Mejora 14: the boot of the internal disks (kernel/m14.sh) tests only those.
+    if crate::tests_m14::disks_boot() {
+        arch::enable_interrupts();
+        crate::tests_m14::disks(&mut r);
         verdict(r)
     }
     // Mejora 11: the boot of a disk that can be written (kernel/m11.sh) tests only its C3.
@@ -380,15 +392,23 @@ pub fn run(info: &BootInfo) -> ! {
         ok(verified)));
 
     // --- N1.6 is counted outside (kernel/run.sh): lines of code, and no dependencies.
-    screen::passed(5);
+
+    cpus_started(&mut r);
 
     SPIN.store(false, Ordering::Relaxed);
+    // Mejora 14: the PC's boot (kernel/real.sh), what P1 to P6 ask after N1, and nothing else.
+    if let Some(boot) = crate::tests_m14::real_boot() {
+        crate::tests_m14::real(&mut r, &boot);
+        verdict(r)
+    }
     // A run for one hito while it is built (kernel/run.sh with ONLY=N10, N11, M9, M10, M11, M12 or SYS (the
     // system, docs/ampliacion.md), a
     // boot file `only`): the disk, then that hito alone (for M11, after N11's checks, its C4). It
     // is never a pass.
     if let Some((only, _)) = crate::files::get("only") {
         let sys = only.starts_with(b"SYS");
+        // Mejora 13 (kernel/m13.sh with ONLY=M13): N8's threads four times, then S2 to S4.
+        let m13 = only.starts_with(b"M13");
         let (n11, m9, m10, m11, m12) = (
             only.starts_with(b"N11"),
             only.starts_with(b"M9"),
@@ -406,6 +426,8 @@ pub fn run(info: &BootInfo) -> ! {
             "M11"
         } else if m12 {
             "M12"
+        } else if m13 {
+            "M13"
         } else if sys {
             "SYS"
         } else {
@@ -421,6 +443,12 @@ pub fn run(info: &BootInfo) -> ! {
                 crate::tests_m11::run(&mut r, n11)
             }
             Ok(()) if m12 => crate::tests_m12::run(&mut r),
+            Ok(()) if m13 => {
+                for _ in 0..4 {
+                    crate::tests8::run(&mut r);
+                }
+                crate::tests_m13::run(&mut r);
+            }
             Ok(()) if sys => crate::tests_sys::run(&mut r),
             Ok(()) => crate::tests10::run(&mut r),
             Err(why) => kprintln!("HELIX-KERNEL: the disk did not start: {why}"),
@@ -429,8 +457,12 @@ pub fn run(info: &BootInfo) -> ! {
         arch::exit(EXIT_FAIL);
     }
     crate::tests2::run(&mut r);
+    cpus_ran("after N2");
+    registers_across_cpus();
     crate::tests3::run(&mut r);
+    let waits = crate::tests_m13::lock_waits();
     crate::tests4::run(&mut r);
+    crate::tests_m13::tell_lock_waits("during N4's test (its cases and the rest)", &waits);
     crate::tests5::run(&mut r);
     crate::tests6::run(&mut r);
     crate::tests7::run(&mut r);
@@ -443,7 +475,112 @@ pub fn run(info: &BootInfo) -> ! {
     crate::tests_m11::run(&mut r, n11);
     crate::tests_m7::readonly(&mut r);
     crate::tests_m12::run(&mut r);
+    crate::tests_m13::run(&mut r);
+    cpus_ran("in the whole boot");
+    // Mejora 14: on a boot from the stick, its driver writes nowhere but its results (P2).
+    if crate::storage::on_stick() {
+        crate::tests_m14::stick(&mut r);
+        crate::tests_m14::keyboard(&mut r);
+    }
     verdict(r)
+}
+
+/// Mejora 13, phase 2, while it is built (none of its criteria, and not part of the verdict):
+/// which CPUs ran tasks so far, and how much. With more than one, every CPU should have.
+fn cpus_ran(when: &str) {
+    use core::fmt::Write;
+    let mut line = alloc::string::String::new();
+    let mut all = true;
+    crate::smp::each(|c| {
+        all &= c.to_task > 0 && c.user_ticks > 0;
+        let _ = write!(
+            line,
+            "{}cpu {}: {} switches to a task, {} ticks in ring 3",
+            if line.is_empty() { "" } else { "; " },
+            c.index,
+            c.to_task,
+            c.user_ticks
+        );
+    });
+    let verdict = if all { "PASS" } else { "FAIL" };
+    kprintln!("HELIX-KERNEL: M13-dev tasks on every CPU, {when}: {verdict} ({line})");
+}
+
+/// Mejora 13, while it is built (no criterion, not part of the verdict): each task's x87, SSE and
+/// AVX registers stay its own across many switches and CPUs. Eight `fpu-wide` tasks at once,
+/// four with values of their own and four with the registers as at reset (the parts a save
+/// marks as such, arch.rs), each checking after every one of its turns.
+fn registers_across_cpus() {
+    use core::fmt::Write;
+    const SEEDS: [u64; 8] =
+        [0x0123_4567_89ab_cdef, 0, 0xfedc_ba98_7654_3210, 0, 0x0f1e_2d3c_4b5a_6978, 0, 0x8796_a5b4_c3d2_e1f0, 0];
+    let ids = SEEDS.map(|seed| {
+        crate::task::spawn("fpu-wide", crate::programs::FPU_WIDE, seed, false, &[]).expect("fpu-wide starts")
+    });
+    while ids.iter().any(|&id| sched::running(id)) {
+        sched::sleep(10);
+    }
+    let cpus = ids.map(sched::ran_on);
+    let endings = ids.map(sched::wait);
+    let wrong: u64 =
+        endings.iter().map(|e| if let Some(sched::Ending::Exited(n)) = e { *n } else { u64::MAX / 16 }).sum();
+    let mut line = alloc::string::String::new();
+    for (i, mask) in cpus.iter().enumerate() {
+        let _ = write!(line, "{}", if i == 0 { "" } else { " " });
+        for c in 0..16 {
+            if mask & 1 << c != 0 {
+                let _ = write!(line, "{c}");
+            }
+        }
+    }
+    let online = {
+        let mut n = 0;
+        crate::smp::each(|_| n += 1);
+        n
+    };
+    // With more than one CPU, at least one task has to have run on two of them.
+    let moved = online == 1 || cpus.iter().any(|m| m.count_ones() > 1);
+    let verdict = if wrong == 0 && moved { "PASS" } else { "FAIL" };
+    kprintln!(
+        "HELIX-KERNEL: M13-dev registers kept across CPUs: {verdict} (8 tasks at once, 4 with x87, SSE and AVX values of their own and 4 with them as at reset, 10000 turns each: {wrong} times not as left; the CPUs each ran on: {line})"
+    );
+}
+
+/// Mejora 13, S1: every CPU of the MADT started at boot (smp::start) and said it was up, as it
+/// should be, within the limit; with one CPU, nothing to start.
+fn cpus_started(r: &mut Report) {
+    let s = crate::smp::summary();
+    let Some(listed) = s.listed else {
+        r.check(
+            "M13",
+            1,
+            "the CPUs start",
+            false,
+            format_args!("no MADT: the loader found no ACPI tables, or they are not as they should be"),
+        );
+        return;
+    };
+    let ids = crate::smp::Ids(&s.madt[..listed.min(crate::smp::MAX_CPUS)]);
+    let others = s.cpus - 1;
+    let fine = s.this_listed && s.left_out == 0 && s.stopped.is_none() && s.up == others && s.sound == others;
+    if others == 0 {
+        r.check(
+            "M13",
+            1,
+            "the CPUs start",
+            fine,
+            format_args!(
+                "{listed} CPU in the MADT (APIC id {ids}), cpu 0 (this one, APIC id {}, listed: {}): nothing to start",
+                s.this,
+                ok(s.this_listed)
+            ),
+        );
+        return;
+    }
+    r.check("M13", 1, "the CPUs start", fine, format_args!(
+        "{listed} CPUs in the MADT (APIC ids {ids}), cpu 0 (this one, APIC id {}, listed: {}), {} left out; {others} started with INIT, start-up, start-up from the loader's page below 1 MiB: {} said they were up, the slowest {} cycles after its first start-up (limit {} timer periods, ~2 s); {} of them found themselves in long mode on their own stack, GDT, task state and block, on the kernel's page tables, with CR4, EFER and XCR0 as cpu 0's{}{}",
+        s.this, ok(s.this_listed), s.left_out, s.up, s.slowest, crate::smp::TO_SAY_UP, s.sound,
+        if s.stopped.is_some() { "; stopped: " } else { "" }, s.stopped.unwrap_or("")));
 }
 
 /// Hito N11's checks of a normal boot, and whether they all passed (mejora 11, C4).
@@ -455,12 +592,25 @@ fn n11_passed(r: &mut Report) -> bool {
 }
 
 fn verdict(r: Report) -> ! {
-    if r.failed {
-        kprintln!("HELIX-KERNEL: FAIL");
-        arch::exit(EXIT_FAIL);
+    let code = if r.failed { EXIT_FAIL } else { EXIT_PASS };
+    kprintln!("HELIX-KERNEL: {}", if r.failed { "FAIL" } else { "PASS" });
+    if crate::storage::on_stick() {
+        // Mejora 14: all of it saved on the stick first (P2), said after without HELIX-, so
+        // that the screen keeps what was saved. Then QEMU ends; a PC, which has no
+        // isa-debug-exit, starts again (P1).
+        match crate::storage::save_log() {
+            Some(bytes) => {
+                let (kept, dropped) = crate::log::kept();
+                kprintln!(
+                    "log: {bytes} bytes saved on the stick's third partition, of {kept} kept ({dropped} did not fit)"
+                )
+            }
+            None => kprintln!("log: the stick's driver did not say it saved the log"),
+        }
+        arch::outl(0xf4, code);
+        crate::power::reboot()
     }
-    kprintln!("HELIX-KERNEL: PASS");
-    arch::exit(EXIT_PASS)
+    arch::exit(code)
 }
 
 fn ok(b: bool) -> &'static str {

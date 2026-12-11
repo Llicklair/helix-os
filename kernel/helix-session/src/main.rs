@@ -656,6 +656,9 @@ fn session_main(name: &str) -> ! {
     sys::close(first_display);
     let mut desk = kiosk(&url, first, &env, Stdio::inherit()).ok();
     sys::close(first);
+    // W1: where libpulse looks for its server ($XDG_RUNTIME_DIR/pulse/native): each connection there
+    // goes on to helix-sound through the manager, as `sound` does.
+    let pulse = pulse_listener(&run);
     let _ = link.write_all(b"ready\n");
     say("session: the desktop's server and its kiosk started");
     let (mut server_starts, mut kiosk_starts, mut bus_starts) = (1, 1, 1);
@@ -673,7 +676,21 @@ fn session_main(name: &str) -> ! {
                     bus::start(&run, &bus_env).map_err(|why| say(&format!("session: the session bus: {why}"))).ok();
             }
         }
-        let got = sys::poll(&[(theirs.as_raw_fd(), sys::POLLIN), (link.as_raw_fd(), sys::POLLIN)], 500);
+        let pulse_fd = pulse.as_ref().map_or(-1, |l| l.as_raw_fd());
+        let got = sys::poll(
+            &[(theirs.as_raw_fd(), sys::POLLIN), (link.as_raw_fd(), sys::POLLIN), (pulse_fd, sys::POLLIN)],
+            500,
+        );
+        if got[2] != 0
+            && let Some(l) = pulse.as_ref()
+        {
+            while let Ok((client, _)) = l.accept() {
+                match more(&mut link, "sound") {
+                    Some(fd) => relay(client, unsafe { UnixStream::from_raw_fd(fd) }),
+                    None => say("session: a PulseAudio client, and no connection to helix-sound"),
+                }
+            }
+        }
         if got[0] != 0 {
             match line(&mut theirs, 1000).as_deref() {
                 Some("logout") => log_out(&mut [&mut server, &mut desk]),
@@ -726,6 +743,46 @@ fn session_main(name: &str) -> ! {
             kiosk_starts += 1;
         }
     }
+}
+
+/// W1: the session's PulseAudio socket, `RUN/pulse/native`, in a folder only the person has; None
+/// (and said) if it cannot be made.
+fn pulse_listener(run: &str) -> Option<UnixListener> {
+    let dir = format!("{run}/pulse");
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+    let path = format!("{dir}/native");
+    let _ = std::fs::remove_file(&path);
+    match UnixListener::bind(&path) {
+        Ok(l) => {
+            let _ = l.set_nonblocking(true);
+            Some(l)
+        }
+        Err(e) => {
+            say(&format!("session: {path}: {e}"));
+            None
+        }
+    }
+}
+
+/// W1: one PulseAudio client of the session and its connection to helix-sound, relayed both ways
+/// in a thread of its own, until either side closes.
+fn relay(client: UnixStream, server: UnixStream) {
+    std::thread::spawn(move || {
+        let ends = [(client.as_raw_fd(), sys::POLLIN), (server.as_raw_fd(), sys::POLLIN)];
+        let mut buf = vec![0u8; 64 << 10];
+        loop {
+            let got = sys::poll(&ends, 60_000);
+            for (i, (mut from, mut to)) in [(&client, &server), (&server, &client)].into_iter().enumerate() {
+                if got[i] == 0 {
+                    continue;
+                }
+                match from.read(&mut buf) {
+                    Ok(n) if n > 0 && to.write_all(&buf[..n]).is_ok() => {}
+                    _ => return,
+                }
+            }
+        }
+    });
 }
 
 fn main() {

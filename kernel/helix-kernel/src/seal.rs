@@ -42,6 +42,31 @@ pub fn sealed() -> bool {
     SEAL.is_some()
 }
 
+/// Hito N21: the seal again, after a mark, so that the rescue reads it from a slot's kernel file
+/// without running it (helix-install/src/sealed.rs, MARK): the mark, then the 32 bytes of the seal,
+/// zeros without one. `sealed` reads it, so that the linker keeps it.
+static SEAL_MARK: [u8; 48] = {
+    let mut out = [0u8; 48];
+    let mark = b"HELIX-SEAL-MARK1";
+    let mut i = 0;
+    while i < 16 {
+        out[i] = mark[i];
+        i += 1;
+    }
+    if let Some(seal) = SEAL {
+        while i < 48 {
+            out[i] = seal[i - 16];
+            i += 1;
+        }
+    }
+    out
+};
+
+/// The mark, as the rescue finds it: kept in the kernel's image (`main` reads it at boot).
+pub fn mark() -> &'static [u8; 48] {
+    core::hint::black_box(&SEAL_MARK)
+}
+
 /// The disk contents that did not match the SHA-256 their inode keeps, by path, each told once.
 static BROKEN: Global<Vec<Vec<u8>>> = Global::new(Vec::new());
 /// How many times a program or code was not run because it is not on the sealed disk.

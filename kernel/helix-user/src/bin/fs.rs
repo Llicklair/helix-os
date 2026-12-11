@@ -62,9 +62,10 @@ use core::cell::UnsafeCell;
 
 use helix_user::block::{self, SECTOR, WINDOW_PAGES};
 use helix_user::files::{
-    ATTRIBUTES, Answer, Attributes, DATA_OFFSET, KIND_DIRECTORY, KIND_FILE, KIND_SOCKET, KIND_SYMLINK, LAYER_INODES,
-    LOAN_SIZE, MODE_DIRECTORY, MODE_FILE, MODE_SOCKET, MODE_SYMLINK, NO_FOLLOW, NO_SLOT, REQUEST, Request, SEAL_AT,
-    SLOT_DATA, SLOTS, TO_CONNECT, entry_length, error, loan_at, op, slot_at, start,
+    ATTRIBUTES, Answer, Attributes, DATA_OFFSET, KIND_DIRECTORY, KIND_FIFO, KIND_FILE, KIND_SOCKET, KIND_SYMLINK,
+    LAYER_INODES, LOAN_SIZE, MODE_DIRECTORY, MODE_FIFO, MODE_FILE, MODE_SOCKET, MODE_SYMLINK, NO_FOLLOW, NO_SLOT,
+    NOW_AT, REQUEST, Request, SEAL_AT, SLOT_DATA, SLOTS, TO_CONNECT, UTIME_NOW, UTIME_OMIT, entry_length, error,
+    loan_at, op, slot_at, start,
 };
 use helix_user::heap::Heap;
 use helix_user::sha256::Sha256;
@@ -98,6 +99,12 @@ const MAX_LAYER_PAGES: u64 = 1 << 18;
 /// The owner and date of what the layer makes: the disk's (helixfs.py).
 const OWNER: u32 = 1000;
 const MTIME: i64 = 1_793_577_600;
+/// T3: which dates change (access, modification, status): what a write does, and what a change of
+/// permissions, owner or names does.
+const CONTENT: [bool; 3] = [false, true, true];
+/// T3: a node's dates, as (seconds, nanoseconds): access, modification, change of status.
+type Dates = [(i64, u32); 3];
+const STATUS: [bool; 3] = [false, false, true];
 const EXDEV: i64 = -18;
 
 // Unix's open flags, as the kernel passes them in CREATE.
@@ -200,6 +207,10 @@ impl Inode {
             mtime: self.mtime,
             mtime_ns: self.mtime_ns,
             blocks: 0,
+            atime: self.mtime,
+            atime_ns: self.mtime_ns,
+            ctime: self.mtime,
+            ctime_ns: self.mtime_ns,
         }
     }
 }
@@ -211,6 +222,8 @@ enum Kind {
     Directory,
     Symlink,
     Socket,
+    /// F2: a named pipe (mkfifo): what goes through it is the kernel's.
+    Fifo,
 }
 
 /// A node of the writable layer.
@@ -225,14 +238,16 @@ struct Upper {
     pages: Vec<u64>,
     /// A link's target.
     target: Vec<u8>,
-    /// Whether a name has it, and how many handles.
-    named: bool,
+    /// How many names have it (L2: more than one, hard links), and how many handles.
+    names: u32,
     open: u32,
     /// Mejora 7: the disk inode it came from or was last kept as, whose number it keeps; and
     /// whether it changed since. A node the kernel maps (PAGES) may change at any moment.
     disk: Option<u32>,
     dirty: bool,
     mapped: bool,
+    /// T3: its dates: last access, last modification, last change of its status.
+    times: Dates,
 }
 
 /// A file or folder, of the disk or of the layer.
@@ -273,6 +288,10 @@ struct Server {
     nodes: Vec<Option<Upper>>,
     free_nodes: Vec<usize>,
     names: BTreeMap<Vec<u8>, usize>,
+    /// T3: the time, as the kernel's last request said it; and the dates of folders of the disk
+    /// that changed (things made or removed in them), by inode, with their path for the commit.
+    now: (i64, u32),
+    dir_times: BTreeMap<u32, (Dates, Vec<u8>)>,
     whiteouts: BTreeSet<Vec<u8>>,
     next_page: u64,
     /// Addresses of pages the layer let go, to take again (and the page tables under them).
@@ -423,6 +442,8 @@ impl Server {
             nodes: Vec::new(),
             free_nodes: Vec::new(),
             names: BTreeMap::new(),
+            now: (MTIME, 0),
+            dir_times: BTreeMap::new(),
             whiteouts: BTreeSet::new(),
             next_page: PAGES_BASE,
             free_pages: Vec::new(),
@@ -750,7 +771,7 @@ impl Server {
     /// as `out` holds and the volume has, read from the disk itself (not through the cache, which
     /// they would only push out): what the installer copies, byte for byte.
     fn read_volume(&mut self, position: u64, out: &mut [u8]) -> Result<usize, i64> {
-        if position % BLOCK != 0 {
+        if !position.is_multiple_of(BLOCK) {
             return Err(error::INVALID);
         }
         let first = position / BLOCK;
@@ -926,7 +947,15 @@ impl Server {
 
     fn attributes(&mut self, node: Node) -> Result<Attributes, i64> {
         match node {
-            Node::Lower(n) => Ok(self.inode(n).ok_or(error::IO)?.attributes()),
+            Node::Lower(n) => {
+                let mut a = self.inode(n).ok_or(error::IO)?.attributes();
+                // T3: a folder of the disk that changed since.
+                if let Some((t, _)) = self.dir_times.get(&n) {
+                    (a.atime, a.atime_ns, a.mtime, a.mtime_ns, a.ctime, a.ctime_ns) =
+                        (t[0].0, t[0].1, t[1].0, t[1].1, t[2].0, t[2].1);
+                }
+                Ok(a)
+            }
             Node::Upper(id) => {
                 let u = self.upper(id);
                 let kind = match u.kind {
@@ -934,24 +963,49 @@ impl Server {
                     Kind::Directory => MODE_DIRECTORY,
                     Kind::Symlink => MODE_SYMLINK,
                     Kind::Socket => MODE_SOCKET,
+                    Kind::Fifo => MODE_FIFO,
                 };
                 let size = match u.kind {
                     Kind::File => u.size,
                     Kind::Symlink => u.target.len() as u64,
                     Kind::Directory => 4096,
-                    Kind::Socket => 0,
+                    Kind::Socket | Kind::Fifo => 0,
                 };
                 Ok(Attributes {
                     inode: LAYER_INODES + id as u64,
                     mode: kind | (u.mode as u32 & 0o7777),
                     uid: u.uid,
                     gid: u.gid,
-                    links: if u.kind == Kind::Directory { 2 } else { 1 },
+                    links: if u.kind == Kind::Directory { 2 } else { u.names.max(1) },
                     size,
-                    mtime: MTIME,
-                    mtime_ns: 0,
+                    mtime: u.times[1].0,
+                    mtime_ns: u.times[1].1,
+                    atime: u.times[0].0,
+                    atime_ns: u.times[0].1,
+                    ctime: u.times[2].0,
+                    ctime_ns: u.times[2].1,
                     blocks: 0,
                 })
+            }
+        }
+    }
+
+    /// T3: dates of `node` (at `path`) become now: access, modification and change of status, as
+    /// `which` says. A file of the disk is copied up before it changes, so only a folder of the
+    /// disk keeps its dates here (`dir_times`).
+    fn stamp(&mut self, node: Node, path: &[u8], which: [bool; 3]) {
+        let now = self.now;
+        let times = match node {
+            Node::Upper(id) => &mut self.upper_mut(id).times,
+            Node::Lower(n) => {
+                let Some(inode) = self.inode(n).filter(|i| i.kind == DIRECTORY) else { return };
+                let base = [(inode.mtime, inode.mtime_ns); 3];
+                &mut self.dir_times.entry(n).or_insert((base, path.to_vec())).0
+            }
+        };
+        for (t, &w) in times.iter_mut().zip(which.iter()) {
+            if w {
+                *t = now;
             }
         }
     }
@@ -965,11 +1019,12 @@ impl Server {
             size: 0,
             pages: Vec::new(),
             target: Vec::new(),
-            named: true,
+            names: 1,
             open: 0,
             disk: None,
             dirty: true,
             mapped: false,
+            times: [self.now; 3],
         };
         match self.free_nodes.pop() {
             Some(id) => {
@@ -986,7 +1041,7 @@ impl Server {
     /// A node with no name and no handle goes, with its pages.
     fn maybe_free(&mut self, id: usize) {
         let u = self.upper(id);
-        if u.named || u.open > 0 {
+        if u.names > 0 || u.open > 0 {
             return;
         }
         let pages = core::mem::take(&mut self.upper_mut(id).pages);
@@ -1094,7 +1149,7 @@ impl Server {
         let u = self.upper_mut(id);
         let gone: Vec<u64> = if u.pages.len() > keep { u.pages.split_off(keep) } else { Vec::new() };
         // What is left of the last page past the end reads as zeros from now on.
-        if size % PAGE != 0
+        if !size.is_multiple_of(PAGE)
             && let Some(&page) = u.pages.get(keep - 1)
             && page != 0
         {
@@ -1116,7 +1171,7 @@ impl Server {
         let id = self.copy_of(n)?;
         let u = self.upper_mut(id);
         u.disk = Some(n);
-        u.named = true;
+        u.names += 1;
         self.names.insert(path.to_vec(), id);
         Ok(id)
     }
@@ -1130,7 +1185,8 @@ impl Server {
             _ => Kind::File,
         };
         let id = self.new_node(kind, inode.mode);
-        self.upper_mut(id).named = false;
+        self.upper_mut(id).names = 0;
+        self.upper_mut(id).times = [(inode.mtime, inode.mtime_ns); 3]; // T3: the disk's date
         (self.upper_mut(id).uid, self.upper_mut(id).gid) = (inode.uid, inode.gid);
         let copied = match kind {
             Kind::File => {
@@ -1213,6 +1269,7 @@ impl Server {
                         Kind::Directory => KIND_DIRECTORY,
                         Kind::Symlink => KIND_SYMLINK,
                         Kind::Socket => KIND_SOCKET,
+                        Kind::Fifo => KIND_FIFO,
                     };
                     (LAYER_INODES + id as u64, k)
                 }
@@ -1227,7 +1284,8 @@ impl Server {
     fn remove_name(&mut self, path: &[u8], node: Node) {
         if let Node::Upper(id) = node {
             self.names.remove(path);
-            self.upper_mut(id).named = false;
+            let u = self.upper_mut(id);
+            u.names = u.names.saturating_sub(1);
             self.maybe_free(id);
         }
         // A disk entry there (whether or not the layer had it above): hidden from now on.
@@ -1277,7 +1335,8 @@ impl Server {
     fn let_go_kept(&mut self, id: usize, path: &[u8]) {
         let u = self.upper(id);
         let Some(n) = u.disk else { return };
-        if u.open > 0 || u.dirty || u.mapped || !u.named || u.kind != Kind::File {
+        // L2: only one with this name alone (a file with others stays the layer's).
+        if u.open > 0 || u.dirty || u.mapped || u.names != 1 || u.kind != Kind::File {
             return;
         }
         if self.names.get(path) != Some(&id) || self.whiteouts.contains(path) {
@@ -1290,7 +1349,8 @@ impl Server {
             return;
         }
         self.names.remove(path);
-        self.upper_mut(id).named = false;
+        let u = self.upper_mut(id);
+        u.names = u.names.saturating_sub(1);
     }
 
     /// Writes the entries of the folder open as handle `h`, from where it is, as records that
@@ -1409,12 +1469,18 @@ impl Server {
     // --- Requests ------------------------------------------------------------------------------
 
     fn open(&mut self, path: &[u8], must_be_folder: bool, page: &mut [u8]) -> Result<i64, i64> {
+        // Nothing resolved yet: a refusal on the way (a folder it may not search) says no path,
+        // and the kernel never reads what is left of the request there as one.
+        put_path(page, b"");
         let found = self.resolve(path, true)?;
+        // The path it is, before anything may refuse it: when a profile or the permissions do,
+        // the kernel's law still sees what was asked for (N18: Wine's /etc/shadow through
+        // dosdevices/z:, refused by its permissions before the law ever looked).
+        put_path(page, &found.path);
         self.may_read(&found.path)?;
         let a = self.attributes(found.node)?;
         self.permits_of(&a, 4)?; // U1
         page[..ATTRIBUTES].copy_from_slice(&a.encode());
-        put_path(page, &found.path);
         if must_be_folder && !self.is_dir(found.node) {
             return Err(error::NOT_DIRECTORY);
         }
@@ -1449,6 +1515,7 @@ impl Server {
             Err(e) => return Err(e),
         };
         let writes = flags & O_ACCMODE != 0;
+        let made = existing.is_none();
         let (node, at, lower_dir) = match existing {
             Some(_) if flags & O_CREAT != 0 && flags & O_EXCL != 0 => return Err(error::EXISTS),
             Some((node, at, lower_dir)) => {
@@ -1497,6 +1564,7 @@ impl Server {
                     && self.upper(id).kind == Kind::File
                 {
                     self.truncate_upper(id, 0);
+                    self.stamp(node, b"", CONTENT); // T3
                 }
                 (node, at, lower_dir)
             }
@@ -1510,12 +1578,18 @@ impl Server {
                 let id = self.new_node(Kind::File, (mode & 0o7777) as u16);
                 self.own(id, dir.node)?;
                 self.names.insert(at.clone(), id);
+                self.stamp(dir.node, &dir.path, CONTENT); // T3: its folder changed
                 (Node::Upper(id), at, None)
             }
             None => return Err(error::NOT_FOUND),
         };
         page[..ATTRIBUTES].copy_from_slice(&self.attributes(node)?.encode());
         put_path(page, &at);
+        // I2: after the path's ending 0, whether this made the file (inotify's IN_CREATE).
+        let end = ATTRIBUTES + at.len().min(page.len() - ATTRIBUTES - 1) + 1;
+        if end < page.len() {
+            page[end] = made as u8;
+        }
         self.new_handle(Handle { node, path: at, lower_dir, position: 0, append: flags & O_APPEND != 0 })
     }
 
@@ -1532,7 +1606,7 @@ impl Server {
         self.may_change_in(found.node, None)?; // U1
         let id = self.new_node(Kind::File, (mode & 0o7777) as u16);
         self.own(id, found.node)?;
-        self.upper_mut(id).named = false;
+        self.upper_mut(id).names = 0;
         let node = Node::Upper(id);
         page[..ATTRIBUTES].copy_from_slice(&self.attributes(node)?.encode());
         put_path(page, &at);
@@ -1554,19 +1628,23 @@ impl Server {
             self.upper_mut(id).mode |= 0o2000;
         }
         self.names.insert(at, id);
+        self.stamp(dir.node, &dir.path, CONTENT); // T3: its folder changed
         Ok(0)
     }
 
-    fn mksock(&mut self, path: &[u8], mode: u64, page: &mut [u8]) -> Result<i64, i64> {
+    /// A socket's name, or (F2, `fifo`) a named pipe, at `path`.
+    fn mksock(&mut self, path: &[u8], mode: u64, fifo: bool, page: &mut [u8]) -> Result<i64, i64> {
         let (dir, name) = self.parent_of(path)?;
         if self.child(&dir, &name).is_ok() {
             return Err(error::EXISTS);
         }
         self.may_change(&join(&dir.path, &name))?;
         self.may_change_in(dir.node, None)?; // U1
-        let id = self.new_node(Kind::Socket, (mode & 0o7777) as u16);
+        let kind = if fifo { Kind::Fifo } else { Kind::Socket };
+        let id = self.new_node(kind, (mode & 0o7777) as u16);
         self.own(id, dir.node)?;
         self.names.insert(join(&dir.path, &name), id);
+        self.stamp(dir.node, &dir.path, CONTENT); // T3: its folder changed
         page[..ATTRIBUTES].copy_from_slice(&self.attributes(Node::Upper(id))?.encode());
         Ok(0)
     }
@@ -1583,6 +1661,99 @@ impl Server {
         values.len() * 8
     }
 
+    /// L2: another name, `to`, for the file at `from` (its last link followed if `follow`) or that
+    /// handle `h` has open (an O_TMPFILE's): a node of the layer (copied up if it was the disk's)
+    /// with one more name. A folder cannot have two (NOT_PERMITTED), as on Linux; and, as Linux's
+    /// protected_hardlinks, only who may read and write the file gives it another.
+    fn link(&mut self, from: Option<&[u8]>, h: Option<u64>, to: &[u8], follow: bool) -> Result<i64, i64> {
+        let (node, source) = match (from, h) {
+            (Some(from), _) => {
+                let found = self.resolve(from, follow)?;
+                (found.node, found.path)
+            }
+            (None, Some(h)) => {
+                let handle = self.handle(h)?;
+                (handle.node, handle.path.clone())
+            }
+            _ => return Err(error::INVALID),
+        };
+        if self.is_dir(node) {
+            return Err(error::NOT_PERMITTED);
+        }
+        self.permits(node, 6).map_err(|_| error::NOT_PERMITTED)?;
+        let (dir, name) = self.parent_of(to)?;
+        if self.child(&dir, &name).is_ok() {
+            return Err(error::EXISTS);
+        }
+        let at = join(&dir.path, &name);
+        self.may_change(&at)?;
+        self.may_change_in(dir.node, None)?; // U1
+        let id = match node {
+            Node::Upper(id) => id,
+            Node::Lower(n) => {
+                let id = self.copy_up(&source, n)?;
+                // The handles that had the disk's file by that name have the layer's now.
+                let mut moved = 0;
+                for open in self.handles.iter_mut().flatten() {
+                    if open.node == Node::Lower(n) && open.path == source {
+                        open.node = Node::Upper(id);
+                        moved += 1;
+                    }
+                }
+                self.upper_mut(id).open += moved;
+                id
+            }
+        };
+        self.names.insert(at, id);
+        self.upper_mut(id).names += 1;
+        self.stamp(Node::Upper(id), b"", STATUS); // T3: one name more
+        self.stamp(dir.node, &dir.path, CONTENT);
+        Ok(0)
+    }
+
+    /// T3: SETTIMES: the access and modification dates of the handle's file or the path's (the
+    /// slot's data: two timespecs, UTIME_NOW or UTIME_OMIT in their nanoseconds); its change of
+    /// status, now. Explicit dates are its owner's to set; now, also whoever may write it.
+    fn set_times(&mut self, r: &Request, path: &[u8], data: &[u8]) -> Result<i64, i64> {
+        let (node, at) = if r.path == 0 {
+            let h = self.handle(r.handle)?;
+            (h.node, h.path.clone())
+        } else {
+            let found = self.resolve(path, r.length != 1)?;
+            (found.node, found.path)
+        };
+        let word = |i: usize| i64::from_le_bytes(data[i..i + 8].try_into().unwrap());
+        let asked = [(word(0), word(8)), (word(16), word(24))];
+        let explicit = asked.iter().any(|&(_, ns)| ns != UTIME_NOW && ns != UTIME_OMIT);
+        if explicit {
+            self.may_own(node)?;
+        } else if self.may_own(node).is_err() {
+            self.permits(node, 2)?;
+        }
+        self.may_change(&at)?;
+        let node = match node {
+            Node::Lower(n) if !self.is_dir(node) => Node::Upper(self.copy_up(&at, n)?),
+            other => other,
+        };
+        self.stamp(node, &at, STATUS);
+        let now = self.now;
+        let times = match node {
+            Node::Upper(id) => {
+                self.upper_mut(id).dirty = true;
+                &mut self.upper_mut(id).times
+            }
+            Node::Lower(n) => &mut self.dir_times.get_mut(&n).ok_or(error::IO)?.0,
+        };
+        for (t, &(s, ns)) in times.iter_mut().zip(asked.iter()) {
+            match ns {
+                UTIME_OMIT => {}
+                UTIME_NOW => *t = now,
+                _ => *t = (s, ns as u32),
+            }
+        }
+        Ok(0)
+    }
+
     fn symlink(&mut self, target: &[u8], path: &[u8]) -> Result<i64, i64> {
         let (dir, name) = self.parent_of(path)?;
         if self.child(&dir, &name).is_ok() {
@@ -1594,6 +1765,7 @@ impl Server {
         self.own(id, dir.node)?;
         self.upper_mut(id).target = target.to_vec();
         self.names.insert(join(&dir.path, &name), id);
+        self.stamp(dir.node, &dir.path, CONTENT); // T3: its folder changed
         Ok(0)
     }
 
@@ -1614,6 +1786,7 @@ impl Server {
         self.may_change(&at)?;
         self.may_change_in(dir.node, Some(node))?; // U1
         self.remove_name(&at, node);
+        self.stamp(dir.node, &dir.path, CONTENT); // T3: its folder changed
         Ok(0)
     }
 
@@ -1636,6 +1809,10 @@ impl Server {
         }
         let is_dir = self.is_dir(node);
         if let Ok((old, _, old_lower)) = self.child(&to_dir, &to_name) {
+            // L2: two names of one file: nothing to do, as POSIX says.
+            if old == node {
+                return Ok(0);
+            }
             match (is_dir, self.is_dir(old)) {
                 (false, true) => return Err(error::IS_DIRECTORY),
                 (true, false) => return Err(error::NOT_DIRECTORY),
@@ -1697,6 +1874,10 @@ impl Server {
         {
             self.whiteouts.insert(from_at);
         }
+        // T3: both folders changed, and what moved (its status).
+        self.stamp(Node::Upper(id), b"", STATUS);
+        self.stamp(from_dir.node, &from_dir.path, CONTENT);
+        self.stamp(to_dir.node, &to_dir.path, CONTENT);
         Ok(0)
     }
 
@@ -1778,6 +1959,8 @@ impl Server {
             | op::MKSOCK
             | op::RENAME
             | op::SYMLINK
+            | op::LINK
+            | op::SETTIMES
             | op::READLINK
             | op::CHMOD
             | op::CHOWN => r.cred,
@@ -1851,6 +2034,9 @@ impl Server {
                 };
                 let n = (r.length as usize).min(SLOT_DATA);
                 let wrote = self.write_upper(id, position, &data[..n])?;
+                if wrote > 0 {
+                    self.stamp(Node::Upper(id), b"", CONTENT); // T3
+                }
                 if r.op == op::WRITE
                     && let Some(Some(h)) = self.handles.get_mut(r.handle as usize)
                 {
@@ -1918,16 +2104,21 @@ impl Server {
                     } else if r.length != 1 {
                         self.truncate_upper(id, r.position);
                     }
+                    self.stamp(Node::Upper(id), b"", CONTENT); // T3
                     Ok(0)
                 })
             }
             op::UNLINK => self.unlink(&path, r.length == 1),
             op::MKDIR => self.mkdir(&path, r.position),
-            op::MKSOCK => self.mksock(&path, r.position, page),
+            op::MKSOCK => self.mksock(&path, r.position, r.length == 1, page),
             op::STATS => Ok(self.stats(data) as i64),
             op::SEAL => Ok(self.seal_state(data) as i64),
             op::RENAME => two().and_then(|(from, to)| self.rename(&from, &to)),
             op::SYMLINK => two().and_then(|(target, at)| self.symlink(&target, &at)),
+            op::SETTIMES => self.set_times(r, &path, data),
+            // L2: by a handle (position 1), the new name alone; otherwise both paths.
+            op::LINK if r.position == 1 => self.link(None, Some(r.handle), &path, false),
+            op::LINK => two().and_then(|(from, to)| self.link(Some(&from), None, &to, r.length == 1)),
             op::READLINK => self.resolve(&path, false).and_then(|found| {
                 self.may_read(&found.path)?;
                 if !self.is_symlink(found.node) {
@@ -1949,11 +2140,19 @@ impl Server {
                         Err(e) => Err(e),
                     }
                 } else {
-                    self.resolve(&path, true)
-                        .and_then(|found| self.may_own(found.node))
+                    // C3: fchmodat2's AT_SYMLINK_NOFOLLOW (length 1): a link's permissions, never.
+                    let nofollow = r.op == op::CHMOD && r.length == 1;
+                    self.resolve(&path, !nofollow)
+                        .and_then(|found| {
+                            if nofollow && self.is_symlink(found.node) {
+                                return Err(error::NOT_SUPPORTED);
+                            }
+                            self.may_own(found.node)
+                        })
                         .and_then(|_| self.upper_of_path(&path))
                 };
                 id.and_then(|id| {
+                    self.stamp(Node::Upper(id), b"", STATUS); // T3
                     if r.op == op::CHMOD {
                         let u = self.upper_mut(id);
                         u.mode = (r.position & 0o7777) as u16;
@@ -2039,6 +2238,8 @@ impl Server {
                     | op::MKSOCK
                     | op::RENAME
                     | op::SYMLINK
+                    | op::LINK
+                    | op::SETTIMES
                     | op::CHMOD
                     | op::PAGES
             )
@@ -2066,6 +2267,11 @@ pub extern "C" fn _start(arg: u64) -> ! {
             continue;
         }
         let Some(request) = Request::decode(&m[..got.len as usize]) else { continue };
+        // T3: the time the kernel gave with it.
+        if got.len as usize >= NOW_AT + 8 {
+            let ns = i64::from_le_bytes(m[NOW_AT..NOW_AT + 8].try_into().unwrap());
+            server.now = (ns.div_euclid(1_000_000_000), ns.rem_euclid(1_000_000_000) as u32);
+        }
         let result = server.serve(&request);
         let slot = if request.op == op::CLOSE_ALL { NO_SLOT } else { request.slot };
         send(ANSWERS, &Answer { tag: request.tag, slot, result }.encode());

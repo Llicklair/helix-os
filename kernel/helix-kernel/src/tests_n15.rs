@@ -81,7 +81,7 @@ pub fn run(r: &mut Report) {
     }
     let (driver, stack) = net::tasks();
     if !net::started() {
-        kprintln!("HELIX-KERNEL: N15: no virtio-net device; this boot cannot test the network");
+        kprintln!("HELIX-KERNEL: N15: no network card; this boot cannot test the network");
         r.check("N15", 3, "the network", false, format_args!("no virtio-net device on the PCI bus"));
         return;
     }

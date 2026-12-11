@@ -32,6 +32,52 @@ impl Pipe {
         Pipe { data: VecDeque::new(), readers: 1, writers: 1, waiting: Vec::new(), number }
     }
 
+    /// F2: a named pipe's, with no end open yet (fifo.rs opens them).
+    pub fn unopened(number: u64) -> Self {
+        Pipe { data: VecDeque::new(), readers: 0, writers: 0, waiting: Vec::new(), number }
+    }
+
+    /// F2: one more end open, to read or to write; who waits for the pipe looks again.
+    pub fn open_end(&mut self, reader: bool) {
+        if reader {
+            self.readers += 1;
+        } else {
+            self.writers += 1;
+        }
+        self.changed();
+    }
+
+    /// S3: room for this many bytes now.
+    pub fn room(&self) -> usize {
+        SIZE - self.data.len()
+    }
+
+    /// S3: up to `max` bytes out of it, for the kernel (splice, tee: `keep` leaves them in).
+    pub fn take(&mut self, max: usize, keep: bool) -> Vec<u8> {
+        let n = max.min(self.data.len());
+        let out: Vec<u8> = self.data.iter().take(n).copied().collect();
+        if !keep && n > 0 {
+            self.data.drain(..n);
+            self.changed();
+        }
+        out
+    }
+
+    /// S3: `data` from the kernel into it, as much as fits: how many.
+    pub fn put(&mut self, data: &[u8]) -> usize {
+        let n = data.len().min(self.room());
+        self.data.extend(&data[..n]);
+        if n > 0 {
+            self.changed();
+        }
+        n
+    }
+
+    /// F2: what is in it goes, as when the last end of a named pipe closes on Linux.
+    pub fn empty_out(&mut self) {
+        self.data.clear();
+    }
+
     fn changed(&mut self) {
         for id in self.waiting.drain(..) {
             sched::wake_task(id);

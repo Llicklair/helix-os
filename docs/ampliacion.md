@@ -25,7 +25,7 @@ desarrollo) o **cumplida** (pasó su tanda).
 | A1 | `/proc/helix`: lo que sabe el núcleo, para leerlo | construida |
 | A2 | `helix-api`: la API local del sistema, en HTTP y JSON | construida |
 | M1 | `helix-mcp`: un servidor MCP, para que un agente de IA vea y proponga | construida |
-| D3 | Interrupciones para los drivers (MSI-X), en lugar de sondear | después de la mejora 13 |
+| D3 | Interrupciones para los drivers (MSI-X), en lugar de sondear | construida, sin probar en una máquina (2026-12-11) |
 | D4 | Sonido: `virtio-snd` y un servidor de sonido | construida |
 | D5 | USB (xHCI): teclado y ratón de verdad | construida |
 | P1 | El canal de la persona: aprobar lo que propone un agente (R3) | construida |
@@ -253,6 +253,67 @@ Por el camino, en esos arranques:
 - Lo que escribe `linux-check teclas` lo pasa el núcleo al puerto serie leyendo su fichero; recortar
   el final de lo leído dejaba la última línea esperando a la siguiente, y el host no veía «D5 ready».
 
+## D3 · Interrupciones para los drivers (construida el 2026-12-11, antes de fijar su prueba)
+
+Hasta D3 cada driver sondeaba. Mientras esperaba a su dispositivo, cedía su turno (`yield_now`) y
+volvía a mirar en cuanto le tocaba. Con la mejora 13 ya dentro, D3 da a los drivers las
+interrupciones de sus dispositivos (MSI-X, o MSI). Como W1, N20 y N21, se construyó antes de fijar
+su prueba, y nada se ha probado aún en una máquina.
+
+**Diseño**:
+- **Un vector por dispositivo**: el dispositivo `n` de la lista de PCI tiene el `0x50 + n`, hasta
+  el `0x7f` (48 dispositivos; los demás sondean como antes). Van dirigidos a la CPU de arranque.
+  Sus entradas en la IDT van en `.text`, no en `.text.hot.0`: las llamadas al sistema no se mueven
+  de su página.
+- **El núcleo enciende las interrupciones** (`IRQ_ENABLE`, `irq.rs` y `pci.rs`), porque solo él
+  escribe el espacio de configuración:
+  - el MSI-X del dispositivo, con cada entrada de su tabla enmascarada; si no tiene, su MSI,
+    escrito entero;
+  - y apaga la línea de interrupción vieja (INTx).
+- **Con MSI-X, la entrada de la tabla la escribe el driver**, en la BAR que ya mapea. El núcleo le da
+  la dirección y el dato del mensaje. Un driver ya puede escribir por DMA donde quiera (no hay
+  IOMMU), así que esto no le da nada nuevo, y el núcleo no tiene que mapear BARs por encima de
+  4 GiB en su mitad.
+- **Una interrupción** (`irq::fired`) marca su dispositivo y despierta a su driver si espera.
+- **El driver espera con `IRQ_WAIT` y un plazo de un tic**:
+  - si la interrupción no llega (un dispositivo sin ellas, o una mal puesta), mira cada tic: no se
+    queda colgado;
+  - si el dispositivo no tiene interrupciones, sigue con `yield_now`, como antes.
+
+  Así nada depende de que lleguen: solo ahorran el sondeo.
+- **Los drivers que las usan**. Todos escriben su entrada 0 con el mismo código
+  (`Interrupts::with_entry_zero`, `helix-user/src/irq.rs`), que mapea la BAR de la tabla donde los
+  drivers mapean sus BARs y nunca hace fallar al driver.
+  - `virtio-blk`: la cola 0 en la entrada 0. El anillo deja de decir «sin interrupciones»
+    (`VIRTQ_AVAIL_F_NO_INTERRUPT`) solo si el dispositivo aceptó el vector.
+  - `virtio-net`: la cola de recibir. Lo enviado sigue sondeado.
+  - `virtio-snd`: la cola de enviar, así que un periodo tocado despierta al driver. Las peticiones
+    de control siguen sondeadas.
+  - `nvme`: la cola de completar de administración, que siempre usa el vector 0, y la de E/S,
+    creada con `IEN` solo si el mensaje está en su sitio.
+  - `xhci`: el interruptor 0 (`IMAN.IE`) y el controlador (`USBCMD.INTE`). Antes de esperar borra
+    `IMAN.IP` y `USBSTS.EINT`, que si no impiden la siguiente interrupción. Espera tanto en su
+    bucle como en `wait_event`, y en el almacenamiento USB de D8.
+  - `ahci`: el puerto que sirve (`PxIE`) y el controlador (`GHC.IE`), una vez elegido el puerto.
+    Antes de cada orden borra `PxIS` e `IS`.
+  - Siguen sondeando:
+    - `e1000`: la de QEMU no tiene MSI;
+    - `hda`: su control de interrupciones toca sus propias corrientes y el CORB/RIRB;
+    - los de solo leer de la mejora 14 (`nvme-read`, `ahci-read`);
+    - los drivers de Linux y de Windows (`linuxkpi`, `ndiskpi`).
+- **Al terminar un driver**, el núcleo dice cuántas interrupciones tuvo su dispositivo
+  (`HELIX-KERNEL: irq: ... had N interrupts`). Ninguna quiere decir que sondeó.
+
+**Cómo se probará** (la propuesta):
+- Los arranques de siempre (N5, N15) pasan igual. En el puerto serie, los dos drivers dicen que
+  tienen interrupciones, y sus dispositivos tuvieron alguna.
+- La CPU de un arranque con el disco y la red quietos: menos que con sondeo.
+- Un dispositivo cuya interrupción se pierde a propósito (la entrada sin escribir): el driver sigue
+  funcionando, a un tic por mirada.
+
+**Lo que D3 no cubre**: el resto de drivers; repartir las interrupciones entre las CPUs (van todas
+a la de arranque); y varios vectores por dispositivo.
+
 ## D4 · Sonido: `virtio-snd` y un servidor de sonido
 
 Hoy Hélix no suena. QEMU tiene `virtio-sound` desde la versión 8.2, y Linux lo lleva desde el 5.13
@@ -474,7 +535,7 @@ interrupciones, hasta que la mejora 13 llegue a `main`.
 | L1 | Entrar desde el escritorio: la pantalla de entrada, con los perfiles de U1 | pasa a la cuarta tanda |
 | U2 | Cambiar la contraseña, y cuentas nuevas con la aprobación de la persona | pasa a la cuarta tanda |
 | I1 | Un instalador: el sistema sellado y el volumen de datos, a un disco vacío | pasa a la cuarta tanda |
-| W1 | El sonido de los programas de Windows (Wine, por el servidor de D4) | por construir |
+| W1 | El sonido de los programas de Windows (Wine, por el servidor de D4) | construida, sin probar en una máquina (2026-12-11) |
 
 El 2026-11-14 Marcos miró Hélix en la vista previa (`ONLY=PREVIEW`): la red no se ve y el cable
 no se detecta, y queda mucho por hacer en servicios. R1, R2 y L1 van antes que U2, I1 y W1.
@@ -2302,6 +2363,784 @@ de noble son unos 18 MB de índice comprimido), y un paquete con varios programa
 
 No cuenta: falta su tanda.
 
+
+## La sexta tanda: lo que falta para el día a día (desde el 2026-12-11)
+
+Con N20, N21, W1 y D3 construidos se acabó la hoja de ruta. El 2026-12-11, con Hélix en unas 158 000
+líneas de código propio, Marcos dijo «manos a la obra». Esta tanda reúne lo que más se nota al usarlo
+cada día. Como lo anterior de este día, cada pieza se construye antes de fijar su prueba, y las
+pruebas van juntas al integrar.
+
+| Pieza | Qué es | Estado |
+|---|---|---|
+| G2 | Grabar sonido: el micrófono, para las llamadas y los programas de Windows | construida, sin probar en una máquina (2026-12-11) |
+| E2 | Leer discos y memorias de Linux (ext4, solo lectura), con un servidor como el `fat` de D8 | construida, probada en el anfitrión, sin probar en una máquina (2026-12-11) |
+| E3 | Leer discos de Windows (NTFS, solo lectura) | construida, probada en el anfitrión, sin probar en una máquina (2026-12-11) |
+| C2 | Lo que los programas de Linux aún piden y se les niega (`mremap` da `ENOSYS`, entre otras) | construida, sin probar en una máquina (2026-12-11) |
+
+## G2 · Grabar sonido (construida el 2026-12-11, antes de fijar su prueba)
+
+D4 y W1 solo reproducían: ni el núcleo daba un dispositivo de captura, ni el servidor fuentes, así
+que una llamada o un programa de Windows no tenían micrófono.
+
+**Diseño**:
+- **El protocolo del driver** (`sound-protocol.rs`) tiene un segundo flujo:
+  - un driver cuyo dispositivo graba lo dice con `READY_IN` tras su `READY`, y comparte también el
+    búfer de captura (33 páginas en vez de 17);
+  - cada orden dice su flujo (`Command::capture`, el byte 19, que era 0);
+  - `CAPTURED` dice cuánto grabó;
+  - el núcleo dice en la página de control hasta dónde leyó (`TAKEN`), y el driver solo vuelve a dar
+    un periodo al dispositivo cuando ya se leyó.
+
+  `hda` no cambia: sin `READY_IN` no hay captura.
+- **El núcleo** (`sound.rs`): cada dirección es un `Pcm`, con las etiquetas de las órdenes contadas
+  entre las dos. `/dev/snd/pcmC0D0c` (menor 24) tiene las llamadas de siempre y `READI_FRAMES`, como
+  `snd_pcm_lib_read1` de Linux 6.8:
+  - arranca con la primera lectura;
+  - espera a que haya algo, o da `EAGAIN` sin bloquear;
+  - tras un desbordamiento, `EPIPE` hasta otro `PREPARE`;
+  - `POLLIN` cuando hay algo que leer, y `DRAIN` la para.
+- **`virtio-snd`**:
+  - el estado de cada dirección es un `Stream`;
+  - el primer flujo de entrada va en la cola 3, con sus periodos dados al dispositivo para que
+    escriba en ellos;
+  - D3: con la misma interrupción.
+- **`helix-sound`**:
+  - una fuente, `helix.input`, si la tarjeta graba (abre el dispositivo una vez, al arrancar);
+  - flujos de grabación de PulseAudio, como los pide `libpulse` (`CREATE_RECORD_STREAM`, `CORK`,
+    `FLUSH`, `GET_RECORD_LATENCY`, `SET_RECORD_STREAM_BUFFER_ATTR`);
+  - mientras alguien graba, lee el dispositivo sin bloquear a 48000 Hz, 16 bits y estéreo, y da lo
+    leído a cada flujo en su formato (`convert::Encoder`, la vuelta del remuestreo de W1);
+  - el dispositivo de captura está abierto solo mientras alguien graba.
+
+**Cómo se probará** (la propuesta):
+- QEMU graba de un fichero WAV fijo (`-audiodev wav` de entrada, o el `none` con silencio).
+- `linux-check grabar` lee con ALSA, sin `alsa-lib`, en Hélix y en Linux, y las líneas «G2 ...» son
+  las mismas.
+- Lo grabado por un programa de Windows con `waveIn` coincide con la señal, muestra a muestra tras el
+  cambio de formato.
+
+**Al construirlo**: el protocolo de PulseAudio se prueba en el anfitrión (`cargo test -p helix-sound
+--lib`, 19 pruebas): un flujo de grabación como lo pide Wine, sus bloques de un fragmento en float y
+su tiempo. El driver y el núcleo compilan; nada se ha arrancado.
+
+## E2 · Leer memorias y discos de Linux (construida el 2026-12-11, antes de fijar su prueba)
+
+Una memoria formateada en Linux suele llevar ext4. D8 solo montaba FAT32 y exFAT, así que esa
+memoria no se veía.
+
+**Diseño**:
+- **Dónde**: en el mismo servidor `fat` de D8, como su tercer sistema de ficheros
+  (`helix-user/src/bin/fat/ext4.rs`, lógica pura). `volume.rs` lo sirve como sirve los otros dos. Lee
+  ext2, ext3 y ext4, siempre de solo lectura: escribir da `EROFS`, como en exFAT.
+- **Encontrarlo** (`volume::find`): el superbloque está en el byte 1024 de la memoria entera (sin
+  tabla de particiones) o de la primera partición de su MBR o GPT que tenga uno.
+- **Qué lee**, tal como lo guarda Linux 6.8:
+  - el superbloque y los descriptores de grupo, de 32 y de 64 bits;
+  - los inodos, con los nanosegundos y los bits de época de su parte extra: las fechas pasan de 2038
+    como en `ext4_decode_extra_time`;
+  - los ficheros:
+    - árboles de *extents* de cualquier profundidad, con los no inicializados leídos como ceros;
+    - los mapas de bloques de ext2 y ext3, hasta la triple indirección;
+    - los huecos, leídos como ceros;
+  - las carpetas, como listas de entradas. Las de índice (*htree*) también: sus bloques de índice
+    son entradas vacías para quien lee en lineal, como las hizo Linux.
+- **Qué rechaza al montar**: compresión, datos dentro del inodo (*inline data*), cifrado,
+  `casefold`, `meta_bg` y el diario en otro dispositivo.
+- **Qué no muestra**: enlaces simbólicos, dispositivos, sockets y tuberías.
+- **Lo que ven los programas**:
+  - el modo y los enlaces de cada fichero son los suyos;
+  - el dueño es la persona, como en FAT: los uid escritos en una memoria son de otra máquina;
+  - el número de inodo es el de ext4 (más `LAYER_INODES`), así que los enlaces duros son un mismo
+    fichero abierto;
+  - los nombres son bytes y distinguen mayúsculas.
+- **El protocolo de los medios** (`media-protocol.rs`):
+  - `MEDIUM` dice el tipo (ext2, ext3 o ext4, como `blkid`);
+  - `MEDIUM` dice también el número de serie entero: en ext4 es el UUID, de 36 caracteres;
+  - una memoria sin etiqueta se monta en `/media/<UUID>`, como con udisks;
+  - la respuesta pasa de 88 a 112 bytes.
+
+**Cómo se probará** (la propuesta): `ONLY=D8` con una tercera memoria, ext4. Hélix y Linux muestran
+lo mismo de ella: modos, enlaces, tamaños, fechas y SHA-256. En una máquina, una memoria de verdad
+formateada en Linux.
+
+**Al construirlo** se probó en el anfitrión.
+- **Las imágenes**: `kernel/e2-images.sh` hace cuatro con `mke2fs -d` de e2fsprogs (en el Mac,
+  `brew install e2fsprogs`), todas desde el mismo árbol:
+  - ext4 de 4 KiB;
+  - la misma en una partición MBR;
+  - ext2 de 1 KiB con inodos de 128 bytes;
+  - ext3.
+- **Lo que comprueban las pruebas**
+  (`rustc --edition 2024 --test kernel/helix-user/src/bin/fat/tests.rs -o target/fat-tests && target/fat-tests e2_`,
+  6 pruebas): cada fichero y cada carpeta de las cuatro imágenes contra el árbol, con modo, enlaces,
+  tamaño, fecha y SHA-256. Además:
+  - una carpeta de 3000 ficheros convertida en *htree* por `e2fsck -D`;
+  - un fichero disperso de 70 MiB, que en ext4 es un árbol de profundidad 1 y en ext2 llega a la
+    triple indirección;
+  - un *extent* no inicializado (`debugfs fallocate`);
+  - una fecha de 2040;
+  - un enlace duro;
+  - un nombre de 255 bytes.
+- **Las fechas**: `mke2fs -d` (1.47) no guarda los nanosegundos y corta en 2038. El guion las vuelve
+  a escribir con `debugfs` como las escribe Linux.
+
+El servidor y el núcleo compilan. Nada se ha arrancado.
+
+## La octava tanda: un sistema que se usa de verdad (desde el 2026-12-11)
+
+Con la séptima tanda construida, la octava busca huecos del día a día al mirar el código, no solo
+lo que los programas pidieron.
+
+| Pieza | Qué es | Estado |
+|---|---|---|
+| T3 | Las fechas de los ficheros: cada uno las suyas, y `utimensat` las cambia | construida, sin probar en una máquina (2026-12-11) |
+| K3 | `fork` con copia al escribir: las páginas se copian cuando alguien escribe, no al hacer el hijo | construida, sin probar en una máquina (2026-12-11) |
+| N2 | IPv6 en la pila de red: N2a, la capa IPv6; N2b, UDP y TCP sobre ella; N2c, los sockets `AF_INET6` | construida: N2a y N2b probadas en el anfitrión, N2c sin probar en una máquina (2026-12-11) |
+| C3 | Las llamadas de Linux que aún faltan (`preadv`, `pwritev`, `getcpu`, `personality`...) | construida, sin probar en una máquina (2026-12-11) |
+| V2 | virtio-gpu: la pantalla con su driver (resolución, cursor) | propuesta |
+
+## C3 · Las llamadas que faltaban (construida el 2026-12-11, antes de fijar su prueba)
+
+Un repaso de las llamadas de Linux que la personalidad aún no tenía y que usan programas de
+verdad. Se descartaron las de depuración (`ptrace`, `process_vm_readv`), `io_uring` y `seccomp`,
+que son piezas aparte. Lo que se hizo, todo en `linux.rs`:
+- **Lecturas y escrituras**:
+  - `preadv` y `pwritev`, en un desplazamiento;
+  - `preadv2` y `pwritev2`: con -1 son `readv` y `writev`; sus banderas `RWF_*` se aceptan, y las
+    que Linux no tiene dan `EOPNOTSUPP`.
+- **Ficheros**:
+  - `sync_file_range`: lo escrito llega al disco con su commit, como con `fsync`;
+  - `readahead`: no hace nada que se note, como en un sistema de ficheros en memoria;
+  - `fchmodat2`, el de la glibc 2.39 para `chmod -h`. `fs` no sigue el último enlace con `CHMOD` y
+    `length` 1, y a un enlace le da `EOPNOTSUPP`, como Linux.
+- **El proceso**:
+  - `getcpu`: la CPU en que corre, y el nodo 0;
+  - `personality`: se guarda y se dice, sin cambiar nada (`setarch` y `gdb` la ponen);
+  - `ioprio_get` e `ioprio_set`: todos son `IOPRIO_CLASS_BE` 4, la de Linux; la clase pedida se
+    toma sin efecto, y tiempo real pide una capacidad que nadie tiene;
+  - `sched_getattr` y `sched_setattr`: `SCHED_OTHER` (también `BATCH` e `IDLE`); las de tiempo
+    real, `EPERM`;
+  - `vhangup`: `EPERM`.
+- **`membarrier`**, que usan los JIT (.NET, Java) y liburcu:
+  - las órdenes globales y privadas, con su registro previo como en Linux;
+  - la barrera es un vaciado de TLB a cada CPU que corre el proceso, cuya interrupción serializa
+    (`tlb.rs`).
+- **NUMA**: `get_mempolicy`, `set_mempolicy` y `mbind`, con un solo nodo y `MPOL_DEFAULT`
+  (Java y .NET los piden al arrancar).
+- **`epoll_pwait2`**: `epoll_pwait` con un `timespec`, que se lee solo la primera vez, como el
+  límite de `epoll_pwait`.
+- **N4.3**: `linux-check odd` sabe que 441 y 452 existen ya.
+
+**Cómo se probará** (la propuesta): un modo de `linux-check` con cada llamada contra Linux
+(`ONLY=BOTH PIECE=C3`): sus resultados y errores, no sus tiempos.
+
+**Al construirlo**: el núcleo, `fs` y `linux-check` compilan, y clippy no dice nada del código
+nuevo. Nada se ha arrancado.
+
+## N2c · Los sockets `AF_INET6` (construida el 2026-12-11, antes de fijar su prueba)
+
+**Diseño**, como el `ipv6(7)` de Linux (`sockets.rs`):
+- **Las direcciones**: dentro, toda dirección IP es de 16 bytes (`Address`, la IPv4 mapeada), y se
+  pasa tal cual a la tarea `net` (N2b). Cada socket IP sabe su familia (`AF_INET` o `AF_INET6`) y
+  si es `IPV6_V6ONLY`.
+- **`socket(AF_INET6, …)`**: TCP y UDP. El ping es aún solo de IPv4, y un socket crudo de IPv6 da
+  `EPROTONOSUPPORT`.
+- **Lo que llega en un `sockaddr`**:
+  - `bind`, `connect` y `sendto` leen un `sockaddr_in` o un `sockaddr_in6` (de 24 bytes al menos,
+    `SIN6_LEN_RFC2133`) por su propia familia;
+  - la familia tiene que ser la del socket (`EAFNOSUPPORT` si no);
+  - en uno de IPv6, una dirección IPv4 mapeada vale, salvo con `IPV6_V6ONLY` (`ENETUNREACH`).
+- **Lo que se da en un `sockaddr`** (`getsockname`, `getpeername`, `accept`, `recvfrom`,
+  `recvmsg`): en la forma de la familia del socket (`sockaddr_for`, `name_of`). Un cliente IPv4 de
+  un socket IPv6 sale mapeado, y lo aceptado hereda la familia y `V6ONLY` del que escucha.
+- **El bucle local**: `::1` es la misma tubería del núcleo que 127.0.0.1, con los mismos puertos,
+  como en Linux. «Cualquiera» es `::` o 0.0.0.0.
+- **Opciones**:
+  - `IPV6_V6ONLY` se pone y se lee;
+  - `IPV6_UNICAST_HOPS`, `IPV6_MULTICAST_HOPS`, `IPV6_RECVPKTINFO`, `IPV6_TCLASS` e `IPV6_RECVERR`
+    se aceptan sin cambiar nada (como las de IPv4 de N15);
+  - `SO_DOMAIN` dice la familia.
+- **Lo que falta**: `/proc/net/if_inet6` y netlink aún no dicen las direcciones IPv6 de la tarjeta.
+  Por eso `getaddrinfo` con `AI_ADDRCONFIG` sigue prefiriendo IPv4, lo prudente mientras IPv6 no se
+  ha probado en una máquina. Quien pide IPv6 de forma explícita (`curl -6`, una dirección literal)
+  ya lo tiene.
+
+**Cómo se probará** (la propuesta): en QEMU con IPv6 en la red de usuario, `curl -6` a un servidor
+del anfitrión, y un servidor en Hélix escuchando en `::` al que se conectan un cliente IPv4 y uno
+IPv6 (con `IPV6_V6ONLY` y sin él). Además, un modo de `linux-check` con los nombres que dan
+`getsockname` y `accept` en las dos familias, comparados con Linux.
+
+**Al construirlo**: el núcleo compila, y clippy no dice nada del código nuevo. Nada se ha arrancado.
+
+## N2b · UDP y TCP sobre IPv6 (construida el 2026-12-11, antes de fijar su prueba)
+
+**La pila dual** (`helix-net`), como los sockets de Linux por dentro:
+- **Direcciones**: una dirección de transporte (`Addr`) son 16 bytes: las de IPv6 tal cual, las de
+  IPv4 mapeadas (`::ffff:a.b.c.d`). La usan las conexiones TCP, los sockets UDP y la API (`tcp_connect`,
+  `tcp_accept`, `udp_send_to`, `udp_recv_from`, `local`, `remote`). Las capas de IPv4 (ARP, DHCP,
+  ICMP) siguen con `Ip`.
+- **TCP**:
+  - un segmento se escribe igual para las dos familias (`link::write_tcp`);
+  - su suma de comprobación (con su pseudo-cabecera) y su envoltorio son de su familia;
+  - sobre IPv6 sale desde la dirección de la conexión (`Ipv6::send_as`);
+  - el MSS es de 1440 sobre IPv6 y 1460 sobre IPv4 (RFC 8200: su cabecera tiene 20 bytes más; con
+    1460, un segmento lleno no cabía en la trama).
+- **UDP sobre IPv6**: con su suma de comprobación siempre, y un datagrama sin ella se descarta (RFC
+  8200 8.1).
+- **Entrada**: lo que llega por IPv6 a una dirección nuestra (`Ipv6::delivered`) va a TCP o a UDP.
+- **Un mismo puerto** escucha y recibe de las dos familias.
+- **El protocolo** entre el núcleo y la tarea `net` (`net-protocol.rs`) lleva direcciones de 16
+  bytes. Las peticiones pasan de 24 a 36 bytes y las respuestas de 28 a 52 (caben en un mensaje de
+  64). El ping (ICMP en crudo) sigue siendo de IPv4.
+
+**Lo que falta** (N2c, la personalidad):
+- los sockets `AF_INET6`: `sockaddr_in6`, `IPV6_V6ONLY` y las direcciones mapeadas en un socket dual;
+- `::1`, que, como 127.0.0.1, es de la propia personalidad.
+
+Hasta entonces, el núcleo convierte en la frontera y los programas siguen viendo solo IPv4.
+
+**Al construirlo**:
+- 3 pruebas nuevas en el anfitrión (`cargo test -p helix-net --test ipv6_transport`) con dos pilas
+  en un mismo enlace, por sus direcciones de enlace local, y el descubrimiento de vecinos entre
+  ellas:
+  - UDP de ida y vuelta;
+  - TCP con 5000 bytes y una respuesta;
+  - un mismo puerto que acepta una conexión IPv4 y otra IPv6;
+- la red de pruebas reparte ahora la multidifusión de IPv6 (`33:33:...`) a todas las pilas;
+- las pruebas de antes comparan direcciones de transporte (`.into()`);
+- las 50 pruebas de `helix-net` pasan, y el núcleo y la tarea `net` compilan.
+
+## N2a · IPv6 en la pila (construida el 2026-12-11, antes de fijar su prueba)
+
+La pila de red de Hélix (`helix-net`, N15) era solo IPv4. N2 se hace en dos partes, porque la
+dirección de cuatro bytes (`Ip`) recorre la pila, el protocolo entre el núcleo y la tarea `net` y
+los sockets de la personalidad:
+- N2a, esta: la capa IPv6 de cada tarjeta;
+- N2b: UDP y TCP sobre IPv6 y los sockets `AF_INET6`.
+
+**Diseño** (`helix-net/src/ipv6.rs`, «sans-IO» como el resto de la pila, de los RFC):
+- **Direcciones**:
+  - la de enlace local (`fe80::/64` con la MAC como EUI-64, RFC 4291);
+  - una por cada prefijo que da un router con la bandera A (SLAAC, RFC 4862);
+  - cada una se comprueba antes de usarla (DAD: una solicitud de vecino desde `::`, un segundo). Si
+    otro la tiene, no se usa.
+- **Routers**: tres solicitudes, cuatro segundos aparte (RFC 4861 6.3.7). De su anuncio salen:
+  - el router por defecto (su vida);
+  - los prefijos;
+  - la MTU;
+  - los servidores DNS (RDNSS, RFC 8106).
+
+  Solo cuenta un anuncio con límite de saltos 255 y desde una dirección de enlace local.
+- **Vecinos** (RFC 4861 7):
+  - quién tiene una dirección: solicitudes a su grupo de nodo solicitado, tres a un segundo,
+    mientras sus paquetes esperan (hasta ocho);
+  - la respuesta a quien pregunta por una nuestra;
+  - un paquete fuera del enlace va al router.
+- **ICMPv6**: se contesta al eco (RFC 4443).
+- **En la pila** (`lib.rs`):
+  - cada tarjeta acepta las tramas de sus grupos (`33:33:...`) y el tipo `0x86DD`;
+  - `up`, `down` y el cable arrancan o paran su IPv6;
+  - sus temporizadores van con los demás;
+  - `Stack::ipv6_on(i)` dice lo que tiene.
+- **Lo que no hace aún**: UDP y TCP (N2b), direcciones de privacidad (RFC 8981), DHCPv6,
+  fragmentos y cabeceras de extensión.
+
+**Al construirlo**: 5 pruebas en el anfitrión (`cargo test -p helix-net --test ipv6`) con un router
+hecho del RFC:
+- la dirección de enlace local y su DAD;
+- las solicitudes al router (a los 1, 5 y 9 segundos, y no más);
+- SLAAC desde un anuncio, con RDNSS y MTU, y el anuncio falso (límite de saltos 64) que no cuenta;
+- vecinos en los dos sentidos, con el paquete que espera, y fuera del enlace por el router;
+- el eco;
+- el vecino que nunca contesta (tres solicitudes y nada más);
+- un duplicado.
+
+Las 47 pruebas de `helix-net` pasan. Dos pruebas de IPv4 (`dhcp.rs`, `arp_icmp.rs`) contaban todas
+las tramas que salían: ahora dejan aparte las de IPv6 (`Kind::Ipv6`).
+
+**Cómo se probará** (la propuesta, con N2b): en QEMU, el usuario de red da IPv6 (`ipv6=on`, su
+anuncio). Hélix toma su dirección, contesta a `ping6` desde el anfitrión y, con N2b, `curl -6`.
+
+## K3 · `fork` con copia al escribir (construida el 2026-12-11, antes de fijar su prueba)
+
+`fork` copiaba cada página privada del padre al hacer el hijo. Un hijo de Python, de WebKit o del
+`sh` que enseguida hace `execve` copiaba así decenas o cientos de MiB para tirarlos al momento.
+
+**Diseño** (`memory.rs`, como el copy-on-write de Linux):
+- **Al hacer el hijo**, una página privada que se puede escribir no se copia. Los dos la tienen, de
+  solo lectura, y la sujetan los dos (`SHARED`, `hold`). Las marcas son dos bits del que la CPU no
+  hace caso:
+  - `PRIVATE`: memoria privada cuyo marco comparte `fork`;
+  - `COPY_ON_WRITE`: que, además, se puede escribir.
+
+  La entrada del padre cambia también, y las CPUs que corren el padre olvidan la vieja (`tlb.rs`).
+  Las páginas privadas de solo lectura (el código que alterna con W^X, lo protegido con
+  `mprotect`) se siguen copiando, como antes.
+- **La primera escritura** (de quien sea) da a esa página un marco suyo (`break_cow`). Si nadie
+  más lo sujeta ya, es el mismo, sin copiar. Queda escribible y nunca ejecutable (W^X).
+- **Quien escribe en ella**:
+  - el programa (un fallo de página de escritura, `linux::fault`);
+  - el núcleo al copiar a su memoria (`copy_user`, por `linux::demand`);
+  - el núcleo en otro espacio (`processes::write_in`: el número del hilo hijo tras `fork`).
+- **`mprotect`**: una página compartida así sigue de solo lectura. Pedirla escribible solo le pone
+  `COPY_ON_WRITE`.
+- **Soltarla** (`munmap`, `madvise`, el final del proceso) es dejar de sujetarla: el último la
+  libera.
+
+**Cómo se probará** (la propuesta):
+- los casos de N7 y N8 (`fork`, `execve`, hilos) y los arranques que más hacen `fork` (el escritorio,
+  Wine) siguen pasando;
+- un modo de `linux-check` comprueba que padre e hijo no ven lo que escribe el otro, también tras
+  `mprotect` y con `fork` de un hijo de un hijo;
+- se mide lo que cuesta `fork` de un proceso grande, antes y después.
+
+**Al construirlo**: el núcleo compila, y clippy no dice nada del código nuevo. Nada se ha arrancado.
+Es de lo más delicado de esta tanda: toca la memoria de todos los procesos.
+
+## T3 · Las fechas de los ficheros (construida el 2026-12-11, antes de fijar su prueba)
+
+Todos los ficheros de la capa escribible tenían la misma fecha, la del disco (`MTIME`, el
+2026-11-02), y `utimensat` no cambiaba nada. Así no funcionaban:
+- `make`, que compara fechas;
+- `rsync`, `tar` y `cp -p`, que las guardan;
+- las vigilancias de GLib que miran cada poco;
+- `ls -l`, que daba la misma fecha a todo.
+
+**Diseño**:
+- **La hora**: el núcleo pone la hora (`CLOCK_REALTIME`) en cada mensaje de petición al servidor de
+  ficheros, tras los 48 bytes de la petición (`NOW_AT`). No hacía falta cambiar `Request`, que
+  tiene 36 literales.
+- **Las tres fechas**: los atributos tienen ahora también el último acceso y el último cambio de
+  estado (`ATTRIBUTES` pasa de 48 a 72 bytes). Un servidor que no las guarda (`fat`) da 0, que el
+  núcleo lee como «la de modificación».
+- **En `fs`**: cada nodo de la capa tiene sus tres fechas, que cambian como en Linux:
+  - escribir o vaciar cambia modificación y estado;
+  - hacer, quitar o renombrar algo cambia las de su carpeta;
+  - `chmod`, `chown`, `link` y renombrar cambian el estado de lo tocado;
+  - una carpeta del disco que cambia guarda sus fechas aparte (`dir_times`) hasta el commit.
+- **`SETTIMES`** (para `utimensat`, `futimens`, `utimes`, `utime` y `futimesat`):
+  - pone acceso y modificación, con `UTIME_NOW` y `UTIME_OMIT`;
+  - fechas explícitas solo las pone el dueño; «ahora», también quien puede escribir el fichero;
+  - un fichero del disco se copia antes a la capa.
+- **En el disco** (mejora 7): el commit escribe la fecha de modificación de cada fichero y de cada
+  carpeta (antes, `MTIME`). El disco no tiene sitio para las otras dos: tras reiniciar, son la de
+  modificación.
+
+**Cómo se probará** (la propuesta): un modo de `linux-check` que escribe, renombra, cambia permisos y
+pone fechas, y compara con `stat` qué fechas avanzan y cuáles no, en Hélix y en Linux
+(`ONLY=BOTH PIECE=T3`; las horas no, el orden sí). Y `make` de un proyecto de dos ficheros, dos
+veces.
+
+**Al construirlo**: el núcleo, `fs` y `fat` compilan, y clippy no dice nada del código nuevo. Nada
+se ha arrancado. Ojo al integrar: las pruebas que comparan un disco tras un commit con uno esperado
+(la mejora 7) verán fechas de verdad donde antes estaba `MTIME`.
+
+## La séptima tanda: lo que los programas de Linux esperan del núcleo (desde el 2026-12-11)
+
+Con la sexta tanda construida, Marcos pidió seguir sin parar. Esta tanda sale, como C2, de lo que
+los programas de verdad pidieron en los arranques y se les negó, y de lo que un escritorio usa a
+diario. Como las anteriores de este día, cada pieza se construye antes de fijar su prueba.
+
+| Pieza | Qué es | Estado |
+|---|---|---|
+| I2 | inotify: los programas se enteran de lo que cambia en los ficheros (GLib, dbus-daemon, WebKit) | construida, su lógica probada en el anfitrión, sin probar en una máquina (2026-12-11) |
+| P2 | pidfd y waitid: esperar a un proceso por un descriptor (GLib, Python) | construida, sin probar en una máquina (2026-12-11) |
+| T2 | Los temporizadores de POSIX (`timer_create` y los suyos) | construida, sin probar en una máquina (2026-12-11) |
+| F2 | Tuberías con nombre (`mkfifo`) | construida, sin probar en una máquina (2026-12-11) |
+| L2 | Enlaces duros en la capa escribible (`link`, `linkat`) | construida, sin probar en una máquina (2026-12-11) |
+| M2 | Memoria compartida de System V (`shmget`; el MIT-SHM de X11) | construida, sin probar en una máquina (2026-12-11) |
+| S3 | `sendfile`, `splice` y `copy_file_range` dentro del núcleo | construida, sin probar en una máquina (2026-12-11) |
+
+## I2 · inotify (construida el 2026-12-11, antes de fijar su prueba)
+
+GLib vigila las carpetas que muestran Archivos y el selector de ficheros de GTK, dbus-daemon su
+configuración y WebKit sus ficheros. Hasta I2 les llegaba `ENOSYS` (34 veces en los arranques), y
+volvían a mirar cada poco o no se enteraban de los cambios.
+
+**Diseño**:
+- **La lógica**, aparte y sin nada del núcleo (`helix-kernel/src/inotify_logic.rs`), como en
+  fsnotify de Linux 6.8:
+  - una instancia tiene vigilancias (una ruta y los eventos que quiere) y una cola;
+  - se lee como `struct inotify_event`: el nombre con ceros hasta un múltiplo de 16 bytes, y
+    `EINVAL` si no cabe ni el primero;
+  - un cambio llega a las vigilancias de lo que cambió (sin nombre) y a las de su carpeta (con su
+    nombre), primero la carpeta;
+  - borrar da `IN_DELETE` a la carpeta, e `IN_DELETE_SELF` e `IN_IGNORED` a lo borrado;
+  - renombrar da `IN_MOVED_FROM` e `IN_MOVED_TO` con una misma galleta, e `IN_MOVE_SELF`. Las
+    vigilancias de lo movido, y las de debajo, lo siguen. Lo que había en el destino se va;
+  - un evento igual al último sin leer no se repite. Pasados 16384, un solo `IN_Q_OVERFLOW`;
+  - `IN_ONESHOT`, `IN_MASK_ADD`, `IN_MASK_CREATE`, `IN_ONLYDIR` e `IN_DONT_FOLLOW`, como Linux;
+  - las vigilancias son rutas absolutas, no inodos. Todo cambio de un programa de Linux pasa por la
+    personalidad con su ruta.
+- **El núcleo** (`inotify.rs`):
+  - las cuatro llamadas (`inotify_init`, `inotify_init1`, `inotify_add_watch`,
+    `inotify_rm_watch`);
+  - el descriptor `What::Inotify`: `read` (espera o `EAGAIN`), `poll`, `select` y `epoll`, y
+    `FIONREAD`;
+  - `inotify_add_watch` pide que la ruta exista y que el proceso pueda leerla, como Linux.
+- **De dónde salen los eventos**: de la personalidad (`linux.rs`), cuando una llamada que cambia
+  algo termina bien:
+  - abrir (y crear: `fs` dice ahora en `CREATE` si hizo el fichero, un byte tras la ruta);
+  - leer y escribir; vaciar o alargar; cerrar (`IN_CLOSE_WRITE` si se abrió para escribir);
+  - hacer y quitar ficheros, carpetas, enlaces y nombres de sockets; renombrar;
+  - permisos, dueño y fechas;
+  - una memoria USB que llega o se va (`/media/<nombre>`; `IN_UNMOUNT` a lo vigilado dentro).
+- **Lo que no se ve**: lo que cambian las tareas de Hélix por su cuenta (el servidor de una memoria
+  USB, el propio núcleo), salvo el montaje de las memorias. Y `IN_ISDIR` al renombrar o cambiar
+  permisos solo si las vigilancias saben que es una carpeta: la personalidad no lo pregunta.
+- **Lo que cuesta**: sin ninguna instancia, cada cambio mira una lista vacía y sigue.
+
+**Cómo se probará** (la propuesta): un modo de `linux-check` que vigila una carpeta y hace en ella
+lo de las pruebas, en Hélix y en Linux (`ONLY=BOTH PIECE=I2`), con las líneas «I2 ...» iguales.
+Además, el escritorio: Archivos ve aparecer un fichero que hace la terminal.
+
+**Al construirlo**: la lógica tiene 7 pruebas en el anfitrión, que se escribieron con lo que hace
+Linux (`kernel/inotify-test.rs`; `check.sh` las corre). Prueban:
+- una carpeta y sus hijos;
+- el orden carpeta y fichero;
+- un renombrado con sus vigilancias, y uno sobre un fichero vigilado (como guardan los programas);
+- las máscaras y las banderas;
+- la cola, con nombres rellenados y el desbordamiento;
+- una memoria USB que se va.
+
+El núcleo y `fs` compilan, y clippy no dice nada del código nuevo. Nada se ha arrancado.
+
+## S3 · Copias dentro del núcleo (construida el 2026-12-11, antes de fijar su prueba)
+
+`sendfile`, `splice`, `tee` y `copy_file_range` daban `ENOSYS`. Las piden:
+- el `cp` de coreutils 9 (primero `copy_file_range`);
+- el `shutil` de Python y el `cat` de BusyBox (`sendfile`: 31 veces en los arranques).
+
+Con `ENOSYS` copiaban por un búfer suyo: funcionaba, pero cada byte pasaba dos veces por su memoria.
+
+**Diseño** (`copy.rs`):
+- **Entre qué**: ficheros del disco (por el servidor de ficheros, 64 KiB por petición) y tuberías,
+  con nombre o sin él (`pipes.rs` tiene ahora `take` y `put` para el núcleo). Con un socket dan
+  `EINVAL`: el programa lo copia él, como cuando Linux se lo dice.
+- **Cada llamada, como en Linux**:
+  - `sendfile`: de un fichero a un fichero o a una tubería;
+  - `copy_file_range`: de fichero a fichero;
+  - `splice`: con una tubería en algún lado (y no la misma en los dos);
+  - `tee`: de tubería a tubería, dejando lo copiado en la primera.
+
+  Con un desplazamiento dado, se lee o se escribe allí (como `pread`/`pwrite`) y se avanza; sin él,
+  por la posición del fichero.
+- **Varias peticiones y esperas**: lo hecho, lo leído aún sin poner y la petición que se espera son
+  de la tarea (`Task::copying`). La llamada, repetida, sigue donde iba, porque `ask` da la respuesta
+  pendiente a quien la pida. Lo leído nunca se pierde: espera a que haya sitio.
+- **Señales**: una señal antes de esperar termina la llamada con lo movido (`EINTR` si nada), y no
+  deja estado viejo.
+- **inotify**: `IN_ACCESS` para el fichero leído, `IN_MODIFY` para el escrito.
+
+**Cómo se probará** (la propuesta): un modo de `linux-check` con las cuatro llamadas entre ficheros y
+tuberías, con y sin desplazamiento, con la tubería llena y `SPLICE_F_NONBLOCK`, en Hélix y en Linux
+(`ONLY=BOTH PIECE=S3`). Además, `cp` de un fichero grande da lo mismo byte a byte.
+
+**Al construirlo**: el núcleo compila, y clippy no dice nada del código nuevo. Nada se ha arrancado.
+
+Con S3 queda construida la séptima tanda entera.
+
+## M2 · Memoria compartida de System V (construida el 2026-12-11, antes de fijar su prueba)
+
+La extensión MIT-SHM de X11 es `shmget` y `shmat`. Un cliente pone sus imágenes en un segmento y el
+servidor (cada Xwayland de X1) las lee allí, sin copiarlas por el socket. Daban `ENOSYS`, y los
+programas de X11 mandaban cada imagen por el socket.
+
+**Diseño**, como Linux 6.8 (`shm.rs`):
+- **Un segmento** son marcos del núcleo, a cero al principio. Los sujeta el segmento mientras
+  existe, y cada sitio donde está unido (`memory::hold`, como el `MAP_SHARED` de la capa
+  escribible). El último que suelta un marco lo libera.
+- **`shmget`**: por clave o `IPC_PRIVATE`, con `IPC_CREAT` e `IPC_EXCL`, y los permisos como los de
+  un fichero (U1). El más grande es de 1 GiB, y como mucho hay 4096 segmentos.
+- **`shmat` y `shmdt`**:
+  - donde lo pondría `mmap`, o en una dirección (`SHM_RND`; `SHM_REMAP` para quitar lo que hubiera);
+  - de solo lectura con `SHM_RDONLY`;
+  - la región lleva la marca `SHM`: `mremap` no la mueve, y `shmdt` la encuentra donde se unió.
+- **Con los procesos**: las uniones pasan a un hijo con `fork` (su memoria ya tiene las páginas), y
+  terminan con `execve` y con el final del proceso.
+- **`shmctl`**:
+  - `IPC_STAT`, `SHM_STAT`, `IPC_SET`, `IPC_INFO` y `SHM_INFO`;
+  - `IPC_RMID` le quita la clave en el acto, y el segmento se libera cuando nada lo tiene unido;
+  - cambiarlo o quitarlo solo puede su dueño o quien lo creó.
+
+**Cómo se probará** (la propuesta):
+- un modo de `linux-check` con un segmento entre dos procesos (uno escribe, el otro lee),
+  `IPC_RMID` con uniones, `fork` y `shmctl`, en Hélix y en Linux (`ONLY=BOTH PIECE=M2`);
+- en X1, `xdpyinfo` dice que hay MIT-SHM, y `xterm` lo usa.
+
+**Al construirlo**: el núcleo compila, y clippy no dice nada del código nuevo. Nada se ha arrancado.
+
+## L2 · Enlaces duros (construida el 2026-12-11, antes de fijar su prueba)
+
+`link` y `linkat` daban `ENOSYS`. Los usan `ln`, `git` (para algunos de sus objetos), `dpkg` y las
+herramientas de copias. GLib guarda los ficheros así cuando puede: un fichero sin nombre
+(`O_TMPFILE`) al que luego da nombre con `linkat` sobre `/proc/self/fd/N`.
+
+**Diseño**:
+- **En `fs`**:
+  - un nodo de la capa escribible cuenta sus nombres (`Upper::names`, antes `named`). Se libera sin
+    nombres ni *handles*, y `stat` da esa cuenta como `st_nlink`;
+  - la operación nueva `LINK` da otro nombre al fichero de una ruta (siguiendo su último enlace con
+    `AT_SYMLINK_FOLLOW`) o al que tiene abierto un *handle*;
+  - un fichero del disco se copia antes a la capa, como para escribirlo, y sus *handles* pasan con
+    él;
+  - una carpeta no puede tener dos nombres (`EPERM`). Como el `protected_hardlinks` de Linux, solo
+    da otro nombre quien puede leer y escribir el fichero;
+  - renombrar un nombre sobre otro del mismo fichero no hace nada, como dice POSIX.
+- **En el disco** (mejora 7): un fichero con varios nombres es un solo inodo, con su cuenta en
+  `links`, y se escribe una sola vez. El fichero que un commit deja al disco sale de la capa solo
+  si tiene ese único nombre.
+- **En la personalidad**, `link` y `linkat`:
+  - con `AT_EMPTY_PATH` y sin ruta, el fichero del descriptor;
+  - con `/proc/self/fd/N` seguido, el del descriptor N;
+  - los dos nombres en un mismo volumen (`EXDEV` si no, como `rename`);
+  - inotify: `IN_CREATE` para el nombre nuevo, `IN_ATTRIB` para el fichero.
+
+**Cómo se probará** (la propuesta): un modo de `linux-check` con `link`, `linkat` de las tres formas,
+`O_TMPFILE` con nombre después, la cuenta de enlaces en `stat` y borrar uno de los dos nombres, en
+Hélix y en Linux (`ONLY=BOTH PIECE=L2`). Y un commit (mejora 7): el fichero con dos nombres, tras
+reiniciar.
+
+**Al construirlo**: el núcleo y `fs` compilan, y clippy no dice nada del código nuevo. Nada se ha
+arrancado.
+
+## F2 · Tuberías con nombre (construida el 2026-12-11, antes de fijar su prueba)
+
+`mkfifo` (el de coreutils y el de BusyBox) es `mknod` con `S_IFIFO`, y `mknod` daba `ENOSYS`. Las
+tuberías con nombre las usan los guiones de la terminal y algunos programas para hablar entre sí.
+
+**Diseño**:
+- **El nombre** es del servidor de ficheros. `fs` tiene un nodo nuevo en la capa escribible
+  (`Kind::Fifo`, `MODE_FIFO`, `DT_FIFO` en `getdents`). Se hace con `MKSOCK` y `length` 1, sin
+  contenido, como el nombre de un socket. Tampoco va al disco en un commit: tras reiniciar no
+  está.
+- **`mknod` y `mknodat`**:
+  - hacen una tubería con nombre, el nombre de un socket o un fichero vacío (`S_IFREG`), con los
+    permisos menos la `umask`;
+  - un dispositivo necesita una capacidad que nadie tiene (`EPERM`);
+  - una carpeta es cosa de `mkdir` (`EPERM`, como Linux).
+- **Lo que pasa por ella** es una tubería del núcleo (`pipes.rs`), una por inodo, mientras alguno
+  de sus extremos está abierto (`fifo.rs`). Abrirla es como el `fifo_open` de Linux 6.8:
+  - para leer y escribir, en el acto: un descriptor que es los dos extremos (`What::Fifo`);
+  - para leer, en el acto con `O_NONBLOCK`; si no, cuando la abre quien escribe;
+  - para escribir, cuando la abre quien lee; con `O_NONBLOCK` y sin lector, `ENXIO`.
+- **Quien espera** ya tiene su extremo (Linux lo cuenta así), guardado en su tarea
+  (`Task::fifo_pending`). El otro lado lo ve y sigue, y quien esperaba lo toma al repetir su
+  llamada.
+- **Lo que difiere de Linux**:
+  - una señal que corta la espera suelta ese extremo y da `EINTR`, también con `SA_RESTART`
+    (Linux la repetiría);
+  - cuando no queda ningún extremo abierto, lo que había dentro se pierde, como en Linux.
+
+**Cómo se probará** (la propuesta): un modo de `linux-check` con `mkfifo`, un lector y un escritor
+que se esperan, `O_NONBLOCK` con y sin el otro lado, y `O_RDWR`, en Hélix y en Linux
+(`ONLY=BOTH PIECE=F2`). Además, `mkfifo p; cat p & echo hola > p` en la terminal.
+
+**Al construirlo**: el núcleo y `fs` compilan, y clippy no dice nada del código nuevo. Nada se ha
+arrancado.
+
+## T2 · Los temporizadores de POSIX (construida el 2026-12-11, antes de fijar su prueba)
+
+`timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun` y `timer_delete` daban
+`ENOSYS`. Los usan la glibc para `SIGEV_THREAD` (un hilo suyo al que el núcleo manda la señal) y
+programas que miden o repiten algo cada poco.
+
+**Diseño**, como Linux 6.8, en `alarms.rs`, con el mismo hilo que el temporizador de `setitimer`:
+- **De quién son**: cada temporizador es de un proceso, numerado desde 0. Un hijo no tiene ninguno, y
+  `execve` los borra.
+- **Relojes**: `CLOCK_REALTIME` (con `TIMER_ABSTIME`, sin el tiempo del firmware al arrancar),
+  `CLOCK_MONOTONIC` y `CLOCK_BOOTTIME`. Los de CPU dan `EINVAL` (aún no), y los de alarma `EPERM`,
+  como a quien no tiene `CAP_WAKE_ALARM`.
+- **Qué hace al vencer**:
+  - una señal al proceso (`SIGEV_SIGNAL`);
+  - una señal a uno de sus hilos (`SIGEV_THREAD_ID`, lo que usa la glibc);
+  - o nada (`SIGEV_NONE`).
+
+  La señal lleva `SI_TIMER`, el número del temporizador, sus vencimientos de más y su `sigval`
+  entero (la glibc pone ahí un puntero). `signals::Info` lleva ahora ese `value`.
+- **Vencimientos de más**: si vence mientras su señal anterior sigue pendiente, esa señal cuenta uno
+  más (`si_overrun`, `signals::overran`) y no se manda otra. `timer_getoverrun` los dice.
+- **Sin retraso**: poner uno despierta al hilo (`kick`), que ahora duerme con `sched::nap`. Antes
+  podía tardar hasta 100 tics.
+
+**Cómo se probará** (la propuesta): un modo de `linux-check` con temporizadores de cada clase (uno
+absoluto, uno periódico que vence de más mientras la señal está bloqueada, uno a un hilo) en Hélix
+y en Linux (`ONLY=BOTH PIECE=T2`), comparando señales, `si_*` y vencimientos de más, no los tiempos.
+
+**Al construirlo**: el núcleo compila, y clippy no dice nada del código nuevo. Nada se ha arrancado.
+
+## P2 · pidfd y waitid (construida el 2026-12-11, antes de fijar su prueba)
+
+GLib 2.80 vigila sus procesos hijos con `pidfd_open` (20 veces `ENOSYS` en los arranques: el
+quiosco), y el asyncio de Python también. Con `ENOSYS` volvían a `SIGCHLD`. `waitid` no estaba.
+
+**Diseño**, como Linux 6.8:
+- **`pidfd_open(pid, flags)`** (`pidfd.rs`):
+  - da un descriptor para un proceso, por el número de su primer hilo (`EINVAL` para un hilo que
+    no lo es, `ESRCH` si no existe);
+  - el descriptor siempre se cierra con `execve`, y `PIDFD_NONBLOCK` se acepta;
+  - se puede leer (`POLLIN`) cuando el proceso ha terminado, recogido o no. `processes::ended`
+    despierta a quien lo espera en `poll`, `select` o `epoll`;
+  - leerlo da `EINVAL`, como en Linux.
+- **`pidfd_send_signal(pidfd, sig, info, flags)`**: como `kill` a su proceso (`ESRCH` si ya
+  terminó). `info` y `flags` solo valen nulos.
+- **`waitid(idtype, id, infop, options, rusage)`** (`processes.rs`):
+  - qué hijo: cualquiera, por su número, por su grupo o por un pidfd (`P_PIDFD`);
+  - qué cambio: `WEXITED`, `WSTOPPED` o `WCONTINUED`;
+  - lo dice en un `siginfo_t`: `SIGCHLD`, `CLD_EXITED`, `CLD_KILLED`, `CLD_STOPPED` o
+    `CLD_CONTINUED`, con el número, el usuario, el estado y el tiempo de CPU del hijo;
+  - lo recoge, salvo con `WNOWAIT`;
+  - con `WNOHANG` y nada, 0 y un `siginfo_t` a cero; por un pidfd con `PIDFD_NONBLOCK`, `EAGAIN`;
+  - `wait4` y `waitid` comparten la cuenta del tiempo de los hijos (C2).
+- **N4.3**: `linux-check odd` sabe que 424 y 434 ya existen; sus ceros son un error propio (`EBADF`,
+  `EINVAL`), no `ENOSYS`.
+
+**Cómo se probará** (la propuesta): un modo de `linux-check` con un hijo que espera, un pidfd por el
+que se vigila y se le manda una señal, y `waitid` de las cuatro formas, en Hélix y en Linux
+(`ONLY=BOTH PIECE=P2`). Además, el quiosco no dice ya que le falta `pidfd_open`.
+
+**Al construirlo**: el núcleo y `linux-check` compilan, y clippy no dice nada del código nuevo. Nada
+se ha arrancado.
+
+## E3 · Leer discos y memorias de Windows (construida el 2026-12-11, antes de fijar su prueba)
+
+Un disco externo que viene de Windows lleva NTFS, y Hélix no lo leía.
+
+**Diseño**:
+- **Dónde**: es el cuarto sistema de ficheros del servidor `fat` (`helix-user/src/bin/fat/ntfs.rs`,
+  lógica pura), siempre de solo lectura, como ext4.
+- **Qué lee**, tal como lo escribe Windows y lo leen ntfs-3g y el `ntfs3` de Linux:
+  - el sector de arranque, y la MFT donde dice su propio `$DATA`, también en trozos;
+  - cada registro con su secuencia de actualización (*fixups*);
+  - atributos residentes o no, sus listas de tramos (con huecos) y las listas de atributos, que
+    reparten un fichero por varios registros;
+  - las fechas de `$STANDARD_INFORMATION`, en unidades de 100 ns;
+  - el `$DATA` sin nombre: dentro del registro, en clusters, disperso, con ceros pasado su tamaño
+    inicializado, o comprimido con LZNT1, por unidades de 16 clusters;
+  - las carpetas, por su índice `$I30`: la raíz y los bloques INDX, un árbol B recorrido en orden.
+- **Lo que no muestra**:
+  - los metaficheros (`$MFT`, `$Volume`, `$Extend` y demás registros por debajo del 16);
+  - los nombres DOS (un fichero con nombre largo y corto sale una vez);
+  - los enlaces: puntos de reanálisis de tipo enlace simbólico o unión, y los ficheros especiales
+    de Interix que ntfs-3g lee como enlaces, tuberías o dispositivos. libntfs-3g hace así sus
+    enlaces simbólicos.
+- **Lo que lista y no puede leer** (`EIO`): ficheros cifrados (EFS), y los que tienen los datos en
+  otra parte (los compactos de Windows, los marcadores de OneDrive).
+- **Lo que ven los programas**:
+  - el modo y los enlaces, como en FAT: carpetas 0700 y ficheros 0600 (0400 si son de solo
+    lectura), de la persona;
+  - los nombres, tal cual, distinguiendo mayúsculas, como ntfs-3g y `ntfs3` por defecto;
+  - el número de serie, los 64 bits en hexadecimal, como `blkid`;
+  - en `media-protocol.rs`, el tipo `MEDIUM_NTFS`.
+- **Cómo lee**: un fichero de NTFS se lee con `Ntfs::read`, no por el camino de clusters de los
+  demás. Los datos residentes están dentro del registro, cuyos últimos bytes en el disco son los
+  *fixups*, y los comprimidos hay que descomprimirlos.
+
+**Cómo se probará** (la propuesta): `ONLY=D8` con una memoria NTFS. Hélix y Linux (`ntfs3`) muestran
+lo mismo de ella. En una máquina, un disco de verdad de Windows 11, con sus ficheros compactos.
+
+**Al construirlo** se probó en el anfitrión.
+- **Las imágenes** (`kernel/e3-images.sh`, en un contenedor de `helix-os-builder`, sin FUSE):
+  - las hacen el `mkntfs` y la libntfs-3g de Ubuntu (`kernel/e3-tools.txt`, con su SHA-256);
+  - libntfs-3g se llama desde Python con `ctypes` (`kernel/e3-fill.py`), sin compilador;
+  - son cuatro: clusters de 4 KiB, la misma en una partición MBR, clusters de 512 bytes y de
+    64 KiB (en esta, un bloque de índice es menor que un cluster, y sus VCN cuentan 512 bytes);
+  - ntfs-3g comprueba cada una (`ntfsfix -n`) y dice que están las partes difíciles (`ntfsinfo`):
+    un fichero comprimido, uno disperso y uno con lista de atributos.
+- **Lo que comprueban las pruebas**
+  (`target/fat-tests e3_`, 6 pruebas): cada fichero y cada carpeta de las cuatro contra lo que
+  libntfs-3g escribió, con modo, enlaces, tamaño, fecha y SHA-256. En ellas hay:
+  - ficheros dentro del registro y en clusters;
+  - uno disperso;
+  - una carpeta comprimida (una unidad que comprime, una que no y una de ceros);
+  - un fichero de 900 islas cuya lista de tramos necesita una lista de atributos;
+  - una carpeta de 3000 ficheros (un índice de más de un nivel);
+  - un nombre de 255 caracteres, un enlace duro, un enlace simbólico y un nombre DOS;
+  - los atributos de solo lectura y oculto;
+  - fechas de 1969 y de 2040.
+
+  Además, LZNT1 y las listas de tramos con vectores hechos a mano.
+- **Lo que salió al probar**: los enlaces simbólicos de libntfs-3g son de Interix, no puntos de
+  reanálisis, y el lector los mostraba como ficheros.
+
+El servidor y el núcleo compilan. Nada se ha arrancado.
+
+## C2 · Lo que los programas de Linux pedían y se les negaba (construida el 2026-12-11, antes de fijar su prueba)
+
+Cada llamada que la personalidad Linux no tiene da `ENOSYS`, y el núcleo lo dice la primera vez
+(«asked for … not in Hélix yet»). Los registros de los arranques anteriores dicen qué pedían los
+programas de verdad. Contando las veces y quién pedía cada llamada:
+- `mremap` (34): el `realloc` de la glibc y de musl con bloques grandes (Python, el quiosco,
+  `helix-install`).
+- `inotify_init1` (34): GLib, dbus-daemon y WebKit.
+- `sendfile` (31): el `cat` de BusyBox.
+- `pidfd_open` (20): GLib.
+- Los atributos extendidos (32): Wine y WebKit.
+- `capget` (10): dbus-daemon.
+- `name_to_handle_at` (8): Wine.
+- `times` (6): Wine.
+
+`rseq` y `clone3` las prueba la glibc, y con `ENOSYS` hace lo de antes. Las de 335 en adelante que
+salen 6 veces son `linux-check odd`, que las pide todas (N4.3).
+
+**Qué se hizo**, todo en la personalidad (`linux.rs`, `processes.rs`, `procfs.rs`, `sched.rs`,
+`memory.rs`):
+- **`mremap`**, como el de Linux 6.8:
+  - una región de `mmap` se hace más pequeña (se quita su final), más grande (en su sitio, si detrás
+    no hay nada; si no, en otro con `MREMAP_MAYMOVE`) o se mueve (`MREMAP_FIXED`; con
+    `MREMAP_DONTUNMAP` el sitio viejo sigue reservado y vacío);
+  - sus páginas se mueven, no se copian: cada entrada de la tabla pasa a su sitio nuevo
+    (`memory::move_page`), y las demás CPUs que corren ese espacio vacían su TLB antes de volver,
+    como en la mejora 13;
+  - solo crece la memoria anónima. Una región que mapea un fichero (la marca nueva `MAPS_FILE`)
+    tiene todas sus páginas desde `mmap`, y nada llenaría lo nuevo: `ENOMEM`, como cuando Linux no
+    puede, y el programa hace otra cosa (SQLite, por ejemplo);
+  - la del *framebuffer* no se mueve (`EINVAL`), porque las consolas saben dónde está;
+  - lo que no es una región de `mmap` (los segmentos del programa, el *break*, la pila) da `EFAULT`.
+- **`msync`**: no hay nada que escribir. Un mapeo compartido de la capa escribible son las páginas
+  del propio servidor; lo que llega al disco va con `fsync` (mejora 7). Comprueba lo que comprueba
+  Linux.
+- **El tiempo de CPU**, que no existía: `clock()` de la glibc daba el tiempo desde el arranque.
+  - Se cuenta como la contabilidad por tics de Linux: cada tic del temporizador de una CPU se apunta
+    al hilo que encontró corriendo, en el anillo 3 o en el núcleo (`sched::tick`, `Task::charge`).
+    Se apunta en el hilo y en su proceso, así que los hilos que terminaron siguen contando.
+  - `wait4` suma al padre el tiempo del hijo y el de los hijos que recogió el hijo, y da su
+    `rusage` (antes, ceros).
+  - Lo leen `times` (Wine), `getrusage` (con `ru_maxrss`, la memoria más alta vista),
+    `clock_gettime` y `clock_getres` de los relojes de CPU (2, 3, y los de otro proceso o hilo que
+    hacen `clock_getcpuclockid` y `pthread_getcpuclockid`) y `/proc/<pid>/stat` (utime, stime,
+    cutime y cstime).
+  - Con este modelo, el tiempo en el núcleo de una tarea de Linux sale casi siempre a cero: sus
+    llamadas corren con las interrupciones cerradas, y el tic no las ve.
+- **Los atributos extendidos** (las 12 llamadas): los sistemas de ficheros de Hélix no tienen,
+  como el `vfat` de Linux. Primero se mira el nombre y luego el fichero, como en Linux; después,
+  listarlos da una lista vacía y lo demás da `EOPNOTSUPP`. Con `ENOSYS`, el `shutil.copy2` de
+  Python fallaba, porque solo perdona `ENOTSUP`, `ENODATA` y `EINVAL`.
+- **`capget` y `capset`**: en Hélix nadie tiene capacidades (U1: no hay root), así que todo
+  conjunto está vacío, y ganar una da `EPERM`.
+- **`name_to_handle_at`**: `EOPNOTSUPP`, como un sistema de ficheros sin `export_operations`.
+  **`open_by_handle_at`**: `EPERM`, porque pide una capacidad que nadie tiene.
+
+**Lo que queda fuera**:
+- `inotify`: necesita que el servidor de ficheros avise de los cambios; es una pieza aparte. GLib
+  vigila sondeando si no lo tiene.
+- `sendfile`, `pidfd_open`, `clone3` y `rseq`: quien las pide sigue de otra forma con `ENOSYS`.
+- Las llamadas de 335 en adelante: N4.3 pide `ENOSYS` en todas las que Hélix no tiene, y
+  `linux-check odd` tendría que saber de cada una nueva.
+
+**Cómo se probará** (la propuesta): un modo de `linux-check` que comprueba `mremap` en Hélix y en
+Linux (`ONLY=BOTH PIECE=C2`) y compara las líneas «C2 ...»:
+- encoger, crecer en su sitio y moverse con los datos intactos;
+- `ENOMEM` sin `MREMAP_MAYMOVE`;
+- `EFAULT` fuera de una región y `EINVAL` con banderas malas;
+- un bucle de CPU que hace subir `times` y `getrusage`.
+
+Además, que los programas de los arranques del escritorio y de Wine dejen de decir que les faltan
+esas llamadas.
+
+**Al construirlo**: el núcleo compila, y clippy no dice nada del código nuevo. Nada se ha arrancado.
+
 ## G1 · Grupos de procesos, sesiones, y parar y reanudar
 
 Hoy cada proceso de Linux está solo: no hay grupos ni sesiones (`setpgid` da `ENOSYS`), `kill`
@@ -3152,6 +3991,79 @@ da `ESOCKTNOSUPPORT`, como en Linux (R1 daba `EINVAL`, que no es lo que da Linux
 uno de datagramas de `NETLINK_ROUTE` se abre. `AF_INET6` sigue dando `EAFNOSUPPORT`.
 
 No cuenta: falta su tanda.
+
+## W1 · El sonido de los programas de Windows (construida el 2026-12-11, antes de fijar su prueba)
+
+Un programa de Windows suena por Wine, y Wine suena por un driver suyo que habla con el sistema de
+sonido de Linux. El Wine 9.0 de Ubuntu 24.04 trae dos: `winealsa.drv`, que usa `alsa-lib` y el
+dispositivo directamente, y `winepulse.drv`, que usa `libpulse` y un servidor de PulseAudio. No trae
+`wineoss`. La pieza dice «por el servidor de D4»: el sonido de Wine se mezcla con el resto.
+Construida, como N20 y N21, antes de fijar su prueba (construir primero, integrar después): lo de
+abajo es el diseño y una propuesta de prueba, y nada se ha probado aún en una máquina.
+
+**Diseño**:
+- **`helix-sound` habla el protocolo nativo de PulseAudio**, el que habla `libpulse` (la de Ubuntu,
+  sin tocar). Es lo mismo que hace PipeWire en Linux, y vale para todo programa con `libpulse`, no
+  solo para Wine.
+  - Está escrito a partir de las fuentes de PulseAudio 16.1 (la versión de Ubuntu 24.04): el lado del
+    servidor de lo que pide `libpulse`, campo a campo, en la versión 32 del protocolo.
+  - Está en `kernel/helix-sound/src/pulse/`, código puro:
+    - `tagstruct.rs`: los valores de un paquete;
+    - `frame.rs`: las tramas del socket;
+    - `convert.rs`: el formato de cada flujo, al de la mezcla;
+    - `connection.rs`: un cliente y sus flujos.
+- **Por el mismo socket que D4**, `/tmp/helix/sound.sock`, y el mismo servicio bajo demanda. Una
+  conexión que no empieza por «HSND» ni por «HVOL» habla PulseAudio: sus cuatro primeros bytes son
+  la longitud de una trama, y ninguna es tan larga.
+- **Lo que hace**:
+  - Un sumidero, `helix`, a 48000 Hz, 16 bits y estéreo, con el volumen de S2: se ve y se cambia
+    también desde PulseAudio.
+  - Flujos de reproducción en cualquier formato de PCM: U8, S16, S24, S24_32, S32 y float32, en los
+    dos órdenes de bytes, a cualquier frecuencia (con interpolación lineal) y con cualquier número de
+    canales (uno a los dos lados; de más, los dos primeros).
+  - `REQUEST` según lo que el flujo tiene y su `tlength`. `STARTED` y `UNDERFLOW`. Pausa (*cork*),
+    vaciado, arranque forzado, prebúfer, `DRAIN`.
+  - La latencia: el índice de lectura (los bytes tomados) y lo que el dispositivo tiene sin sonar,
+    de lo que `libpulse` saca la hora que Wine le pide.
+- **Lo que no hace, y lo dice**:
+  - Grabar: no hay fuentes, y un flujo de grabación falla como sin ninguna.
+  - Memoria compartida: nunca la ofrece, así que el audio va en las tramas.
+  - Muestras subidas, módulos, tarjetas y mover flujos: a lo demás contesta `PA_ERR_NOTSUPPORTED`,
+    sin cerrar la conexión.
+- **Cómo llega un programa de la sesión**:
+  - Los sockets del sistema son de la cuenta 999 (L1), y `libpulse` se conecta a una ruta. Por eso
+    `helix-session`, como la persona, escucha donde `libpulse` busca por defecto,
+    `$XDG_RUNTIME_DIR/pulse/native`.
+  - Por cada cliente pide al gestor una conexión `sound`, como las de antes, y pasa los bytes en los
+    dos sentidos.
+  - Sin variables nuevas ni sockets abiertos a todos.
+- **El dispositivo** está abierto mientras algo suena. Un cliente de PulseAudio conectado pero en
+  pausa no lo retiene.
+- **En el disco**:
+  - `libpulse0`, `libasyncns0` y `libsndfile1` con sus códecs, en `kernel/apps/w1.txt`. El árbol del
+    escritorio ya tenía D-Bus, systemd, X11, xcb y AppArmor.
+  - De Wine, `winepulse.drv` y su mitad de Unix, `mmdevapi`, `winmm`, `msacm32`, `dsound`, XAudio2
+    2.7 a 2.9, X3DAudio, `avrt` y `ksuser`, en `kernel/w1-files.txt`, cada uno con su SHA-256.
+    Salen del paquete, no de trazar un programa como los de W2: la integración dirá si falta algo.
+
+**Cómo se probará** (la propuesta):
+- En QEMU, con `-audiodev wav`, como D4: un programa de Windows hace sonar una señal fija con
+  `waveOut` (un modo nuevo de `windows-check`), y otra con XAudio2. A la vez suena `helix-play`.
+- En el WAV están las dos señales, mezcladas, muestra a muestra después de pasar de float a 16
+  bits.
+- El mismo programa en el Wine de Ubuntu sobre el PulseAudio de Ubuntu, para comparar lo que oye
+  `libpulse`.
+
+**Al construirlo** (2026-12-11):
+- **El protocolo se prueba en el anfitrión** (`cargo test -p helix-sound --lib`, también en
+  `check.sh`) con un cliente que escribe y lee como `libpulse`, con el orden y las comprobaciones de
+  `context.c`, `introspect.c` y `stream.c`:
+  - el saludo;
+  - el servidor y su sumidero, como los lee `context_get_sink_info_callback`;
+  - un flujo en float como lo pide Wine, sonando, pidiendo más y quedándose sin nada;
+  - lo que no hace.
+- **`alsa.rs` lleva sus llamadas al sistema tras `cfg(target_arch = "x86_64")`**, para que la
+  biblioteca compile y se pruebe también en el Mac.
 
 ## B1 · Arrancar en el escritorio
 

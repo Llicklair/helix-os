@@ -32,6 +32,7 @@
 #   DISK=nvme ONLY=N11 RUNS=1 bash kernel/run.sh   the same, with the disk an NVMe controller (ampliacion.md, D1)
 #   DISK=ahci ONLY=N11 RUNS=1 bash kernel/run.sh   the same, with the disk a SATA one on AHCI (ampliacion.md, D6)
 #   NIC=e1000 ONLY=N15 RUNS=0 bash kernel/run.sh   kernel/n15.sh with Intel's e1000 instead of virtio-net (D2)
+#   NIC=rtl8139 ONLY=N15 RUNS=0 bash kernel/run.sh kernel/n15.sh with QEMU's RTL8139, whose driver is Linux's 8139cp.ko (N16, D4)
 #   ONLY=SYS RUNS=1 bash kernel/run.sh   a boot of the system: helix-launch started by the kernel (S1 and after)
 #   ONLY=N15 RUNS=0 bash kernel/run.sh   kernel/n15.sh alone, without the normal boots (N15_TIMEOUT=1800 s a boot)
 #   ONLY=D5 RUNS=0 bash kernel/run.sh    kernel/d5.sh alone: USB, keyboard and mouse, on Hélix and Linux (ampliacion.md, D5)
@@ -47,6 +48,15 @@
 #   ONLY=S2 RUNS=0 bash kernel/run.sh    kernel/s2.sh alone: the system settings, sound, clock, power, About (ampliacion.md, S2)
 #   ONLY=B1 RUNS=0 bash kernel/run.sh    kernel/b1.sh alone: the system boot, into the greeter, the console behind (ampliacion.md, B1)
 #   ONLY=L1 RUNS=0 bash kernel/run.sh    kernel/l1.sh alone: the greeter and each person's session (ampliacion.md, L1)
+#   ONLY=N14 RUNS=0 bash kernel/run.sh   kernel/n14.sh alone: the person's boot learns, keeps it, and the next boot watches with it (nucleo.md, N14)
+#   ONLY=N141 RUNS=0 bash kernel/run.sh  kernel/n141.py alone: the image a person boots, read by the host (nucleo.md, N14.1): no Linux
+#                                     kernel, no account with a password, no test file; run twice, the second says whether it is the same bytes
+#   ONLY=N16 RUNS=0 bash kernel/run.sh   kernel/n16.sh alone: Ubuntu's 8139cp.ko, untouched, run by linuxkpi with QEMU's RTL8139 (nucleo.md, N16)
+#   ONLY=N17 RUNS=0 bash kernel/run.sh   kernel/n17.sh alone: virtio-win's netkvm.sys, untouched, run by ndiskpi with QEMU's virtio-net (nucleo.md, N17)
+#   NIC=netkvm ONLY=N15 RUNS=0 bash kernel/run.sh  kernel/n15.sh with Hélix's virtio-net run by NetKVM (N17, W4)
+#   ONLY=N18 RUNS=0 bash kernel/run.sh   kernel/n18.sh: the unification, the RTL8139 with 8139cp.ko and the virtio-net with NetKVM at once, wget and curl.exe through them (nucleo.md, N18)
+#   ONLY=N147 RUNS=0 bash kernel/run.sh  kernel/n147.sh alone: «Instalar Hélix» from the person's session, and the installed disk booting alone
+#                                     (nucleo.md, N14.7; it makes out/helix.img itself, N147_TIMEOUT=5400 s a boot)
 #   ONLY=U2 RUNS=0 bash kernel/run.sh    kernel/u2.sh alone: passwords and new accounts (ampliacion.md, U2)
 #   ONLY=F1 RUNS=0 bash kernel/run.sh    kernel/f1.sh alone: F1.2, F1.3 and T1.3, the person s files and terminal, two boots (ampliacion.md, F1)
 #   ONLY=I1 RUNS=0 bash kernel/run.sh    kernel/i1.sh alone: the installer, to an empty disk, and a boot from it (ampliacion.md, I1)
@@ -65,22 +75,29 @@
 #   ONLY=K1 RUNS=0 bash kernel/run.sh    kernel/k1.sh alone: helix-term on the screen, QMP as the person (ampliacion.md, K1)
 #   ONLY=E1 RUNS=0 bash kernel/run.sh    kernel/e1.sh alone: powering off and rebooting (ampliacion.md, E1)
 #   ONLY=Z1 RUNS=0 bash kernel/run.sh    kernel/z1.sh alone: the light desktop, Hélix and Linux, and L1 for Z1.2 (Z1_L1=0 leaves it out; ampliacion.md, Z1)
+#   ONLY=M14 RUNS=0 bash kernel/run.sh   kernel/m14.sh alone: the internal disks, only read, and the stick (docs/nucleo.md, mejora 14)
 #   bash kernel/run.sh        RUNS=1 bash kernel/run.sh        M7_ONLY=1 bash kernel/run.sh        M8_ONLY=1 bash kernel/run.sh
 set -euo pipefail
 # On an ARM machine (an Apple Silicon Mac, AGENTS.md), the images are amd64: they install x86
 # packages and run x86 programs, by Rosetta.
 case "$(uname -m)" in arm64 | aarch64) export DOCKER_DEFAULT_PLATFORM="${DOCKER_DEFAULT_PLATFORM:-linux/amd64}" ;; esac
-# A pinned package of Ubuntu: from the archive or, once an update took that version out of the
-# archive's pool, from Launchpad, which keeps every file Ubuntu published. The SHA-256 is checked
-# after, as always: the same bytes either way.
+# A pinned package of Ubuntu: from the archive (MIRROR, as in os/build.sh: a mirror near the
+# development machine is much faster) or, once an update took that version out of the archive's
+# pool, from Launchpad, which keeps every file Ubuntu published. The SHA-256 is checked after, as
+# always: the same bytes either way.
 fetch_deb() {
-  curl -fsSL -o "$1" "http://archive.ubuntu.com/ubuntu/$2" && return
+  curl -fsL --connect-timeout 20 --retry 2 -o "$1" "${MIRROR:-http://archive.ubuntu.com/ubuntu}/$2" && return
   rm -f "$1"
-  curl -fsSL -o "$1" "https://launchpad.net/ubuntu/+archive/primary/+files/$(basename "$2")"
+  curl -fsSL --connect-timeout 20 --retry 2 -o "$1" "https://launchpad.net/ubuntu/+archive/primary/+files/$(basename "$2")"
 }
 cd "$(dirname "$0")"
 HERE=$(pwd -W 2> /dev/null || pwd)
 RUNS=${RUNS:-3}
+# N14.7 (kernel/n147.sh) boots the image a person boots, so it is made whatever IMAGE says; and
+# N14.1 (kernel/n141.py) reads it. Its SHA-256 is kept by the commit it was made from, for the
+# second time it is made from the same one (with changes not committed, it says so in the name).
+[ "${ONLY:-}" = N147 ] || [ "${ONLY:-}" = N141 ] && IMAGE=1
+N141_FIRST=n141-$(git rev-parse --short HEAD 2> /dev/null || echo unknown)$(git diff --quiet HEAD 2> /dev/null || echo -changed).sha256
 # Mejora 7 alone (the chain of kernel/m7.sh), without the normal boots or Linux: for working on it.
 # And mejora 8 alone, the same (kernel/m8.sh).
 M7_ONLY=${M7_ONLY:-0}
@@ -101,6 +118,11 @@ LIBSSL_DEB_SHA256=219f43b1cd836a4da550938db5fda93160d269d39a4edcf1f1ce698a470db7
 echo "[kernel] build"
 # The user programs first (hito N2): for the lower half, so not with the kernel's code model.
 RUSTFLAGS="-C relocation-model=static" cargo build -q --release -p helix-user --target x86_64-unknown-none --target-dir target/user
+# Hito N16: linuxkpi, the program that runs a driver of Linux (GPL-2.0-only, its own crate).
+RUSTFLAGS="-C relocation-model=static" cargo build -q --release -p linuxkpi --features ring3 --target x86_64-unknown-none --target-dir target/user
+cp target/user/x86_64-unknown-none/release/linuxkpi out/linuxkpi
+# Hito N17: ndiskpi, the program that runs a driver of Windows (a program of helix-user).
+cp target/user/x86_64-unknown-none/release/ndiskpi out/ndiskpi
 # Linux's side of N2.6: a static program that is the whole of a Linux system's userspace.
 # And linux-check, the Linux program of N4.2, the same file on both.
 cargo build -q --release -p linux-bench -p linux-check -p helix-launch -p helix-api -p helix-display -p helix-sound -p helix-term -p helix-time -p helix-session -p helix-install -p helix-get --target x86_64-unknown-linux-musl
@@ -117,6 +139,16 @@ cp target/x86_64-unknown-linux-musl/release/helix-session target/x86_64-unknown-
 cp target/x86_64-unknown-linux-musl/release/helix-get out/
 # ampliacion.md, S2: the commit the disk is made from, for «Acerca de» (/etc/helix/version).
 git rev-parse --short HEAD > out/version 2> /dev/null || echo unknown > out/version
+# docs/nucleo.md, N19: the release, a number that only grows (/etc/helix/release): what the slots
+# of an installed disk keep, and helix-update compares. HELIX_RELEASE=N makes another (N19's test).
+echo "${HELIX_RELEASE:-1}" > out/release
+# docs/nucleo.md, N20: with HELIX_KEYS (a folder made by os/keys.sh, outside the repository), the
+# person's public keys go on the sealed disk (/etc/helix/keys, for helix-update), and kernel/sign.sh
+# signs the loader and the kernel with db. Only the public keys are copied here.
+rm -rf out/keys
+if [ -n "${HELIX_KEYS:-}" ]; then
+  mkdir -p out/keys && cp "$HELIX_KEYS/update.pem" "$HELIX_KEYS/db.crt" out/keys/ || exit 1
+fi
 cp target/x86_64-unknown-linux-musl/release/helix-term out/
 cp target/x86_64-unknown-linux-musl/release/linux-check out/esp/HELIX/PROGRAMS/linux-check
 if [ ! -f "out/busybox/$BUSYBOX_DEB" ]; then
@@ -172,6 +204,68 @@ if [ "${ONLY:-}" = D4 ] || [ "${ONLY:-}" = H1 ] || [ "${ONLY:-}" = D8 ]; then
   mkdir -p out/sound
   [ -f "out/sound/$SOUND_DEB" ] || fetch_deb "out/sound/$SOUND_DEB" "pool/main/l/linux/$SOUND_DEB"
   echo "$SOUND_DEB_SHA256  out/sound/$SOUND_DEB" | sha256sum -c --quiet -
+fi
+# Hito N16: Ubuntu's 8139cp.ko, untouched, is in linux-modules (39 MB), only for the boot of a
+# driver of Linux, kernel/n16.sh; the disk carries it then (tests_n16.rs checks its SHA-256).
+N16_DEB=linux-modules-6.8.0-155-generic_6.8.0-155.155_amd64.deb
+N16_DEB_SHA256=724188657b98fa17f6d7119d19bacdc51128865e01434a7578255f8a92d0fee8
+# N16, D4 and D7: the Linux that is the yardstick runs the same kernel the module is for, so that
+# both machines have the same 8139cp.ko (kernel/n15.sh with NIC=rtl8139).
+N16_IMAGE_DEB=linux-image-unsigned-6.8.0-155-generic_6.8.0-155.155_amd64.deb
+N16_IMAGE_DEB_SHA256=37142e8a90eeaca30d0b1c8ffe53ea6996be0d676772e9b618da7a4adb18262f
+# N17, W4: with NIC=netkvm, the Linux of the yardstick is the same kernel (its virtio_net is built in).
+# N18: both drivers at once, so the module too.
+if [ "${ONLY:-}" = N16 ] || [ "${ONLY:-}" = N18 ] || [ "${NIC:-}" = rtl8139 ] || [ "${NIC:-}" = netkvm ]; then
+  mkdir -p out/n16
+  [ -f "out/n16/$N16_DEB" ] || fetch_deb "out/n16/$N16_DEB" "pool/main/l/linux/$N16_DEB"
+  echo "$N16_DEB_SHA256  out/n16/$N16_DEB" | sha256sum -c --quiet - || exit 1
+  if [ "${NIC:-}" = rtl8139 ] || [ "${NIC:-}" = netkvm ] || [ "${ONLY:-}" = N18 ]; then
+    [ -f "out/n16/$N16_IMAGE_DEB" ] || fetch_deb "out/n16/$N16_IMAGE_DEB" "pool/main/l/linux/$N16_IMAGE_DEB"
+    echo "$N16_IMAGE_DEB_SHA256  out/n16/$N16_IMAGE_DEB" | sha256sum -c --quiet - || exit 1
+  fi
+fi
+# Hito N17: virtio-win's netkvm.sys for Windows 10 on x86-64, untouched, only for the boots that
+# run QEMU's virtio-net with it (kernel/n17.sh, and kernel/n15.sh with NIC=netkvm); the disk carries
+# it then (tests_n17.rs checks its SHA-256). It is the same file in the guest tools' MSI (4.9 MB)
+# as in the ISO (877 MB), so the MSI is what is fetched; its CAB is read with msitools and
+# cabextract in a container of Ubuntu, once.
+N17_MSI=virtio-win-gt-x64.msi
+N17_MSI_URL=https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.302-1/$N17_MSI
+N17_MSI_SHA256=4f4388468a7ac5286bd1f1924ef02e7281a60a600390a7cfcfd55809efc0889f
+N17_SYS_SHA256=d97f7017244cb73017dabfbd1a9648ecc8dc539da7312a31469a299ad6c39316
+if [ "${ONLY:-}" = N17 ] || [ "${ONLY:-}" = N18 ] || [ "${NIC:-}" = netkvm ]; then
+  mkdir -p out/n17
+  if [ ! -f out/n17/netkvm.sys ]; then
+    [ -f "out/n17/$N17_MSI" ] || curl -fsSL --connect-timeout 20 --retry 2 -o "out/n17/$N17_MSI" "$N17_MSI_URL"
+    echo "$N17_MSI_SHA256  out/n17/$N17_MSI" | sha256sum -c --quiet - || exit 1
+    MSYS_NO_PATHCONV=1 docker run --rm --platform linux/amd64 -v "$HERE/out/n17:/n" ubuntu:24.04 bash -c '
+      set -e
+      apt-get update -qq > /dev/null
+      apt-get install -y -qq msitools cabextract > /dev/null
+      cd /tmp
+      for s in $(msiinfo streams /n/virtio-win-gt-x64.msi | grep -i cab); do
+        msiinfo extract /n/virtio-win-gt-x64.msi "$s" > "$s"
+        cabextract -q -F FILE_netkvm_w10_amd64.sys -d c "$s" || true
+      done
+      cp c/FILE_netkvm_w10_amd64.sys /n/netkvm.sys'
+  fi
+  echo "$N17_SYS_SHA256  out/n17/netkvm.sys" | sha256sum -c --quiet - || exit 1
+fi
+# Hito N18: curl.exe for Windows, curl.se's build, untouched: the program of Windows of the
+# unification (the same program Windows 10 carries in System32). Its zip, fixed with its SHA-256,
+# and the program in it with its own; the disk carries it only for kernel/n18.sh.
+N18_CURL_ZIP=curl-8.24.0_1-win64-mingw.zip
+N18_CURL_URL=https://curl.se/windows/dl-8.24.0_1/$N18_CURL_ZIP
+N18_CURL_ZIP_SHA256=12ebcfb9d525207a0857bebbaa06e7d5864cce0c862ea8b26aaa58ee70698d4a
+N18_CURL_SHA256=e89ae4f459552197bef2d1b15f310b4e844a05de01a7eaacb9fc9ceea123c83b
+if [ "${ONLY:-}" = N18 ]; then
+  mkdir -p out/n18
+  if [ ! -f out/n18/curl.exe ]; then
+    [ -f "out/n18/$N18_CURL_ZIP" ] || curl -fsSL --connect-timeout 20 --retry 2 -o "out/n18/$N18_CURL_ZIP" "$N18_CURL_URL"
+    echo "$N18_CURL_ZIP_SHA256  out/n18/$N18_CURL_ZIP" | sha256sum -c --quiet - || exit 1
+    unzip -p "out/n18/$N18_CURL_ZIP" curl-8.24.0_1-win64-mingw/bin/curl.exe > out/n18/curl.exe
+  fi
+  echo "$N18_CURL_SHA256  out/n18/curl.exe" | sha256sum -c --quiet - || exit 1
 fi
 # ampliacion.md, H1: aplay of Ubuntu for the Linux side of kernel/h1.sh (snd-hda-intel is in the
 # same linux-modules-extra package as virtio_snd).
@@ -242,7 +336,8 @@ EOF
 docker build -q -t helix-os-builder -f ../os/Dockerfile.builder ../os > /dev/null
 # The disk first (hito N11): the kernel carries its seal.
 MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA256="$BUSYBOX_SHA256" \
-  -e LIBC_DEB="$LIBC_DEB" -e COREUTILS_DEB="$COREUTILS_DEB" -e LIBSSL_DEB="$LIBSSL_DEB" \
+  -e LIBC_DEB="$LIBC_DEB" -e COREUTILS_DEB="$COREUTILS_DEB" -e LIBSSL_DEB="$LIBSSL_DEB" -e IMAGE="${IMAGE:-0}" \
+  -e N16_DEB="$N16_DEB" -e ONLY="${ONLY:-}" -e NIC="${NIC:-virtio}" -e HELIX_BROKEN="${HELIX_BROKEN:-}" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" helix-os-builder bash -c '
   set -o pipefail
   dpkg-deb --fsys-tarfile "/out/busybox/$BUSYBOX_DEB" | tar -xO ./usr/bin/busybox > /out/esp/HELIX/PROGRAMS/busybox
@@ -260,6 +355,10 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   done < /out/packages/files.txt
   # Hito N8: linux-check, the same file as on the boot partition, on the disk too.
   files+=(--file /usr/bin/linux-check=/out/esp/HELIX/PROGRAMS/linux-check)
+  # docs/nucleo.md, N20: the public keys of the person, for helix-update (only with HELIX_KEYS).
+  if [ -f /out/keys/update.pem ]; then
+    files+=(--file /etc/helix/keys/update.pem=/out/keys/update.pem --file /etc/helix/keys/db.crt=/out/keys/db.crt)
+  fi
   # Hito N9: the BusyBox of N4, the same file, at /usr/bin/busybox, and /bin/sh a link to it; and
   # linux-check-wx, linux-check by another name.
   files+=(--file /usr/bin/busybox=/out/esp/HELIX/PROGRAMS/busybox --link /bin/sh=/usr/bin/busybox)
@@ -293,11 +392,19 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
     mkdir -p "/out/n12-root$(dirname "$f")" && cp "/tmp/pk/$from" "/out/n12-root$f" || exit 1
   done
   mkdir -p /out/n12-root/usr/bin /out/n12-root/usr/share/helix
-  cp /out/helix-display /out/esp/HELIX/PROGRAMS/linux-check /out/esp/HELIX/PROGRAMS/busybox /out/n12-root/usr/bin/
+  # Programs, whatever mode their copy on the boot partition has (644 on the Mac, where Docker shows
+  # a file as it is; on Windows every file looked executable): without it the init of N12 and N13
+  # cannot run BusyBox, and Linux says "No working init found".
+  install -m 755 /out/helix-display /out/esp/HELIX/PROGRAMS/linux-check /out/esp/HELIX/PROGRAMS/busybox /out/n12-root/usr/bin/
   cp /k/n12-steps.sh /out/n12-root/usr/share/helix/
   mkdir -p /out/n12-root/usr/share/X11/xkb && cp /k/xkb-note.txt /out/n12-root/usr/share/X11/xkb/README.helix
   # Mejora 9: the service manager, and its services.
-  files+=(--file /usr/bin/helix-launch=/out/helix-launch --text /etc/helix/services=/k/services.txt)
+  # N14.1 (IMAGE=1): the image a person boots has none of the services of the tests (services-person.txt).
+  services=/k/services.txt
+  [ "$IMAGE" = 1 ] && services=/k/services-person.txt
+  files+=(--file /usr/bin/helix-launch=/out/helix-launch --text /etc/helix/services=$services)
+  # N14: the law of the boot a person uses, read by the kernel before the first service (startup.rs).
+  files+=(--text /etc/helix/law=/k/law.txt)
   # ampliacion.md, S1: helix-launchctl, and the services of /etc/helix/services.d.
   files+=(--file /usr/bin/helix-launchctl=/out/helix-launchctl)
   # A2 and M1: the API of the system, and its MCP server.
@@ -306,19 +413,55 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   files+=(--file /usr/bin/helix-sound=/out/helix-sound --file /usr/bin/helix-play=/out/helix-play)
   # ampliacion.md, S2: the volume, the clock by the network, the version, and the check of R2 and S2.
   files+=(--file /usr/bin/helix-volume=/out/helix-volume --file /usr/bin/helix-time=/out/helix-time)
-  files+=(--text /etc/helix/version=/out/version --text /usr/share/helix/settings-check.py=/k/settings-check.py)
+  files+=(--text /etc/helix/version=/out/version --text /etc/helix/release=/out/release --text /usr/share/helix/settings-check.py=/k/settings-check.py)
   # K1: the terminal on the screen.
   files+=(--file /usr/bin/helix-term=/out/helix-term)
   # Not a test: the desktop for a person (kernel/desktop.sh, kernel/preview.sh).
   files+=(--text /usr/share/helix/desktop.sh=/k/desktop.sh)
   # ampliacion.md, B1 and L1: the system boot starts the desktop (desktop.d) and helix-session.
   files+=(--file /usr/bin/helix-session=/out/helix-session)
+  # Hito N16: linuxkpi, and with ONLY=N16 the driver of Linux it runs, out of its package untouched.
+  files+=(--file /usr/lib/helix/linuxkpi=/out/linuxkpi)
+  if [ -f "/out/n16/$N16_DEB" ]; then
+    dpkg-deb --fsys-tarfile "/out/n16/$N16_DEB" \
+      | tar -xO ./lib/modules/6.8.0-155-generic/kernel/drivers/net/ethernet/realtek/8139cp.ko.zst | zstd -dc > /tmp/8139cp.ko || exit 1
+    files+=(--file /usr/lib/helix/linux/8139cp.ko=/tmp/8139cp.ko)
+    # D2: the same module with one name it asks for changed (jiffies, the clock of Linux: jiffiez),
+    # which linuxkpi must refuse to load.
+    python3 -c "import sys; d = open(sys.argv[1], \"rb\").read(); assert d.count(b\"\\0jiffies\\0\") == 1; open(sys.argv[2], \"wb\").write(d.replace(b\"\\0jiffies\\0\", b\"\\0jiffiez\\0\"))" /tmp/8139cp.ko /tmp/8139cp-changed.ko || exit 1
+    files+=(--file /usr/lib/helix/linux/8139cp-changed.ko=/tmp/8139cp-changed.ko)
+  fi
+  # Hito N17: ndiskpi, and with ONLY=N17 or NIC=netkvm the driver of Windows it runs, untouched.
+  files+=(--file /usr/lib/helix/ndiskpi=/out/ndiskpi)
+  if [ -f /out/n17/netkvm.sys ] && { [ "$ONLY" = N17 ] || [ "$ONLY" = N18 ] || [ "$NIC" = netkvm ]; }; then
+    files+=(--file /usr/lib/helix/windows/netkvm.sys=/out/n17/netkvm.sys)
+    # W2: the same driver with the name of one function it imports changed (NdisMSleep, which
+    # NDIS gives: NdisMSleeq), which ndiskpi must refuse to load.
+    python3 -c "import sys; d = open(sys.argv[1], \"rb\").read(); assert d.count(b\"NdisMSleep\\0\") == 1; open(sys.argv[2], \"wb\").write(d.replace(b\"NdisMSleep\\0\", b\"NdisMSleeq\\0\"))" /out/n17/netkvm.sys /tmp/netkvm-changed.sys || exit 1
+    files+=(--file /usr/lib/helix/windows/netkvm-changed.sys=/tmp/netkvm-changed.sys)
+  fi
+  # Hito N18: curl.exe and the steps of the unification.
+  if [ "$ONLY" = N18 ] && [ -f /out/n18/curl.exe ]; then
+    files+=(--file /usr/share/helix/n18/curl.exe=/out/n18/curl.exe --text /usr/share/helix/n18-steps.sh=/k/n18-steps.sh)
+  fi
   # ampliacion.md, I1: the installer (its service is in services.d).
-  files+=(--file /usr/bin/helix-install=/out/helix-install)
+  files+=(--file /usr/bin/helix-install=/out/helix-install --link /usr/bin/helix-update=/usr/bin/helix-install)
   # ampliacion.md, A3: helix-get and the system s sources of packages (Ubuntu 24.04, signed).
   files+=(--file /usr/bin/helix-get=/out/helix-get --text /etc/helix/get/sources=/k/helix-get/sources)
-  for f in /k/desktop.d/*; do files+=(--text "/etc/helix/desktop.d/$(basename "$f")=$f"); done
-  for f in /k/services.d/*; do files+=(--text "/etc/helix/services.d/$(basename "$f")=$f"); done
+  # docs/nucleo.md, N19: HELIX_BROKEN=screen makes a version whose screen service runs a program
+  # that is not there: it boots, and its login screen never comes (the version that has to fail).
+  for f in /k/desktop.d/*; do
+    name=$(basename "$f")
+    if [ "$HELIX_BROKEN" = screen ] && [ "$name" = escritorio ]; then
+      sed "s|/usr/bin/helix-display\$|/usr/bin/helix-display-not-here|" "$f" > /tmp/escritorio-broken
+      f=/tmp/escritorio-broken
+    fi
+    files+=(--text "/etc/helix/desktop.d/$name=$f")
+  done
+  for f in /k/services.d/*; do
+    [ "$IMAGE" = 1 ] && [ "$(basename "$f")" = pruebas ] && continue
+    files+=(--text "/etc/helix/services.d/$(basename "$f")=$f")
+  done
   # Mejora 10: the profiles, and caja, linux-check by another name, with one.
   files+=(--file /usr/bin/caja=/out/esp/HELIX/PROGRAMS/linux-check --text /etc/helix/profiles=/k/profiles.txt)
   # Hito N10: Wine and its prefix, and the Windows programs and their folder (kernel/wine-tree.sh).
@@ -333,6 +476,12 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   rm -rf /out/n13-root && cp -a /tmp/n13 /out/n13-root \
     && tar -C /out/n12-root -cf - . | tar -C /out/n13-root -xf - --keep-directory-symlink \
     && cp /tmp/wine/etc/passwd /tmp/wine/etc/group /out/n13-root/etc/ || exit 1
+  # N14.1 (IMAGE=1): the image a person boots has no account with a known password, only the
+  # system s own; its first boot makes the first person (N14.2).
+  if [ "$IMAGE" = 1 ]; then
+    python3 /k/accounts.py --system-only /tmp/wine/etc && cp /tmp/wine/etc/passwd /tmp/wine/etc/group /out/n13-root/etc/ || exit 1
+    echo "[kernel] the image: only the system s account"
+  fi
   # Hito N15: the tree of the network test (kernel/n15-tree.sh): Python, BusyBox, the steps, what
   # httpd serves and the names, on the disk only, as for N13. Its Linux (kernel/n15.sh) gets the
   # same tree.
@@ -356,13 +505,23 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
 '
 # The kernel, with the disk's seal, and its loader; and both without a seal, for mejora 7's
 # chain, whose disk changes in every boot.
+# docs/nucleo.md, N21: and with the SHA-256 of the helix-install the installer copies to the boot
+# partition, the only one the rescue runs.
+HELIX_RESCUE_SHA256=$(sha256sum < out/helix-install | cut -d" " -f1) \
 HELIX_SEAL=$(cat out/disk.seal) HELIX_USER_DIR="$HERE/target/user/x86_64-unknown-none/release" \
   cargo build -q --release -p helix-kernel --target x86_64-unknown-none ${TRACE:+--features trace}
 HELIX_KERNEL_ELF="$HERE/target/x86_64-unknown-none/release/helix-kernel" \
   cargo build -q --release -p helix-boot --target x86_64-unknown-uefi
 cp target/x86_64-unknown-uefi/release/helix-boot.efi out/esp/EFI/BOOT/BOOTX64.EFI
-# ampliacion.md, I1: the medium's own loader, for the installer to copy (/dev/helix/loader).
+# ampliacion.md, I1: the medium's own loader, for the installer to copy (/dev/helix/loader); N19: and
+# its kernel by itself, for slot A of the disk it installs (/dev/helix/kernel).
 cp out/esp/EFI/BOOT/BOOTX64.EFI out/esp/HELIX/PROGRAMS/BOOTX64.EFI
+cp target/x86_64-unknown-none/release/helix-kernel out/kernel.elf
+cp out/kernel.elf out/esp/HELIX/PROGRAMS/KERNEL
+# docs/nucleo.md, N20: the loader and the kernel, signed with the person's db key.
+if [ -n "${HELIX_KEYS:-}" ]; then
+  bash sign.sh "$HELIX_KEYS" || exit 1
+fi
 echo "[kernel] kernel $(wc -c < target/x86_64-unknown-none/release/helix-kernel) bytes, loader with it inside $(wc -c < out/esp/EFI/BOOT/BOOTX64.EFI) bytes, with the seal $(cat out/disk.seal)"
 HELIX_USER_DIR="$HERE/target/user/x86_64-unknown-none/release" \
   cargo build -q --release -p helix-kernel --target x86_64-unknown-none --target-dir target/unsealed
@@ -370,12 +529,26 @@ HELIX_KERNEL_ELF="$HERE/target/unsealed/x86_64-unknown-none/release/helix-kernel
   cargo build -q --release -p helix-boot --target x86_64-unknown-uefi --target-dir target/unsealed
 mkdir -p out/unsealed
 cp target/unsealed/x86_64-unknown-uefi/release/helix-boot.efi out/unsealed/BOOTX64.EFI
+# N14.1 (IMAGE=1): the image a person boots, out/helix.img: a GPT with the boot partition (the loader
+# with the sealed kernel inside, and system.boot), the sealed disk and an empty data volume, made by
+# the installer's own code with nobody on it and a fixed seed (the same bytes every time). Its boot
+# partition carries its own loader in \HELIX\PROGRAMS too, as the test medium does: /dev/helix/loader,
+# what «Instalar Hélix» copies to the new disk (N14.7).
+if [ "${IMAGE:-0}" = 1 ]; then
+  rm -f out/helix.img
+  MSYS_NO_PATHCONV=1 docker run --rm -v "$HERE/out:/out" helix-os-builder \
+    /out/helix-install --image /out/helix.img --size $((2 << 30)) --system-image /out/disk.img \
+      --loader /out/esp/EFI/BOOT/BOOTX64.EFI --kernel /out/kernel.elf --release "$(cat out/release)" --no-person --seed 14 \
+      --boot-file BOOTX64.EFI=/out/esp/EFI/BOOT/BOOTX64.EFI --boot-file KERNEL=/out/kernel.elf \
+      | grep -v "^I1 \(system\|verify\) " || exit 1
+  echo "[kernel] the image: out/helix.img, SHA-256 $(sha256sum < out/helix.img | cut -d" " -f1)"
+fi
 
 status=0
 # The preview (kernel/preview.sh): its page, on this machine only, and a name to stop it by.
 PREVIEW=()
 [ "${ONLY:-}" = PREVIEW ] && PREVIEW=(--name helix-os-preview -p 127.0.0.1:8080:8080)
-MSYS_NO_PATHCONV=1 docker run --rm "${PREVIEW[@]}" -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D7_TIMEOUT="${D7_TIMEOUT:-1800}" -e D6_TIMEOUT="${D6_TIMEOUT:-1800}" -e D8_TIMEOUT="${D8_TIMEOUT:-1800}" -e V1_TIMEOUT="${V1_TIMEOUT:-1800}" -e U1_TIMEOUT="${U1_TIMEOUT:-1800}" -e A1_TIMEOUT="${A1_TIMEOUT:-1800}" -e A3_TIMEOUT="${A3_TIMEOUT:-3600}" -e R1_TIMEOUT="${R1_TIMEOUT:-1800}" -e R2_TIMEOUT="${R2_TIMEOUT:-1800}" -e S2_TIMEOUT="${S2_TIMEOUT:-1800}" -e B1_TIMEOUT="${B1_TIMEOUT:-3600}" -e L1_TIMEOUT="${L1_TIMEOUT:-7200}" -e U2_TIMEOUT="${U2_TIMEOUT:-7200}" -e F1_TIMEOUT="${F1_TIMEOUT:-7200}" -e I1_TIMEOUT="${I1_TIMEOUT:-3600}" -e C1_TIMEOUT="${C1_TIMEOUT:-7200}" -e C1_HELIX_ONLY="${C1_HELIX_ONLY:-0}" -e O1_TIMEOUT="${O1_TIMEOUT:-7200}" -e O1_HELIX_ONLY="${O1_HELIX_ONLY:-0}" -e O1_LINUX_ONLY="${O1_LINUX_ONLY:-0}" -e O1_MEMORY="${O1_MEMORY:-2048}" -e X1_TIMEOUT="${X1_TIMEOUT:-7200}" -e X1_HELIX_ONLY="${X1_HELIX_ONLY:-0}" -e PREVIEW_MODE="${PREVIEW_MODE:-system}" -e D5_TRACE="${D5_TRACE:-0}" -e D4_TIMEOUT="${D4_TIMEOUT:-1800}" -e H1_TIMEOUT="${H1_TIMEOUT:-1800}" -e P1_TIMEOUT="${P1_TIMEOUT:-1800}" -e PIECE="${PIECE:-}" -e RUN="${RUN:-}" -e K1_TIMEOUT="${K1_TIMEOUT:-1800}" -e E1_TIMEOUT="${E1_TIMEOUT:-1800}" -e W2_TIMEOUT="${W2_TIMEOUT:-7200}" -e W2_HELIX_ONLY="${W2_HELIX_ONLY:-0}" -e J1_TIMEOUT="${J1_TIMEOUT:-7200}" -e J1_HELIX_ONLY="${J1_HELIX_ONLY:-0}" -e SOUND_DEB="$SOUND_DEB" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
+MSYS_NO_PATHCONV=1 docker run --rm ${PREVIEW[@]+"${PREVIEW[@]}"} -e RUNS="$RUNS" -e BOOT_TIMEOUT="${BOOT_TIMEOUT:-3600}" -e DISK="${DISK:-virtio}" -e NIC="${NIC:-virtio}" -e ONLY="${ONLY:-}" -e IMAGE="${IMAGE:-0}" -e N13_HELIX_ONLY="${N13_HELIX_ONLY:-0}" -e N13_TIMEOUT="${N13_TIMEOUT:-7200}" -e N15_TIMEOUT="${N15_TIMEOUT:-1800}" -e D5_TIMEOUT="${D5_TIMEOUT:-1800}" -e D7_TIMEOUT="${D7_TIMEOUT:-1800}" -e D6_TIMEOUT="${D6_TIMEOUT:-1800}" -e D8_TIMEOUT="${D8_TIMEOUT:-1800}" -e V1_TIMEOUT="${V1_TIMEOUT:-1800}" -e U1_TIMEOUT="${U1_TIMEOUT:-1800}" -e A1_TIMEOUT="${A1_TIMEOUT:-1800}" -e A3_TIMEOUT="${A3_TIMEOUT:-3600}" -e R1_TIMEOUT="${R1_TIMEOUT:-1800}" -e R2_TIMEOUT="${R2_TIMEOUT:-1800}" -e S2_TIMEOUT="${S2_TIMEOUT:-1800}" -e B1_TIMEOUT="${B1_TIMEOUT:-3600}" -e L1_TIMEOUT="${L1_TIMEOUT:-7200}" -e U2_TIMEOUT="${U2_TIMEOUT:-7200}" -e F1_TIMEOUT="${F1_TIMEOUT:-7200}" -e I1_TIMEOUT="${I1_TIMEOUT:-3600}" -e N147_TIMEOUT="${N147_TIMEOUT:-5400}" -e N16_TIMEOUT="${N16_TIMEOUT:-1800}" -e N16_DEB="$N16_DEB" -e N16_IMAGE_DEB="$N16_IMAGE_DEB" -e N141_FIRST="$N141_FIRST" -e C1_TIMEOUT="${C1_TIMEOUT:-7200}" -e C1_HELIX_ONLY="${C1_HELIX_ONLY:-0}" -e O1_TIMEOUT="${O1_TIMEOUT:-7200}" -e O1_HELIX_ONLY="${O1_HELIX_ONLY:-0}" -e O1_LINUX_ONLY="${O1_LINUX_ONLY:-0}" -e O1_MEMORY="${O1_MEMORY:-2048}" -e X1_TIMEOUT="${X1_TIMEOUT:-7200}" -e X1_HELIX_ONLY="${X1_HELIX_ONLY:-0}" -e PREVIEW_MODE="${PREVIEW_MODE:-system}" -e D5_TRACE="${D5_TRACE:-0}" -e D4_TIMEOUT="${D4_TIMEOUT:-1800}" -e H1_TIMEOUT="${H1_TIMEOUT:-1800}" -e P1_TIMEOUT="${P1_TIMEOUT:-1800}" -e PIECE="${PIECE:-}" -e RUN="${RUN:-}" -e K1_TIMEOUT="${K1_TIMEOUT:-1800}" -e E1_TIMEOUT="${E1_TIMEOUT:-1800}" -e W2_TIMEOUT="${W2_TIMEOUT:-7200}" -e W2_HELIX_ONLY="${W2_HELIX_ONLY:-0}" -e J1_TIMEOUT="${J1_TIMEOUT:-7200}" -e J1_HELIX_ONLY="${J1_HELIX_ONLY:-0}" -e SOUND_DEB="$SOUND_DEB" -e M7_ONLY="$M7_ONLY" -e M8_ONLY="$M8_ONLY" \
   -e Z1_L1="${Z1_L1:-1}" -e WAKES_TIMEOUT="${WAKES_TIMEOUT:-3600}" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" -v helix-os-work:/work:ro helix-os-builder bash -c '
   set -o pipefail
@@ -425,6 +598,12 @@ MSYS_NO_PATHCONV=1 docker run --rm "${PREVIEW[@]}" -e RUNS="$RUNS" -e BOOT_TIMEO
     [ "$ONLY" = S2 ] && bash /k/s2.sh
     [ "$ONLY" = B1 ] && bash /k/b1.sh
     [ "$ONLY" = L1 ] && bash /k/l1.sh
+    [ "$ONLY" = N14 ] && bash /k/n14.sh
+    [ "$ONLY" = N147 ] && bash /k/n147.sh
+    [ "$ONLY" = N16 ] && bash /k/n16.sh
+    [ "$ONLY" = N17 ] && bash /k/n17.sh
+    [ "$ONLY" = N18 ] && bash /k/n18.sh
+    [ "$ONLY" = N141 ] && python3 /k/n141.py /out/helix.img --first "/out/$N141_FIRST"
     [ "$ONLY" = U2 ] && bash /k/u2.sh
     [ "$ONLY" = F1 ] && bash /k/f1.sh
     [ "$ONLY" = I1 ] && bash /k/i1.sh
@@ -441,6 +620,7 @@ MSYS_NO_PATHCONV=1 docker run --rm "${PREVIEW[@]}" -e RUNS="$RUNS" -e BOOT_TIMEO
     [ "$ONLY" = BOTH ] && bash /k/both.sh
     [ "$ONLY" = K1 ] && bash /k/k1.sh
     [ "$ONLY" = E1 ] && bash /k/e1.sh
+    [ "$ONLY" = M14 ] && bash /k/m14.sh
     [ "$ONLY" = Z1 ] && { bash /k/z1.sh; exit; }
     exit 1
   fi

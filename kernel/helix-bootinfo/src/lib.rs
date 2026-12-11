@@ -1,6 +1,7 @@
 //! What helix-boot hands to helix-kernel: where memory is, where the kernel landed, where
-//! the screen is and the programs it brought along. Both sides use this one definition (`repr(C)`, physical addresses
-//! only, nothing that points into the loader).
+//! the screen is, the programs it brought along, the ACPI tables and the page the other CPUs
+//! start in. Both sides use this one definition (`repr(C)`, physical addresses only, nothing
+//! that points into the loader).
 #![no_std]
 
 /// "HELIXBOO": the kernel refuses anything else.
@@ -19,6 +20,8 @@ pub const MEMORY_KERNEL: u32 = 0x8000_0000;
 pub const MEMORY_BOOT: u32 = 0x8000_0001;
 /// The files the loader read for the kernel (`files`).
 pub const MEMORY_FILES: u32 = 0x8000_0002;
+/// Mejora 13: the page below 1 MiB where the other CPUs start (`trampoline`).
+pub const MEMORY_TRAMPOLINE: u32 = 0x8000_0003;
 
 /// UEFI memory types the kernel may take once the firmware is gone.
 pub const MEMORY_BOOT_SERVICES_CODE: u32 = 3;
@@ -82,9 +85,35 @@ pub struct BootInfo {
     /// GetTime), in seconds since 1970, UTC; 0 if it said nothing.
     pub time: u64,
     /// ampliacion.md, E1: where the ACPI tables start (the RSDP, from UEFI's configuration
-    /// table), physical; 0 if the firmware has none.
+    /// table), physical; 0 if the firmware has none. Mejora 13 reads the MADT through it too.
     pub acpi: u64,
+    // Mejora 13. New fields go at the end: the loader's page for this is zeroed, so a kernel
+    // started by an older loader reads 0 in them (one CPU), and an older kernel ignores them.
+    /// The physical address of a page below 1 MiB, of type `MEMORY_TRAMPOLINE`, for the code the
+    /// other CPUs start in (a start-up IPI names a page there); 0 if none.
+    pub trampoline: u64,
+    /// Hito N19: the slot of an installed disk this kernel was loaded from (1 is A, 2 is B), by
+    /// the slots' state (kernel/slots-protocol.rs); 0 for the kernel the loader carries (a medium,
+    /// or a disk with no slots).
+    pub slot: u64,
+    /// Hito N20: 1 if Secure Boot was on, so that the firmware started only a loader signed by a
+    /// key of its db, and the loader only a kernel signed by one too: its own (inside it, signed
+    /// with it) or a slot's, checked against the same keys. 0 if it was off: nothing was checked.
+    pub secure: u64,
+    /// With Secure Boot on and a slot's kernel: the common name of the certificate whose key
+    /// signed it (its first SIGNER bytes); empty for the loader's own kernel.
+    pub signer: [u8; SIGNER],
+    pub signer_len: u64,
+    /// Hito N21: 1 if the loader started this kernel (the one inside it) as the rescue: no slot had
+    /// a try left, or a kernel it could start.
+    pub rescue: u64,
+    /// For the rescue: each slot's kernel as the loader checked it. 0 not checked (Secure Boot off,
+    /// or no kernel in the slot), 1 signed by a key of the firmware's db, 2 not.
+    pub slot_kernels: [u64; 2],
 }
+
+/// The room BootInfo has for a signer's name.
+pub const SIGNER: usize = 64;
 
 /// One UEFI memory descriptor.
 #[repr(C)]

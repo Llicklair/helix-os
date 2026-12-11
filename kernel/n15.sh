@@ -43,6 +43,14 @@ FIRMWARE() {
 # ampliacion.md, D2: NIC=e1000 gives both machines Intel's e1000 instead (for development).
 nic="virtio-net-pci,netdev=hp0,disable-legacy=on,mac=52:54:00:12:34:56"
 [ "${NIC:-virtio}" = e1000 ] && nic="e1000,netdev=hp0,mac=52:54:00:12:34:56"
+# Hito N16, D4: NIC=rtl8139 gives both machines QEMU's RTL8139; Hélix's driver is then Linux's,
+# Ubuntu's 8139cp.ko run by linuxkpi (kernel/run.sh puts it on the disk).
+[ "${NIC:-virtio}" = rtl8139 ] && nic="rtl8139,netdev=hp0,mac=52:54:00:12:34:56"
+# Hito N17, W4: NIC=netkvm keeps both machines' virtio-net, and Hélix's driver for it is then
+# Windows's, NetKVM, run by ndiskpi (the boot file ndiskpi); Linux's stays its own virtio_net.
+# Both without the guest's TSO (with it, NetKVM makes every receive buffer 64 KiB): the same card
+# for both, as always.
+[ "${NIC:-virtio}" = netkvm ] && nic="virtio-net-pci,netdev=hp0,disable-legacy=on,guest_tso4=off,guest_tso6=off,mac=52:54:00:12:34:56"
 net() {
   NET=(-netdev "user,id=u0,hostfwd=tcp:127.0.0.1:18080-10.0.2.15:8080"
     -netdev hubport,id=hp1,hubid=0,netdev=u0
@@ -76,6 +84,7 @@ stop() {
 # 1. Hélix.
 rm -rf "$ESP" && cp -r "$OUT/esp" "$ESP" && rm -f "$ESP/HELIX/PROGRAMS/only"
 echo 1 > "$ESP/HELIX/PROGRAMS/n15.boot"
+[ "${NIC:-virtio}" = netkvm ] && echo 1 > "$ESP/HELIX/PROGRAMS/ndiskpi"
 net helix
 if serve helix; then
   # shellcheck disable=SC2046
@@ -96,12 +105,36 @@ fi
 
 # 2. Linux.
 KERNEL=$(ls /work/root/boot/vmlinuz-* 2> /dev/null | sort -V | tail -1)
+ROOT=$OUT/n15-root
+# N16, D4 and D7: with the RTL8139, Ubuntu's kernel 6.8.0-155 and its own 8139cp.ko (and mii.ko, which
+# it needs), the very module Hélix runs through linuxkpi, out of the same packages (kernel/run.sh).
+if [ "${NIC:-virtio}" = rtl8139 ]; then
+  KERNEL=
+  if [ -f "$OUT/n16/${N16_IMAGE_DEB:-none}" ] && [ -f "$OUT/n16/${N16_DEB:-none}" ]; then
+    dpkg-deb --fsys-tarfile "$OUT/n16/$N16_IMAGE_DEB" | tar -xO ./boot/vmlinuz-6.8.0-155-generic > /tmp/vmlinuz-155 &&
+      KERNEL=/tmp/vmlinuz-155
+    rm -rf /tmp/n15-root-8139 && cp -a "$OUT/n15-root" /tmp/n15-root-8139 && mkdir -p /tmp/n15-root-8139/lib/n15-modules
+    for m in net/mii net/ethernet/realtek/8139cp; do
+      dpkg-deb --fsys-tarfile "$OUT/n16/$N16_DEB" | tar -xO "./lib/modules/6.8.0-155-generic/kernel/drivers/$m.ko.zst" |
+        zstd -dc > "/tmp/n15-root-8139/lib/n15-modules/$(basename $m).ko" || KERNEL=
+    done
+    echo "[n15] Linux: Ubuntu's 6.8.0-155, with $(sha256sum < /tmp/n15-root-8139/lib/n15-modules/8139cp.ko | cut -c1-16)… 8139cp.ko"
+    ROOT=/tmp/n15-root-8139
+  fi
+fi
+# Hito N17, W4: with NetKVM on Hélix's side, the Linux of the yardstick is Ubuntu's 6.8.0-155 too
+# (the one kernel/linux-yardstick.sh puts in the volume where os/os.sh never ran, as on the Mac),
+# whose virtio_net is built in (CONFIG_VIRTIO_NET=y): nothing to load.
+if [ "${NIC:-virtio}" = netkvm ] && [ -f "$OUT/n16/${N16_IMAGE_DEB:-none}" ]; then
+  dpkg-deb --fsys-tarfile "$OUT/n16/$N16_IMAGE_DEB" | tar -xO ./boot/vmlinuz-6.8.0-155-generic > /tmp/vmlinuz-155 &&
+    KERNEL=/tmp/vmlinuz-155 && echo "[n15] Linux: Ubuntu's 6.8.0-155, its own virtio_net"
+fi
 if [ -z "$KERNEL" ]; then
-  bad "no Linux kernel in the helix-os-work volume (bash os/os.sh makes one): not compared"
-elif [ ! -d "$OUT/n15-root" ]; then
-  bad "no $OUT/n15-root (kernel/run.sh makes it with the disk): not compared"
+  bad "no Linux kernel in the helix-os-work volume (bash os/os.sh, or kernel/linux-yardstick.sh, puts one there): not compared"
+elif [ ! -d "$ROOT" ]; then
+  bad "no $ROOT (kernel/run.sh makes it with the disk): not compared"
 else
-  python3 /k/n15.py cpio "$OUT/n15-root" /k/n15-init.sh /tmp/n15.cpio || exit 1
+  python3 /k/n15.py cpio "$ROOT" /k/n15-init.sh /tmp/n15.cpio || exit 1
   net linux
   if serve linux; then
     # Without SMAP, as kernel/linux-bench/boot.sh boots it (hito N10). Without IPv6, which Hélix

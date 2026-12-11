@@ -14,20 +14,20 @@ fn a_datagram_goes_there_and_back() {
     let b = net.stacks[1].udp_bind(7000).unwrap();
     let (_, a_port) = net.stacks[0].local(a).unwrap();
     assert!((32768..=60999).contains(&a_port));
-    assert_eq!(net.stacks[1].local(b), Some((address(1), 7000)));
+    assert_eq!(net.stacks[1].local(b), Some((address(1).into(), 7000)));
 
     let now = net.now;
     assert_eq!(net.stacks[0].udp_send_to(a, address(1), 7000, b"hello, b", now), Ok(8));
     assert!(net.run_until(1_000, |n| n.stacks[1].events(b).readable));
     let mut buf = [0u8; 64];
     let (len, from, port) = net.stacks[1].udp_recv_from(b, &mut buf).unwrap();
-    assert_eq!((&buf[..len], from, port), (&b"hello, b"[..], address(0), a_port));
+    assert_eq!((&buf[..len], from, port), (&b"hello, b"[..], address(0).into(), a_port));
 
     let now = net.now;
     net.stacks[1].udp_send_to(b, from, port, b"hello back", now).unwrap();
     assert!(net.run_until(1_000, |n| n.stacks[0].events(a).readable));
     let (len, from, port) = net.stacks[0].udp_recv_from(a, &mut buf).unwrap();
-    assert_eq!((&buf[..len], from, port), (&b"hello back"[..], address(1), 7000));
+    assert_eq!((&buf[..len], from, port), (&b"hello back"[..], address(1).into(), 7000));
     assert_eq!(net.stacks[0].udp_recv_from(a, &mut buf), Err(Error::WouldBlock));
 
     // One datagram per call, cut to the buffer; the rest of it is gone.
@@ -38,10 +38,10 @@ fn a_datagram_goes_there_and_back() {
     assert_eq!(net.stacks[0].udp_send_to(a, address(1), 7000, &pattern(1473, 3), now), Err(Error::InvalidInput));
     assert!(net.run_until(1_000, |n| n.stacks[1].events(b).readable));
     let mut small = [0u8; 100];
-    assert_eq!(net.stacks[1].udp_recv_from(b, &mut small), Ok((100, address(0), a_port)));
+    assert_eq!(net.stacks[1].udp_recv_from(b, &mut small), Ok((100, address(0).into(), a_port)));
     assert_eq!(&small[..], &big[..100]);
     assert!(net.run_until(1_000, |n| n.stacks[1].events(b).readable));
-    assert_eq!(net.stacks[1].udp_recv_from(b, &mut small), Ok((4, address(0), a_port)));
+    assert_eq!(net.stacks[1].udp_recv_from(b, &mut small), Ok((4, address(0).into(), a_port)));
 }
 
 #[test]
@@ -96,7 +96,7 @@ fn a_zero_checksum_is_accepted_and_a_wrong_one_is_not() {
     wrong[14 + 20 + 8] ^= 1;
     net.stacks[0].receive(&wrong, now);
     let mut buf = [0u8; 16];
-    assert_eq!(net.stacks[0].udp_recv_from(h, &mut buf), Ok((6, GATEWAY, 53)));
+    assert_eq!(net.stacks[0].udp_recv_from(h, &mut buf), Ok((6, GATEWAY.into(), 53)));
     assert_eq!(net.stacks[0].udp_recv_from(h, &mut buf), Err(Error::WouldBlock));
 
     // What the stack sends carries a checksum that verifies.

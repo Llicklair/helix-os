@@ -51,7 +51,7 @@ pub fn input(input: &Input, out: &mut impl Extend<u8>) {
                     n /= 10;
                 }
                 out.extend(digits[k..].iter().copied());
-                out.extend([b'\n']);
+                out.extend(*b"\n");
             }
         }
     }

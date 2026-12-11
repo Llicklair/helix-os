@@ -10,7 +10,8 @@ kernel/i1-host.sh, with the standard library only (and kernel/helixfs.py's own c
       disk did not change while nobody approved.
   i1.py disk <disk> <system image> <loader> <user> <uid> <folder>
       Reads an installed disk with this code of its own: the protective MBR, both GPT headers and
-      both copies of the entries (their CRC32s), the three partitions by their types; the system's
+      both copies of the entries (their CRC32s), the partitions by their types (N19: the system's
+      twice, slots A and B, the image in A); the system's
       partition, byte for byte the image; the ESP and the data partition copied out to <folder>
       (esp.img, data.img), the data volume checked by helixfs.py's own code, with the person's home
       (theirs, 0700) and /.helix's three files. Exits with 0 if all of it is so.
@@ -161,7 +162,8 @@ def disk(path, system_image, loader, user, uid, folder):
                 continue
             first, last = struct.unpack_from("<QQ", e, 32)
             name = e[56:128].decode("utf-16-le").rstrip("\0")
-            parts[kind] = (first, last - first + 1)
+            # N19: the system's type twice, slots A and B; the image is in A, the first.
+            parts.setdefault(kind, (first, last - first + 1))
             print(f"[i1] partition {i + 1}: type {kind}, sectors {first} to {last}, {name!r}")
         if set(parts) != {ESP, HELIX_SYSTEM, HELIX_DATA}:
             bad.append(f"the partitions are not the ESP, Hélix's system and Hélix's data: {sorted(parts)}")

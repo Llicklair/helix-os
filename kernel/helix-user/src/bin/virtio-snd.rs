@@ -14,7 +14,8 @@
 
 use core::sync::atomic::{AtomicU64, Ordering, fence};
 
-use helix_user::sound::{self, Command, Info, SHARED_PAGES, control, kind, start};
+use helix_user::irq::Interrupts;
+use helix_user::sound::{self, CAPTURE_FIRST, Command, Info, SHARED_PAGES, SHARED_PAGES_CAPTURE, control, kind, start};
 use helix_user::{
     device_config, dma, error, exit, map_device, send, share, sleep_until, time, try_receive, write, yield_now,
 };
@@ -27,8 +28,10 @@ const CONTROL: u64 = 2;
 /// queue's, the transmit queue's, then the pages shared with the kernel.
 const DEVICE_AT: u64 = 0x50_0000_0000;
 const DMA_AT: u64 = 0x60_0000_0000;
-const DMA_PAGES: usize = 2 + SHARED_PAGES as usize;
-const SHARED_AT: u64 = DMA_AT + 2 * 4096;
+/// The control queue's page, the transmit queue's, the receive queue's (G2), then the pages shared
+/// with the kernel: room for the capture buffer always, shared only if there is an input stream.
+const DMA_PAGES: usize = 3 + SHARED_PAGES_CAPTURE as usize;
+const SHARED_AT: u64 = DMA_AT + 3 * 4096;
 /// Each queue's page: its descriptors, its available ring, its used ring, then its buffers.
 const QUEUE_SIZE: u16 = 64;
 const AVAIL: u64 = 0x400;
@@ -52,6 +55,10 @@ const DEVICE_FEATURE_SELECT: u64 = 0x00;
 const DEVICE_FEATURE: u64 = 0x04;
 const DRIVER_FEATURE_SELECT: u64 = 0x08;
 const DRIVER_FEATURE: u64 = 0x0c;
+/// D3: the device's MSI-X vector for changes of its configuration, and the selected queue's.
+const MSIX_CONFIG: u64 = 0x10;
+const QUEUE_MSIX_VECTOR: u64 = 0x1a;
+const NO_VECTOR: u16 = 0xffff;
 const DEVICE_STATUS: u64 = 0x14;
 const QUEUE_SELECT: u64 = 0x16;
 const QUEUE_SIZE_REG: u64 = 0x18;
@@ -76,6 +83,8 @@ const PCM_RELEASE: u32 = 0x0103;
 const PCM_START: u32 = 0x0104;
 const PCM_STOP: u32 = 0x0105;
 const OUTPUT: u8 = 0;
+/// G2: VIRTIO_SND_D_INPUT.
+const INPUT: u8 = 1;
 /// A virtio_snd_pcm_info, and the most streams asked about.
 const INFO_SIZE: usize = 32;
 const MOST_STREAMS: u32 = 10;
@@ -123,6 +132,8 @@ struct Layout {
     device: u64,
     /// The first byte after the common configuration's BAR, which is nobody's.
     beyond: u64,
+    /// D3: the device's interrupts, with MSI-X entry 0 written if it could be.
+    interrupts: Interrupts,
 }
 
 /// Where its configurations and notifications are, as the device's capabilities in its
@@ -179,7 +190,9 @@ fn layout() -> Layout {
     if common == 0 || notify == 0 || device == 0 {
         fail("virtio-snd: not a virtio 1.0 device");
     }
-    Layout { common, notify, notify_multiplier: multiplier, device, beyond }
+    // D3: its interrupts, as virtio-blk's (never a reason to fail).
+    let interrupts = Interrupts::with_entry_zero(DEVICE, &config, |bar| mapped[bar] != 0);
+    Layout { common, notify, notify_multiplier: multiplier, device, beyond, interrupts }
 }
 
 /// One virtqueue (virtio 1.2, 2.7), in a page of its own, with its descriptors chained as each
@@ -198,13 +211,20 @@ struct Queue {
 }
 
 impl Queue {
-    fn new(l: &Layout, index: u16, at: u64, phys: u64) -> Queue {
+    /// Queue `index`; D3: its interrupts on MSI-X entry 0 if `interrupts` (and whether the device
+    /// took it).
+    fn new(l: &Layout, index: u16, at: u64, phys: u64, interrupts: bool) -> (Queue, bool) {
         write16(l.common + QUEUE_SELECT, index);
         if read16(l.common + QUEUE_SIZE_REG) < QUEUE_SIZE {
             fail("virtio-snd: a queue of the device is too small");
         }
         write16(l.common + QUEUE_SIZE_REG, QUEUE_SIZE);
-        write16(at + AVAIL, 1); // no interrupts: the driver looks
+        let taken = interrupts && {
+            write16(l.common + QUEUE_MSIX_VECTOR, 0);
+            read16(l.common + QUEUE_MSIX_VECTOR) == 0
+        };
+        // Without its interrupts, none: the driver looks.
+        write16(at + AVAIL, if taken { 0 } else { 1 });
         write64(l.common + QUEUE_DESC, phys);
         write64(l.common + QUEUE_DRIVER, phys + AVAIL);
         write64(l.common + QUEUE_DEVICE, phys + USED);
@@ -214,7 +234,7 @@ impl Queue {
         for (i, f) in free.iter_mut().enumerate() {
             *f = i as u16;
         }
-        Queue {
+        let queue = Queue {
             at,
             phys,
             notify: index,
@@ -224,7 +244,8 @@ impl Queue {
             chain: [0; QUEUE_SIZE as usize],
             next_avail: 0,
             last_used: 0,
-        }
+        };
+        (queue, taken)
     }
 
     /// Puts a request in: its parts (physical address, length, whether the device writes it),
@@ -279,97 +300,59 @@ impl Queue {
     }
 }
 
-struct Driver {
-    controlq: Queue,
-    txq: Queue,
-    /// The shared pages' physical addresses: the control page, then the buffer.
-    shared: [u64; SHARED_PAGES as usize],
+/// One direction of the card: its stream on the device, its queue, and where it is. G2: the driver
+/// has one to play and, if the device has an input stream, one to record.
+struct Stream {
+    capture: bool,
+    queue: Queue,
     info: Info,
-    /// The stream's parameters, as the kernel set them.
+    /// Its buffer's first page among the shared ones.
+    base: usize,
+    /// Its parameters, as the kernel set them.
     buffer_bytes: u64,
     period_bytes: u64,
     /// Since the last PREPARE (its tag): whether it may hand the device periods, whether it was
-    /// started, the bytes handed and played.
+    /// started, the bytes handed and done (played, or captured).
     prepare: u32,
     prepared: bool,
     started: bool,
     handed: u64,
-    played: u64,
+    done: u64,
     /// The requests the device holds, oldest first: (head, bytes), a ring of SLOTS.
     held: [(u16, u64); SLOTS],
     held_first: usize,
     held_count: usize,
 }
 
-impl Driver {
-    /// A request of the control queue, waited for: the device's status, and its response in
-    /// the queue's page from RESPONSE.
-    fn ask(&mut self, request: &[u8], response: usize) -> u32 {
-        let page = self.controlq.at;
-        for (i, &b) in request.iter().enumerate() {
-            write8(page + REQUEST + i as u64, b);
+impl Stream {
+    fn new(capture: bool, queue: Queue, info: Info, base: usize) -> Stream {
+        Stream {
+            capture,
+            queue,
+            info,
+            base,
+            buffer_bytes: 0,
+            period_bytes: 0,
+            prepare: 0,
+            prepared: false,
+            started: false,
+            handed: 0,
+            done: 0,
+            held: [(0, 0); SLOTS],
+            held_first: 0,
+            held_count: 0,
         }
-        for i in 0..response as u64 {
-            write8(page + RESPONSE + i, 0);
-        }
-        let phys = self.controlq.phys;
-        let parts = [(phys + REQUEST, request.len() as u32, false), (phys + RESPONSE, response as u32, true)];
-        if self.controlq.push(&parts).is_none() {
-            fail("virtio-snd: the control queue is full");
-        }
-        self.controlq.kick();
-        for _ in 0..20_000 {
-            if self.controlq.take().is_some() {
-                return read32(page + RESPONSE);
-            }
-            sleep_until(time() + 1);
-        }
-        fail("virtio-snd: the device did not answer a request")
     }
 
-    /// A request about the stream: its code and the stream.
-    fn stream_request(&mut self, code: u32) -> u32 {
-        let mut r = [0u8; 8];
-        r[..4].copy_from_slice(&code.to_le_bytes());
-        r[4..].copy_from_slice(&self.info.stream.to_le_bytes());
-        self.ask(&r, 4)
-    }
-
-    /// What its output stream can do: the first one there is.
-    fn find_output(&mut self, streams: u32) -> Info {
-        let count = streams.min(MOST_STREAMS);
-        let mut r = [0u8; 16];
-        r[..4].copy_from_slice(&PCM_INFO.to_le_bytes());
-        r[8..12].copy_from_slice(&count.to_le_bytes());
-        r[12..16].copy_from_slice(&(INFO_SIZE as u32).to_le_bytes());
-        if count == 0 || self.ask(&r, 4 + count as usize * INFO_SIZE) != sound::OK {
-            fail("virtio-snd: the device says no streams");
-        }
-        let base = self.controlq.at + RESPONSE + 4;
-        for s in 0..count as u64 {
-            let at = base + s * INFO_SIZE as u64;
-            if read8(at + 24) == OUTPUT {
-                return Info {
-                    stream: s as u32,
-                    formats: read64(at + 8),
-                    rates: read64(at + 16),
-                    channels_min: read8(at + 25),
-                    channels_max: read8(at + 26),
-                };
-            }
-        }
-        fail("virtio-snd: the device has no output stream")
-    }
-
-    /// The requests the device gave back: their bytes are played. It gives them back in order;
-    /// one that came out of it is counted all the same.
+    /// The requests the device gave back: their bytes are done (played, or captured). It gives
+    /// them back in order; one that came out of it is counted all the same.
     fn collect(&mut self) -> bool {
         let mut any = false;
-        while let Some(head) = self.txq.take() {
+        while let Some(head) = self.queue.take() {
             if let Some(i) =
                 (0..self.held_count).map(|i| (self.held_first + i) % SLOTS).find(|&s| self.held[s].0 == head)
             {
-                self.played += self.held[i].1;
+                self.done += self.held[i].1;
                 self.held[i] = (GONE, 0);
                 any = true;
             }
@@ -381,93 +364,176 @@ impl Driver {
         any
     }
 
-    /// A command of the kernel's: done, and answered.
-    fn command(&mut self, c: &Command) {
-        let status = match c.kind {
-            kind::SET_PARAMS => {
-                let mut r = [0u8; 24];
-                r[..4].copy_from_slice(&PCM_SET_PARAMS.to_le_bytes());
-                r[4..8].copy_from_slice(&self.info.stream.to_le_bytes());
-                r[8..12].copy_from_slice(&c.buffer_bytes.to_le_bytes());
-                r[12..16].copy_from_slice(&c.period_bytes.to_le_bytes());
-                (r[20], r[21], r[22]) = (c.channels, c.format, c.rate);
-                let status = self.ask(&r, 4);
-                if status == sound::OK {
-                    self.buffer_bytes = c.buffer_bytes as u64;
-                    self.period_bytes = c.period_bytes as u64;
-                }
-                status
-            }
-            kind::PREPARE => {
-                // What the device still holds goes back first (virtio 1.2, 5.14.6.6.5).
-                self.prepared = false;
-                if self.started || self.held_count > 0 {
-                    self.stream_request(PCM_RELEASE);
-                    for _ in 0..20_000 {
-                        self.collect();
-                        if self.held_count == 0 {
-                            break;
-                        }
-                        sleep_until(time() + 1);
-                    }
-                    if self.held_count > 0 {
-                        fail("virtio-snd: the device kept its buffers after a release");
-                    }
-                }
-                let status = self.stream_request(PCM_PREPARE);
-                (self.prepare, self.prepared, self.started, self.handed, self.played) =
-                    (c.tag, status == sound::OK, false, 0, 0);
-                status
-            }
-            kind::START => {
-                self.started = true;
-                self.stream_request(PCM_START)
-            }
-            _ => {
-                self.prepared = false;
-                self.stream_request(PCM_STOP)
-            }
-        };
-        send(SOUND, &sound::done(c.tag, status));
-    }
-
-    /// Hands the device every whole period the kernel has given and it has not: true if any.
-    fn hand(&mut self) -> bool {
+    /// Hands the device every whole period it may have: to play, what the kernel has given
+    /// (GIVEN); to record, what the kernel has read (TAKEN), a buffer ahead. True if any.
+    fn hand(&mut self, shared: &[u64]) -> bool {
         if !self.prepared || self.period_bytes == 0 || self.buffer_bytes == 0 {
             return false;
         }
-        let given = unsafe { &*((SHARED_AT + control::GIVEN as u64) as *const AtomicU64) }.load(Ordering::Acquire);
+        let word = |at: usize| unsafe { &*((SHARED_AT + at as u64) as *const AtomicU64) }.load(Ordering::Acquire);
+        let limit = if self.capture { word(control::TAKEN) + self.buffer_bytes } else { word(control::GIVEN) };
         let periods = (self.buffer_bytes / self.period_bytes) as usize;
         let mut any = false;
-        while given >= self.handed + self.period_bytes && self.held_count < periods.min(SLOTS) {
+        while limit >= self.handed + self.period_bytes && self.held_count < periods.min(SLOTS) {
             let slot = (self.held_first + self.held_count) % SLOTS;
-            let header = self.txq.phys + BUFFERS + slot as u64 * 16;
-            write32(self.txq.at + BUFFERS + slot as u64 * 16, self.info.stream);
-            write64(self.txq.at + BUFFERS + slot as u64 * 16 + 8, 0);
+            let header = self.queue.phys + BUFFERS + slot as u64 * 16;
+            write32(self.queue.at + BUFFERS + slot as u64 * 16, self.info.stream);
+            write64(self.queue.at + BUFFERS + slot as u64 * 16 + 8, 0);
             let mut parts = [(0u64, 0u32, false); 24];
             parts[0] = (header, 4, false);
             let mut n = 1;
             let (mut at, end) = (self.handed % self.buffer_bytes, self.handed % self.buffer_bytes + self.period_bytes);
             while at < end && n < parts.len() - 1 {
-                // The buffer's pages are not together: each piece in its own page.
+                // The buffer's pages are not together: each piece in its own page. The device
+                // reads them to play, and writes them to record.
                 let page = (at / 4096) as usize;
                 let len = (end - at).min(4096 - at % 4096);
-                parts[n] = (self.shared[1 + page] + at % 4096, len as u32, false);
+                parts[n] = (shared[self.base + page] + at % 4096, len as u32, self.capture);
                 n += 1;
                 at += len;
             }
             parts[n] = (header + 8, 8, true);
             n += 1;
-            let Some(head) = self.txq.push(&parts[..n]) else { break };
+            let Some(head) = self.queue.push(&parts[..n]) else { break };
             self.held[slot] = (head, self.period_bytes);
             self.held_count += 1;
             self.handed += self.period_bytes;
             any = true;
         }
         if any {
-            self.txq.kick();
+            self.queue.kick();
         }
         any
+    }
+}
+
+/// A request of the control queue, waited for: the device's status, and its response in the
+/// queue's page from RESPONSE.
+fn ask(controlq: &mut Queue, request: &[u8], response: usize) -> u32 {
+    let page = controlq.at;
+    for (i, &b) in request.iter().enumerate() {
+        write8(page + REQUEST + i as u64, b);
+    }
+    for i in 0..response as u64 {
+        write8(page + RESPONSE + i, 0);
+    }
+    let phys = controlq.phys;
+    let parts = [(phys + REQUEST, request.len() as u32, false), (phys + RESPONSE, response as u32, true)];
+    if controlq.push(&parts).is_none() {
+        fail("virtio-snd: the control queue is full");
+    }
+    controlq.kick();
+    for _ in 0..20_000 {
+        if controlq.take().is_some() {
+            return read32(page + RESPONSE);
+        }
+        sleep_until(time() + 1);
+    }
+    fail("virtio-snd: the device did not answer a request")
+}
+
+/// A request about stream `stream`: its code and the stream.
+fn stream_request(controlq: &mut Queue, stream: u32, code: u32) -> u32 {
+    let mut r = [0u8; 8];
+    r[..4].copy_from_slice(&code.to_le_bytes());
+    r[4..].copy_from_slice(&stream.to_le_bytes());
+    ask(controlq, &r, 4)
+}
+
+struct Driver {
+    controlq: Queue,
+    /// D3: the device's interrupts, for the periods it has played or recorded.
+    interrupts: Interrupts,
+    /// The shared pages' physical addresses: the control page, the buffer, and (G2) the capture
+    /// buffer.
+    shared: [u64; SHARED_PAGES_CAPTURE as usize],
+    out: Stream,
+    /// G2: the stream to record, if the device has an input stream.
+    input: Option<Stream>,
+}
+
+impl Driver {
+    /// What its streams can do: the first output one there is, and (G2) the first input one.
+    fn find_streams(controlq: &mut Queue, streams: u32) -> (Info, Option<Info>) {
+        let count = streams.min(MOST_STREAMS);
+        let mut r = [0u8; 16];
+        r[..4].copy_from_slice(&PCM_INFO.to_le_bytes());
+        r[8..12].copy_from_slice(&count.to_le_bytes());
+        r[12..16].copy_from_slice(&(INFO_SIZE as u32).to_le_bytes());
+        if count == 0 || ask(controlq, &r, 4 + count as usize * INFO_SIZE) != sound::OK {
+            fail("virtio-snd: the device says no streams");
+        }
+        let base = controlq.at + RESPONSE + 4;
+        let info = |s: u64| {
+            let at = base + s * INFO_SIZE as u64;
+            Info {
+                stream: s as u32,
+                formats: read64(at + 8),
+                rates: read64(at + 16),
+                channels_min: read8(at + 25),
+                channels_max: read8(at + 26),
+            }
+        };
+        let first = |direction: u8| (0..count as u64).find(|&s| read8(base + s * INFO_SIZE as u64 + 24) == direction);
+        let Some(output) = first(OUTPUT) else { fail("virtio-snd: the device has no output stream") };
+        (info(output), first(INPUT).map(info))
+    }
+
+    /// A command of the kernel's, for the stream it names: done, and answered.
+    fn command(&mut self, c: &Command) {
+        let controlq = &mut self.controlq;
+        let Some(stream) = (if c.capture { self.input.as_mut() } else { Some(&mut self.out) }) else {
+            // A command for an input stream there is not (the kernel never sends one).
+            send(SOUND, &sound::done(c.tag, 0x8001)); // VIRTIO_SND_S_BAD_MSG
+            return;
+        };
+        let id = stream.info.stream;
+        let status = match c.kind {
+            kind::SET_PARAMS => {
+                let mut r = [0u8; 24];
+                r[..4].copy_from_slice(&PCM_SET_PARAMS.to_le_bytes());
+                r[4..8].copy_from_slice(&id.to_le_bytes());
+                r[8..12].copy_from_slice(&c.buffer_bytes.to_le_bytes());
+                r[12..16].copy_from_slice(&c.period_bytes.to_le_bytes());
+                (r[20], r[21], r[22]) = (c.channels, c.format, c.rate);
+                let status = ask(controlq, &r, 4);
+                if status == sound::OK {
+                    stream.buffer_bytes = c.buffer_bytes as u64;
+                    stream.period_bytes = c.period_bytes as u64;
+                }
+                status
+            }
+            kind::PREPARE => {
+                // What the device still holds goes back first (virtio 1.2, 5.14.6.6.5).
+                stream.prepared = false;
+                if stream.started || stream.held_count > 0 {
+                    stream_request(controlq, id, PCM_RELEASE);
+                    for _ in 0..20_000 {
+                        stream.collect();
+                        if stream.held_count == 0 {
+                            break;
+                        }
+                        sleep_until(time() + 1);
+                    }
+                    if stream.held_count > 0 {
+                        fail("virtio-snd: the device kept its buffers after a release");
+                    }
+                }
+                let status = stream_request(controlq, id, PCM_PREPARE);
+                (stream.prepare, stream.prepared, stream.started, stream.handed, stream.done) =
+                    (c.tag, status == sound::OK, false, 0, 0);
+                status
+            }
+            kind::START => {
+                stream.started = true;
+                stream_request(controlq, id, PCM_START)
+            }
+            _ => {
+                stream.prepared = false;
+                stream_request(controlq, id, PCM_STOP)
+            }
+        };
+        send(SOUND, &sound::done(c.tag, status));
     }
 }
 
@@ -500,39 +566,47 @@ pub extern "C" fn _start(arg: u64) -> ! {
     if read8(l.common + DEVICE_STATUS) & FEATURES_OK == 0 {
         fail("virtio-snd: the device refused the features");
     }
-    // Queue 0, control; queue 2, transmit. The event queue (no jacks) and receive (no
-    // recording) are not used.
-    let controlq = Queue::new(&l, 0, DMA_AT, phys[0]);
-    let txq = Queue::new(&l, 2, DMA_AT + 4096, phys[1]);
+    // Queue 0, control; queue 2, transmit; queue 3, receive (G2). The event queue (no jacks)
+    // is not used.
+    // D3: the transmit and receive queues' interrupts on MSI-X entry 0 (a period played or
+    // recorded wakes the driver); the control queue's requests stay polled.
+    let mut interrupts = l.interrupts;
+    let msix = interrupts.msix() && interrupts.ready();
+    if msix {
+        write16(l.common + MSIX_CONFIG, NO_VECTOR);
+    }
+    let (controlq, _) = Queue::new(&l, 0, DMA_AT, phys[0], false);
+    let (txq, on) = Queue::new(&l, 2, DMA_AT + 4096, phys[1], msix);
+    let (rxq, _) = Queue::new(&l, 3, DMA_AT + 2 * 4096, phys[2], msix);
+    interrupts.set_on(on);
     write8(l.common + DEVICE_STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OK | DRIVER_OK);
     let streams = read32(l.device + 4);
-    let mut shared = [0u64; SHARED_PAGES as usize];
-    shared.copy_from_slice(&phys[2..]);
+    let mut shared = [0u64; SHARED_PAGES_CAPTURE as usize];
+    shared.copy_from_slice(&phys[3..]);
+    let mut controlq = controlq;
+    let (output, input) = Driver::find_streams(&mut controlq, streams);
     let mut d = Driver {
         controlq,
-        txq,
+        interrupts,
         shared,
-        info: Info::default(),
-        buffer_bytes: 0,
-        period_bytes: 0,
-        prepare: 0,
-        prepared: false,
-        started: false,
-        handed: 0,
-        played: 0,
-        held: [(0, 0); SLOTS],
-        held_first: 0,
-        held_count: 0,
+        out: Stream::new(false, txq, output, 1),
+        input: input.map(|info| Stream::new(true, rxq, info, CAPTURE_FIRST)),
     };
-    d.info = d.find_output(streams);
+    // G2: with an input stream, the capture buffer shared too, and said after READY.
+    let pages = if d.input.is_some() { SHARED_PAGES_CAPTURE } else { SHARED_PAGES };
     loop {
-        match share(SOUND, &sound::ready(&d.info), SHARED_AT, SHARED_PAGES, true) {
+        match share(SOUND, &sound::ready(&d.out.info), SHARED_AT, pages, true) {
             0 => break,
             error::AGAIN => sleep_until(time() + 1),
             _ => fail("virtio-snd: cannot share its pages with the kernel"),
         }
     }
-    say_ready(&d.info, streams);
+    if let Some(input) = &d.input {
+        while send(SOUND, &sound::ready_in(&input.info)) == error::AGAIN {
+            sleep_until(time() + 1);
+        }
+    }
+    say_ready(&d.out.info, streams);
     let mut message = [0u8; 64];
     loop {
         let mut busy = false;
@@ -546,13 +620,22 @@ pub extern "C" fn _start(arg: u64) -> ! {
                 busy = true;
             }
         }
-        if d.collect() {
-            send(SOUND, &sound::played(d.prepare, d.played));
+        if d.out.collect() {
+            send(SOUND, &sound::played(d.out.prepare, d.out.done));
             busy = true;
         }
-        busy |= d.hand();
+        busy |= d.out.hand(&d.shared);
+        // G2: what it recorded, said to the kernel, and the periods it may record into again.
+        if let Some(input) = d.input.as_mut() {
+            if input.collect() {
+                send(SOUND, &sound::captured(input.prepare, input.done));
+                busy = true;
+            }
+            busy |= input.hand(&d.shared);
+        }
         if !busy {
-            sleep_until(time() + LOOK_EVERY);
+            // D3: until it plays a period (its interrupt), LOOK_EVERY at most, as before.
+            d.interrupts.wait_until(time() + LOOK_EVERY);
         }
     }
 }

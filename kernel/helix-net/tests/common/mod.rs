@@ -136,11 +136,25 @@ pub fn arp_frame(op: u16, eth_dst: [u8; 6], sha: [u8; 6], spa: Ip, tha: [u8; 6],
 /// What a frame is, as far as the tests care.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
-    Arp { op: u16, spa: Ip, tpa: Ip },
-    Dhcp { message: u8 },
-    Udp { dst: (Ip, u16) },
-    Icmp { kind: u8 },
-    Tcp { flags: u8 },
+    Arp {
+        op: u16,
+        spa: Ip,
+        tpa: Ip,
+    },
+    Dhcp {
+        message: u8,
+    },
+    Udp {
+        dst: (Ip, u16),
+    },
+    Icmp {
+        kind: u8,
+    },
+    Tcp {
+        flags: u8,
+    },
+    /// N2: an IPv6 packet (ipv6.rs's own: duplicate detection, router solicitations).
+    Ipv6,
     Other,
 }
 
@@ -176,6 +190,9 @@ pub fn classify(f: &[u8]) -> Kind {
     if f.len() >= 42 && be16(f, 12) == 0x0806 {
         let a = &f[14..];
         return Kind::Arp { op: be16(a, 6), spa: a[14..18].try_into().unwrap(), tpa: a[24..28].try_into().unwrap() };
+    }
+    if f.len() >= 54 && be16(f, 12) == 0x86dd {
+        return Kind::Ipv6;
     }
     let Some(p) = ip_packet(f) else { return Kind::Other };
     let ihl = (p[0] & 15) as usize * 4;
@@ -395,7 +412,9 @@ impl Net {
                 continue;
             }
             let node_mac = if i == server { SERVER_MAC } else { mac(i) };
-            if dst != BROADCAST && dst != node_mac && !(i == server && dst[..2] == [0x52, 0x55]) {
+            // N2b: IPv6's multicast (33:33:...) reaches every stack, which keeps its own groups'.
+            let multicast = i != server && dst[..2] == [0x33, 0x33];
+            if dst != BROADCAST && dst != node_mac && !multicast && !(i == server && dst[..2] == [0x52, 0x55]) {
                 continue;
             }
             if i == server {

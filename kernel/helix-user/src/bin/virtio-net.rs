@@ -21,7 +21,8 @@ use core::sync::atomic::{Ordering, fence};
 
 use helix_user::net::{self, BUFFER, FRAME_MAX, HEADER, RX_BUFFERS, SHARED_PAGES, TX_BUFFERS, control, start};
 use helix_user::{
-    device_config, dma, error, exit, map_device, share, sleep_until, time, try_receive, write, yield_now,
+    device_config, dma, error, exit, irq::Interrupts, map_device, share, sleep_until, time, try_receive, write,
+    yield_now,
 };
 
 const NET: u64 = 0;
@@ -57,6 +58,10 @@ const DEVICE_FEATURE_SELECT: u64 = 0x00;
 const DEVICE_FEATURE: u64 = 0x04;
 const DRIVER_FEATURE_SELECT: u64 = 0x08;
 const DRIVER_FEATURE: u64 = 0x0c;
+/// D3: the device's MSI-X vector for changes of its configuration, and the selected queue's.
+const MSIX_CONFIG: u64 = 0x10;
+const QUEUE_MSIX_VECTOR: u64 = 0x1a;
+const NO_VECTOR: u16 = 0xffff;
 const DEVICE_STATUS: u64 = 0x14;
 const CONFIG_GENERATION: u64 = 0x15;
 const QUEUE_SELECT: u64 = 0x16;
@@ -122,6 +127,8 @@ struct Layout {
     device: u64,
     /// The first byte after the common configuration's BAR, which is nobody's.
     beyond: u64,
+    /// D3: the device's interrupts, with MSI-X entry 0 written if it could be.
+    interrupts: Interrupts,
 }
 
 fn fail(why: &str) -> ! {
@@ -187,7 +194,9 @@ fn layout() -> Layout {
     if common == 0 || notify == 0 || device == 0 {
         fail("virtio-net: not a virtio 1.0 device");
     }
-    Layout { common, notify, notify_multiplier: multiplier, device, beyond }
+    // D3: its interrupts, as virtio-blk's (never a reason to fail).
+    let interrupts = Interrupts::with_entry_zero(DEVICE, &config, |bar| mapped[bar] != 0);
+    Layout { common, notify, notify_multiplier: multiplier, device, beyond, interrupts }
 }
 
 /// One virtqueue (virtio 1.0, 2.4), and which buffer each of its descriptors holds. Every
@@ -209,8 +218,9 @@ struct Queue {
 }
 
 impl Queue {
-    /// Sets up queue `index` on the DMA page at `at`, `phys` on the bus (virtio 1.0, 4.1.5.1.3).
-    fn new(layout: &Layout, index: u16, at: u64, phys: u64) -> Queue {
+    /// Sets up queue `index` on the DMA page at `at`, `phys` on the bus (virtio 1.0, 4.1.5.1.3);
+    /// D3: its interrupts on MSI-X entry 0 if `interrupts` (and whether the device took it).
+    fn new(layout: &Layout, index: u16, at: u64, phys: u64, interrupts: bool) -> (Queue, bool) {
         let common = layout.common;
         write16(common + QUEUE_SELECT, index);
         if read16(common + QUEUE_SIZE_REG) < QUEUE_SIZE {
@@ -220,15 +230,20 @@ impl Queue {
         write64(common + QUEUE_DESC, phys);
         write64(common + QUEUE_DRIVER, phys + AVAIL);
         write64(common + QUEUE_DEVICE, phys + USED);
-        // No interrupts: the driver polls.
-        write16(at + AVAIL, NO_INTERRUPT);
+        // D3: its interrupts on entry 0, if asked and the device takes it; otherwise none, and the
+        // driver polls.
+        let taken = interrupts && {
+            write16(common + QUEUE_MSIX_VECTOR, 0);
+            read16(common + QUEUE_MSIX_VECTOR) == 0
+        };
+        write16(at + AVAIL, if taken { 0 } else { NO_INTERRUPT });
         let notify_at = layout.notify + read16(common + QUEUE_NOTIFY_OFF) as u64 * layout.notify_multiplier as u64;
         write16(common + QUEUE_ENABLE, 1);
         let mut free = [0u16; QUEUE_SIZE as usize];
         for (d, f) in free.iter_mut().enumerate() {
             *f = d as u16;
         }
-        Queue {
+        let queue = Queue {
             index,
             at,
             notify_at,
@@ -238,7 +253,8 @@ impl Queue {
             free,
             free_count: QUEUE_SIZE as usize,
             holds: [NO_BUFFER; QUEUE_SIZE as usize],
-        }
+        };
+        (queue, taken)
     }
 
     fn has_room(&self) -> bool {
@@ -320,6 +336,8 @@ struct Driver {
     tx_bytes: u64,
     device: u64,
     status: bool,
+    /// D3: its interrupts (for what it receives), if the device sends them.
+    interrupts: Interrupts,
 }
 
 impl Driver {
@@ -371,9 +389,17 @@ impl Driver {
             }
         };
         let page = |n: usize| DMA_AT + n as u64 * 4096;
+        // D3: the device's interrupts, for what it receives, on MSI-X entry 0 if it was written;
+        // what it sends stays polled. Without them, it polls.
+        let mut interrupts = layout.interrupts;
+        let msix = interrupts.msix() && interrupts.ready();
+        if msix {
+            write16(common + MSIX_CONFIG, NO_VECTOR);
+        }
         // Queue 0 is receiveq1, queue 1 transmitq1 (virtio 1.0, 5.1.2).
-        let rx = Queue::new(&layout, 0, page(RX_QUEUE_PAGE), phys[RX_QUEUE_PAGE]);
-        let tx = Queue::new(&layout, 1, page(TX_QUEUE_PAGE), phys[TX_QUEUE_PAGE]);
+        let (rx, on) = Queue::new(&layout, 0, page(RX_QUEUE_PAGE), phys[RX_QUEUE_PAGE], msix);
+        interrupts.set_on(on);
+        let (tx, _) = Queue::new(&layout, 1, page(TX_QUEUE_PAGE), phys[TX_QUEUE_PAGE], false);
         let mut driver = Driver {
             beyond: layout.beyond,
             rx,
@@ -391,6 +417,7 @@ impl Driver {
             tx_bytes: 0,
             device: layout.device,
             status,
+            interrupts,
         };
         for buffer in 0..RX_BUFFERS {
             driver.give_rx(buffer);
@@ -566,6 +593,9 @@ pub extern "C" fn _start(arg: u64) -> ! {
         }
         if driver.pass() {
             yield_now();
+        } else if driver.interrupts.on() {
+            // D3: until a frame comes (its interrupt), a tick at most, as below.
+            driver.interrupts.wait();
         } else {
             sleep_until(time() + 1);
         }

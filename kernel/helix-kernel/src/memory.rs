@@ -6,7 +6,8 @@
 //! - `PHYSICAL_OFFSET` and up: all physical memory, in 2 MiB pages, never executable
 //!   (devices uncached);
 //! - `HEAP_BASE`: the kernel heap (heap.rs);
-//! - `KERNEL_STACKS`: kernel stacks, each with an unmapped guard page below it;
+//! - `KERNEL_STACKS`: kernel stacks, each with an unmapped guard page below it (the threads',
+//!   then each CPU's own, mejora 13);
 //! - `KERNEL_BASE`: the kernel image, its code read-only and its data never executable.
 //!
 //! The upper half is the very same tables in every address space: they are all made at
@@ -40,18 +41,35 @@ pub const BORROWED: u64 = 1 << 9;
 pub const SHARED: u64 = 1 << 10;
 /// A page another task shared with this one: not its own, so it cannot share it on.
 pub const RECEIVED: u64 = 1 << 11;
+/// K3 (docs/ampliacion.md): private memory whose frame fork shares between a parent and its child
+/// (with SHARED, so that each holds it and the last to let it go frees it). Never writable while
+/// it is so: bits the CPU does not look at.
+pub const PRIVATE: u64 = 1 << 53;
+/// K3: such a page that may be written: the first write gives it a frame of its own (`break_cow`).
+pub const COPY_ON_WRITE: u64 = 1 << 52;
 pub const NO_EXECUTE: u64 = 1 << 63;
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 /// Where the lower half, a task's own, ends.
 pub const USER_END: u64 = 0x0000_8000_0000_0000;
 
 pub const KERNEL_STACKS: u64 = 0xffff_e000_0000_0000;
+/// Hito N17: where Windows maps KUSER_SHARED_DATA, the page its kernel shares with every driver
+/// (NetKVM reads the time there, at 0xfffff780_00000014, in nine places of its code). It is in the
+/// upper half, but under a top-level entry (495) the kernel never uses: a task that is given the
+/// page (`map_windows_page`) has that entry of its own, open to ring 3 for that page only, and no
+/// other task's changes. Only ndiskpi is given it (net.rs).
+pub const WINDOWS_SHARED_PAGE: u64 = 0xffff_f780_0000_0000;
 pub const KERNEL_STACK_PAGES: u64 = 4;
 /// Each kernel stack has a slot of this many pages: the first is the guard, never mapped.
 const STACK_SLOT_PAGES: u64 = 8;
 /// One kernel stack a thread (sched::MAX_THREADS): 512 slots, 16 MiB of addresses, their page
 /// tables made at boot; the frames only when a thread takes one.
 pub const MAX_STACKS: usize = crate::sched::MAX_THREADS;
+/// Mejora 13: after the threads' slots, each CPU's own stacks (its kernel stack and its two
+/// interrupt stacks), never freed. They do not take the threads' slots: a case of N8 alone runs
+/// 48 threads.
+const CPU_STACKS: usize = 3;
+const STACK_SLOTS: usize = MAX_STACKS + crate::smp::MAX_CPUS * CPU_STACKS;
 
 /// What a physical address looks like from the kernel.
 pub fn virt(phys: u64) -> *mut u8 {
@@ -147,7 +165,7 @@ pub fn init(info: &BootInfo) {
         }
     }
     // The tables of the kernel stacks' region, so that mapping a stack never makes one.
-    for slot in 0..MAX_STACKS as u64 {
+    for slot in 0..STACK_SLOTS as u64 {
         walk(root, KERNEL_STACKS + slot * STACK_SLOT_PAGES * PAGE, 3);
     }
     unsafe {
@@ -182,6 +200,32 @@ pub fn alloc_frame() -> Option<u64> {
                 frames.free -= 1;
                 frames.hint = w;
                 return Some(f as u64 * PAGE);
+            }
+        }
+        None
+    })
+}
+
+/// Hito N16: `n` free frames one after the other, below 4 GiB, now used: the physical address of
+/// the first. For a device that reads and writes a buffer longer than a page by its physical
+/// address and cannot be given a list (the RTL8139's receive ring, 32 KiB and more), and that
+/// only has 32 bits of address. `None` if there is no such run.
+pub fn alloc_run(n: usize) -> Option<u64> {
+    without_interrupts(|| {
+        let frames = unsafe { &mut *FRAMES.get() };
+        let below_4g = ((1u64 << 32) / PAGE) as usize;
+        let last = (frames.words * 64).min(below_4g);
+        let mut start = 0;
+        while start + n <= last {
+            match (start..start + n).find(|&f| frames.get(f)) {
+                Some(used) => start = used + 1,
+                None => {
+                    for f in start..start + n {
+                        frames.set(f, true);
+                    }
+                    frames.free -= n as u64;
+                    return Some(start as u64 * PAGE);
+                }
             }
         }
         None
@@ -226,6 +270,33 @@ fn drop_entry(entry: u64) {
         let_go(entry & ADDRESS);
     } else if entry & BORROWED == 0 {
         free_frame(entry & ADDRESS);
+    }
+}
+
+/// `drop_entry`, once no CPU can reach the frame any more (tlb.rs).
+pub fn drop_entry_now(entry: u64) {
+    drop_entry(entry);
+}
+
+/// Mejora 13, phase 3: a page entry of `root` that was there goes (`old`): its frame now, or, if
+/// another CPU runs `root` and may still translate with it, once that CPU has flushed (tlb.rs).
+fn gone(root: u64, old: u64) {
+    if crate::tlb::remote(root) {
+        crate::tlb::changed(root);
+        crate::tlb::drop_later(old);
+    } else {
+        drop_entry(old);
+    }
+}
+
+/// A frame that a page of task `root` had until now, held once more than it is mapped (a kept
+/// page of a file, mprotect): let go now, or once every CPU that may reach it has flushed.
+pub fn let_go_unmapped(root: u64, frame: u64) {
+    if crate::tlb::remote(root) {
+        crate::tlb::changed(root);
+        crate::tlb::drop_later(frame | PRESENT | SHARED);
+    } else {
+        let_go(frame);
     }
 }
 
@@ -392,7 +463,31 @@ pub fn release(root: u64, virt_addr: u64) -> bool {
         }
         *entry = 0;
         arch::invlpg(virt_addr);
-        drop_entry(old);
+        gone(root, old);
+        true
+    })
+}
+
+/// C2 (mremap): the page mapped at `from` goes to `to`, which nothing maps, with its frame and
+/// every bit of its entry (who holds the frame does not change: one mapping of it still). Another
+/// CPU that runs `root` flushes `from` before the call returns (tlb.rs). False if nothing was
+/// mapped at `from`.
+pub fn move_page(root: u64, from: u64, to: u64) -> bool {
+    without_interrupts(|| {
+        let Some(entry) = leaf(root, from) else { return false };
+        let old = *entry;
+        if old & PRESENT == 0 {
+            return false;
+        }
+        *entry = 0;
+        arch::invlpg(from);
+        if crate::tlb::remote(root) {
+            crate::tlb::changed(root);
+        }
+        let pt = walk(root, to, 3);
+        let target = unsafe { &mut *pt.add(index(to, 0)) };
+        assert!(*target & PRESENT == 0, "{to:#x} is already mapped");
+        *target = old;
         true
     })
 }
@@ -410,11 +505,24 @@ pub fn page(root: u64, virt_addr: u64) -> Option<(u64, u64)> {
 pub fn remap(root: u64, virt_addr: u64, phys: u64, flags: u64) -> bool {
     without_interrupts(|| {
         let Some(entry) = leaf(root, virt_addr) else { return false };
-        if *entry & PRESENT == 0 {
+        let old = *entry;
+        if old & PRESENT == 0 {
             return false;
         }
-        *entry = phys | PRESENT | flags;
+        let new = phys | PRESENT | flags;
+        *entry = new;
         arch::invlpg(virt_addr);
+        // Mejora 13, phase 3: another frame, or fewer rights (writing, ring 3, running), and
+        // another CPU that runs `root` flushes before the call returns (tlb.rs). More rights, or
+        // only the system's own bits, need nothing: a stale entry only faults, and the fault
+        // finds the page as it is.
+        let fewer = (old & ADDRESS) != phys
+            || (old & WRITABLE != 0 && new & WRITABLE == 0)
+            || (old & USER != 0 && new & USER == 0)
+            || (old & NO_EXECUTE == 0 && new & NO_EXECUTE != 0);
+        if fewer && crate::tlb::remote(root) {
+            crate::tlb::changed(root);
+        }
         true
     })
 }
@@ -454,6 +562,27 @@ pub fn user_page(root: u64, virt_addr: u64, write: bool) -> Option<u64> {
     (flags & USER != 0 && (!write || flags & WRITABLE != 0)).then_some(phys)
 }
 
+/// Hito N17: `frame` mapped at WINDOWS_SHARED_PAGE in the address space `root`, with `flags` (ring 3
+/// may reach it), under tables of that address space's own; freed with it.
+pub fn map_windows_page(root: u64, frame: u64, flags: u64) {
+    without_interrupts(|| {
+        let top = index(WINDOWS_SHARED_PAGE, 3);
+        let kernels = unsafe { *(virt(self::root()) as *const u64).add(top) };
+        let entry = unsafe { &mut *(virt(root) as *mut u64).add(top) };
+        assert!(*entry == kernels, "the task has its Windows page already");
+        let mut table = new_table();
+        *entry = table | PRESENT | WRITABLE | USER;
+        for level in [2, 1] {
+            let next = new_table();
+            unsafe {
+                *(virt(table) as *mut u64).add(index(WINDOWS_SHARED_PAGE, level)) = next | PRESENT | WRITABLE | USER
+            };
+            table = next;
+        }
+        unsafe { *(virt(table) as *mut u64).add(index(WINDOWS_SHARED_PAGE, 0)) = frame | PRESENT | USER | flags };
+    })
+}
+
 /// A new address space: empty lower half, the kernel's upper half.
 pub fn new_address_space() -> Option<u64> {
     let root = alloc_frame()?;
@@ -489,11 +618,19 @@ pub fn destroy_address_space(root: u64) {
     }
     without_interrupts(|| {
         assert!(root != self::root(), "the kernel's address space is not a task's");
+        // Mejora 13: never one another CPU still runs (its tables would be freed under it).
+        assert!(!crate::tlb::remote(root), "address space {root:#x} freed while another CPU runs it");
         for i in 0..256 {
             let entry = unsafe { *(virt(root) as *const u64).add(i) };
             if entry & PRESENT != 0 {
                 free_tree(entry & ADDRESS, 2);
             }
+        }
+        // Hito N17: the Windows page's entry, if the task had one of its own.
+        let top = index(WINDOWS_SHARED_PAGE, 3);
+        let entry = unsafe { *(virt(root) as *const u64).add(top) };
+        if entry != unsafe { *(virt(self::root()) as *const u64).add(top) } {
+            free_tree(entry & ADDRESS, 2);
         }
         free_frame(root);
     })
@@ -504,6 +641,7 @@ pub fn destroy_address_space(root: u64) {
 /// get one more holder. `None` if memory runs out (nothing of the copy is left then).
 pub fn fork_space(parent: u64) -> Option<u64> {
     let child = new_address_space()?;
+    let mut cow_parent = false;
     let entries = |table: u64| unsafe { core::slice::from_raw_parts(virt(table) as *const u64, 512) };
     for (i4, &e4) in entries(parent)[..256].iter().enumerate() {
         if e4 & PRESENT == 0 {
@@ -523,10 +661,21 @@ pub fn fork_space(parent: u64) -> Option<u64> {
                     }
                     let at = (i4 as u64) << 39 | (i3 as u64) << 30 | (i2 as u64) << 21 | (i1 as u64) << 12;
                     let (frame, flags) = (e1 & ADDRESS, e1 & !ADDRESS & !PRESENT);
+                    let mut flags = flags;
                     let mapped = if e1 & SHARED != 0 {
                         hold(frame);
                         frame
                     } else if e1 & BORROWED != 0 {
+                        frame
+                    } else if e1 & WRITABLE != 0 {
+                        // K3: shared by the two, read-only, until one of them writes it: the parent's
+                        // entry too (and any CPU that runs the parent forgets its old one, tlb.rs).
+                        hold(frame);
+                        flags = (flags & !WRITABLE) | SHARED | PRIVATE | COPY_ON_WRITE;
+                        let pt = virt(e2 & ADDRESS) as *mut u64;
+                        unsafe { *pt.add(i1) = frame | PRESENT | flags };
+                        arch::invlpg(at);
+                        cow_parent = true;
                         frame
                     } else {
                         let Some(copy) = alloc_frame() else {
@@ -541,7 +690,42 @@ pub fn fork_space(parent: u64) -> Option<u64> {
             }
         }
     }
+    if cow_parent && crate::tlb::remote(parent) {
+        crate::tlb::changed(parent);
+    }
     Some(child)
+}
+
+/// How many hold `frame` (one, unless more were added: SHARED).
+fn holders_of(frame: u64) -> u32 {
+    unsafe { &*HOLDERS.get() }.get(&frame).copied().unwrap_or(1)
+}
+
+/// K3: a write to the copy-on-write page at `virt_addr` of `root`: it gets a frame of its own (the
+/// same one, if nobody else holds it any more), writable and never executable (W^X). Whether it
+/// was such a page.
+pub fn break_cow(root: u64, virt_addr: u64) -> bool {
+    without_interrupts(|| {
+        let Some(entry) = leaf(root, virt_addr) else { return false };
+        let old = *entry;
+        if old & PRESENT == 0 || old & COPY_ON_WRITE == 0 {
+            return false;
+        }
+        let frame = old & ADDRESS;
+        let flags = (old & !ADDRESS & !(COPY_ON_WRITE | PRIVATE | SHARED)) | WRITABLE | NO_EXECUTE;
+        if holders_of(frame) == 1 {
+            *entry = frame | flags;
+            arch::invlpg(virt_addr);
+            return true;
+        }
+        let Some(copy) = alloc_frame() else { return false };
+        unsafe { core::ptr::copy_nonoverlapping(virt(frame), virt(copy), PAGE as usize) };
+        *entry = copy | flags;
+        arch::invlpg(virt_addr);
+        // The shared frame: one holder less, once no CPU of this space can reach it.
+        let_go_unmapped(root, frame);
+        true
+    })
 }
 
 /// A kernel stack: its slot and the address of its top. The page below it is never
@@ -552,15 +736,28 @@ pub fn alloc_kernel_stack() -> Option<(usize, u64)> {
     without_interrupts(|| {
         let used = unsafe { &mut *STACK_USED.get() };
         let slot = used.iter().position(|u| !u)?;
-        let base = KERNEL_STACKS + slot as u64 * STACK_SLOT_PAGES * PAGE;
-        for p in 1..=KERNEL_STACK_PAGES {
-            let frame = alloc_frame()?;
-            unsafe { core::ptr::write_bytes(virt(frame), 0, PAGE as usize) };
-            map(root(), base + p * PAGE, frame, WRITABLE | NO_EXECUTE);
-        }
+        let top = map_stack(slot)?;
         used[slot] = true;
-        Some((slot, base + (1 + KERNEL_STACK_PAGES) * PAGE))
+        Some((slot, top))
     })
+}
+
+/// Maps the stack of `slot`, on zeroed frames, and says where its top is.
+fn map_stack(slot: usize) -> Option<u64> {
+    let base = KERNEL_STACKS + slot as u64 * STACK_SLOT_PAGES * PAGE;
+    for p in 1..=KERNEL_STACK_PAGES {
+        let frame = alloc_frame()?;
+        unsafe { core::ptr::write_bytes(virt(frame), 0, PAGE as usize) };
+        map(root(), base + p * PAGE, frame, WRITABLE | NO_EXECUTE);
+    }
+    Some(base + (1 + KERNEL_STACK_PAGES) * PAGE)
+}
+
+/// Mejora 13: the top of stack `which` (of `CPU_STACKS`) of CPU `cpu`, made now, as a kernel
+/// stack is (zeroed, with its guard page); `None` when memory is out.
+pub fn alloc_cpu_stack(cpu: usize, which: usize) -> Option<u64> {
+    assert!(cpu < crate::smp::MAX_CPUS && which < CPU_STACKS, "no slot for stack {which} of cpu {cpu}");
+    without_interrupts(|| map_stack(MAX_STACKS + cpu * CPU_STACKS + which))
 }
 
 pub fn free_kernel_stack(slot: usize) {
@@ -568,8 +765,14 @@ pub fn free_kernel_stack(slot: usize) {
         let base = KERNEL_STACKS + slot as u64 * STACK_SLOT_PAGES * PAGE;
         for p in 1..=KERNEL_STACK_PAGES {
             if let Some(frame) = unmap(root(), base + p * PAGE) {
-                free_frame(frame);
+                // Mejora 13: freed once no other CPU can still reach it through its TLB (tlb.rs).
+                crate::tlb::kernel_stack_gone(frame);
             }
+        }
+        // Now, and not at the end of the entry: a kernel thread that reaps is in none, and what
+        // it counts (the boot tests' free frames) is then as it should be.
+        if crate::tlb::owed() {
+            crate::tlb::finish();
         }
         unsafe { (*STACK_USED.get())[slot] = false };
     })

@@ -362,8 +362,9 @@ export class View {
 
   keydown(e) {
     if (e.isComposing || e.keyCode === 229) return;
-    // The desktop's own keys go on to it.
-    if (e.metaKey || e.key === "Meta" || e.key === "OS") return;
+    // The desktop's own keys go on to it: Super by any of its names (WebKitGTK under Wayland calls
+    // it «Super»: N14's boots on 2026-12-10, where Super in the Terminal opened nothing).
+    if (e.metaKey || ["Meta", "OS", "Super"].includes(e.key) || /^(Meta|OS)(Left|Right)$/.test(e.code)) return;
     if (e.altKey && e.key === "Tab") return;
     if (e.ctrlKey && e.altKey && e.key.toLowerCase() === "t") return;
     const stop = () => { e.preventDefault(); e.stopPropagation(); };

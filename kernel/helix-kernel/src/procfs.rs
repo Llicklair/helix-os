@@ -9,8 +9,9 @@
 //!   WebKit reads statm for its memory; BusyBox's ps and pidof, and the shell server's list of
 //!   processes, the rest;
 //! - /proc/meminfo and /proc/uptime, and (ampliacion.md, S2) /proc/cpuinfo (cpuinfo.rs);
-//! - and of /sys, the CPUs there are (/sys/devices/system/cpu/online and possible: one, the
-//!   first), which glibc, GLib and WebKit read to know how many threads to start.
+//! - and of /sys, the CPUs there are (/sys/devices/system/cpu/online and possible: those the
+//!   kernel started, mejora 13), which glibc, GLib and WebKit read to know how many threads to
+//!   start.
 //!
 //! - and /proc/helix (docs/ampliacion.md, A1): what Hélix's kernel knows, one thing a line,
 //!   for a program or a person to read: its tasks, the law, the immune system, the profiles, the
@@ -99,6 +100,30 @@ pub fn comm_of(t: &Task) -> Vec<u8> {
     base[..base.len().min(15)].to_vec()
 }
 
+/// Mejora 13, S4: the CPUs of `mask` as Linux's cpulist says them ("0-3", "0,2-3"), with its
+/// new line: online and possible are both the CPUs the kernel started (it never takes one out
+/// or puts one in).
+fn cpu_list(mask: u64) -> Vec<u8> {
+    use core::fmt::Write;
+    let mut out = alloc::string::String::new();
+    let mut i = 0;
+    while i < 64 {
+        if mask & 1 << i == 0 {
+            i += 1;
+            continue;
+        }
+        let first = i;
+        while i + 1 < 64 && mask & 1 << (i + 1) != 0 {
+            i += 1;
+        }
+        let comma = if out.is_empty() { "" } else { "," };
+        let _ = if first == i { write!(out, "{comma}{first}") } else { write!(out, "{comma}{first}-{i}") };
+        i += 1;
+    }
+    out.push('\n');
+    out.into_bytes()
+}
+
 /// What `path` (absolute, made plain) is if it is the personality's: the file or folder, or an
 /// error; none if it is not (a link of N10, or nothing: the file server says so).
 pub fn open(p: &Task, path: &[u8], writes: bool) -> Option<Result<What, i64>> {
@@ -111,7 +136,7 @@ pub fn open(p: &Task, path: &[u8], writes: bool) -> Option<Result<What, i64>> {
         return Some(made);
     }
     if CPUS.contains(&path) {
-        let made = b"0\n".to_vec();
+        let made = cpu_list(crate::smp::online_mask());
         return Some(if writes {
             Err(-EACCES)
         } else {
@@ -212,7 +237,12 @@ fn process_file(t: &Task, pid: u64, file: &[u8]) -> Vec<u8> {
         }
         b"statm" => format!("{pages} {resident} {shared} {text} 0 {data} 0\n").into_bytes(),
         b"stat" => format!(
-            "{pid} ({comm}) {state} {ppid} {pgid} {sid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 {threads} 0 0 {} {resident} 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+            "{pid} ({comm}) {state} {ppid} {pgid} {sid} 0 -1 4194560 0 0 0 0 {} {} {} {} 20 0 {threads} 0 0 {} {resident} 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+            // C2: utime, stime, cutime and cstime, in clock ticks.
+            linux::user_hz(t.cpu.user),
+            linux::user_hz(t.cpu.system),
+            linux::user_hz(t.cpu.children_user),
+            linux::user_hz(t.cpu.children_system),
             pages * memory::PAGE
         )
         .into_bytes(),
@@ -269,6 +299,19 @@ fn helix_file(file: &[u8]) -> Vec<u8> {
         b"immune" => {
             out += &format!("linux {}\n", crate::immune::mode_name(Personality::Linux));
             out += &format!("helix {}\n", crate::immune::mode_name(Personality::Helix));
+            // N14.3: the first boot's learning, and the seconds of it left; the calls kept so far.
+            let learning = crate::learning::state();
+            out += &format!("learn {} {}\n", crate::learning::name(learning), crate::learning::left());
+            for (name, p) in [("linux", Personality::Linux), ("helix", Personality::Helix)] {
+                if let Some((calls, full)) = crate::immune::learning_kept(p) {
+                    out += &format!("kept {name} {calls}{}\n", if full { " full" } else { "" });
+                }
+            }
+            // N14.6: the last escalations and blocks, in the kernel's words.
+            out += "# said seq ms id what program text\n";
+            for d in crate::immune::said() {
+                out += &format!("said {} {} {} {} {} {}\n", d.seq, d.ms, d.id, d.what, d.program, d.text);
+            }
             out += "# level id name level\n";
             for (id, level) in crate::immune::levels() {
                 let name = sched::name_of(id).unwrap_or("-");

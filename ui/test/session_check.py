@@ -10,6 +10,7 @@ boots). Only Python's standard library.
     session_check.py --key-file F outside OTHER      F1.3: serve.py refuses what is outside the home, and the
                                                      kernel the file OTHER of another person's home
     session_check.py --key-file F id USER UID        T1.3: `id` in a terminal says the session's person
+    session_check.py --key-file F state              N14.6 (docs/nucleo.md): what /state gives the page, as JSON
 
 The key file is serve_guard.py's, or, in a session of helix-session, the one serve.py writes with
 the session's secret and its cookie's name ("cookie"). --timeout: how long each order in a
@@ -145,10 +146,22 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--key-file", required=True)
     ap.add_argument("--timeout", type=float, default=30, help="seconds for each order in a terminal")
-    ap.add_argument("step", choices=("write", "read", "outside", "id"))
+    ap.add_argument("step", choices=("write", "read", "outside", "id", "state", "system"))
     ap.add_argument("args", nargs="*")
     a = ap.parse_args()
     s = Session(a.key_file, a.timeout)
+    if a.step == "state":
+        # N14.6: what the desktop's page is told of the immune system, for the host to compare with
+        # what the kernel said on its serial port.
+        status, got = s.ask("GET", "/state")
+        json.dump({"status": status, "state": got}, sys.stdout, ensure_ascii=False)
+        return 0 if status == 200 else 1
+    if a.step == "system":
+        # N19: what «Acerca de este equipo» is told (/system): the release, its slot, and how the last
+        # update went, for the host to compare with what the kernel said.
+        status, got = s.ask("GET", "/system")
+        json.dump({"status": status, "system": got}, sys.stdout, ensure_ascii=False)
+        return 0 if status == 200 else 1
     ok = {"write": lambda: write(s), "read": lambda: read(s), "outside": lambda: outside(s, *a.args),
           "id": lambda: ident(s, *a.args)}[a.step]()
     return 0 if ok else 1

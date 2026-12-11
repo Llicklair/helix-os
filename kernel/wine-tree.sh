@@ -7,6 +7,9 @@
 # W2 (docs/ampliacion.md): and what Wine's windows use besides (kernel/w2-files.txt, the same
 # format), the files of the people's prefix template the tests of W2 use (kernel/w2-prefix.txt;
 # its folders, every one), and helix-wine (kernel/helix-wine.sh), at /usr/bin/helix-wine.
+# N18: and what curl.exe uses besides (kernel/n18-files.txt, the same format), and of the prefix
+# (kernel/n18-prefix.txt).
+# W1: and what Wine's sound uses (kernel/w1-files.txt, the same format: winepulse.drv, mmdevapi...).
 #   wine-tree.sh OUT DEST
 set -euo pipefail
 OUT=$1
@@ -16,7 +19,7 @@ rm -rf /tmp/wpk "$DEST" && mkdir -p /tmp/wpk "$DEST"
 grep -v '^#' "$K/wine-debs.txt" | while read -r sha pool; do
   dpkg-deb -x "$OUT/packages/$(basename "$pool")" /tmp/wpk
 done
-grep -hv '^#' "$K/wine-files.txt" "$K/w2-files.txt" | while read -r first path target; do
+grep -hv '^#' "$K/wine-files.txt" "$K/w2-files.txt" "$K/n18-files.txt" "$K/w1-files.txt" | while read -r first path target; do
   mkdir -p "$DEST$(dirname "$path")"
   if [ "$first" = link ]; then
     ln -sfn "$target" "$DEST$path"
@@ -35,7 +38,7 @@ grep -hv '^#' "$K/wine-files.txt" "$K/w2-files.txt" | while read -r first path t
   echo "$first  $src" | sha256sum -c --quiet -
   cp "$src" "$DEST$path"
 done
-python3 - "$OUT/wine/prefix.tar" "$K/wine-prefix.txt" "$K/w2-prefix.txt" "$DEST" << 'EOF'
+python3 - "$OUT/wine/prefix.tar" "$K/wine-prefix.txt" "$K/w2-prefix.txt" "$K/n18-prefix.txt" "$DEST" << 'EOF'
 import sys
 import tarfile
 

@@ -96,6 +96,8 @@ export function installApp(sys) {
           follow();
         });
         pick();
+        // The focus on «Tu nombre», as the greeter's form has it: the person types straight away.
+        setTimeout(() => name.focus(), 0);
         return el("div", { class: "install" },
           el("h3", { text: "El disco" }),
           free.length ? null : el("p", { class: "muted", text: "No hay ningún disco libre: los que hay los usa el sistema que corre." }),

@@ -1,39 +1,50 @@
-//! The firmware's framebuffer, as the kernel leaves it: the Hélix ground and one bar per
-//! check of the boot test, which turns green when it passes and red when it fails. And the
-//! person's console (docs/ampliacion.md, P1): a box of text the kernel draws over whatever is on
-//! the screen, in its own letters (font.txt), and puts back what it covered when it closes.
+//! The firmware's framebuffer, as the kernel leaves it (mejora 14): the Hélix ground, and on
+//! it, in text, each line the kernel says that starts with `HELIX-` (each check of the boot
+//! test among them), with the letters of font.rs: green when it says PASS, red when it says
+//! FAIL. A line longer than the screen is cut, and ends in `>`. When the lines reach the
+//! bottom they start again at the top, over the oldest, with the line after the newest left
+//! blank. Everything else the kernel says goes to the serial port and log.rs only.
+//!
+//! And the person's console (docs/ampliacion.md, P1): a box of text the kernel draws over
+//! whatever is on the screen, in its own letters (font.txt), and puts back what it covered when
+//! it closes.
 
 use alloc::string::String;
 use alloc::vec::Vec;
 use helix_bootinfo::{BootInfo, Framebuffer};
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::arch::Global;
-use crate::memory;
+use crate::{font, log, memory};
 
 static FB: Global<Framebuffer> =
     Global::new(Framebuffer { base: 0, size: 0, width: 0, height: 0, stride: 0, format: 9 });
 
 const GROUND: u32 = 0x04070c;
 const ACCENT: u32 = 0x3df5c4;
-const PENDING: u32 = 0x1c2533;
 const FAILED: u32 = 0xff5f7e;
+const TEXT: u32 = 0xc8d0da;
+
+/// The text's place: below the accent, a letter's width in from each side.
+const TOP: u32 = 16;
+const LEFT: u32 = 8;
+const LETTER_WIDTH: u32 = 8;
+const LETTER_HEIGHT: u32 = 16;
+
+/// The text row the next line goes on.
+static ROW: AtomicU32 = AtomicU32::new(0);
+/// Set once the screen is drawn on: lines said before it are drawn then, from log.rs.
+static READY: AtomicBool = AtomicBool::new(false);
 
 pub fn init(info: &BootInfo) {
     unsafe { *FB.get() = info.framebuffer };
-    let fb = info.framebuffer;
-    if fb.base == 0 || fb.format > 1 {
-        return; // no screen, or a pixel format this does not know
-    }
+    let Some(fb) = framebuffer() else { return }; // no screen, or a pixel format this does not know
     fill(0, 0, fb.width, fb.height, GROUND);
     fill(0, 0, fb.width, 6, ACCENT);
-    for i in 0..CHECKS {
-        bar(i, PENDING);
-    }
+    READY.store(true, Ordering::Relaxed);
+    log::lines(said);
 }
-
-pub const CHECKS: u32 = 70; // N1.1-N1.6 to N6.1-N6.6, mejora 6, N7.1-N7.6 to N10.1-N10.5, N11.1-N11.6
 
 /// Once a program has the screen (hito N12: it opened /dev/fb0), the kernel draws on it no more.
 static GIVEN: AtomicBool = AtomicBool::new(false);
@@ -82,23 +93,86 @@ pub fn fixed_info() -> [u8; 80] {
     f
 }
 
-pub fn passed(check: u32) {
-    bar(check, ACCENT);
+/// How many text rows and letters a row the screen has room for.
+pub fn text_size() -> (u32, u32) {
+    framebuffer().map_or((0, 0), |fb| {
+        (fb.height.saturating_sub(TOP) / LETTER_HEIGHT, fb.width.saturating_sub(2 * LEFT) / LETTER_WIDTH)
+    })
 }
 
-pub fn failed(check: u32) {
-    bar(check, FAILED);
-}
-
-fn bar(check: u32, color: u32) {
-    let fb = unsafe { *FB.get() };
-    if fb.base == 0 || fb.format > 1 || GIVEN.load(Ordering::Relaxed) {
+/// A whole line the kernel said, without its newline (log.rs): drawn if it is the report's.
+pub fn said(line: &[u8]) {
+    if !line.starts_with(b"HELIX-") || !READY.load(Ordering::Relaxed) || GIVEN.load(Ordering::Relaxed) {
         return;
     }
-    let width = fb.width / 2;
-    let x = fb.width / 4;
-    let y = fb.height / 8 + check * fb.height * 3 / 4 / CHECKS;
-    fill(x, y, width, fb.height * 3 / 8 / CHECKS, color);
+    let (rows, columns) = text_size();
+    if rows < 2 || columns < 2 {
+        return;
+    }
+    // A check says PASS or FAIL after its name: whichever comes first is its own.
+    let color = match (find(line, b": PASS"), find(line, b": FAIL")) {
+        (Some(pass), Some(fail)) if fail < pass => FAILED,
+        (Some(_), _) => ACCENT,
+        (None, Some(_)) => FAILED,
+        (None, None) => TEXT,
+    };
+    let row = ROW.load(Ordering::Relaxed) % rows;
+    draw(row, line, color, columns);
+    clear(row + 1);
+    ROW.store((row + 1) % rows, Ordering::Relaxed);
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Text row `row`, emptied.
+fn clear(row: u32) {
+    let (rows, _) = text_size();
+    let Some(fb) = framebuffer() else { return };
+    if row < rows {
+        fill(0, TOP + row * LETTER_HEIGHT, fb.width, LETTER_HEIGHT, GROUND);
+    }
+}
+
+/// `line` on text row `row`, as UTF-8; a byte that is not is drawn as font.rs's box.
+fn draw(row: u32, line: &[u8], color: u32, columns: u32) {
+    clear(row);
+    let y = TOP + row * LETTER_HEIGHT;
+    let mut column = 0;
+    let mut letters = line
+        .utf8_chunks()
+        .flat_map(|chunk| chunk.valid().chars().chain(core::iter::repeat_n('\u{fffd}', chunk.invalid().len())));
+    while column < columns {
+        let Some(c) = letters.next() else { return };
+        let last = column == columns - 1;
+        // The last place is the cut's, if there is more.
+        let c = if last && letters.next().is_some() { '>' } else { c };
+        letter(LEFT + column * LETTER_WIDTH, y, c, color);
+        column += 1;
+    }
+}
+
+fn letter(x: u32, y: u32, c: char, rgb: u32) {
+    let Some(fb) = framebuffer() else { return };
+    let pixel = native(fb, rgb);
+    let base = memory::virt(fb.base) as *mut u32;
+    for (dy, bits) in font::letter(c).iter().enumerate() {
+        let row = y + dy as u32;
+        if row >= fb.height {
+            break;
+        }
+        for dx in 0..LETTER_WIDTH {
+            if bits & (0x80 >> dx) != 0 && x + dx < fb.width {
+                unsafe { base.add((row * fb.stride + x + dx) as usize).write_volatile(pixel) };
+            }
+        }
+    }
+}
+
+/// Format 1 is blue-green-red in memory: a little-endian 0x00RRGGBB. Format 0 swaps them.
+fn native(fb: Framebuffer, rgb: u32) -> u32 {
+    if fb.format == 1 { rgb } else { (rgb & 0xff) << 16 | (rgb & 0xff00) | (rgb >> 16) }
 }
 
 /// B1: a rectangle of one color (0x00RRGGBB), for the boot screen (bootscreen.rs).
@@ -109,9 +183,8 @@ pub(crate) fn fill_rect(x: u32, y: u32, w: u32, h: u32, rgb: u32) {
 }
 
 fn fill(x: u32, y: u32, w: u32, h: u32, rgb: u32) {
-    let fb = unsafe { *FB.get() };
-    // Format 1 is blue-green-red in memory: a little-endian 0x00RRGGBB. Format 0 swaps them.
-    let pixel = if fb.format == 1 { rgb } else { (rgb & 0xff) << 16 | (rgb & 0xff00) | (rgb >> 16) };
+    let Some(fb) = framebuffer() else { return };
+    let pixel = native(fb, rgb);
     let base = memory::virt(fb.base) as *mut u32;
     for row in y..(y + h).min(fb.height) {
         for col in x..(x + w).min(fb.width) {
@@ -131,7 +204,7 @@ const CELL_W: u32 = 6 * SCALE;
 const CELL_H: u32 = 9 * SCALE;
 const MARGIN: u32 = 12;
 const MOST_COLUMNS: u32 = 96;
-const TEXT: u32 = 0xe8eef7;
+const CONSOLE_TEXT: u32 = 0xe8eef7;
 const BOX: u32 = 0x0b1220;
 
 pub(crate) fn glyphs() -> &'static Vec<([u8; 7], u32)> {
@@ -202,7 +275,7 @@ pub fn console(lines: &[String]) -> bool {
     fill(x, y, w, h, BOX);
     fill(x, y, w, 6, ACCENT);
     let font = glyphs();
-    let color = if fb.format == 1 { TEXT } else { (TEXT & 0xff) << 16 | (TEXT & 0xff00) | (TEXT >> 16) };
+    let color = native(fb, CONSOLE_TEXT);
     for (r, line) in lines.iter().take(rows as usize).enumerate() {
         let top = y + 6 + MARGIN + r as u32 * CELL_H;
         for (i, c) in line.chars().take(columns as usize).enumerate() {

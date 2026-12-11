@@ -206,7 +206,35 @@ def _greeter(h, method):
         if answer == "wrong":
             return h.reply(403, json.dumps({"ok": False}))
         return h.reply(503, json.dumps({"ok": False, "error": answer}))
+    if method == "POST" and path == "/greeter/first":
+        return _first_person(h)
     return h.reply(404, "not found\n", "text/plain")
+
+
+def _first_person(h):
+    """N14.2 (docs/nucleo.md): the first boot, with nobody to choose. The kernel makes the first
+    person by /dev/helix/first (this server is the system's account's, the only one that may
+    write it, and only while there is no person), then it enters as them, as /greeter/login."""
+    if people():
+        return h.reply(409, json.dumps({"ok": False, "error": "there is somebody already"}))
+    data = _body(h)
+    name, full, password = data.get("name"), data.get("full"), data.get("password")
+    if not all(isinstance(x, str) and x and "\n" not in x for x in (name, full, password)):
+        return h.reply(400, json.dumps({"ok": False, "error": "a name, a full name and a password"}))
+    err = _write_device("first", f"{name}\n{full}\n{password}\n")
+    if err is not None:
+        say(f"greeter: first person {name}: refused ({errno.errorcode.get(err, err)})")
+        code = {errno.EEXIST: 409, errno.EINVAL: 400, errno.EACCES: 403}.get(err, 503)
+        return h.reply(code, json.dumps({"ok": False, "error": os.strerror(err)}))
+    say(f"greeter: first person {name}: made")
+    try:
+        answer = _ask_session_manager(name, password)
+    except OSError as e:
+        return h.reply(503, json.dumps({"ok": False, "error": f"the session manager: {e}"}))
+    say(f"greeter: login {name}: {answer.split(' ')[0]}")
+    if answer == "ok":
+        return h.reply(200, json.dumps({"ok": True}))
+    return h.reply(503, json.dumps({"ok": False, "error": answer}))
 
 
 # --- A person's session ----------------------------------------------------------------------------

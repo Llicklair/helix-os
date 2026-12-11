@@ -53,7 +53,7 @@ Lo que se unifica:
 
 Piezas sueltas ya hay: Linux con Wine y Darling ejecuta algunos programas de los tres. Lo
 que no existe es un núcleo propio con las tres personalidades nativas, los drivers de los
-tres y un solo modelo de seguridad. El último hito (N17) lo demuestra.
+tres y un solo modelo de seguridad. El último hito (N18) lo demuestra.
 
 ### macOS: sus ideas, no sus programas (decidido el 2026-11-02)
 
@@ -177,8 +177,12 @@ derecho.
 | N13 | El escritorio de Hélix sobre el núcleo propio: el `ui/` de hoy y su servidor, en el WebKit y el Python de Ubuntu sin tocar, sobre ese servidor de pantalla, igual que en Linux | — |
 | N14 | **Se retira el andamio**: Hélix Live sobre su núcleo, sin Linux debajo: arranca en el escritorio, se instala, se apaga, aprende en su primer arranque, y el escritorio enseña el sistema inmune del núcleo | — |
 | N15 | La red: un driver de red fuera del núcleo, y los programas de Linux hablan por ella | **cumplido** (2026-11-10) |
-| N16 | Drivers ajenos: uno de Linux y uno de Windows, cada uno como proceso aislado bajo la ley y el sistema inmune | — |
-| N17 | **La unificación**: un programa de Linux y uno de Windows, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, en el sistema sellado, y medidos frente a cada sistema original | — |
+| N16 | Un driver de Linux, sin tocar, como proceso aislado bajo la ley y el sistema inmune (`8139cp.ko` de Ubuntu, con `linuxkpi`) | — |
+| N17 | Un driver de Windows, sin tocar, como proceso aislado bajo la ley y el sistema inmune (NetKVM de `virtio-win`, con `ndiskpi`) | — |
+| N18 | **La unificación**: un programa de Linux y uno de Windows, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, en el sistema sellado, y medidos frente a cada sistema original | — |
+| N19 | **Actualizar sin miedo** (el hito J de Hélix Live, en el núcleo propio): dos ranuras del sistema sellado, la versión nueva en la que no está en uso con la aprobación de la persona, y vuelta atrás sola si no arranca bien | — |
+| N20 | **Arranque verificado con las claves de la persona** (el hito K de Hélix Live, en el núcleo propio): el firmware solo arranca el cargador que firmó su clave, el cargador solo el núcleo que firmó, el núcleo solo el sistema de su sello, y una actualización solo se escribe si la firmó ella | — |
+| N21 | **El rescate** (el hito M de Hélix Live, en el núcleo propio): cada arranque cuenta, un núcleo rechazado deja paso a la otra ranura, y con las dos rotas arranca un rescate desde la memoria, que dice qué pasa en cada una y escribe una versión comprobada desde un disco de actualización | — |
 
 Desde el 2026-11-07, a petición de Marcos, se construye primero y las tandas medidas se pasan
 juntas más adelante: drivers, servicios, una API y un servidor MCP, en
@@ -208,7 +212,9 @@ corrieron dos números (N15 y N16). Donde una sección anterior dice «la red: N
 El 2026-11-04, antes de empezarlo, N13 se partió en dos: el escritorio (N13) y retirar el andamio
 (N14), que es mucho más que el escritorio. Los tres últimos corrieron un número: la red es N15, los
 drivers ajenos N16 y la unificación N17. Donde una sección anterior dice N14, N15 o N16 para esos,
-es ahora N15, N16 y N17.
+es ahora N15, N16 y N17. El 2026-12-10, antes de empezarlo, N16 se partió en dos: el driver de
+Linux (N16) y el de Windows (N17). La unificación es N18; donde una sección anterior dice N17 para
+ella, es ahora N18.
 
 ## Hito N1 · el núcleo arranca y se gobierna solo (fijado el 2026-11-01, antes de construirlo)
 
@@ -3212,6 +3218,218 @@ Falta la tanda: E3, E7 y E8, con el PC libre. E7 no se cumple en esta pasada: en
 completo (`RUNS=1`), todo pasa menos M11.1, la medida de la mejora 11 (su nota, abajo), y M12.3, que
 cae con ella.
 
+## Hito N14 · se retira el andamio: Hélix, sin Linux debajo (fijado el 2026-12-03, antes de construirlo)
+
+El 2026-12-03, con Hélix ya público, Marcos pidió seguir por N14, y desde un Mac con Apple Silicon
+(QEMU sin KVM, con las imágenes amd64 de Docker por Rosetta: `AGENTS.md`). Hasta hoy, lo que una
+persona arranca es Hélix Live (`os/`), sobre el núcleo Linux de Ubuntu. N14 lo cambia por Hélix
+sobre su propio núcleo.
+
+**Lo que ya hay** (piezas construidas, sin su tanda): el arranque del sistema hasta la pantalla de
+entrada (B1), las sesiones (L1), el escritorio (N13), las cuentas (U1, U2), el instalador (I1), el
+apagado (E1) y los ajustes (S2).
+
+**Lo que falta**, mirado en el código antes de fijar esto:
+- **No hay una imagen que una persona arranque.** Las pruebas arrancan una carpeta de arranque
+  (`fat:rw` de QEMU) y un `disk.img` aparte, y solo `b1.sh` y `preview.sh` ponen `system.boot`.
+- **El sistema inmune está apagado en el arranque del sistema** (`startup.rs`, `immune::stop` de
+  las dos personalidades), y lo aprendido no se guarda en ningún sitio.
+- **El motor aprende de las tareas que terminan.** Los procesos del escritorio no terminan, así que
+  no enseñarían nada, y lo aprendido crece sin límite.
+- **El escritorio no está conectado.** `helix-session` arranca `serve.py` sin `--control`, y el panel
+  de Seguridad dice «No estoy conectado». `/proc/helix/immune` da el modo y el nivel de cada tarea;
+  las explicaciones solo salen por el puerto serie.
+- **Apagar no guarda.** Nada hace `sync` antes de S5: lo escrito desde el último commit de la capa se
+  pierde (E1 lo dejó fuera).
+- **Las cuentas de prueba** (`helix` y `ana`, con contraseñas conocidas) van en el disco que instala
+  I1.
+
+**Diseño**:
+- **Una imagen**, `kernel/n14-image.sh` → `out/helix.img`: una GPT con la partición de arranque (el
+  cargador, el núcleo con su sello y `system.boot`), el disco sellado y un volumen de datos vacío.
+  La hace `helix-install --image`, el mismo código que instala. Ni un núcleo Linux ni ningún
+  programa que el disco sellado no liste.
+- **El primer arranque, sin cuentas**: con el volumen de datos vacío, la pantalla de entrada abre el
+  asistente del primer arranque (hito I), que pide el nombre y la contraseña y crea la cuenta de la
+  persona (U2). La primera cuenta no necesita aprobación: no hay nadie más, y quien está delante es
+  quien la crea.
+- **El sistema inmune, encendido**: la ley bloquea desde el primer momento. En el primer arranque,
+  los dos motores aprenden durante una ventana fija de uso (como el hito C: 120 s desde que se abre
+  el escritorio). El motor aprende también de las tareas que siguen vivas, por ventanas de sus
+  llamadas, con un límite fijo de memoria. Después guarda lo aprendido en
+  `/home/.helix/immune` (del usuario 0, en un formato propio: el núcleo compila el motor sin
+  `serde`) y vigila. Los arranques siguientes cargan lo guardado y vigilan desde el principio.
+- **El escritorio, conectado**: un `serve_immune.py` lee `/proc/helix` y rellena `/state` con lo
+  que el panel ya sabe pintar. Las explicaciones de las escaladas pasan a `/proc/helix/immune` (líneas
+  nuevas en un fichero que ya existe: SYS.5 cuenta 8 ficheros). Relajar una medida sigue siendo solo
+  de la persona (R3): el panel propone y la consola de la persona aprueba (P1).
+- **Apagar guarda**: el gestor del sistema hace `sync` del volumen de datos antes de pedir S5 o el
+  reinicio.
+- **Lo aprendido cubre toda la ventana, no solo su principio** (decidido el 2026-12-07, al
+  construir N14.7): el presupuesto de lo que se guarda al aprender (`Recorder`, N14.3) se gastaba
+  con **las primeras** llamadas, y luego no se guardaba nada más. En el lado de Hélix se llenaba
+  arrancando el sistema, así que los 120 s de uso de la persona **no se aprendían nunca**: el
+  registro lo decía (`Helix: learned 524288 calls in 67 traces (the budget was reached)`, contra
+  499406 del lado Linux, que no lo llenaba). Después, vigilando, el motor juzgaba al servidor de
+  ficheros del escritorio contra lo que ese servidor hizo arrancando, y lo **congelaba** por una
+  ráfaga normal de `unmap`. Ahora los segmentos de cada tarea van en un **anillo**: al llegar al
+  presupuesto, la tarea que más tiene suelta su segmento más viejo y entra el nuevo, así que cada
+  tarea guarda su vida más reciente y ninguna ahoga a las demás. La memoria sigue acotada igual
+  (N14.3). El segmento se suelta entero, porque el motor juzga secuencias: diezmar las llamadas le
+  enseñaría secuencias que nadie hizo.
+  El anillo va **por tarea y por programa**, no solo por tarea (corregido el 2026-12-10): una tarea
+  que hace `execve` conserva su número, y con el anillo por número todo lo que hacía después se
+  aprendía con el nombre del programa de antes. El perfil de `WebKitWebProcess` se quedaba sin su
+  propio arranque, y el arranque siguiente lo congelaba nada más empezar (`prctl`, `getrandom`,
+  `brk`, `access`…: el cargador de Linux, que nunca había visto bajo ese nombre).
+  Y el anillo **no suelta el arranque** (corregido el 2026-12-10): en el lado de Hélix el
+  presupuesto se llena, y los segmentos que `fs` hizo mientras arrancaba el sistema eran sus más
+  viejos, así que se iban. El arranque siguiente, que empieza igual, encontró a `fs` haciendo lo
+  que había olvidado y lo limitó. Ahora la primera mitad del presupuesto se guarda tal como llega
+  y no se suelta nunca —el arranque del sistema y el de la sesión, que todos los arranques
+  repiten—, y solo la otra mitad es el anillo de lo más reciente.
+- **La imagen de la persona no lleva los servicios de las pruebas** (encontrado el 2026-12-10, en
+  la tanda de N14): `/etc/helix/services` eran los de la mejora 9 (`eco`, `mira`, `latido` y `cae`,
+  que se cae a propósito y se arranca otra vez sin fin) y `services.d/pruebas` el de S1, todos
+  `linux-check`. En la imagen de una persona tenían la máquina emulada ocupada, y el motor aprendía
+  `linux-check` —el intruso de N14.5— como un programa normal de la máquina: la shell inversa se
+  quedaba en «registrar». Con `IMAGE=1` no entran (`kernel/services-person.txt`), como no entran
+  las cuentas de prueba, y `n141.py` comprueba que ningún servicio del disco sellado ejecuta
+  `linux-check`.
+- **El motor sabe qué programa lanzó cada programa** (decidido el 2026-12-10, al ver que la shell
+  inversa de N14.5 se quedaba en «registrar»): `helix-immune` reconoce un **linaje nuevo** —un
+  programa que ejecuta otro que nunca se le vio ejecutar, como `linux-check` lanzando `sh`, que es
+  justo lo que hace una shell inversa— y lo sube a «vigilar» (`Reason::NovelLineage`, el motor de la
+  fase 1). Pero el núcleo nunca se lo decía: en `execve` le mandaba «terminó» y «aparece otro», y
+  aprendía sin linajes. La shell inversa, un programa sin experiencia en esta máquina, se juzgaba
+  solo por el modelo general, con los umbrales del primer arranque, y no pasaba de «registrar».
+  Ahora:
+  - **Al aprender**, cada `execve` cierra la traza de la tarea y apunta el par (programa de antes,
+    programa nuevo); los pares van a `train_and_calibrate` y se guardan con lo aprendido (el formato
+    ya los llevaba).
+  - **Al vigilar**, `execve` es el evento `Exec` del motor: el linaje se mira contra lo aprendido.
+  - Lo que se gana: la shell inversa es un linaje que la máquina nunca tuvo. Lo que cuesta, y se
+    dice: un programa que la persona lanza por primera vez después de aprender desde otro (la
+    primera Terminal: `python3.12` → `sh`) sube a «vigilar» —guarda su traza, no se le frena—.
+- **Con pocas trazas, el umbral no es el máximo visto** (decidido el 2026-12-10, en la tanda de
+  N14 de ese día, con el anfitrión cargado): en el segundo arranque, `fs` y `virtio-blk` subieron
+  a «limitar» en cuanto salió la pantalla, por 2,2 a 2,5 bits contra un umbral de 2,1, y con ellos
+  limitados el escritorio se volvía lentísimo. El lado de Hélix aprende unas 67 trazas; para que
+  «vigilar» salte en uno de cada 200 procesos normales hacen falta al menos 200, así que la
+  calibración ponía el umbral justo por encima del pico más alto que vio (y el de «limitar» igual
+  que el de «vigilar»). Un arranque un poco distinto lo pasa. Ahora, cuando las trazas no bastan
+  para la tasa pedida, el umbral es el pico más alto más su distancia a la mediana
+  (`Thresholds::calibrate_with`, `widen_when_few`, que el laboratorio no usa). Lo que cuesta, y se
+  dice: con lo poco que aprende un primer arranque, el motor vigila más de lo que frena; frenar y
+  aislar quedan para lo que se sale mucho, y para la ley, que no depende de aprender.
+- **Una racha de esperas es una espera** (decidido el 2026-12-10, después del ensanchado, que no
+  bastó: en la tanda siguiente `fs` llegó a «aislar» en el segundo arranque, con 4,9 bits contra
+  umbrales de 1,9 a 4,0). `virtio-blk` espera su disco sondeando, con rachas de `yield` cuyo largo
+  es el tiempo que espera; son cientos de miles de llamadas que se comían el presupuesto de lo
+  aprendido, también su primera mitad, y el arranque de `fs` no cabía en él. Ahora una llamada de
+  esperar (`yield`, `sleep`) justo después de la misma no se le cuenta al motor: la racha cuenta
+  como una. No se quitan del todo: el servicio torcido de N3.4 gira con `time`, `nothing` y
+  `yield`, un ciclo de llamadas distintas, y el motor lo tiene que seguir viendo entero.
+- **Lo aprendido se guarda antes de vigilar** (decidido el 2026-12-10): el primer arranque
+  entrenaba un motor, lo ponía a vigilar y luego guardaba lo aprendido en `/home/.helix/immune`;
+  el motor de Hélix juzgaba así a `fs` escribiendo ese fichero, algo que nunca hizo mientras
+  aprendía, y lo subía a «vigilar». Guardar lo aprendido es un acto del propio núcleo. Ahora los
+  dos motores se entrenan, se guarda lo aprendido, y solo entonces vigilan
+  (`immune::trained` y `begin_watching`). Mientras entrena y guarda, el motor no vigila —ya era
+  así durante el entrenamiento—; **la ley sigue bloqueando todo el rato**.
+- **Al empezar a vigilar, el motor conoce a quien ya corre** (encontrado el 2026-12-07, al
+  construir N14.7): el motor aprende el programa de cada tarea por un evento `Appears`, y
+  `appears` solo lo manda si ya está vigilando. Las tareas que arrancó el propio arranque —el
+  teclado, los ficheros, la red, la pantalla— ya corrían mientras aprendía, así que al pasar a
+  vigilar eran **desconocidas** para él: sus llamadas llegaban sin nombre, se juzgaban como `?`
+  contra el perfil general en vez de contra lo aprendido de cada una, y una ráfaga rara de una
+  de ellas la subía los cuatro escalones. En el primer arranque de N14.7, dos tareas del sistema
+  (3 y 5, una docena de `unmap` seguidos) quedaron **congeladas** un momento después de entrenar,
+  y el escritorio dejó de responder: una falsa alarma de las que N14.4 prohíbe, que la tanda de
+  N14 del 03-12 no vio porque su escritorio no hizo esa ráfaga. Lo aprendido sí guarda las
+  llamadas por el nombre de cada tarea (`Recorder::call`), así que el perfil las tenía; lo que
+  faltaba era decirle al motor qué tarea es cada programa. Ahora, al empezar a vigilar —lo
+  aprendido en este arranque (`watch_from`) o lo guardado de otro (`watch_saved`, todos los
+  arranques siguientes)—, se le presenta cada tarea viva con su nombre
+  (`immune::introduce_the_living`).
+- **La aprobación de la persona vale como prueba** (decidido el 2026-12-07, al construir N14.7):
+  mientras el motor vigila, una tarea cuyo propio acto aprobó la persona en su consola —instalar
+  Hélix en un disco (I1) o instalar un paquete (A3), las dos propuestas cuya aprobación es permiso
+  para la tarea que la propuso— **se registra y no se frena**. El motor dice lo que ve, con su
+  explicación, y el núcleo no aplica la medida (`person::vouched`, `immune::apply`). La razón:
+  copiar 700 MB en crudo a un disco es justo lo que el motor no vio al aprender, y la persona ya
+  decidió que eso es lo que quiere; R3 pide una persona solo para *relajar* una medida, y aquí la
+  relajó ella, explícitamente, delante de la pantalla. Lo que no cambia:
+  - **La ley sigue bloqueando en el núcleo.** Ninguna aprobación la toca: si el instalador rompiera
+    una regla, la llamada se bloquea igual, y lo que no se aplica es solo la medida del motor.
+  - **Queda registrado.** La escalada que el motor pidió se cuenta y se explica en
+    `/proc/helix/immune`, como «registrar», y el escritorio la enseña (N14.6). No se esconde.
+  - **Solo esa tarea.** Los números de tarea no se reutilizan (`sched.rs`, `next_id`), así que vale
+    para la que propuso y para ninguna otra; las demás clases de propuesta (la ley, la red, el
+    reloj, una cuenta) cambian ajustes del sistema, no avalan lo que hace una tarea, y quedan fuera.
+- **Leer el reloj no es una llamada para el motor** (decidido el 2026-12-10, al perseguir la falsa
+  alarma que dejó N14.7): en el primer arranque del disco instalado, el motor congeló
+  `WebKitWebProcess` justo después de aprender, por unas setenta llamadas `time` seguidas. Con la
+  traza del núcleo (`TRACE=1`, `trace::time_called`) se vio quién las hace: las 201 llamadas
+  trazadas salen del mismo sitio, el gestor de fuentes de WebKit (Skia) pidiendo a fontconfig una
+  fuente que tenga un carácter que la principal no tiene. Cada consulta lee el reloj varias veces:
+  8 o 9 llamadas lo normal, y unas 95 cuando el texto trae varios caracteres así (17 ráfagas de
+  esas en un arranque). Acaban solas: no es un bucle de espera. Un texto nuevo pintado después de
+  aprender basta para una ráfaga más larga que las aprendidas, y el escritorio queda congelado.
+  En Linux esas llamadas **no entran en el núcleo**: las contesta el vDSO, en la memoria del
+  programa. Un sensor sobre Linux —el de la fase 1, con el que se diseñó el motor— nunca las ve.
+  Hélix no tiene vDSO, así que aquí cada una es una llamada, y el motor aprendía y juzgaba
+  algo que en Linux no existe. Ahora el núcleo no le cuenta al motor las llamadas que Linux
+  contesta en el vDSO (`linux.rs`, `answered_without_the_kernel`): `time`, `gettimeofday`, y
+  `clock_gettime` y `clock_getres` de los relojes que el vDSO sirve (el tiempo de CPU de un
+  proceso o de un hilo sí entra en el núcleo en Linux, y aquí sí se cuenta). Lo que no cambia:
+  - **La ley no lee el reloj**: ninguna regla habla de esas llamadas, y poner el reloj
+    (`clock_settime`, `settimeofday`) sigue siendo una llamada como las demás, y de la persona (P1).
+  - **Se siguen contando** en las llamadas de cada tarea (`/proc/helix/tasks`): lo que no hacen es
+    llegar al motor, ni al aprender ni al vigilar.
+  - **Solo la personalidad de Linux.** Las tareas propias de Hélix no tienen esas llamadas.
+  - Lo que se pierde, y se dice: un programa que solo lee el reloj en bucle es invisible para el
+    motor, como lo es en Linux. Gastar CPU no es lo que el motor juzga.
+  Un vDSO de verdad haría lo mismo y además ahorraría la entrada al núcleo; es otro paso.
+
+En QEMU con OVMF, sin KVM:
+
+| # | Criterio |
+|---|---|
+| N14.1 | **Una sola imagen, sin Linux.** QEMU arranca `helix.img` sin ningún otro disco ni carpeta. En la imagen no hay un núcleo Linux, ni una cuenta con contraseña conocida, ni un fichero de arranque de prueba. Hecha dos veces desde el mismo commit, es la misma byte a byte |
+| N14.2 | **El primer arranque.** Sin cuentas, sale el asistente. Con un nombre y una contraseña nuevos, crea la cuenta y abre su escritorio. Al arrancar otra vez sale la pantalla de entrada con esa persona, y entra con su contraseña |
+| N14.3 | **Aprende en su primer arranque.** Mientras aprende, `/proc/helix/immune` dice `learning` y cuánto le falta. Al acabar dice `watching`, y `/home/.helix/immune` existe. En el arranque siguiente vigila desde el principio, sin volver a aprender. La memoria de lo aprendido no pasa de su límite |
+| N14.4 | **Sin falsas alarmas.** Tras aprender, con la entrada de E2 de N13 (abrir Archivos, escribir «hola» en la nota), bloquear y desbloquear, y cerrar sesión y volver a entrar, en el primer arranque y en dos más: ningún proceso pasa de «registrar». Y hubo actividad: el proceso web y `serve.py` hicieron llamadas durante la prueba, y ninguno quedó congelado |
+| N14.5 | **Ve lo ajeno.** Mientras vigila, un programa del disco sellado hace lo que no hizo al aprender: leer `/etc/shadow` (la ley lo bloquea antes de la llamada) y, aparte, la secuencia de una shell inversa contra 127.0.0.1 (el motor la escala). Cada uno, con su explicación. El escritorio sigue respondiendo |
+| N14.6 | **El escritorio lo enseña.** El panel de Seguridad y el «Núcleo inmune» ya no dicen «No estoy conectado». Dicen si aprende o vigila, cuántas llamadas ha visto y cuántas ha bloqueado la ley. Tras N14.5 enseñan las dos medidas con la misma explicación que da el núcleo |
+| N14.7 | **Se instala desde el escritorio.** Desde la sesión de la persona, «Instalar Hélix» instala en un segundo disco vacío, con la aprobación de la persona en su consola (P1). Se apaga, se quita `helix.img`, y el disco instalado arranca solo, sin fichero de prueba, en la pantalla de entrada con la persona que dio el instalador. Su primer arranque aprende, como en N14.3 |
+| N14.8 | **Se apaga sin perder nada.** «Apagar» desde el menú de inicio, por el gestor de la sesión: QEMU termina con el evento `SHUTDOWN` de QMP, y lo escrito en la nota justo antes está en el arranque siguiente. Lo mismo con «Reiniciar» |
+| N14.9 | **Lo demás, igual.** N1 a N11, N15 y las mejoras 6 a 12 pasan en los arranques normales, y las pruebas de B1, L1, U2, I1, E1 y S2 siguen pasando |
+| N14.10 | **Medido**, en el Mac: lo que tarda el primer arranque hasta el asistente y hasta el escritorio; un arranque normal hasta la pantalla de entrada; la memoria de lo aprendido; y el coste de vigilar, con la carga del escritorio con y sin el sistema inmune. No se compara con medidas del PC |
+
+**Lo que N14 no cubre, y se dice**:
+- **Actualizar con dos ranuras y volver atrás, el arranque verificado con las claves de la persona y
+  el rescate** (los hitos J, K y M de Hélix Live). Son otros hitos, después de N14.
+- **Instalar en NVMe o SATA, y hardware de verdad** (mejora 14). Solo virtio, como I1.
+- **Varias CPUs** (mejora 13).
+- **Suspender y el botón de encendido.**
+- **Hélix Live y el laboratorio eBPF** (`os/`, `lab/`) se quedan en el repositorio como la fase 1,
+  pero dejan de ser el sistema que se arranca.
+
+**Arranques de desarrollo del 2026-12-10** (en el Mac; no son la tanda medida), con los arreglos
+del escritorio de ese día (desbloquear sin perder las ventanas; Super con la Terminal delante):
+- `IMAGE=1 ONLY=N14`: el primer arranque, 6 de 6; el tercero, 14 de 14, desbloqueo incluido. El
+  segundo, 13 de 14: «Archivos opens» falló porque **el Mac se durmió** 16 minutos a mitad de
+  arranque (`pmset -g log`), la máquina emulada se paró con él y las esperas de `n14.py`, con el
+  reloj del anfitrión, se acabaron. Desde entonces las tandas van con `caffeinate` (AGENTS.md).
+- N14.6 falló en los dos arranques que vigilan, por una frase: el núcleo decía un bloqueo de la ley
+  con dos frases distintas, una en el puerto serie («`linux-check` reading /etc/shadow BLOCKED…») y
+  otra al escritorio («`linux-check` tried to read /etc/shadow — BLOCKED…»), y N14.6 pide que la
+  página enseñe la del núcleo. Ahora dice la misma en los dos sitios (`immune.rs`, `law`).
+- `ONLY=N147`: instalar, 8 de 8; el disco instalado arrancando solo, 4 de 4.
+- `ONLY=N141` no llegó a comparar la imagen: `n141.py` se caía en su propio bucle de los servicios,
+  que pisaba la ruta de la imagen. Arreglado.
+
 ## Hito N15 · la red: un driver y una pila propios, fuera del núcleo (fijado el 2026-11-06, antes de construirlo)
 
 El 2026-11-06 Marcos pidió avanzar con lo que más le falta al núcleo para ser un sistema operativo
@@ -3363,6 +3581,705 @@ misma red y los mismos programas.
   cubre), y cada trama pasa por dos procesos, el driver y `net`, antes de llegar al programa.
 - **N13 falla, como en la primera tanda**, y `run.sh` sale con 1 por eso. No es parte de N15.
 
+## Hito N16 · un driver de Linux, sin tocar, como proceso aislado (fijado el 2026-12-10, antes de construirlo)
+
+El 2026-12-10, con N14 construido, Marcos pidió seguir construyendo. Lo siguiente de la hoja de
+ruta era N16, «drivers ajenos: uno de Linux y uno de Windows». Ese día, antes de empezarlo, **se
+partió en dos**, como N2, N5, N12 y N13: el de Linux (N16) y el de Windows (N17), cada uno con su
+capa de traducción, que no comparten nada. La unificación es N18. Marcos acordó la propuesta tal
+cual, criterios incluidos.
+
+**Antes de fijar esto se miró lo que pide un driver de Linux** (2026-12-10, con `nm -u` sobre
+los módulos del paquete `linux-modules-6.8.0-155-generic` de Ubuntu 24.04):
+- `8139too.ko`, el driver de la RTL8139 (la tarjeta de red `rtl8139` de QEMU, para la que Hélix no
+  tiene driver propio): 100 969 bytes, y **93 funciones** del núcleo de Linux:
+  - PCI (10): `pci_enable_device`, `pci_iomap`, `pci_request_regions`, `pci_set_master`, leer y
+    escribir su configuración…
+  - DMA (2): `dma_alloc_attrs` y `dma_free_attrs`.
+  - La red (34): `alloc_etherdev_mqs`, `register_netdev`, `sk_buff` (`__napi_alloc_skb`,
+    `skb_put`, `dev_kfree_skb_any_reason`), NAPI, `netif_receive_skb`, `eth_type_trans` y el MII.
+  - Interrupciones (8): `request_threaded_irq`, `free_irq`, y los cerrojos que las apagan.
+  - Cerrojos (7), el tiempo (6: `jiffies`, temporizadores y trabajo diferido), la E/S de sus
+    registros (8: `ioread8` a `iowrite32`, `memcpy_fromio`), `_printk` y unas pocas de
+    infraestructura (`__fentry__`, `__x86_return_thunk`, `__stack_chk_fail`, parámetros).
+- Para comparar: `ne2k-pci.ko` pide 43, `pcnet32.ko` 96 y `e1000.ko` 154.
+
+**Diseño**:
+- **El driver es el `.ko` de Ubuntu, sin tocar**: sus bytes, del `.deb` (con su SHA-256), en el
+  disco sellado. No se recompila ni una línea; es lo que N18 pide («sin modificar»).
+- **`linuxkpi`**, un programa del anillo 3 escrito aquí, como la LinuxKPI con la que FreeBSD usa
+  drivers de Linux, pero fuera del núcleo:
+  - Carga el `.ko`, un ELF reubicable: sus secciones y sus reubicaciones, en los 2 GiB bajos de su
+    espacio (el modelo de código del núcleo de Linux usa direcciones de 32 bits con signo).
+  - Le da las 93 funciones, por su nombre. Las que no tiene, no las inventa: se niega a cargar el
+    driver y dice cuáles faltan.
+  - La red: un `net_device` y sus `sk_buff`, y un puente a la pila `net` de N15 por las mismas
+    páginas compartidas que usa `virtio-net`. Para `net`, `linuxkpi` es una tarjeta más.
+  - Sondea, como N15: llama al manejador de interrupción que el driver registró. El núcleo aún no
+    entrega interrupciones a ningún driver.
+  - Un solo hilo: los cerrojos se toman y se sueltan, y se comprueba que nadie los deja tomados.
+  - El canario de pila del núcleo de Linux se lee en `%gs:0x28`: GS apunta a un bloque suyo.
+  - Su licencia, GPL-2.0-only, como `sensor/` y `enforcer/`: corre en el mismo espacio que código
+    de Linux. Hace ella misma sus pocas llamadas al núcleo (`kernel/linuxkpi`); del resto del
+    sistema solo toma el protocolo con el que hablan sus tareas (`kernel/net-protocol.rs`): Marcos,
+    autor de los dos, lo decidió así el 2026-12-10 («va a ser open source»).
+- **Lo que se vio al mirar dentro del `.ko`** (2026-12-10, al empezar a construirlo):
+  `8139too.ko` no tiene ni una instrucción privilegiada (`cli`, `sti`, `in`, `out`, `pushf`…); de
+  `%gs` solo lee el canario de pila (`%gs:0x28`); sus 1 748 reubicaciones son de cinco tipos
+  (64, PC32, PLT32, 32S y PC64), y su `init_module` es global. Cargado, ocupa 9 páginas, 4 de
+  código.
+- **Una llamada más del núcleo, `CODE`** (decidido el 2026-12-10, al construirlo): hasta hoy una
+  tarea propia de Hélix no podía ejecutar memoria suya, y `linuxkpi` tiene que ejecutar el código
+  del módulo, que escribe al reubicarlo. `CODE` hace de unas páginas de la tarea su código: dejan
+  de ser escribibles y pasan a ejecutables, en un solo sentido (W^X: nunca las dos cosas, y nada
+  las vuelve escribibles; para cambiarlas, se quitan y se piden nuevas). Solo páginas propias de la
+  tarea (de `memory`): ni los registros de un dispositivo, ni las de un programa del disco, ni
+  memoria compartida con otra tarea o recibida de ella, que otro podría seguir escribiendo. Es lo
+  que N9 da a Linux con `mprotect`, para las tareas propias.
+- **Dos cosas más del núcleo para un driver de Linux** (decididas el 2026-12-10, al construirlo):
+  - **Memoria DMA contigua**: hasta hoy `dma` daba páginas sueltas, y la RTL8139 recibe en un anillo
+    de más de 32 KiB que lee por su dirección física, sin lista, y solo con 32 bits de dirección.
+    Con `CONTIGUOUS` en el número de páginas, `dma` da una tira de marcos seguidos por debajo de
+    4 GiB (`memory::alloc_run`). Sin él, todo sigue como estaba.
+  - **`GS`**: la base de GS del hilo, como el `arch_prctl ARCH_SET_GS` que Linux da a sus tareas
+    (N9). El driver lee el canario de su pila en `%gs:0x28`.
+- **Las ventanas de registros de menos de una página** (encontrado el 2026-12-10, al preparar D3):
+  el núcleo mapea los registros de un dispositivo por páginas enteras, y la ventana de memoria de
+  la RTL8139 mide 256 bytes. Con ella, el driver ve también los 3 840 bytes de memoria física que
+  la siguen en su página, donde el firmware puede haber puesto los registros de otro dispositivo:
+  D3 («con solo los registros de la RTL8139») no se cumpliría, y R1 de N15 no lo vio porque las
+  ventanas de `virtio-net` son de páginas enteras. El núcleo tiene que negarse a mapear una
+  ventana cuya página comparte otro dispositivo, o moverla antes a una página suya, como hace
+  Linux con `pci=resource_alignment`. Y la prueba de D3 toca el primer byte después de la página,
+  no después de la ventana.
+- **La configuración de Ubuntu que el `.ko` lleva compilada** (`/boot/config-6.8.0-155-generic`):
+  `HZ=1000` (un jiffy es un milisegundo) y `CONFIG_8139TOO_PIO=y` (por omisión, el driver usa los
+  puertos de E/S de la tarjeta). `linuxkpi` le da `use_io=0`, el parámetro del módulo que Linux
+  admite igual (`modprobe 8139too use_io=0`), y el driver usa la ventana de memoria de la tarjeta,
+  que el núcleo ya sabe mapear a un driver. Dar un parámetro no toca el módulo.
+- **El núcleo no cambia de modelo**: `linuxkpi` es una tarea con solo su dispositivo (sus
+  registros y su memoria DMA), como `virtio-net` en N15, y la ley y el sistema inmune ven sus
+  llamadas como las de cualquier otra.
+- **La prueba**, `kernel/n16.sh`, como `n15.sh`: QEMU con `-device rtl8139`, los mismos programas y
+  la misma red que N15, y lo mismo en el Linux de Ubuntu con el mismo `8139too.ko`, el mismo día.
+
+En QEMU con OVMF:
+
+| # | Criterio |
+|---|---|
+| D1 | **El driver, sin tocar.** El `8139cp.ko` (era `8139too.ko`: abajo, por qué) que corre en Hélix es, byte a byte, el del paquete de Ubuntu: su SHA-256 es el del fichero dentro del `.deb` |
+| D2 | **Pide solo lo que se le da.** `linuxkpi` dice cada función que el driver pide y la resuelve, o se niega a cargarlo diciendo cuál falta: un `8139cp.ko` con un símbolo cambiado no carga |
+| D3 | **Aislado.** Corre en el anillo 3, en su tarea, con solo los registros y la memoria DMA de la RTL8139. Si lee fuera, se para; si se para a mitad de una descarga, el núcleo lo arranca de nuevo y la red vuelve, como R1 de N15 |
+| D4 | **Programas de Linux, sin tocar, hablan por él.** R2, R3 y R4 de N15 con la RTL8139: DHCP, `wget` y `urllib` bajan los 64 MiB con su SHA-256, `nslookup`, `ping` 3 de 3 y el `httpd` con tres clientes |
+| D5 | **Bajo la ley y el sistema inmune.** R6 de N15 con la RTL8139. Y `linuxkpi` es una tarea como las demás: el sistema inmune la aprende y la juzga |
+| D6 | **Lo demás, igual.** N1 a N11, N15 con `virtio-net`, y las mejoras 6 a 14 pasan en los arranques normales |
+| D7 | **Medido**, en la misma máquina emulada, frente a Linux con el mismo `.ko`: lo que tarda en bajar los 64 MiB, el tiempo de ida y vuelta de `ping` y las peticiones pequeñas por segundo de `httpd` |
+
+**El driver es `8139cp.ko`, no `8139too.ko`** (corregido el 2026-12-10, en el primer arranque de
+N16, antes de cumplirse nada): el `8139too.ko` de Ubuntu corrió en Hélix sin tocar —pidió sus 93
+funciones, escribió su cabecera con `printk`, aceptó la tarjeta y ejecutó su `probe`—, y su `probe`
+la rechazó con su propia lógica: la RTL8139 de QEMU es la revisión 0x20, una 8139C+, y `8139too`
+deja esas a `8139cp` («This (id 10ec:8139 rev 20) is an enhanced 8139C+ chip, use 8139cp»;
+`8139too.c`, línea 969, sin parámetro que lo cambie). En Linux, con esta tarjeta, el driver es
+`8139cp.ko`, así que es también el de D7. La intención del hito no cambia —un driver de Linux sin
+tocar, para la tarjeta de red de QEMU, aislado— y los criterios son los mismos con ese módulo:
+`8139cp.ko` pide 96 funciones (35 que `8139too.ko` no pedía: el DMA de los paquetes,
+`dma_map_page_attrs`, con la cuenta de `struct page` en línea; BQL; GRO; `ioremap` sobre
+`pdev->resource`), no tiene instrucciones privilegiadas y de `%gs` solo lee el canario. Para su DMA,
+los datos de los `sk_buff` de `linuxkpi` viven en páginas DMA cuya dirección física conoce, y con
+`page_offset_base` a 0 la cuenta del driver se deshace en `dma_map_page_attrs`. Donde arriba dice
+`8139too.ko`, es ahora `8139cp.ko`.
+
+**Lo que N16 no cubre, y se dice**:
+- **Un driver de Windows**: N17, con su propia capa (NDIS, como ndiswrapper).
+- **Interrupciones**: sondea, como N15.
+- **Otros drivers de Linux**: `linuxkpi` da lo que pide `8139too.ko`, no la API entera. Cada driver
+  nuevo dirá lo que le falta (D2).
+- **Hardware de verdad**: solo la RTL8139 de QEMU.
+
+**Primeros arranques de desarrollo (2026-12-10; no cuentan como tanda medida: otra tanda corría a
+la vez en el Mac).**
+- `ONLY=N16` (`kernel/n16.sh`): **D1** (el `8139cp.ko` del disco sellado es, byte a byte, el del
+  paquete), las 96 funciones dadas, el driver encuentra la tarjeta y lee su dirección («RTL-8139C+
+  at …, 52:54:00:12:34:56, IRQ 11»), abre `eth0` y ve su enlace con su propio código del MII
+  («link up, 100Mbps, full-duplex»), y **D3**: arrancado con `ROGUE`, el núcleo lo para por un fallo
+  de página en cuanto sale de la página de sus registros. QEMU salió con 33.
+- `NIC=rtl8139 ONLY=N15` (`kernel/n15.sh`), las dos máquinas con la RTL8139, y Linux con el núcleo
+  6.8.0-155 de Ubuntu y el mismo `8139cp.ko`: **los seis criterios que juzga el anfitrión pasan**
+  (R2, R3, R4, R5, R7 y R8). Es **D4**: DHCP, `wget` y `urllib` bajan los 64 MiB con su SHA-256,
+  `nslookup`, `ping` 3 de 3, el `httpd` con tres clientes, y lo que escriben es lo de Linux. R1 de
+  N15 pasa también con él (la otra mitad de **D3**): parado a mitad de una descarga (`FAIL_AFTER`),
+  el núcleo lo arranca de nuevo y la red vuelve. Y R6 (la mitad de **D5**: la ley bloquea el
+  puerto 25 a los programas que hablan por él).
+- **D7**, medido así, en la misma máquina emulada:
+
+| | Hélix, con `linuxkpi` | Linux 6.8.0-155 |
+|---|---|---|
+| `urllib`, 64 MiB, el reloj del invitado | 2,28 s (28,1 MiB/s) | 3,53 s (18,1 MiB/s) |
+| `wget`, 64 MiB, el reloj del servidor | 1,70 s (37,6 MiB/s) | 3,31 s (19,3 MiB/s) |
+| `ping` 10.0.2.2, mín/media/máx | 2,1 / 6,6 / 14,7 ms | 1,7 / 7,4 / 13,4 ms |
+| `httpd`, peticiones pequeñas, una conexión cada una | 20 por segundo | 205 por segundo |
+| `httpd`, 1 MiB a tres clientes a la vez | 0,32 s | 0,12 s |
+
+  Hélix baja más deprisa que Linux con el mismo driver, y sirve conexiones cortas diez veces más
+  despacio: el driver sondea, sin interrupciones (cada vuelta de `linuxkpi` llama a su manejador),
+  y cada conexión nueva cruza el núcleo y `net`.
+- Después, el mismo día, `ONLY=N16` con las dos pruebas que faltaban: **D2** (un `8139cp.ko` con
+  `jiffies` llamado `jiffiez`: «the module asks for what linuxkpi does not give: jiffiez», y
+  `linuxkpi` termina por sí mismo con 1) y la otra mitad de **D5** (el motor de las tareas de Hélix
+  aprende mientras `linuxkpi` atiende la tarjeta, lo conoce por su propio modelo, y vigilándolo
+  medio minuto más lo deja en «normal»). QEMU salió con 33.
+- **Falta**: los arranques normales con todo esto (D6) y la tanda medida, con el Mac libre.
+
+## Hito N17 · un driver de Windows, sin tocar, como proceso aislado (fijado el 2026-12-10, antes de construirlo)
+
+Marcos acordó la propuesta tal cual el 2026-12-10, criterios incluidos.
+
+**Antes de fijar esto se miró lo que pide un driver de Windows** (2026-12-10). El candidato es
+**NetKVM**, el driver de Windows de la `virtio-net` de QEMU: de código abierto (BSD-3-Clause, el
+proyecto `virtio-win`), con binarios firmados públicos (la ISO `virtio-win-0.1.302`, 877 MB,
+SHA-256 `303f7ae4…`, que se descarga en la prueba con su SHA-256 fijado, como los paquetes de
+Ubuntu). Su `NetKVM/w10/amd64/netkvm.sys`, para Windows 10 de 64 bits:
+- 195 224 bytes, un PE32+ de modo núcleo, y **100 funciones** de Windows: 69 de `NDIS.SYS` (NDIS 6:
+  registrarse como miniport, `NET_BUFFER_LIST`, DMA de dispersión, interrupciones, OID, memoria
+  compartida, configuración), 30 de `ntoskrnl.exe` (cerrojos, IRQL, DPC, eventos, `MmMapLockedPages…`,
+  `PsCreateSystemThread`, `_vsnprintf`) y 1 de `HAL.dll` (`KeStallExecutionProcessor`). (Al
+  fijarlo se contaron 101 y 70 de `NDIS.SYS`: la lista de `objdump` traía su entrada final, a cero,
+  como si fuera otra. El cargador de `ndiskpi`, leyendo la tabla él mismo, cuenta 100.)
+- **Ninguna instrucción privilegiada en su código** (ni `cli`, ni `sti`, ni escrituras en `cr8`):
+  el IRQL lo cambia llamando a `KfRaiseIrql` y `KeLowerIrql`, que la capa da. Las instrucciones de
+  puertos son las de la virtio antigua; con `disable-legacy=on` va por memoria mapeada.
+
+**Diseño**, como N16:
+- **El driver es el `.sys` de la ISO, sin tocar.** Lo carga **`ndiskpi`**, un programa del anillo 3
+  escrito aquí: un cargador de PE (sus secciones, sus reubicaciones `.reloc` y sus importaciones
+  por nombre), las 100 funciones, y NDIS 6 lo justo para un miniport: llama a su `DriverEntry`, le
+  da la tarjeta por `MiniportInitializeEx`, le pasa las OID que pide `net`, y traduce entre los
+  `NET_BUFFER_LIST` del driver y los búferes de `net`.
+- **Las estructuras de NDIS 6** salen de fuentes públicas, generadas como `layout.rs` en N16, no
+  escritas a mano. (Corregido al construirlo, el 2026-12-10: se fijó «las cabeceras de mingw-w64»,
+  pero su `ndis.h` es de NDIS 5, y el de ReactOS también; ni `NET_BUFFER_LIST` ni las
+  características de un miniport de NDIS 6 están en ninguna cabecera abierta. Lo que sí es público
+  es la documentación de Microsoft del WDK, bajo CC-BY-4.0, que da la definición de cada
+  estructura. `kernel/ndiskpi/layout.py fetch` copia de cada página la suya, tal cual, a
+  `ndis6.h`, con su dirección; `layout.sh` la compila con clang para x86-64 de Windows sobre las
+  cabeceras de NT de mingw-w64, del paquete de Ubuntu 24.04 con su SHA-256, y saca de lo que
+  dispone clang cada desplazamiento. Lo que no está en ninguna página son seis tipos de NDIS 5
+  (un *handle*, una cadena, un enum) y dos números, escritos en `layout.py` con su porqué, y tres
+  errores de una página (la de `NDIS_OID_REQUEST`), arreglados en `layout.py` con el suyo. Las
+  cuatro estructuras que también tiene mingw-w64 dan lo mismo, y el tamaño que NetKVM escribe en
+  la cabecera de cada estructura que da a NDIS, en las nueve que lo tienen, es el de `layout.rs`.)
+- **Sin interrupciones**, como N15 y N16: `ndiskpi` llama al ISR y al DPC del driver en su bucle.
+- **Para `net`, una tarjeta más**, por el mismo protocolo que `linuxkpi`.
+- **Su licencia**, la del sistema (GPL-3.0-or-later): NetKVM es BSD y no obliga a otra cosa.
+
+En QEMU con OVMF y la `virtio-net` moderna:
+
+| # | Criterio |
+|---|---|
+| W1 | **El driver, sin tocar.** El `netkvm.sys` que corre en Hélix es, byte a byte, el de la ISO: su SHA-256 es el del fichero dentro de ella |
+| W2 | **Pide solo lo que se le da.** `ndiskpi` resuelve cada importación o se niega a cargar el driver diciendo cuál falta: un `netkvm.sys` con una importación cambiada no carga |
+| W3 | **Aislado.** En el anillo 3, en su tarea, con solo los registros y la memoria DMA de su tarjeta. Si lee fuera, se para; si se para a mitad de una descarga, el núcleo lo arranca de nuevo y la red vuelve (R1 de N15) |
+| W4 | **Programas de Linux, sin tocar, hablan por él**: R2, R3 y R4 de N15 con NetKVM |
+| W5 | **Bajo la ley y el sistema inmune**: R6 de N15 con NetKVM, y `ndiskpi` es una tarea que el sistema inmune aprende y juzga |
+| W6 | **Lo demás, igual**: N1 a N11, N15 con el `virtio-net` de Hélix, N16 y las mejoras 6 a 14 |
+| W7 | **Medido**, en la misma máquina emulada: lo de R8 de N15 con NetKVM, frente al `virtio-net` propio de Hélix y frente al `virtio_net` de Linux. **No frente a Windows**: no hay un Windows que arrancar aquí, y se dice |
+
+**Lo que N17 no cubre, y se dice**: otros drivers de Windows (cada uno dirá lo que le falta,
+W2); NDIS 5 y anteriores; la parte de protocolo de NetKVM (`NdisRegisterProtocolDriver`, su modo
+de reserva para la conmutación), que se le da para que cargue pero no se usa; el hardware de
+verdad.
+
+**Al construirlo** (2026-12-10), lo que se decidió por el camino, con lo que se vio:
+- **De dónde sale el driver.** El mismo `netkvm.sys` (SHA-256 `d97f7017…`) está en el MSI de las
+  herramientas de invitado de `virtio-win` 0.1.302 (4,9 MB, `FILE_netkvm_w10_amd64.sys`), y
+  `kernel/run.sh` baja ese MSI con su SHA-256 en vez de la ISO de 877 MB. El fichero es byte a
+  byte el de la ISO.
+- **Qué hace NetKVM con NDIS** se sacó de su código fuente (`kvm-guest-drivers-windows`, para
+  leerlo; lo que corre es el binario) y se comprobó contra el binario. Su `DriverEntry` registra,
+  además del miniport, un dispositivo de control y un protocolo, y falla si alguno no se registra:
+  se registran, y nada se ata al protocolo. Su traza (WPP) llama a `WmiTraceMessage`, que busca con
+  `MmGetSystemRoutineAddress`, sin mirar si la encontró: se le da una que no hace nada.
+- **NetKVM lee la hora en `KUSER_SHARED_DATA`**, la página que el núcleo de Windows comparte con
+  todos sus drivers en `0xfffff780_00000000`, directamente, en nueve sitios de su código. El
+  núcleo de Hélix se la da a `ndiskpi`, y solo a él: una entrada de nivel superior de su espacio
+  (la 495, que el núcleo no usa) con esa página abierta al anillo 3 (`memory::map_windows_page`).
+  `ndiskpi` escribe en ella la hora en cada vuelta. La otra salida era reescribir esas nueve
+  instrucciones del driver, y eso sería tocarlo.
+- **La configuración**: `ndiskpi` contesta como un anfitrión que quiere el camino sencillo:
+  `FastInit` 0 (todos los búferes de recepción al arrancar, sin el hilo propio que si no los
+  pide; `PsCreateSystemThread` se le niega), sin RSS, RSC ni USO. Las demás claves no están, y el
+  driver se queda con lo suyo. A NetKVM, NDIS se le dice 6.30.
+- **La tarjeta**: sus BAR de memoria, ya mapeadas, en la dirección que les dio el firmware, y una
+  interrupción de línea (nunca llega: su ISR y su DPC se llaman en cada vuelta, como en N15 y N16).
+  Después de `MiniportInitializeEx` y `MiniportRestart`, el filtro de paquetes
+  (`OID_GEN_CURRENT_PACKET_FILTER`): sin él NetKVM tira todo lo que recibe.
+- **Las estructuras.** Las páginas de la documentación de `NET_BUFFER_LIST`, `NET_BUFFER` y del
+  contexto de una lista no muestran que el WDK alinea a 16 bytes sus campos reservados
+  (`DECLSPEC_ALIGN`): en `NET_BUFFER_LIST` eso mueve 8 bytes todo lo que va después de
+  `NdisPoolHandle`. NetKVM escribe el `SourceHandle` de una lista en 0x78, no en el 0x70 de la
+  página. `layout.py` lo arregla, con su porqué, y una prueba comprueba los desplazamientos que
+  usa NetKVM.
+
+**Arranques de desarrollo** (2026-12-10, en el Mac; no cuentan como pasada):
+- El primero (`ONLY=N17`): el driver se carga, `DriverEntry` da 0, registra su miniport de NDIS
+  6.30, su dispositivo de control y su protocolo, y W1 y W2 pasan (el `netkvm.sys` del disco es el
+  de `virtio-win`; uno con `NdisMSleep` cambiado por `NdisMSleeq` no carga, y `ndiskpi` dice
+  «NDIS.SYS!NdisMSleeq»). `MiniportInitializeEx` falló: `ndiskpi` daba el espacio de configuración
+  de la tarjeta con `PCI_WHICHSPACE_CONFIG` = 4, y es 0.
+- El segundo: `MiniportInitializeEx`, `MiniportRestart` y el filtro de paquetes dan 0; el driver da
+  la dirección de la tarjeta (52:54:00:12:34:56) y su enlace arriba. Pasan W1, W2, W3 (con ROGUE,
+  el núcleo lo para por un fallo de página al leer después de sus registros; y sigue en marcha
+  después de un minuto) y W5 (el motor lo aprende, lo juzga con su propio modelo, y lo deja en
+  «normal»).
+- W4 (`NIC=netkvm ONLY=N15`): en el lado de Hélix, con NetKVM, pasa todo lo que juzga el núcleo
+  (R1: el driver con ROGUE parado, y parado a mitad de una descarga, arrancado de nuevo y la
+  descarga siguiente bien; R3; R6; R7). El volumen `helix-os-work` del Mac está vacío (`os/os.sh`
+  no se ha corrido aquí), y el Linux de la comparación es el mismo de N16, el 6.8.0-155 de Ubuntu,
+  cuyo `virtio_net` va dentro del núcleo. Con él pasan R2, R3 (las 15 líneas iguales), R4, R7 y R8.
+  R5 vio un segundo DHCP después del reinicio de R1: `ndiskpi` escribía el enlace en la página de
+  control después de READY, y `net` lo vio caído un momento. Arreglado (lo escribe antes, como
+  `linuxkpi`).
+- Con eso, el tercero pasa entero: los 6 criterios que juzga el anfitrión (R2, R3, R4, R5, R7 y R8)
+  y los 4 que juzga el núcleo (R1, R3, R6 y R7); un solo DHCP. R8 de ese arranque, en la misma
+  máquina emulada (no es la tanda medida; de un arranque al otro, `urllib` fue de 3,86 a 2,52 s):
+
+| | Hélix con NetKVM | Linux 6.8.0-155 con `virtio_net` |
+|---|---|---|
+| `urllib`, 64 MiB, el reloj del invitado | 2,52 s (25,4 MiB/s) | 2,08 s (30,7 MiB/s) |
+| `wget`, 64 MiB, el reloj del servidor | 3,32 s (19,3 MiB/s) | 2,84 s (22,5 MiB/s) |
+| `ping` 10.0.2.2, mín/media/máx | 3,7 / 5,9 / 7,3 ms | 4,0 / 7,8 / 10,8 ms |
+| `httpd`, peticiones pequeñas, una conexión cada una | 22,3 por segundo | 261,8 por segundo |
+| `httpd`, 1 MiB a tres clientes a la vez | 0,29 s | 0,18 s |
+
+  Las descargas van algo más despacio que en Linux: cada trama de `net` va a NetKVM en una lista de
+  una sola, y cada vuelta llama a su ISR y a su DPC sondeando, sin interrupciones. Las conexiones
+  cortas van diez veces más despacio, como con `linuxkpi` en N16: cada conexión nueva cruza el
+  núcleo y `net`.
+- **Falta**: la tanda (W6, todo lo demás igual) y la medida de W7 frente al `virtio-net` propio de
+  Hélix, con el Mac libre.
+
+## Hito N18 · la unificación (fijado el 2026-12-10, antes de construirlo)
+
+El último hito de la hoja de ruta: lo que N4 a N17 construyeron por separado, en un solo
+arranque. Marcos acordó la propuesta el 2026-12-10, criterios incluidos, y eligió con qué se
+mide el lado de Windows (N18.7).
+
+**Diseño**:
+- **Dos tarjetas, dos drivers ajenos, una pila.** En QEMU, la RTL8139 con el `8139cp.ko` de
+  Ubuntu y `linuxkpi` (N16), y la `virtio-net` con NetKVM y `ndiskpi` (N17), cada una en su red
+  de usuario de QEMU (10.0.2.0/24 y 10.0.3.0/24). El núcleo arranca los dos drivers, cada uno con
+  su guardián. `net` tiene hoy una tarjeta: aprende a tener dos interfaces, cada una con su DHCP, y
+  elige por dónde sale cada paquete por su subred (la ruta por defecto es la de la primera).
+- **Los programas**: de Linux, el `wget` de BusyBox (el paquete de Ubuntu), el de N15. De Windows, el `curl.exe` para
+  Windows de curl.se, una versión fijada con su SHA-256: el mismo programa que Windows 10 trae en
+  `System32`, con su licencia libre, y que no es nuestro. Corre sobre el Wine de N10, y sus sockets
+  son los de Winsock de Wine sobre la personalidad Linux.
+- **El servidor** es el del anfitrión de N15, al que se llega por las dos redes (10.0.2.2 y
+  10.0.3.2). Cada red tiene su captura (`filter-dump`), y así se ve por qué cable fue cada cosa.
+
+En QEMU con OVMF, en el sistema sellado:
+
+| # | Criterio |
+|---|---|
+| N18.1 | **Los dos drivers a la vez.** El `8139cp.ko` de Ubuntu y el `netkvm.sys` de `virtio-win`, sin tocar (su SHA-256), cada uno en su tarea del anillo 3 con solo su tarjeta, en el mismo arranque; `net` tiene una dirección de DHCP en cada una |
+| N18.2 | **Los dos programas a la vez, sin modificar.** `wget` baja 64 MiB por la RTL8139 mientras `curl.exe` baja otros 64 MiB por NetKVM: las dos descargas se solapan en el tiempo, las dos dan su SHA-256, y la captura de cada tarjeta tiene solo su descarga |
+| N18.3 | **La misma ley.** Una misma regla de `law.hx` para los dos: el núcleo bloquea a `wget` y a `curl.exe` la conexión a un puerto prohibido, con la misma regla; y leer `/etc/shadow`, también por Wine (`curl.exe file:///etc/shadow`) |
+| N18.4 | **El mismo sistema inmune.** Aprende los cuatro (`wget`, `curl.exe`, `linuxkpi` y `ndiskpi`) y juzga a cada uno con su propio modelo: ninguno pasa de «log» en la marcha normal. Un driver que se sale de lo suyo a mitad de su descarga se para y el núcleo lo arranca de nuevo, y la descarga de la otra tarjeta sigue sin cortarse |
+| N18.5 | **Sellado.** Todo sale del disco sellado (N11): los dos drivers, `linuxkpi`, `ndiskpi`, Wine, `curl.exe` y `wget`. En un disco con un byte cambiado en uno de los drivers, ese driver no carga y la otra tarjeta sigue funcionando |
+| N18.6 | **Lo demás, igual**: N1 a N11, N15, N16, N17 y las mejoras 6 a 14 |
+| N18.7 | **Medido frente a cada original**, en la misma máquina emulada: `wget` por `8139cp.ko` frente al Linux 6.8.0-155 de Ubuntu con el mismo `8139cp.ko` y el mismo `wget`; `curl.exe` por NetKVM frente al mismo `curl.exe` en el mismo Wine 9.0 sobre ese Linux con su `virtio_net`. Cada uno solo y los dos a la vez. **No frente a Windows**: no hay un Windows que arrancar aquí, y se dice |
+
+**Lo que N18 no cubre, y se dice**: un Windows de verdad como vara de medir (N18.7); programas de
+Windows con ventana sobre la red (W2 y J1 van aparte); el hardware de verdad.
+
+**Al construirlo** (2026-12-10), lo que se decidió por el camino:
+- **La pila con varias tarjetas** (`helix-net`). Cada tarjeta es una interfaz con su enlace (ARP y
+  la dirección), su DHCP y su cable. Un paquete sale por la tarjeta que tiene su dirección (vuelve
+  a la pila), si no por la de su subred, si no por la primera con puerta de enlace; una conexión
+  sale con la dirección de esa tarjeta. Lo que llega por cualquiera a una dirección de cualquiera
+  es nuestro, como en Linux. Con una sola tarjeta todo va por ella y las pruebas de siempre dan lo
+  mismo; `tests/two_cards.rs` pone dos cables con su red de QEMU falsa cada uno y dos descargas a
+  la vez, sin una trama de una red en el cable de la otra.
+- **El núcleo** lleva una lista de tarjetas (`net.rs`, `Card`): cada una con su driver, su canal de
+  control y su cuenta de arranques, y el guardián arranca de nuevo la que terminó sin tocar la otra.
+  El driver de la segunda tarjeta habla con `net` por su ranura 4; los drivers no cambian. Una
+  tarjeta cuyo driver no arranca se queda fuera y la red sigue con las demás (N18.5). Lo que ven
+  los programas (`/sys/class/net`, R1) sigue siendo la primera tarjeta: N18 no lo pide.
+- **Lo que `curl.exe` usa de Wine**: además del árbol de N10 y W2, `secur32` y `normaliz`, que
+  importa, y lo que cargan (`wldap32`, `netapi32`, `msv1_0`, `kerberos`), diez ficheros de `libwine`
+  (`kernel/n18-files.txt`); las bibliotecas de Kerberos ya están en el disco con el escritorio.
+  En el Mac, `strace` no sabe leer un programa de x86 bajo Rosetta (cada llamada sale como
+  `syscall_0x…`): lo que abre se ve desde el núcleo de la máquina de Docker, con inotify
+  (`lab/wine/n18.sh`, `lab/wine/opened.py`). En Ubuntu, con su Wine, `curl.exe` baja entero, el
+  puerto 25 le da «Failed to connect» (7) y `/etc/shadow` «Could not open file» (37).
+
+**Arranques de desarrollo** (2026-12-10, en el Mac; no cuentan como pasada):
+- El primero: **N18.1 pasa**. NetKVM (Windows) con `ndiskpi` y `8139cp.ko` (Linux) con `linuxkpi`
+  llevan cada uno su tarjeta a la vez, en el anillo 3, y cada tarjeta tiene su dirección de su
+  DHCP (10.0.3.15 y 10.0.2.15). `wget` baja cinco veces 64 MiB enteros por la RTL8139, y su
+  captura lleva 320 MiB y ni un paquete de la otra red. Con un byte de `8139cp.ko` cambiado, el
+  sello no deja leerlo, esa tarjeta se queda fuera y la de NetKVM tiene su dirección (N18.5, salvo
+  la descarga). `curl.exe` acababa con 53: los seis DLL nuevos tienen también su marcador en el
+  `system32` del prefijo, sin el que Wine no los encuentra (`STATUS_DLL_NOT_FOUND`, 0xC0000135,
+  cuyo último byte es 53). `kernel/n18-prefix.txt`.
+- El segundo: `curl.exe` corre en Wine sobre Hélix y baja por NetKVM (320 MiB en el cable de la
+  virtio-net), pero acaba con 18, «end of response with ~200 bytes missing». **El servidor de Wine
+  mira un byte con `MSG_PEEK`** de cada socket que se puede leer, para distinguir datos del final, y
+  los sockets de red de la personalidad lo ignoraban: cada vistazo se comía un byte. Los locales sí
+  lo hacían bien. Ahora `PEEK` y `PEEK_FROM` del protocolo de `net` dejan los bytes en la pila
+  (`tests/tcp.rs`, `a_peek_takes_nothing`).
+- El tercero: **N18.1, N18.2 y N18.5 pasan**. `curl.exe` y `wget` bajan los 64 MiB enteros, una
+  tras otra y a la vez, cada uno por su tarjeta, y el anfitrión lo ve igual en las dos capturas. En
+  N18.4 todo se cumple (los dos programas y los dos drivers juzgados mientras bajan, nadie por
+  encima de «log»; NetKVM parado a mitad de su descarga y arrancado de nuevo, y la de `wget` entera
+  mientras) salvo que el motor no conocía `busybox`: el `sh` de BusyBox corre `busybox wget` por
+  `/proc/self/exe`, que Hélix nombra como el `sh`; ahora va por su ruta. En N18.3 la ley bloqueó el
+  puerto 25 de los dos (`sh`, el `nc` de BusyBox por lo mismo, y `wineserver64`, que hace las
+  conexiones de Wine), pero no el `/etc/shadow` de `curl.exe`: Wine lo abre por `dosdevices/z:` y
+  los permisos lo negaban antes de que la ley viera la ruta resuelta. Ahora `fs` dice la ruta
+  resuelta antes de mirar perfiles y permisos, y si `OPEN` da `EACCES` el núcleo pregunta igual a
+  la ley: el bloqueo es suyo, y se dice. El Linux de N18.7 no arrancaba (los archivos de su
+  `initramfs`, en mal orden) y luego no corría sus pasos (su BusyBox no tiene `chpst`: `su`).
+- El cuarto **pasa entero**: N18.1 a N18.5 en el núcleo, y en el anfitrión las diez descargas de
+  Hélix son el fichero servido, cada una por el cable de su tarjeta (320 MiB en cada uno, ni un
+  paquete de la otra red), y las dos a la vez se solapan. La ley cuenta sus tres bloqueos (`sh`,
+  `wineserver64` al puerto 25, y `/etc/shadow` de `curl.exe` por Wine). El motor de Linux aprendió
+  `busybox` (6 871 llamadas: `wget`), `sh`, `wine64`, `wineserver64` y `wineserver`, y conoce a
+  los cuatro de N18.4 por su propio modelo. El Linux de N18.7 corre los mismos pasos, con su
+  `virtio_net` y el mismo `8139cp.ko`, y sus descargas también son el fichero, cada una por su
+  cable. Lo medido en ese arranque, de desarrollo (no es la tanda de N18.7):
+
+| 64 MiB, la misma máquina emulada | Hélix | Linux 6.8.0-155 |
+|---|---|---|
+| `wget` solo, por `8139cp.ko` | 3,21 s (19,9 MiB/s) | 3,10 s (20,6 MiB/s) |
+| `curl.exe` solo, por NetKVM (Hélix) o `virtio_net` (Linux) | 4,68 s (13,7 MiB/s) | 4,25 s (15,1 MiB/s) |
+| `wget`, los dos a la vez | 2,98 s (21,5 MiB/s) | 4,78 s (13,4 MiB/s) |
+| `curl.exe`, los dos a la vez | 7,04 s (9,1 MiB/s) | 7,79 s (8,2 MiB/s) |
+
+- **La tanda de todo lo demás** (2026-12-11, commit `7a31dda`, en el Mac): `bash kernel/run.sh` sale
+  con 0 en 26 minutos, la primera vez entera en el Mac. Los 3 arranques normales pasan; N11, las
+  mejoras 7, 8 y 11, N12 (Q1: las capturas de Hélix y Linux iguales byte a byte; Q2: las 131
+  líneas), N13 (E1, E2, E5 y las 36 líneas iguales a Linux), N15 (6 de 6) y N4 a N10 idénticos a
+  Linux en los 3 arranques, y N10.1 a Windows 10. `ONLY=N16` y `ONLY=N17` pasan todos sus
+  criterios. Con eso se cumplen la W6 de N17 y N18.6, salvo las mejoras 13 y 14, que tienen
+  arranques propios (`kernel/m13.sh`, `ONLY=M14`) fuera de la tanda. Para llegar a ella hubo que
+  arreglar tres cosas del Mac: el Linux de la vara de medir no estaba en el volumen
+  (`kernel/linux-yardstick.sh`); el BusyBox del árbol de N12 y N13 era 644, y su Linux no
+  encontraba un `init` que ejecutar; y el anillo de lo que dice el sistema inmune (N14.6) guardaba
+  cada frase a su medida, y M9.5 veía moverse 16 bytes del montón entre dos vueltas.
+- **Falta**: la tanda medida de N18.7, con el Mac libre.
+
+## Hito N19 · actualizar sin miedo en el núcleo propio (fijado el 2026-12-11, antes de construirlo)
+
+Con N18 construido se acabó la hoja de ruta. Lo siguiente, a petición de Marcos el 2026-12-11, es lo
+que N14 dejó para después: los hitos J, K y M de Hélix Live (actualizar con dos ranuras y volver
+atrás, el arranque verificado con las claves de la persona y el rescate), que en Hélix Live hacían
+systemd y el núcleo Linux, y en el núcleo propio no existen. N19 es el J; el K y el M vendrán
+después, cada uno con sus criterios. Marcos acordó la propuesta tal cual, criterios incluidos.
+
+Hoy (I1, N14.7) el disco instalado tiene la partición de arranque, la del sistema sellado y la de
+datos, y el cargador lleva dentro el núcleo con el sello de ese sistema: una versión nueva es otro
+núcleo y otro sistema a la vez, y no hay dónde ponerla sin perder la que funciona.
+
+**Diseño**:
+- **El disco**: la partición de arranque, **Sistema A**, **Sistema B** (dos ranuras selladas, del
+  mismo tamaño) y **Datos**. El núcleo de cada ranura, con su sello, está en la partición de arranque
+  (`\HELIX\A`, `\HELIX\B`), junto a un fichero pequeño con el estado: qué ranura arrancar, los
+  intentos que le quedan y cuál es la buena.
+- **El cargador** elige la ranura por ese fichero y gasta un intento antes de arrancarla. El núcleo
+  reconoce su sistema por su sello: de las dos particiones, la que cuadra con él.
+- **Actualizar** (`helix-update`): una actualización llega en un disco (sin red, R9) con la versión,
+  la imagen sellada y el núcleo, y el SHA-256 de cada pieza. Con la aprobación de la persona (P1, como
+  instalar), la comprueba y la escribe en la ranura que no está en uso, con 3 intentos. No toca la
+  ranura en uso.
+- **Arrancar bien**: el arranque del sistema llega a la pantalla de entrada, con los servicios en
+  marcha y el sistema inmune vigilando con lo aprendido. Entonces el núcleo marca buena la ranura; si
+  no llega, se reinicia solo, y con los 3 intentos gastados el cargador vuelve a la buena.
+
+En QEMU con OVMF, sin red:
+
+| # | Criterio |
+|---|---|
+| N19.1 | **El disco.** La instalación deja la partición de arranque, Sistema A, Sistema B y Datos, y arranca de A con la versión 1 |
+| N19.2 | **Actualizar.** Aprobado por la persona, `helix-update` comprueba la versión 2 y la escribe en B, con 3 intentos, sin tocar A (su SHA-256, antes y después). El arranque siguiente es de B, con la versión 2 |
+| N19.3 | **Nada se pierde.** En la versión 2 el sistema inmune no vuelve a aprender, y siguen la persona, su contraseña y sus ficheros |
+| N19.4 | **La buena se queda.** La versión 2 arranca bien, queda marcada buena, y el arranque siguiente vuelve a ser de ella, sin contar |
+| N19.5 | **Vuelta atrás sola.** La versión 3 arranca, pero no bien (un servicio que necesita está roto). El equipo se reinicia solo, la intenta 3 veces y vuelve solo a la 2, que dice que la 3 no arrancó bien, en el puerto serie y en «Acerca de este equipo», sin perder nada de la persona |
+| N19.6 | **Solo lo comprobado.** Una actualización con una pieza cambiada (su SHA-256 no cuadra), una que no es más nueva y una que la persona no aprobó se rechazan, sin escribir nada |
+| N19.7 | **Lo demás, igual.** N11 (el sello), N14 (el primer arranque, instalar, apagar) y los demás arranques siguen pasando |
+
+**Lo que N19 no cubre, y se dice**: quién hizo la actualización (firmarla con las claves de la persona
+es N20, el hito K); actualizar el propio cargador; bajar las actualizaciones (llegan en un disco); un
+fallo antes de que corra el núcleo.
+
+**Al construirlo** (2026-12-11), lo que se decidió por el camino:
+- **El estado** está en el sector 2 de la partición de arranque: FAT32 se guarda 32 sectores y usa
+  el 0, el 1, el 6 y el 7. El cargador lo lee y lo escribe con el Block I/O de UEFI, y el núcleo por
+  el driver del disco, sin tocar la FAT. Lo dice `kernel/slots-protocol.rs` (qué ranura arranca,
+  cuál es la buena, los intentos, qué hizo el cargador la última vez y desde qué ranura, la versión
+  de cada una y dónde está su núcleo, con un CRC-32), que incluyen el cargador, el núcleo, el
+  instalador y `helix-update`; sus pruebas están en `helix-install`.
+- **El núcleo de cada ranura** es un fichero de la partición de arranque (`\HELIX\A\KERNEL`,
+  `\HELIX\B\KERNEL`) de 16 MiB enteros, hecho al instalar en un solo tramo de sectores: una versión
+  nueva se escribe en su sitio, sin escribir la FAT desde Hélix. Su longitud la dice el estado.
+- **Cada ranura** tiene el tamaño de la imagen más un cuarto, en MiB enteros, para una versión
+  algo mayor: con la imagen de hoy (740 MB) las dos caben aún en un disco de 2 GiB.
+- **El driver** sabe ver la segunda partición del tipo del sistema y la de arranque (un mensaje más,
+  `PROBED_MORE`: el de siempre estaba lleno), y sirve al núcleo como tercer cliente, todo el disco,
+  con una ventana suya y las respuestas por el canal de informes, como el `xhci` de la mejora 14. El
+  núcleo (`slots.rs`) solo escribe el estado, los núcleos de las ranuras y la ranura que no está en
+  uso.
+- **Qué ranura sirve el núcleo**: la que dice el cargador; su sello decide si `fs` la sirve.
+- **Arrancar bien**: la pantalla de entrada (`helix-display`, `helix-session` y `helix-kiosk`) y el
+  sistema inmune vigilando, medio minuto seguido, antes de diez minutos. Si no, el núcleo reinicia y
+  el cargador cuenta el intento.
+- **La versión** es `/etc/helix/release`, un número que solo crece (`run.sh` lo pone con
+  `HELIX_RELEASE`); `/etc/helix/version` sigue siendo el commit, para «Acerca de este equipo».
+- **`helix-update` es `helix-install`** con otro nombre (un enlace en el disco): tiene ya la
+  propuesta a la persona, los dispositivos y la escritura por trozos. Una actualización es un disco
+  con una cabecera de texto (la versión, y cada pieza con su sitio, su longitud y su SHA-256) y las
+  piezas; `helix-install --make-update` lo hace. Lo comprueba entero (la versión más nueva, que cada
+  pieza quepa y su SHA-256) antes de escribir nada; luego escribe la imagen y el núcleo, relee la
+  ranura, y solo entonces cambia el estado (`written`), por `/dev/helix/slots`.
+- **La propuesta `update N` no dice qué versión trae**: nadie lee el disco antes de que la persona
+  apruebe. Su consola dice la versión que corre, que la nueva tiene que ser más nueva y que se
+  comprueba entera antes de escribir.
+- **La imagen que arranca una persona (N14.1)** sale del código del instalador, así que también
+  tiene las dos ranuras, y su cargador arranca el núcleo de la ranura A; el núcleo va además suelto
+  en `\HELIX\PROGRAMS\KERNEL`, para que «Instalar Hélix» lo copie (`/dev/helix/kernel`).
+- **«Acerca de este equipo»** usa la forma que tenía para el hito J de Hélix Live: la versión, su
+  ranura y cómo fue la última actualización, ahora de `/dev/helix/slots`.
+
+## Hito N20 · arranque verificado con las claves de la persona (propuesto el 2026-12-11, construido antes de fijarlo)
+
+El hito K de Hélix Live, en el núcleo propio. El 2026-12-11 Marcos pidió dejar de esperar a los
+arranques: construir primero e integrar y pulir después. Por eso N20 se construyó antes de que sus
+criterios quedaran fijados. Los de abajo son una propuesta, y ninguno se ha comprobado aún en una
+máquina.
+
+Con N19, cualquiera que tenga el disco en la mano puede cambiar el cargador, el núcleo de una ranura
+o el estado. `helix-update` comprueba que cada pieza es la que dice la cabecera, pero no quién
+escribió la cabecera. N20 encadena el arranque con las claves de la persona.
+
+En Hélix Live la cadena llegaba al núcleo y al `initrd`, y la raíz quedaba sin verificar hasta el
+hito L (dm-verity). Aquí llega a la raíz desde el principio: el núcleo lleva el sello del sistema
+(N11), y `fs` comprueba cada contenido del disco sellado contra él.
+
+**Diseño**:
+- **Las claves son de la persona**, las mismas que hace `os/keys.sh` para Hélix Live (openssl, RSA
+  de 3072 bits). Se hacen una vez, en la máquina que construye Hélix, fuera del repositorio.
+  - **PK, KEK y db**, de Secure Boot. La clave de db firma el cargador para el firmware, y también
+    los núcleos de las ranuras para el cargador.
+  - **`update`**, que firma las cabeceras de las actualizaciones.
+  - En el disco sellado va solo lo público: `/etc/helix/keys/update.pem` y
+    `/etc/helix/keys/db.crt`.
+- **El firmware** arranca solo el cargador firmado con una clave de su db (`sbsign`). En la prueba
+  irá OVMF con solo las claves de la persona (`virt-fw-vars`).
+- **El cargador** ve Secure Boot en la variable `SecureBoot` y lee las claves RSA de la variable
+  `db` (sus certificados X.509).
+  - Con Secure Boot activo, arranca el núcleo de una ranura solo si lleva una firma de una de esas
+    claves (`helix-sign`: la firma va detrás del ELF).
+  - Si no la lleva, no lo arranca y va a la ranura buena, como cuando una versión gasta sus
+    intentos, y lo dice en el estado (`refused`).
+  - El núcleo que lleva dentro lo cubre la firma del propio cargador.
+  - Así el cargador no tiene clave propia: confía en lo que confía el firmware.
+- **El núcleo** dice si Secure Boot estaba activo y quién firmó el núcleo: por el puerto serie y en
+  `/dev/helix/slots`. Esto lo ve también «Acerca de este equipo».
+- **Actualizaciones firmadas**: la última línea de la cabecera, `signature`, es la firma con la clave
+  de actualizaciones de todo lo que hay antes.
+  - Un sistema con `/etc/helix/keys/update.pem` en su disco sellado no acepta una actualización sin
+    esa firma, y la comprueba antes de creer nada de lo que dice.
+  - Con `db.crt`, tampoco acepta una actualización cuyo núcleo no firmó la clave de db: el cargador
+    no lo arrancaría.
+  - Un sistema hecho sin claves sigue como en N19, comprobando solo los SHA-256, y lo dice.
+- **Construir con claves**: `HELIX_KEYS=<carpeta> bash kernel/run.sh` pone las públicas en el disco
+  sellado. Además, `kernel/sign.sh` firma el cargador (`sbsign`) y el núcleo
+  (`helix-install --sign-kernel`) con db, en el contenedor de construcción, con la carpeta de las
+  claves de solo lectura.
+- **Las operaciones privadas son de openssl** (`openssl dgst -sha256 -sign`), en la máquina que
+  construye. El código de Hélix solo comprueba firmas, y comprueba también lo que acaba de firmarse
+  antes de escribirlo.
+
+En QEMU con OVMF, sin red (la propuesta):
+
+| # | Criterio |
+|---|---|
+| N20.1 | **Solo sus claves.** El firmware de la prueba tiene en PK, KEK y db solo las claves de la persona, con Secure Boot activo. Hélix arranca así, y el núcleo dice que Secure Boot estaba activo y quién firmó el núcleo que corre |
+| N20.2 | **Lo que no firmó, no arranca.** El firmware no arranca un cargador sin firmar ni uno firmado con otra clave. El cargador no arranca el núcleo de una ranura con un byte cambiado, uno firmado con otra clave ni uno sin firma: vuelve a la ranura buena y lo dice, en el puerto serie y en «Acerca de este equipo» |
+| N20.3 | **La cadena llega a la raíz.** Con Secure Boot activo, un byte cambiado en el sistema de la ranura en uso se detecta al leerlo (N11), como sin Secure Boot |
+| N20.4 | **Actualizaciones firmadas.** `helix-update` rechaza, sin escribir nada, cuatro actualizaciones: una sin firma, una firmada con otra clave, una con la cabecera cambiada después de firmarla, y una bien firmada cuyo núcleo no firmó db |
+| N20.5 | **N19, con Secure Boot.** N19.2 a N19.6 se cumplen con Secure Boot activo y actualizaciones firmadas |
+| N20.6 | **Las privadas no salen.** Ninguna clave privada está en la imagen, en las actualizaciones ni en el repositorio. Se buscan byte a byte y no aparecen |
+| N20.7 | **Lo demás, igual.** Sin `HELIX_KEYS`, el sistema se construye y arranca como antes, y los arranques de siempre siguen pasando |
+
+**Lo que N20 no cubre, y se dice**:
+- **Poner las claves en un PC de verdad**, en el modo Setup de su firmware.
+- **El arranque medido con el TPM**, y revocar o cambiar las claves (dbx).
+- **Una ranura buena cuyo núcleo se rechaza**: el cargador se para y dice por qué. Arrancar un
+  rescate entonces es el hito M de Hélix Live, que será N21.
+- **Dónde guarda la persona sus privadas**: en una carpeta de la máquina que construye, sin cifrar.
+
+**Al construirlo** (2026-12-11):
+- **`helix-sign`** (`kernel/helix-sign`) es código propio, sin nada de fuera (N1.6), sin `std` ni
+  reserva de memoria. Lo comparten el cargador y `helix-update`, y contiene:
+  - la comprobación de RSA PKCS #1 v1.5 con SHA-256, en forma de Montgomery (de 2048 a 4096 bits);
+  - lo poco de DER que hace falta (la clave de un certificado X.509 o de un `PUBLIC KEY`, y el
+    nombre común del certificado) y PEM;
+  - las listas de firmas de EFI (la variable `db`);
+  - el formato del núcleo firmado: el ELF, la firma y 16 bytes al final (`HXSIGNED`, la longitud de
+    la firma y la del ELF).
+
+  Sus pruebas, en el anfitrión, comprueban firmas que hizo openssl. Su firma de prueba, con una
+  clave que solo sirve para las pruebas, da byte a byte la misma que openssl.
+- **El núcleo firmado arranca también donde nada lo comprueba**: el cargador toma el ELF por sus
+  cabeceras de programa, y los bytes de detrás no estorban.
+- **El estado de las ranuras** tiene un valor nuevo en `last`, `REFUSED`, que escribe el cargador.
+  `/dev/helix/slots` dice `refused`, `secure` y `signer`.
+- **BootInfo** tiene tres campos más al final: `secure`, `signer` y `signer_len`.
+
+**La prueba** (escrita el 2026-12-11, al integrar): `bash kernel/n20-host.sh`.
+- **Las claves son de prueba**: `os/keys.sh` las hace en `~/.helix-n20-keys`, fuera del repositorio,
+  y no son de nadie. Con ellas se construyen las versiones 1 y 2 (`HELIX_KEYS`), en `out/n20`.
+- **`kernel/n20.sh`**, en el contenedor de construcción, con OVMF y Secure Boot (SMM) y solo esas
+  claves:
+  - el firmware, con la partición de arranque como carpeta (vvfat): el cargador firmado arranca; ni
+    uno sin firma (`sbattach --remove`) ni uno firmado con otra clave de db;
+  - N20.1 y N20.4 en el primer arranque: cuatro discos de actualización rechazados, sin firma,
+    firmado con otra clave, con la cabecera cambiada tras firmarlo y con un núcleo que firmó otra
+    clave de db; y el quinto, bien firmado, escrito en B;
+  - N20.3 y la versión 2 a prueba: un byte cambiado en `/usr/bin/sort` de B;
+  - N20.2 en el cargador: el núcleo de B con un byte cambiado, firmado con otra clave y sin firma
+    (`kernel/n20-slot.py` lo escribe en su sitio y en el estado), cada uno desde el disco que dejó
+    el paso anterior;
+  - N20.6 con `kernel/n20-keys.py`: d, p, q y el PEM de cada privada, en el disco, las
+    actualizaciones, los ficheros de cada versión y todo lo que guarda git.
+- **N20.5** es la prueba de N19 con Secure Boot y actualizaciones firmadas (`N19_KEYS`).
+
+## Hito N21 · el rescate: una ranura rota no deja el equipo atascado (propuesto el 2026-12-11, construido antes de fijarlo)
+
+El hito M de Hélix Live, en el núcleo propio. Como N20, se construyó antes de fijar sus criterios
+(construir primero, integrar después): los de abajo son una propuesta, y ninguno se ha comprobado
+aún en una máquina.
+
+N19 y N20 dejaron tres huecos:
+- **Una ranura que ya arrancó bien no cuenta sus intentos.** Si deja de arrancar bien, por ejemplo
+  con un byte cambiado en su sistema, el núcleo no la marca buena, pero tampoco reinicia: el
+  vigilante de N19 solo miraba las versiones a prueba.
+- **Una ranura buena cuyo núcleo se rechaza** (N20) para el cargador.
+- **Con las dos ranuras rotas no hay a qué volver**, ni con qué arreglarlo sin reinstalar y perder
+  Datos.
+
+**Diseño**:
+- **Cada arranque cuenta.**
+  - Cada ranura tiene sus intentos. El cargador gasta uno en cada arranque de cualquier ranura, y
+    el núcleo se los devuelve todos (3) cuando arranca bien.
+  - Una ranura sin intentos deja paso a la otra, si a esa le quedan.
+  - El estado guarda la versión que arrancó bien en cada ranura, para decir «arrancaba bien y dejó
+    de hacerlo» y no «no arrancó».
+  - El vigilante de N19 mira ahora todos los arranques desde una ranura, no solo los de prueba.
+  - Es el segundo formato del estado (`HXSLOTS2`). El cargador del disco solo lee el suyo, y el
+    cargador no se actualiza: un disco instalado antes de N21 se instala otra vez.
+- **Un núcleo rechazado también deja paso.** El cargador no tiene intentos que gastar en un núcleo
+  sin firma: deja esa ranura sin intentos y va a la otra (`refused`), o al rescate.
+- **El rescate.** Sin ranura que arrancar, el cargador arranca el núcleo que lleva dentro, que su
+  firma cubre, con `BootInfo::rescue`.
+  - Corre desde la memoria y no monta ninguna ranura ni Datos. El driver del disco sirve solo al
+    núcleo (un `LAYOUT` sin más clientes).
+  - El cargador le dice cómo encontró el núcleo de cada ranura: firmado por db, rechazado o sin
+    comprobar.
+  - Lo que mira y lo que hace es del anillo 3: `helix-install --rescue`, que el instalador copia a
+    la partición de arranque. El núcleo lo corre solo si es el que se compiló con él (su SHA-256,
+    `HELIX_RESCUE_SHA256`): el núcleo está firmado, y la partición de arranque no.
+  - Lo que escribe sale en la pantalla y por el puerto serie (`HELIX-RESCUE:`). Hasta que un
+    programa toma la pantalla, el núcleo dibuja ahí sus propias líneas.
+- **Lo que dice de cada ranura**:
+  - su versión y los intentos que le quedan;
+  - si arrancó bien antes;
+  - si el cargador aceptó su núcleo;
+  - si su sistema cuadra con el sello que lleva su núcleo, y qué fichero no cuadra.
+
+  Cada núcleo lleva su sello detrás de una marca (`HELIX-SEAL-MARK1`), para leerlo del fichero sin
+  ejecutarlo. La comprobación lee la ranura entera, como la iría encontrando `fs`
+  (`helix-install/src/sealed.rs`).
+- **Con qué claves comprueba una actualización**: con las de la ranura cuyo núcleo cuenta (firmado,
+  o Secure Boot apagado) y cuya tabla es la de su sello. `/etc/helix/keys`, cada fichero contra su
+  inodo, aunque otro byte de esa ranura haya cambiado: son las claves que confiaba el sistema
+  instalado. Con Secure Boot activo y sin claves enteras en ninguna ranura, no se escribe nada.
+- **Qué escribe y dónde.**
+  - Busca en los discos libres una actualización que pueda entrar: comprobada como en
+    `helix-update` y no más vieja que la versión más nueva del disco.
+  - La escribe en una ranura que no cuadra. Si cuadran las dos, o ninguna, en la de versión más
+    vieja.
+  - Con la aprobación de la persona (la propuesta `update N`, Ctrl+Alt+H, que dice «the rescue,
+    into slot X»), la escribe como `helix-update`: la comprueba entera y le da 3 intentos.
+  - El estado dice que la escribió el rescate (`rescued`), y la versión que arranca lo dice.
+  - Después el núcleo reinicia. Sin actualización, o sin aprobación, no escribe nada y se queda
+    esperando: no reinicia.
+
+En QEMU con OVMF y Secure Boot, sin red (la propuesta):
+
+| # | Criterio |
+|---|---|
+| N21.1 | **Lo que ya arrancó bien también cuenta.** Al arrancar bien, la versión 2 en B vuelve a tener 3 intentos. Con un byte cambiado en un fichero de B, no llega a arrancar bien: el equipo reinicia, y tras tres intentos vuelve solo a la versión 1 en A, que dice que la 2 arrancaba bien y dejó de hacerlo. No hay un cuarto intento de B |
+| N21.2 | **Un núcleo rechazado también deja paso.** Con un byte cambiado en el núcleo de B (la versión 2, que arrancó bien), el cargador lo rechaza y arranca la versión 1 en A, que lo dice. El núcleo de B no llega a correr |
+| N21.3 | **Con las dos ranuras rotas, arranca el rescate, solo.** Con un byte cambiado también en un fichero de A, tras los intentos de A arranca el rescate, sin montar ninguna ranura ni Datos. De cada ranura dice, en la pantalla y en el puerto serie: su versión, que no le quedan intentos, si el cargador aceptó su núcleo y qué fichero no cuadra (el que se cambió). Después espera sin reiniciar |
+| N21.4 | **El rescate arregla desde un disco de actualización.** Rechaza un disco sin firma, y dice por qué. Ofrece la versión 2 y, con la aprobación de la persona, la comprueba entera, la escribe en una ranura que no cuadra, con 3 intentos, y reinicia. La versión 2 arranca bien desde esa ranura y dice que la escribió el rescate. Lo de la persona sigue igual (N19.3) |
+| N21.5 | **Lo demás, igual.** N19 y N20 se siguen cumpliendo con el estado nuevo. Cambia, y se fija aquí, lo que N19.4 llamaba «sin contar»: la ranura buena gasta un intento en cada arranque y los recupera al arrancar bien |
+
+**Lo que N21 no cubre, y se dice**:
+- **Un disco instalado antes de N21**: su cargador no lee el estado nuevo, y arranca el núcleo que
+  lleva dentro, como un medio. Actualizar el propio cargador sigue fuera.
+- **Un rescate que se actualice con el sistema**: el rescate es el núcleo del cargador, el de la
+  instalación.
+- **Discos que se conectan con el rescate ya en marcha**: la lista de discos se hace una vez.
+  Se conecta el disco y se reinicia.
+- **Apagar desde el rescate**: con el botón de la máquina.
+- **El rescate solo con virtio-blk**, como las ranuras (I1): el driver es el único que dice lo
+  que hay en el disco.
+
+**Al construirlo** (2026-12-11):
+- **Lo que decide el rescate es código puro y probado en el anfitrión** (`cargo test -p
+  helix-install`):
+  - el estado nuevo (`slots_tests`);
+  - la comprobación de una imagen sellada y la lectura de un fichero por su ruta (`sealed.rs`,
+    sobre una imagen helixfs hecha en la prueba);
+  - qué ranura escribir y qué disco sirve (`rescue.rs`).
+- **Los dispositivos del rescate** (`disks.rs`) solo los abre su proceso, y solo mientras es el
+  rescate:
+  - `/dev/helix/slot-a`, `slot-b`, `kernel-a` y `kernel-b`, de solo lectura;
+  - los discos libres, de solo lectura;
+  - `into A|B`, escrito en `/dev/helix/slots`, que dice qué ranura escribir.
+
+  Escribir sigue siendo `update N`, con la aprobación de la persona.
+- **La línea `I1 check: slots ...`** dice ahora los intentos de cada ranura, `well` y `rescued`.
+  `n19.sh` y `n19.py` la leían con el formato de antes, y se ajustarán al integrar.
+
+**La prueba** (escrita el 2026-12-11, al integrar): `bash kernel/n21-host.sh`, con las versiones y
+las claves de N20 y Secure Boot. `kernel/n21.sh` hace el disco instalado y escribe la versión 2 en B
+desde el anfitrión (`helix-install --apply-update`), y luego:
+- N21.1: la 2 arranca bien y el estado le devuelve sus 3 intentos. Con un byte cambiado en
+  `/usr/bin/helix-display` de B (la pantalla de entrada no llega), tres intentos y vuelta sola a la 1,
+  sin cuarto;
+- N21.2: desde el disco de antes, el núcleo de B con un byte cambiado, rechazado por el cargador;
+- N21.3 y N21.4: desde el disco de N21.1, el mismo fichero cambiado en A. Tras los intentos de A, el
+  rescate. Rechaza el disco sin firma, ofrece la 2 en A (la más vieja de dos ranuras rotas), espera
+  sin reiniciar, y con la aprobación de nuria la escribe y arranca de ella.
+
+**Al integrarlo** (2026-12-11, con los primeros arranques de desarrollo de N19 a N21, que pidió
+Marcos ese día):
+- **`n19.sh` y `n19.py`, con el estado nuevo.** Lo que esperan en cada paso sale de las reglas de
+  `slots-protocol.rs`: tras instalar, `tries 3 0`; la versión 2 escrita en B, `tries 3` en B; al
+  volver atrás, `tries 0 3 ... well 0 2 rescued -`. El núcleo dice la vuelta atrás con las palabras
+  del cargador (`last_said`): «did not come up well: it used up its tries: on version 2 (slot B) by
+  itself».
+- **El primer arranque de la máquina también arranca bien.** Arrancar bien pedía el sistema inmune
+  vigilando, pero en el primer arranque aprende, y solo cuenta sus 120 s desde que entra una persona
+  (`learning.rs`). Con «cada arranque cuenta», un disco recién instalado en el que nadie entra en 10
+  minutos reiniciaba tres veces y acababa en el rescate. Ahora, si no había nada aprendido guardado,
+  el inmune aprendiendo cuenta como su estado bueno (`learning::first_boot`). Si había algo guardado y
+  no se puede leer, no: una versión que pierde lo aprendido no arranca bien.
+
 ## Mejora 13 · varios núcleos de la CPU, con un cerrojo grande (fijada el 2026-11-06, antes de escribir el código)
 
 Hoy el núcleo corre en una sola CPU, y está hecho para eso:
@@ -3423,6 +4340,201 @@ En QEMU con OVMF, sin KVM (cada CPU emulada es un hilo de QEMU):
 - **Hardware de verdad**: solo la MADT y las CPUs de QEMU, sin x2APIC, sin NUMA, y sin quitar o
   poner CPUs en marcha.
 - **Hélix Live** no cambia: corre sobre Linux, que ya usa todas las CPUs.
+
+### Fase 2: lo que se encontró, como pasó (2026-11-06 a 2026-11-10)
+
+La fase 2 es el cerrojo grande, `swapgs` en cada entrada y salida, un planificador con el hilo de
+cada CPU y la FPU guardada y recuperada en cada cambio de hilo. Todo con `kernel/m13.sh`, sobre un
+disco de un `kernel/run.sh` anterior, y nunca como pasada.
+
+- **El primer arranque con `-smp 4` se paró en N8**: un `iretq` con un marco a cero. La CPU cargaba
+  CR3 en `switch_once` y seguía en la pila del hilo que dejaba, así que volvía a tomar entradas de
+  esa pila. Cuando la ranura de la pila se daba a un hilo nuevo, su primer marco iba a parar al marco
+  viejo, y el nuevo se quedaba a cero. Ahora CR3 se carga en `trap_common`, ya en la pila siguiente.
+- **Un `WAKE` en cada despertar** hacía que una petición y su respuesta fueran de una CPU a otra, con
+  una interrupción en cada sentido: N3.6 pasó de unos 91 000 ciclos a 551 275. Ahora un hilo
+  despertado espera al siguiente cambio de la CPU que lo despertó, como con una sola CPU.
+- **M11.1** (como mucho 450 000 ciclos por apertura de `abre`) falló en los arranques de la fase 2
+  con `-smp 4`, entre 454 215 y 566 903 ciclos. El informe de la fase 2 lo achacó a la carga del
+  ordenador, porque el núcleo sin cambiar, arrancado la misma tarde con otro QEMU al lado, dio 569 081.
+  **Eso era falso.** Tras unir main (9c32dc3) el 2026-11-10, con un disco nuevo, el núcleo de main dio
+  432 142 con `-smp 1`. El de la mejora 13 dio 555 149 con `-smp 1` y 511 656 con `-smp 4`: el coste
+  era de la fase 2, también con una sola CPU.
+- **De dónde salía.** Un núcleo de prueba que no guardaba ni recuperaba la FPU (nunca subido) dio
+  N3.6 en 98 041 ciclos, frente a 127 269. En QEMU (TCG), XSAVE y XRSTOR con AVX son bucles de unas
+  90 lecturas o escrituras cada uno: unos 15 000 ciclos por cambio de hilo. Las dos tareas de N3.6 no
+  tocan la FPU y en main no pagaban nada. Lo demás era la entrada al núcleo: N2.6 pasó de 613 a 1 056
+  ciclos por el cerrojo, `swapgs` y lo de cada CPU.
+- **Marcos decidió mantener la FPU en cada cambio**, nunca al primer uso, porque así se evita LazyFP
+  (CVE-2018-3665), que afecta al i7-8700 de este PC, y abaratarla:
+  - **Paso 1** (e1c3d91). XSAVEOPT donde lo hay: QEMU `-cpu max` tiene XSAVEOPT y XGETBV con ECX
+    1, no XSAVEC ni XSAVES. Además, cada parte que queda como al arrancar se marca así en la cabecera
+    del área, y XRSTOR la deja como al arrancar en vez de leerla. TCG no lleva la cuenta de las partes
+    en uso: XSAVEOPT las escribe todas, y XINUSE dice que todas se usan. Lo que ahorra allí es esa
+    marca. La recuperación sigue pidiendo todas las partes: una que no pidiera conservaría la del hilo
+    anterior, que es LazyFP otra vez. Resultado: N3.6 119 785 con `-smp 1` y 131 032 con `-smp 4`;
+    M11.1 486 237 y 502 628.
+  - **Paso 2** (54efe16). Mientras la CPU de arranque es la única, el cerrojo no se toma ni se suelta.
+    Lo que hace `trap_common` a la salida va en una sola palabra. Lo que obliga a una tarea a dejar su
+    CPU se mira solo cuando algo lo marca. Resultado: N2.6 881 con `-smp 1` y 1 002 con `-smp 4`;
+    N3.6 122 309 y 127 195; M11.1 474 117 y 506 435.
+- **El núcleo de main, arrancado justo después de los del paso 2**, con el mismo QEMU ajeno al lado,
+  dio M11.1 467 088 (dos horas antes, 432 142), N2.6 582 y N3.6 87 530. Con carga, el margen de
+  M11.1 cae dentro del ruido. Aun así, **S5 no se cumple**: M11.1 no pasa con `-smp 4` ni con
+  `-smp 1`, y no se ha cambiado nada más para esconderlo.
+- **M13.3-dev**, una línea de desarrollo y no un criterio: ocho tareas `fpu-wide` a la vez, cuatro
+  con valores propios de x87, SSE y AVX y cuatro con ellos como al arrancar. En 10 000 turnos cada
+  una, ninguna encontró nada distinto de lo que dejó, y con `-smp 4` cada una pasó por las cuatro
+  CPUs.
+
+### Fase 3: la TLB de las demás CPUs, la afinidad y lo medido (2026-11-10)
+
+La fase 3 deja que los hilos de un mismo proceso corran a la vez en varias CPUs, y añade las
+pruebas de S2, S3 y S4 (`tests_m13.rs`, al final del arranque normal, con al menos 4 CPUs). Los
+criterios no se han movido.
+
+**El diseño de la invalidación (S3)**. Cuando una entrada al núcleo quita una página (`munmap`) o le
+quita derechos (`mprotect`, la alternancia W^X) en un espacio que otra CPU tiene en CR3, el núcleo lo
+apunta. El marco de la página no se suelta todavía. Al final de esa entrada, antes de soltar el
+cerrojo grande, pide a cada una de esas CPUs que vacíe su TLB y espera a que lo haga; luego suelta
+los marcos (`tlb.rs`). Así `munmap` y `mprotect` no vuelven al anillo 3 hasta que ninguna CPU puede
+traducir con lo de antes.
+
+Para pedirlo había dos caminos: esperar el cerrojo con las interrupciones encendidas, o mirar la
+petición mientras se espera. **Se eligió mirarla mientras se espera**: cada CPU tiene un contador de
+peticiones y otro de respuestas (`flush_wanted` y `flush_done`, en su bloque). La CPU que pide suma
+uno al primero y le manda un IPI `FLUSH`. La otra puede estar:
+- **En el anillo 3 o en su bucle ocioso**: toma el IPI, que no necesita el cerrojo, vacía su TLB y
+  contesta.
+- **Esperando el cerrojo**, con las interrupciones apagadas: no puede tomar el IPI, pero su bucle de
+  espera mira su contador en cada vuelta (`bkl::wait_for`) y contesta desde ahí.
+- **Saliendo del núcleo**, ya sin el cerrojo y antes de `iretq`: toma el IPI en cuanto vuelve al
+  anillo 3.
+
+Con las interrupciones encendidas mientras se espera, una interrupción llegaría a una CPU que aún no
+tiene el cerrojo y que, para atenderla, tendría que tomarlo. Todo el camino de entrada, que hoy corre
+con las interrupciones apagadas hasta tener el cerrojo, tendría que poder interrumpirse. Mirar la
+petición son unas líneas en el bucle de espera y no cambia nada más. Con solo el IPI y las
+interrupciones apagadas, la CPU que pide y la que espera el cerrojo se esperarían la una a la otra
+para siempre.
+
+Lo que no hace falta pedir:
+- **Las CPUs que corren otro espacio**: cada cambio de hilo ya carga CR3 (`trap_common`), así que una
+  CPU solo guarda en su TLB entradas del espacio que corre ahora (`PerCpu::root`).
+- **Dar más derechos**: una entrada vieja solo hace fallar el acceso, y el fallo encuentra la página
+  como está.
+
+Lo que la fase 3 encontró al quitar `busy_elsewhere`, antes de arrancar, y arregló:
+- **Dos hilos que fallan a la vez en la misma página**: el segundo, al tomar el cerrojo, la
+  encuentra ya puesta, y la habría puesto otra vez. Ahora `linux::fault` mira primero si la página ya
+  permite el acceso.
+- **`execve` en un proceso con más hilos**: soltaba el espacio viejo mientras otro hilo, en otra
+  CPU, aún no lo había dejado. Ahora espera a que ninguna CPU lo tenga (salvo el que presta `vfork`).
+  Además, si algo llegara a soltar un espacio que otra CPU aún tiene, el núcleo se para
+  (`memory::destroy_address_space`).
+- **Una llamada al sistema que se queda sin hacer**, porque el hilo deja su CPU en la entrada (lo
+  terminan, lo congelan o ya no es de su afinidad), volvía con lo que hubiera en `rax`. Ahora se
+  repite cuando el hilo vuelve a correr.
+
+**La afinidad (S4)**. Cada hilo tiene sus CPUs (`sched_setaffinity` y `sched_getaffinity`, que las
+cuentan entre las que hay), y un hilo o proceso nuevo hereda las de quien lo crea, como en Linux. Una
+CPU solo toma hilos de su afinidad; uno que se queda sin CPU porque su afinidad no la incluye
+despierta a una de las suyas. `/sys/devices/system/cpu/online` y `possible` dicen las CPUs en marcha
+(`0-3`).
+
+**Para la mejora 14**: una línea de arranque dice lo que dejó el firmware. Dice `IA32_APIC_BASE` y si
+tiene el modo x2APIC (EXTD), cuántas entradas de cada tipo tiene la MADT y cuántas CPUs arrancaron.
+Con x2APIC encendido, el núcleo usa el APIC por sus MSR en vez de por la ventana de memoria, y las
+demás CPUs se ponen en el mismo modo al arrancar. La MADT da CPUs también por sus entradas de tipo
+9. En QEMU, un fichero de arranque `x2apic` (`X2APIC=1 bash kernel/m13.sh`) enciende el modo para
+probarlo. Esto va más allá de lo que la mejora 13 dijo cubrir («sin x2APIC»), y no cambia sus
+criterios. **El camino por los MSR no se ha probado**: el QEMU del constructor (8.2) no tiene x2APIC
+sin KVM. Con `-cpu max,+x2apic` dice «TCG doesn't support requested feature», y el núcleo dice que
+la CPU no lo tiene y sigue con la ventana de memoria.
+
+**Cómo se mide S2**: «con 4 CPUs y con 1» es el mismo programa en el mismo arranque con `-smp 4`,
+una vez solo en la CPU 0 (`sched_setaffinity`, con `linux-check calc` y `linux-check pin`) y otra en
+las cuatro. Así es la misma máquina, a la misma hora y con la misma carga en el PC. En Linux se hace
+igual (`kernel/m13-linux.sh`). El arranque con `-smp 1` dice también, en una línea de desarrollo, lo
+que tardan allí.
+
+**Lo que dieron los arranques de desarrollo**, como pasó (`kernel/m13.sh`, nunca una pasada):
+- **Primero, con `-smp 4`** (con otro QEMU del constructor corriendo al lado). M13.1 a M13.4
+  pasaron a la primera. Fallaron:
+  - N8.5: los marcos libres pasaron de 246 967 a 246 968. Se encontró por qué en `tlb.rs`. Con la
+    tabla de marcos por soltar llena, la invalidación se hacía allí mismo, pero el marco que no
+    cabía se guardaba después, sin nada pendiente que lo soltara. Se soltaba en la invalidación de
+    una entrada posterior. El `sort` de N8 suelta 64 MiB de golpe mientras sus otros hilos corren
+    en otras CPUs, y la tabla tenía 64 huecos. Ahora ese marco se suelta en el acto, y la tabla
+    tiene 512.
+  - M10.5 y M12.3, porque fallaba algo anterior.
+  - M11.1, con 499 331 ciclos.
+- **Después, con `-smp 4` y con `-smp 1`** (con otro QEMU del constructor al lado al empezar):
+  - Con `-smp 4` pasaron 91 comprobaciones. Fallaron M11.1 (497 839) y M12.3, por M11.1.
+  - Con `-smp 1` pasaron 88. Fallaron M11.1 (476 620) y M12.3.
+  - N2.6 dio 857 y 735 ciclos; N3.6, 128 505 y 114 662.
+- **Tercero, con `X2APIC=1` y `-smp 4`** (sin x2APIC, como se ha dicho; con otro QEMU del
+  constructor al lado), **el arranque se paró en N8.5**: un fallo de protección general en el `iretq`
+  de `trap_common`, en el anillo 0. En el `-smp 1` que siguió pasaron 88 comprobaciones, y fallaron
+  M11.1 (458 153) y M12.3.
+  - Para verlo de cerca: `ONLY=M13 SMP=4 bash kernel/m13.sh` (el disco, N8 cuatro veces y luego S2
+    a S4), y una línea más en el pánico: la CPU, su hilo, su CR3 y las cinco palabras a las que
+    volvía `iretq`. Se repitió en la tercera vuelta de N8: la CPU 1 volvía a un hilo nuevo con su
+    primer marco todo a cero.
+  - **Por qué**: la CPU que crea un hilo escribe su primer marco en la pila del núcleo del hilo, y
+    guarda esa pila en su TLB hasta su siguiente cambio de hilo. Con los hilos de un proceso en
+    varias CPUs, esa CPU puede seguir con su propio hilo mientras el nuevo corre en otra, termina y
+    suelta su pila. La ranura se da a otro hilo nuevo, y su primer marco, escrito por la entrada
+    vieja, iba al marco físico viejo: ya libre, y quizá de otro. El marco nuevo se quedaba a cero.
+    En la fase 2 no podía pasar, porque el hilo nuevo no corría hasta que su creador dejaba la CPU,
+    y eso carga CR3.
+  - **Arreglo** (646bac1): los marcos de una pila del núcleo se sueltan solo cuando todas las demás
+    CPUs que no están en su bucle ocioso han vaciado su TLB. Una ronda de `FLUSH` al soltarla. Una
+    CPU en su bucle ocioso cargó CR3 al entrar en él y no ha tocado ninguna pila desde entonces.
+  - Después, dos arranques de `ONLY=M13` (ocho vueltas de N8) pasaron enteros.
+- **Cuarto, con el arreglo, con `-smp 4` y con `-smp 1`** (sin otro QEMU al lado):
+  - Con `-smp 4` pasaron 91 comprobaciones. Fallaron M11.1 (487 190) y M12.3.
+  - Con `-smp 1` pasaron 88. Fallaron M11.1 (461 907) y M12.3.
+  - N2.6 dio 907 y 747 ciclos; N3.6, 125 978 y 115 592.
+  - `calc 4` con 1, 2 y 4 CPUs: 140, 72 y 39 ms (2,95 veces menos). `sort`: 1 217, 911 y 789 ms.
+  - En el arranque con `-smp 1`, `calc 4` tardó 141 ms, lo mismo que en la CPU 0 sola del
+    arranque con `-smp 4`. El `sort`, 3 838 millones de ciclos, frente a 4 298 millones en la CPU 0
+    sola con `-smp 4`.
+
+**S2 y S6**, del segundo arranque con `-smp 4`, y de Linux el mismo día en la misma máquina
+emulada (`kernel/m13-linux.sh`, sin otro QEMU al lado):
+
+| | 1 CPU | 2 CPUs | 4 CPUs | 1 / 4 |
+|---|---|---|---|---|
+| `linux-check calc 4`, Hélix | 139 ms | 72 ms | 38 ms | 2,82 (el primero, 2,79) |
+| `linux-check calc 4`, Linux | 167 ms | 83 ms | 58 ms | 2,88 |
+| `sort --parallel=4`, Hélix | 1 232 ms | 941 ms | 794 ms | 1,55 |
+| `sort --parallel=4`, Linux | 1 259 ms | 812 ms | 675 ms | 1,87 |
+
+El `sort` escribe lo mismo en todos los casos, en Hélix y en Linux: `a74b0b7f…a731b`. En Hélix,
+`calc 4` en las cuatro CPUs tarda un tercio menos que en Linux, y en una sola, algo menos también.
+
+**Las esperas por el cerrojo grande** (S6), en el segundo arranque:
+- **Con los 4 hilos de `calc` en las 4 CPUs**: entre 7 y 11 esperas por CPU, de 1,2 a 2 millones de
+  ciclos en total cada una.
+- **Durante la prueba de N4** (sus casos y lo demás de esa prueba):
+  - CPU 0: 9 729 esperas, 1 378 millones de ciclos.
+  - CPU 1: 9 618 esperas, 254 millones.
+  - CPU 2: 84 esperas, 748 millones.
+  - CPU 3: 3 esperas, 0,7 millones.
+- **La CPU 0 durante N4, en los otros arranques**: 11 280 esperas y 12 093 millones de ciclos en el
+  primero, 11 150 y 4 619 millones en el tercero, 11 061 y 4 289 millones en el cuarto. Varía mucho
+  entre arranques, y no se ha mirado de dónde sale.
+- **Con `-smp 1`**: ninguna espera. La CPU de arranque es la única y el cerrojo no se toma.
+
+**Dónde quedan los criterios** tras la fase 3, por los arranques de desarrollo (no es la pasada):
+- **S1, S2, S3 y S4** pasan en todos los arranques con `-smp 4` que llegaron hasta ellos. S1 pasa
+  también con `-smp 1`.
+- **S5 no se cumple**: M11.1 falla en todos, entre 458 153 y 499 331 ciclos, y M12.3 por él. Lo demás
+  de N1 a N11 y de las mejoras 6 a 12 pasa. N15 (`kernel/n15.sh`) y los tres arranques normales de
+  la pasada no se han corrido.
+- **S6**: las cifras están, en líneas de desarrollo. Las que cuentan saldrán de la pasada medida.
+  La espera de N4 se mide en toda su prueba, no solo en sus casos.
 
 ## Mejora 14 · el núcleo en un PC de verdad: este (fijada el 2026-11-10, antes de escribir el código)
 
@@ -3501,3 +4613,117 @@ apunta como pasó.
 - **Las interrupciones**: los drivers sondean, como hoy. Lo que eso cuesta, se mide en P8.
 - **Otros PCs**: solo este. Otro PC puede necesitar otros drivers.
 - **Hélix Live** no cambia: su Linux ya tiene todos estos drivers.
+
+**Al escribir el código: lo que ya había en `main` (2026-11-10).** Los criterios se fijaron sin
+mirar `main`. Allí, desde el 7 y el 8 de noviembre, ya había drivers que la mejora 14 iba a escribir
+([`ampliacion.md`](ampliacion.md)):
+- D1, `nvme`; D2, `e1000`, que ya conoce el 82574L; D5, `xhci`, para teclados y ratones; D6, `ahci`;
+- D7, el teclado PS/2; E1, apagar y reiniciar por ACPI.
+
+El código que se había empezado los repetía, y no se llegó a guardar. Marcos decidió el mismo día
+usar los de `main`. Los criterios no se mueven; el diseño cambia así:
+- **`xhci` es el de D5**, una tarea por controladora, y se le añade el pendrive: almacenamiento
+  masivo (Bulk-Only y SCSI) y su GPT. Tiene que ser el mismo driver: en el PC, el teclado y el
+  pendrive van por la misma controladora. El teclado va por el HID de D5, con el protocolo de
+  informes, como en Linux, y no por el de arranque. P4 pide lo mismo.
+- **Los discos internos no los leen `nvme` ni `ahci`.** Los de D1 y D6 escriben, y P5 pide que en el
+  código no haya ninguna orden de escritura. Los leen otros dos drivers, `nvme-read` y `ahci-read`,
+  que solo leen, y `check.sh` lo comprueba en ellos.
+- **`e1000e` es el `e1000` de D2**, y se le añade el I219-V.
+- **El reinicio** al acabar es el de E1.
+- **La letra**: la consola de P1 ([`ampliacion.md`](ampliacion.md)) ya tiene una, de 5×7 puntos
+  (`font.txt`). Las líneas de las pruebas van con la de 8×16 (`font.rs`), como dice el diseño.
+- **En el PC, el disco del sistema es el pendrive.** Hoy, sin `virtio-blk`, el núcleo toma como disco
+  del sistema el NVMe o el SATA (D1 y D6). En el PC son los discos de Windows: allí el disco del
+  sistema es la segunda partición del pendrive, y a los discos internos solo llegan `nvme-read` y
+  `ahci-read`.
+
+**Cómo se hace, lo que los criterios dejaban abierto** (2026-11-10, antes de probarlo):
+- **El disco del sistema desde el pendrive**: un fichero de arranque, `stick.boot`, se lo dice al
+  núcleo. Entonces el núcleo arranca `xhci` una sola vez por la controladora, con lo de los dos:
+  - el canal de su teclado (lo que `input.rs` daba a D5);
+  - los tres canales de un driver de disco.
+  `xhci` sirve la segunda partición a `fs` como `virtio-blk` sirve su disco, de solo lectura,
+  porque está sellado. Con `stick.boot`, ningún disco de dentro del PC es nunca el del sistema.
+- **La tercera partición es FAT**, para que Windows la monte y `kernel/real.sh` lea un fichero sin
+  ser administrador. Lleva un solo fichero, `RESULTS.LOG` (`kernel/results-image.sh`), hecho de
+  una vez cuando la FAT está vacía, así que sus bloques van seguidos. Su primer bloque empieza por
+  «HELIX-RESULTS 1 CAPACIDAD»: así lo encuentra `xhci`, sin leer la FAT.
+- **El registro**: el núcleo le presta a `xhci` sus páginas, de solo lectura. La primera dice
+  cuántos bytes hay y si ya es el final.
+  - `xhci` lo escribe en el fichero mientras crece, como mucho cada medio segundo.
+  - Al final, el núcleo dice el veredicto, pide que se guarde todo y espera a que `xhci` diga que
+    está guardado. Después, QEMU acaba; en el PC, que no tiene `isa-debug-exit`, se reinicia (E1).
+  - Lo que dice el núcleo después de guardar no empieza por `HELIX-`, así que la pantalla se queda
+    con lo guardado.
+- **«El driver se niega»** (P2): `xhci` solo escribe en los bloques del fichero (`write_blocks`).
+  - El núcleo le pide escribir en el MBR protector, en la cabecera de la GPT, en el primer bloque
+    de la partición de arranque y más allá del final del pendrive, y cada vez tiene que oír que no.
+  - El host comprueba que el pendrive no ha cambiado fuera del fichero.
+- **La frase de P4** es «hola desde helix»: solo letras y espacios, que están en el mismo sitio en
+  un teclado español y en uno inglés. Lee la frase `linux-check frase`, por `/dev/input` (el de
+  D5). En QEMU la teclea `kernel/m14.py` por QMP, en el teclado USB.
+
+**Los primeros arranques de desarrollo en QEMU** (2026-11-10, `ONLY=M14 RUNS=0 bash kernel/run.sh`;
+no cuentan, y el PC corría a la vez otras pruebas):
+- **El tiempo**: contra el PIT, el temporizador del APIC cuenta a unos 1 000 300 000 por segundo (QEMU
+  usa 1 GHz) y el TSC a 3,19 GHz. Un minuto del núcleo son 60 s del RTC.
+- **P5**: `nvme-read` lee los dos NVMe, uno con bloques de 512 bytes y otro de 4096, y `ahci-read`
+  los tres SATA. El host encuentra los SHA-256 del primer MiB de sus 4 imágenes, y ninguna
+  cambió.
+- **P3**: desde el pendrive, por `xhci`, pasan las 16 pruebas de N5, N6 y N11, también la de N5.5,
+  que para el driver a mitad de una lectura y lo arranca otra vez.
+- **P2**: `xhci` dijo que no a las 4 escrituras de fuera, y el pendrive no cambió fuera del
+  fichero. El fichero tenía lo que había dicho el núcleo, hasta su veredicto: 72 820 bytes y 365
+  líneas `HELIX-`, igual que el puerto serie. Leído por la FAT, el fichero es esos mismos bloques.
+- **P4**: `linux-check` recibió «hola desde helix».
+- **Lo que fallaba en el arranque desde el pendrive**, ninguna de P2 a P5:
+  - **M11.1**, que también falla en `main` sin el pendrive (473 675 ciclos el 2026-11-08), en uno
+    de los arranques.
+  - **M9.5 (c)**, que vio un fichero abierto de más en `fs`. Es la fuga que la mejora 13 arregla
+    en su rama (`11b5a23`); el orden en que llegan las cosas la destapa, y por USB llega más
+    lento.
+- Una prueba rota se arregló por el camino. `input-send-event` de QMP con `device` nombra una
+  pantalla, no un teclado, y QEMU abortaba. Ahora va sin `device`, como `d5.py`.
+
+**La arrancada del PC** (escrita el 2026-11-10, antes de probarla en el PC):
+- **El pendrive lo hace `kernel/real-stick.sh`**, el mismo para el PC y para QEMU:
+  - la ESP de verdad (`out/esp` en FAT, con el cargador);
+  - los ficheros de arranque `stick.boot` y `real.boot`;
+  - el disco y la partición de resultados.
+- **`real.boot` hace en una sola arrancada lo que piden P1 a P6**, y nada más: N1 a N3, N5, N6 y
+  N11 sobre el pendrive, los discos internos (M14.5), las escrituras rechazadas (M14.2), la red
+  (M14.6) y, al final, el teclado (M14.4), que espera a una persona. Luego guarda el registro y
+  reinicia.
+  - Después de N3 apaga el motor del sistema inmune para las tareas de Hélix, como hace N4 al
+    empezar en una arrancada normal. En la primera prueba no lo hacía, y el motor aisló a `xhci`
+    por no parecerse al único servicio que había aprendido. El disco no llegó a servirse.
+  - Un vigilante la acaba si a los 30 minutos no ha terminado: dice FAIL, guarda el registro si
+    el pendrive aún responde y reinicia. En el PC, una arrancada colgada no guardaría nada y
+    dejaría el PC encendido.
+- **En QEMU, la tercera arrancada de `kernel/m14.sh` arranca solo desde ese pendrive**: es lo que
+  hará el PC, con los mismos discos internos, la e1000e de q35 y la red de QEMU.
+- **La red (P6)**: el disco sellado es el mismo en todas partes, así que no puede traer el DNS de
+  la red de casa. La prueba pregunta el nombre al DNS que da DHCP (`nslookup`) y `wget` baja de
+  esa dirección con el nombre en la cabecera `Host`. En QEMU, el paquete se sirve desde el
+  contenedor (10.0.2.2:8000), por su dirección.
+- **El I219-V** va en el `e1000` de D2 (`e1000/pch.rs`). Lo que cambia frente al 82574L, como en el
+  `e1000e` de Linux:
+  - el PHY sale del modo de muy bajo consumo (ULP), en el que Windows puede haberlo dejado;
+  - se resetea solo el MAC, con la bandera de software;
+  - la MAC se toma de RAR0, porque no hay EERD.
+
+  Solo se puede probar en el PC. Dice en el registro lo que encuentra en cada paso.
+- **`kernel/real.sh stick`** escribe el pendrive (`kernel/real-write.ps1`):
+  - solo en un disco que Windows dice que es USB;
+  - después de enseñar su modelo y su tamaño, y de que Marcos teclee otra vez su número;
+  - con permiso de administrador.
+
+  Comprueba otra vez el disco antes de escribir, pone la copia de la GPT al final del pendrive y
+  lo lee todo para comparar.
+- **`kernel/real.sh judge`** lee el fichero de resultados desde Windows, lo guarda en
+  `kernel/out/real/` y dice qué encontró cada criterio.
+- **Lo que falta para la primera arrancada que cuente en el PC**:
+  - las 12 CPUs de P1 (mejora 13);
+  - Hélix Live antes y después, para P5;
+  - las medidas de P8 en Linux.

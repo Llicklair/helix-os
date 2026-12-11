@@ -21,7 +21,8 @@ CELL_W, CELL_H, SCALE = 12, 18, 2
 
 # QMP's names of the keys, for the letters that need no Shift and those that do.
 PLAIN = {" ": "spc", "/": "slash", ".": "dot", "-": "minus", "=": "equal", "\n": "ret", ",": "comma", ";": "semicolon"}
-SHIFTED = {"$": "4", "(": "9", ")": "0", "*": "8", ">": "dot", "_": "minus", "!": "1", "+": "equal", ":": "semicolon"}
+SHIFTED = {"$": "4", "(": "9", ")": "0", "*": "8", ">": "dot", "_": "minus", "!": "1", "+": "equal", ":": "semicolon",
+           "&": "7"}
 
 
 def glyphs():

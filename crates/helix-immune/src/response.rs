@@ -146,13 +146,34 @@ impl Thresholds {
     /// consecutive syscalls (see [`crate::Scorer::sustained_peaks`]): the process
     /// reaches level `i` exactly when that peak clears the threshold.
     pub fn calibrate(peaks: &[[f32; 4]], evidence: [u32; 4], false_rate: [f64; 4], floor: [f32; 4]) -> Self {
+        Self::calibrate_with(peaks, evidence, false_rate, floor, false)
+    }
+
+    /// `calibrate`; with `widen`, a level whose false rate the held-out processes are too few to
+    /// resolve (fewer than `1 / false_rate`, so that its threshold would be the largest peak seen,
+    /// just above it) gets the largest peak plus the distance from the median peak to it: past what
+    /// a few processes showed, the tail is not known, and the spread of what they showed is the
+    /// measure at hand. Hélix's kernel calibrates so (a machine's first boot learns two minutes:
+    /// docs/nucleo.md, N14); the lab, with thousands of traces, as `calibrate`.
+    pub fn calibrate_with(
+        peaks: &[[f32; 4]],
+        evidence: [u32; 4],
+        false_rate: [f64; 4],
+        floor: [f32; 4],
+        widen: bool,
+    ) -> Self {
         let mut score = [0f32; 4];
         let mut below = 0f32;
         for i in 0..4 {
             let mut stat: Vec<f32> = peaks.iter().map(|p| p[i]).collect();
             stat.sort_by(|a, b| b.total_cmp(a));
             let allowed = (false_rate[i] * stat.len() as f64) as usize;
+            let few = (false_rate[i] * stat.len() as f64) < 1.0;
             let t = match stat.get(allowed) {
+                Some(&max) if widen && few && max.is_finite() => {
+                    let median = stat[stat.len() / 2];
+                    next_up(max + (max - if median.is_finite() { median } else { max }).max(0.0))
+                }
                 // Just above the first process that must not fire.
                 Some(&x) if x.is_finite() => next_up(x),
                 _ => 0.0,
@@ -180,6 +201,24 @@ fn next_up(x: f32) -> f32 {
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[test]
+    fn with_too_few_processes_for_the_rate_the_threshold_is_widened_past_the_largest() {
+        // Ten processes: a rate of 1 in 200 cannot be resolved, so the largest peak would be the
+        // threshold. Widened: the largest (2) plus its distance from the median (1).
+        let mut peaks = vec![[1.0f32; 4]; 9];
+        peaks.push([2.0; 4]);
+        let rates = [0.005; 4];
+        let plain = Thresholds::calibrate_with(&peaks, Thresholds::EVIDENCE, rates, [0.0; 4], false);
+        let wide = Thresholds::calibrate_with(&peaks, Thresholds::EVIDENCE, rates, [0.0; 4], true);
+        assert!(plain.score[0] > 2.0 && plain.score[0] < 2.001, "{:?}", plain.score);
+        assert!(wide.score[0] > 3.0 && wide.score[0] < 3.001, "{:?}", wide.score);
+        // With enough processes for the rate, widening changes nothing.
+        let many: Vec<[f32; 4]> = (0..400).map(|i| [i as f32 / 100.0; 4]).collect();
+        let a = Thresholds::calibrate_with(&many, Thresholds::EVIDENCE, rates, [0.0; 4], false);
+        let b = Thresholds::calibrate_with(&many, Thresholds::EVIDENCE, rates, [0.0; 4], true);
+        assert_eq!(a.score, b.score);
+    }
 
     #[test]
     fn an_escalation_never_lowers_or_repeats_a_level() {

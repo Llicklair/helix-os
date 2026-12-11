@@ -1,0 +1,10 @@
+# Hito N18 (docs/nucleo.md): the files of Wine's prefix (N10's, lab/wine/prefix.sh) curl.exe uses
+# besides kernel/wine-prefix.txt and w2-prefix.txt, as N18's research found them (lab/wine/n18.sh,
+# prefix-missing.txt): the system32 placeholders of the DLLs of kernel/n18-files.txt. Without them
+# Wine does not find those DLLs, and curl.exe ends with STATUS_DLL_NOT_FOUND (exit 53).
+wine/pfx/drive_c/windows/system32/kerberos.dll
+wine/pfx/drive_c/windows/system32/msv1_0.dll
+wine/pfx/drive_c/windows/system32/netapi32.dll
+wine/pfx/drive_c/windows/system32/normaliz.dll
+wine/pfx/drive_c/windows/system32/secur32.dll
+wine/pfx/drive_c/windows/system32/wldap32.dll

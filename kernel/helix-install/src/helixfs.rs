@@ -200,9 +200,24 @@ pub fn data_volume(
     build(&root, blocks)
 }
 
+/// A data volume with nobody (N14.1): the root alone, the system's (0, 0755), as data_volume's.
+/// The kernel makes /.helix the first time it keeps something there.
+pub fn empty_data_volume(blocks: u64) -> Result<Volume, Fail> {
+    build(&Node::folder(0, 0, 0o755), blocks)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_data_volume_with_nobody() {
+        let v = empty_data_volume(16_384).unwrap();
+        assert_eq!(v.inodes, 1);
+        // The same bytes every time: the image a person boots is made the same twice (N14.1).
+        let again = empty_data_volume(16_384).unwrap();
+        assert_eq!(v.regions, again.regions);
+    }
 
     /// helixfs.py --empty --version 3 --free-mib 1: the root alone (1000's, 0755).
     #[test]

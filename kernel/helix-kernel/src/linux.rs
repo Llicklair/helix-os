@@ -47,6 +47,7 @@ use helix_immune::Abi;
 use helix_immune::syscalls::name as call_name;
 
 use crate::arch::Global;
+use crate::inotify_logic::Change;
 use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, USER, USER_END, WRITABLE};
 use crate::pipes::Pipe;
 use crate::sched::{self, Ending, Personality};
@@ -54,7 +55,7 @@ use crate::seal;
 use crate::signals::{self, Actions, Info, Mask, SI_USER, SIGPIPE};
 use crate::sockets::{self, Extra, Got, Socket};
 use crate::storage::protocol::{
-    Attributes, LAYER_INODES, NO_FOLLOW, Request, SLOT_DATA, TO_CONNECT, VOLUME_INODES, op,
+    Attributes, LAYER_INODES, NO_FOLLOW, Request, SLOT_DATA, TO_CONNECT, UTIME_NOW, UTIME_OMIT, VOLUME_INODES, op,
 };
 use crate::storage::{self, NotSent, Pages};
 use crate::syscall::{copy_from_user, copy_to_user, copy_user};
@@ -120,7 +121,8 @@ pub(crate) enum What {
     /// /dev/input/eventN: a keyboard's or a mouse's events, as Linux's evdev (input.rs).
     Event(usize),
     /// /dev/snd/pcmC0D0p: ALSA's device to play sound (sound.rs, ampliacion.md D4).
-    Sound,
+    /// G2: and /dev/snd/pcmC0D0c, to record: its direction (sound::PLAYBACK, sound::CAPTURE).
+    Sound(usize),
     /// /dev/helix/proposals (person.rs, ampliacion.md P1): what reading it gives (every
     /// proposal when it was opened, or the last one this descriptor made), and how much was read.
     Proposals(RefCell<(Vec<u8>, usize)>),
@@ -129,6 +131,8 @@ pub(crate) enum What {
     /// ampliacion.md, U2: /dev/helix/passwd, where a process changes its own password
     /// (accounts.rs).
     Passwd,
+    /// N14.2: /dev/helix/first, where the greeter makes the first person (accounts.rs).
+    First,
     /// ampliacion.md, R1: a netlink socket of NETLINK_ROUTE (netif.rs).
     Netlink(Rc<RefCell<crate::netif::Netlink>>),
     /// Y1: a pseudo-terminal's master (/dev/ptmx) and its slave (/dev/pts/N, /dev/tty; tty.rs).
@@ -150,6 +154,12 @@ pub(crate) enum What {
     /// ampliacion.md, I1: a disk whole, the system's image or the loader, for the installer the
     /// person approved (disks.rs).
     Raw(crate::disks::Raw),
+    /// I2: an inotify instance (inotify.rs).
+    Inotify(Rc<RefCell<crate::inotify::Inotify>>),
+    /// P2: a pidfd, for the process of this number (pidfd.rs).
+    Pidfd(u64),
+    /// F2: a named pipe opened to read and write: both ends of its pipe (fifo.rs).
+    Fifo(Rc<RefCell<Pipe>>),
 }
 
 /// Hito N15: what an epoll instance watches. Level-triggered: epoll_wait reports whatever is
@@ -175,10 +185,22 @@ impl Open {
 impl Drop for Open {
     fn drop(&mut self) {
         match &self.what {
-            What::Disk { handle, .. } => storage::close_handle(*handle),
+            What::Disk { handle, path, directory, access, .. } => {
+                // I2: IN_CLOSE_WRITE for what was opened to write, IN_CLOSE_NOWRITE otherwise.
+                if crate::inotify::watched() {
+                    let (folder, wrote) = (*directory, *access != 0);
+                    crate::inotify::changed(Change::Closed { path, folder, wrote });
+                }
+                storage::close_handle(*handle)
+            }
             What::Reads(pipe) => pipe.borrow_mut().close_reader(),
             What::Writes(pipe) => pipe.borrow_mut().close_writer(),
-            What::Sound => crate::sound::close(),
+            What::Fifo(pipe) => {
+                let mut pipe = pipe.borrow_mut();
+                pipe.close_reader();
+                pipe.close_writer();
+            }
+            What::Sound(dir) => crate::sound::close(*dir),
             What::PtyMaster(t) => crate::tty::close_master(t),
             What::PtySlave(t) => crate::tty::close_slave(t),
             _ => {}
@@ -250,6 +272,24 @@ pub struct Process {
     /// U1 (docs/ampliacion.md): who it is, as Linux's credentials: kept through fork and
     /// execve; only the kernel makes it another user (login.rs).
     pub creds: crate::users::Credentials,
+    /// C2: the CPU's time it has had, and its children's.
+    pub cpu: Cpu,
+    /// C3: its execution domain (personality(2)): kept and told, changing nothing here.
+    pub personality: u32,
+}
+
+/// C2 (docs/ampliacion.md): a process's CPU time, in timer ticks (`sched::tick` counts them, as
+/// Linux's tick accounting does): in ring 3 and in the kernel, of all its threads, the ended ones
+/// too; and of the children it reaped, with their own reaped children (wait4). The most memory
+/// it was seen to have (getrusage's ru_maxrss), and its children's, in KiB.
+#[derive(Clone, Copy, Default)]
+pub struct Cpu {
+    pub user: u64,
+    pub system: u64,
+    pub children_user: u64,
+    pub children_system: u64,
+    pub max_kib: u64,
+    pub children_max_kib: u64,
 }
 
 /// G1: a process stopped by a signal, and what its parent's wait4 has not seen yet: that it
@@ -328,6 +368,12 @@ pub struct Task {
     /// A1: the file (its inode) whose code the person approved, for the mmap this thread is
     /// making now.
     pub approved_map: Option<u64>,
+    /// C2: this thread's CPU time, in timer ticks: (in ring 3, in the kernel).
+    pub thread_cpu: (u64, u64),
+    /// F2: the open of a named pipe it waits in, with its end held (fifo.rs).
+    pub fifo_pending: Option<crate::fifo::Pending>,
+    /// S3: the sendfile, splice, tee or copy_file_range it is in the middle of (copy.rs).
+    pub copying: Option<crate::copy::Copying>,
 }
 
 impl Deref for Task {
@@ -401,6 +447,8 @@ impl Task {
             execed: false,
             stop: StopState::default(),
             creds: Default::default(),
+            cpu: Cpu::default(),
+            personality: 0,
         };
         process.start_image(program_end, stack_low);
         Task::of(Rc::new(UnsafeCell::new(process)), Mask::new())
@@ -425,6 +473,9 @@ impl Task {
             futex: None,
             thread_name: None,
             approved_map: None,
+            thread_cpu: (0, 0),
+            fifo_pending: None,
+            copying: None,
         }
     }
 
@@ -462,6 +513,8 @@ impl Task {
             execed: false,
             stop: StopState::default(),
             creds: p.creds,
+            cpu: Cpu::default(),
+            personality: p.personality,
         };
         Task::of(Rc::new(UnsafeCell::new(process)), self.signals.forked())
     }
@@ -470,6 +523,25 @@ impl Task {
     /// alternate stack.
     pub fn thread(&self) -> Task {
         Task::of(self.process.clone(), self.signals.for_thread())
+    }
+
+    /// C2: a tick of the CPU's time, to this thread and its process, in ring 3 (`user`) or in
+    /// the kernel.
+    pub fn charge(&mut self, user: bool) {
+        if user {
+            self.thread_cpu.0 += 1;
+            self.cpu.user += 1;
+        } else {
+            self.thread_cpu.1 += 1;
+            self.cpu.system += 1;
+        }
+    }
+
+    /// C2: the most memory its process was seen with, in KiB, now looked at again.
+    pub fn max_kib(&mut self) -> u64 {
+        let now = if self.root == 0 { 0 } else { memory::resident_in(self.root, 0, USER_END).0 * (PAGE / 1024) };
+        self.cpu.max_kib = self.cpu.max_kib.max(now);
+        self.cpu.max_kib
     }
 }
 
@@ -497,6 +569,11 @@ impl Process {
         self.fds = Vec::new();
     }
 
+    /// N21: what its standard output gathered so far, taken (the rescue shows it as it goes).
+    pub fn take_stdout_so_far(&mut self) -> Vec<u8> {
+        self.sinks.as_ref().map(|(out, _)| core::mem::take(&mut *out.borrow_mut())).unwrap_or_default()
+    }
+
     /// It was freed: what its outputs gathered is taken.
     pub fn take_output(&mut self) {
         if let Some((out, err)) = self.sinks.take() {
@@ -510,7 +587,7 @@ impl Process {
         Some(self.fds.get(fd as usize)?.as_ref()?.open.clone())
     }
 
-    fn what(&self, fd: u64) -> Option<&What> {
+    pub(crate) fn what(&self, fd: u64) -> Option<&What> {
         Some(&self.fds.get(fd as usize)?.as_ref()?.open.what)
     }
 
@@ -677,6 +754,30 @@ const RENAMEAT: u64 = 264;
 const SYMLINKAT: u64 = 266;
 const FCHMODAT: u64 = 268;
 const UTIMENSAT: u64 = 280;
+// C3 (docs/ampliacion.md): what was left of Linux's calls.
+const PREADV: u64 = 295;
+const PWRITEV: u64 = 296;
+const PREADV2: u64 = 327;
+const PWRITEV2: u64 = 328;
+const GETCPU: u64 = 309;
+const PERSONALITY: u64 = 135;
+const SYNC_FILE_RANGE: u64 = 277;
+const READAHEAD: u64 = 187;
+const IOPRIO_SET: u64 = 251;
+const IOPRIO_GET: u64 = 252;
+const SCHED_SETATTR: u64 = 314;
+const SCHED_GETATTR: u64 = 315;
+const MEMBARRIER: u64 = 324;
+const MBIND: u64 = 237;
+const SET_MEMPOLICY: u64 = 238;
+const GET_MEMPOLICY: u64 = 239;
+const VHANGUP: u64 = 153;
+const EPOLL_PWAIT2: u64 = 441;
+const FCHMODAT2: u64 = 452;
+// T3: the older ways to set a file's dates.
+const UTIME: u64 = 132;
+const UTIMES: u64 = 235;
+const FUTIMESAT: u64 = 261;
 const RENAMEAT2: u64 = 316;
 // Hito N10: what Wine asks for besides.
 const MINCORE: u64 = 27;
@@ -740,6 +841,60 @@ const SENDMMSG: u64 = 307;
 // with descriptors (xterm's loop; glibc's select is pselect6).
 const SELECT: u64 = 23;
 const PSELECT6: u64 = 270;
+// C2 (docs/ampliacion.md): what programs asked for and got ENOSYS (the boots' logs): mremap (glibc's
+// and musl's realloc), the CPU's time (Wine's times), extended attributes (Wine, WebKit,
+// Python's shutil), capabilities (dbus-daemon) and file handles (Wine).
+const MREMAP: u64 = 25;
+const MSYNC: u64 = 26;
+const GETRUSAGE: u64 = 98;
+const TIMES: u64 = 100;
+const CAPGET: u64 = 125;
+const CAPSET: u64 = 126;
+const SETXATTR: u64 = 188;
+const LSETXATTR: u64 = 189;
+const FSETXATTR: u64 = 190;
+const GETXATTR: u64 = 191;
+const LGETXATTR: u64 = 192;
+const FGETXATTR: u64 = 193;
+const LISTXATTR: u64 = 194;
+const LLISTXATTR: u64 = 195;
+const FLISTXATTR: u64 = 196;
+const REMOVEXATTR: u64 = 197;
+const LREMOVEXATTR: u64 = 198;
+const FREMOVEXATTR: u64 = 199;
+const NAME_TO_HANDLE_AT: u64 = 303;
+const OPEN_BY_HANDLE_AT: u64 = 304;
+// I2 (docs/ampliacion.md): inotify (GLib, dbus-daemon, WebKit).
+const INOTIFY_INIT: u64 = 253;
+const INOTIFY_ADD_WATCH: u64 = 254;
+const INOTIFY_RM_WATCH: u64 = 255;
+const INOTIFY_INIT1: u64 = 294;
+// P2: waitid and pidfds (GLib, Python's asyncio).
+const WAITID: u64 = 247;
+const PIDFD_SEND_SIGNAL: u64 = 424;
+const PIDFD_OPEN: u64 = 434;
+// T2: POSIX's timers (alarms.rs).
+const TIMER_CREATE: u64 = 222;
+const TIMER_SETTIME: u64 = 223;
+const TIMER_GETTIME: u64 = 224;
+const TIMER_GETOVERRUN: u64 = 225;
+const TIMER_DELETE: u64 = 226;
+// F2: mknod (named pipes, sockets' names, empty files).
+const MKNOD: u64 = 133;
+const MKNODAT: u64 = 259;
+// L2: hard links.
+const LINK: u64 = 86;
+const LINKAT: u64 = 265;
+// S3: copies in the kernel (copy.rs).
+const SENDFILE: u64 = 40;
+const SPLICE: u64 = 275;
+const TEE: u64 = 276;
+const COPY_FILE_RANGE: u64 = 326;
+// M2: System V shared memory (shm.rs).
+const SHMGET: u64 = 29;
+const SHMAT: u64 = 30;
+const SHMCTL: u64 = 31;
+const SHMDT: u64 = 67;
 
 /// Every call the personality answers (published with hito N4.3; hito N7's at the end).
 pub const IMPLEMENTED: &[u64] = &[
@@ -923,6 +1078,82 @@ pub const IMPLEMENTED: &[u64] = &[
     // W2: select and pselect6, to sleep; X1: on descriptors, too.
     SELECT,
     PSELECT6,
+    // C2: memory, the CPU's time, extended attributes, capabilities and file handles.
+    MREMAP,
+    MSYNC,
+    GETRUSAGE,
+    TIMES,
+    CAPGET,
+    CAPSET,
+    SETXATTR,
+    LSETXATTR,
+    FSETXATTR,
+    GETXATTR,
+    LGETXATTR,
+    FGETXATTR,
+    LISTXATTR,
+    LLISTXATTR,
+    FLISTXATTR,
+    REMOVEXATTR,
+    LREMOVEXATTR,
+    FREMOVEXATTR,
+    NAME_TO_HANDLE_AT,
+    OPEN_BY_HANDLE_AT,
+    // I2: inotify.
+    INOTIFY_INIT,
+    INOTIFY_ADD_WATCH,
+    INOTIFY_RM_WATCH,
+    INOTIFY_INIT1,
+    // P2: waitid and pidfds.
+    WAITID,
+    PIDFD_SEND_SIGNAL,
+    PIDFD_OPEN,
+    // T2: POSIX's timers.
+    TIMER_CREATE,
+    TIMER_SETTIME,
+    TIMER_GETTIME,
+    TIMER_GETOVERRUN,
+    TIMER_DELETE,
+    // F2: mknod.
+    MKNOD,
+    MKNODAT,
+    // L2: hard links.
+    LINK,
+    LINKAT,
+    // T3: dates.
+    UTIME,
+    UTIMES,
+    FUTIMESAT,
+    // C3: what was left.
+    PREADV,
+    PWRITEV,
+    PREADV2,
+    PWRITEV2,
+    GETCPU,
+    PERSONALITY,
+    SYNC_FILE_RANGE,
+    READAHEAD,
+    IOPRIO_SET,
+    IOPRIO_GET,
+    SCHED_SETATTR,
+    SCHED_GETATTR,
+    MEMBARRIER,
+    MBIND,
+    SET_MEMPOLICY,
+    GET_MEMPOLICY,
+    VHANGUP,
+    EPOLL_PWAIT2,
+    FCHMODAT2,
+    // S3: copies in the kernel.
+    SENDFILE,
+    SPLICE,
+    TEE,
+    COPY_FILE_RANGE,
+    // M2: System V shared memory.
+    SHMGET,
+    SHMAT,
+    SHMCTL,
+    SHMDT,
 ];
 
 // Linux's error numbers, returned negated.
@@ -958,6 +1189,7 @@ const ENOTSOCK: i64 = 88;
 pub const AT_FDCWD: i32 = -100;
 const AT_EMPTY_PATH: u64 = 0x1000;
 const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
+const AT_SYMLINK_FOLLOW: u64 = 0x400;
 const AT_REMOVEDIR: u64 = 0x200;
 const O_CREAT: u64 = 0o100;
 const O_EXCL: u64 = 0o200;
@@ -1020,6 +1252,25 @@ fn not_here(program: &'static str, nr: u64) -> i64 {
     -ENOSYS
 }
 
+/// Whether Linux answers this call in the program's own memory, by its vDSO, without the program
+/// entering the kernel: reading the clock (`time`, `gettimeofday`, and `clock_gettime` and
+/// `clock_getres` of the clocks the vDSO serves; a process's or a thread's CPU time does enter).
+/// Hélix has no vDSO, so here each of them is a call; but the immune system is not told of them
+/// (docs/nucleo.md, N14, decided on 2026-12-10). What the engine learns and judges is then what a
+/// sensor on Linux sees of the same program, and a call that only reads the clock says nothing of
+/// what the program does. Told of them, the engine froze WebKitWebProcess for some seventy `time`
+/// in a row: fontconfig, asked for a font that has a character (2026-12-07, N14.7's second boot).
+#[inline(always)]
+fn answered_without_the_kernel(nr: u64, a: u64) -> bool {
+    // CLOCK_REALTIME, MONOTONIC, MONOTONIC_RAW, REALTIME_COARSE, MONOTONIC_COARSE, BOOTTIME and TAI.
+    const VDSO_CLOCKS: u64 = 1 << 0 | 1 << 1 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 11;
+    match nr {
+        TIME | GETTIMEOFDAY => true,
+        CLOCK_GETTIME | CLOCK_GETRES => a < 64 && VDSO_CLOCKS & (1 << a) != 0,
+        _ => false,
+    }
+}
+
 /// A system call of the running Linux task (from trap.rs). Interrupts are off (as for every
 /// call).
 #[inline(never)]
@@ -1028,7 +1279,7 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
     let f = unsafe { &mut *frame };
     let (id, name) = sched::current_task();
     let nr = f.rax;
-    if sched::count_syscall() {
+    if sched::count_syscall() && !answered_without_the_kernel(nr, f.rdi) {
         immune::syscall(id, name, nr, Personality::Linux);
     }
     let Some(p) = sched::linux_task() else { return sched::exit_current(255) };
@@ -1091,7 +1342,10 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         }
         PWRITE64 | CREAT | TRUNCATE | FTRUNCATE | FSYNC | FDATASYNC | RENAME | MKDIR | RMDIR | UNLINK | SYMLINK
         | CHMOD | FCHMOD | MKDIRAT | UNLINKAT | RENAMEAT | SYMLINKAT | FCHMODAT | UTIMENSAT | RENAMEAT2 | SYNC
-        | SYNCFS | MEMFD_CREATE | FALLOCATE | STATX | STATFS | CHOWN | FCHOWN | LCHOWN | FCHOWNAT => {
+        | SYNCFS | MEMFD_CREATE | FALLOCATE | STATX | STATFS | CHOWN | FCHOWN | LCHOWN | FCHOWNAT | SETXATTR
+        | LSETXATTR | GETXATTR | LGETXATTR | LISTXATTR | LLISTXATTR | REMOVEXATTR | LREMOVEXATTR | MKNOD | MKNODAT
+        | LINK | LINKAT | SENDFILE | SPLICE | TEE | COPY_FILE_RANGE | UTIME | UTIMES | FUTIMESAT | PREADV | PWRITEV
+        | PREADV2 | PWRITEV2 | SYNC_FILE_RANGE | READAHEAD | FCHMODAT2 => {
             let step = files(p, id, name, nr, f);
             return finish(p, frame, step);
         }
@@ -1152,7 +1406,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         }
         EPOLL_CREATE | EPOLL_CREATE1 => epoll_create(p, nr, a),
         EPOLL_CTL => epoll_ctl(p, a, b, c, d),
-        EPOLL_WAIT | EPOLL_PWAIT => return epoll_wait(p, frame, nr),
+        EPOLL_WAIT | EPOLL_PWAIT | EPOLL_PWAIT2 => return epoll_wait(p, frame, nr),
         IOCTL => match (p.file(a), b) {
             (None, _) => -EBADF,
             // FIONBIO: O_NONBLOCK, as fcntl's F_SETFL (hito N9: Rust's standard library sets it
@@ -1166,6 +1420,17 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
                     -EFAULT
                 }
             }
+            // I2: FIONREAD of an inotify instance: the bytes of its events.
+            (Some(open), 0x541b) if matches!(open.what, What::Inotify(_)) => match &open.what {
+                What::Inotify(n) => {
+                    if copy_to_user(c, &crate::inotify::queued(n).to_le_bytes()) {
+                        0
+                    } else {
+                        -EFAULT
+                    }
+                }
+                _ => -ENOTTY,
+            },
             // FIOCLEX and FIONCLEX: FD_CLOEXEC, as fcntl's F_SETFD.
             (Some(_), 0x5451 | 0x5450) => {
                 if let Some(fd) = p.fds[a as usize].as_mut() {
@@ -1214,8 +1479,9 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
             }
             // ampliacion.md, D4: ALSA's calls, to play sound. They may wait (for the device, for
             // room in the buffer, for the end of a drain) and are made again.
-            (Some(open), _) if matches!(open.what, What::Sound) => {
-                let step = crate::sound::ioctl(id, b, c, open.nonblocking.get(), p.written);
+            (Some(open), _) if matches!(open.what, What::Sound(_)) => {
+                let dir = if let What::Sound(d) = open.what { d } else { crate::sound::PLAYBACK };
+                let step = crate::sound::ioctl(dir, id, b, c, open.nonblocking.get(), p.written);
                 if let Step::Done(_) = step {
                     p.written = 0;
                 }
@@ -1238,6 +1504,82 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         MPROTECT => mprotect(p, a, b, c),
         MINCORE => mincore(p, a, b, c),
         MUNMAP => munmap(p, a, b),
+        MREMAP => mremap(p, a, b, c, d, f.r8),
+        MSYNC => msync(p, a, b, c),
+        // M2: System V shared memory.
+        SHMGET => crate::shm::shmget(p, a, b, c),
+        SHMAT => crate::shm::shmat(p, a, b, c),
+        SHMDT => crate::shm::shmdt(p, a),
+        SHMCTL => crate::shm::shmctl(p, a, b, c),
+        // T2: POSIX's timers.
+        TIMER_CREATE => crate::alarms::timer_create(p, a, b, c),
+        TIMER_SETTIME => crate::alarms::timer_settime(p, a, b, c, d),
+        TIMER_GETTIME => crate::alarms::timer_gettime(p, a, b),
+        TIMER_GETOVERRUN => crate::alarms::timer_getoverrun(p, a),
+        TIMER_DELETE => crate::alarms::timer_delete(p, a),
+        // P2: waitid and pidfds.
+        WAITID => return processes::waitid(frame),
+        PIDFD_OPEN => crate::pidfd::open(p, a, b),
+        PIDFD_SEND_SIGNAL => match crate::pidfd::target(p, a, c, d) {
+            Ok(pid) => return signals::kill(frame, id, pid, b),
+            Err(e) => e,
+        },
+        // C3: what was left of Linux's calls.
+        GETCPU => {
+            let cpu: u32 = crate::arch::without_interrupts(|| crate::smp::this().index);
+            if (a != 0 && !copy_to_user(a, &cpu.to_le_bytes())) || (b != 0 && !copy_to_user(b, &0u32.to_le_bytes())) {
+                -EFAULT
+            } else {
+                0
+            }
+        }
+        PERSONALITY => {
+            let old = p.personality;
+            if a as u32 != u32::MAX {
+                p.personality = a as u32;
+            }
+            old as i64
+        }
+        IOPRIO_GET | IOPRIO_SET if !(1..=3).contains(&a) => -EINVAL,
+        // Every process is IOPRIO_CLASS_BE, level 4 (Linux's IOPRIO_DEFAULT); the scheduler has no
+        // classes of input and output, so a class asked for is taken and changes nothing. RT
+        // needs a capability nobody has.
+        IOPRIO_GET => (2 << 13) | 4,
+        IOPRIO_SET if c >> 13 > 3 || c & 0x1fff >= 8 => -EINVAL,
+        IOPRIO_SET if c >> 13 == 1 => -EPERM,
+        IOPRIO_SET => 0,
+        SCHED_GETATTR => sched_getattr(p, a, b, c, d),
+        SCHED_SETATTR => sched_setattr(p, a, b, c),
+        MEMBARRIER => membarrier(p, a, b),
+        GET_MEMPOLICY => get_mempolicy(a, b, c, f.r8),
+        SET_MEMPOLICY if (a & !(0b111 << 13)) > 6 => -EINVAL,
+        SET_MEMPOLICY => 0,
+        MBIND if a % PAGE != 0 || (c & !(0b111 << 13)) > 6 => -EINVAL,
+        MBIND => 0,        // one node: every policy keeps memory where it is
+        VHANGUP => -EPERM, // CAP_SYS_TTY_CONFIG
+        // I2: inotify.
+        INOTIFY_INIT => crate::inotify::init(p, 0),
+        INOTIFY_INIT1 => crate::inotify::init(p, a),
+        INOTIFY_RM_WATCH => crate::inotify::rm_watch(p, a, b),
+        INOTIFY_ADD_WATCH => {
+            let step = crate::inotify::add_watch(p, id, a, b, c);
+            return finish(p, frame, step);
+        }
+        // C2: the CPU's time, capabilities, extended attributes of an open file, file handles.
+        TIMES => times(p, a),
+        GETRUSAGE => getrusage(p, a, b),
+        CAPGET => capget(p, a, b),
+        CAPSET => capset(p, a, b),
+        FSETXATTR | FGETXATTR | FLISTXATTR | FREMOVEXATTR if !p.open(a) => -EBADF,
+        FSETXATTR | FGETXATTR | FLISTXATTR | FREMOVEXATTR => match xattr_name(nr, b, f.r8) {
+            Ok(()) => no_xattrs(nr),
+            Err(e) => e,
+        },
+        // No file system of Hélix gives handles (Linux's export operations): EOPNOTSUPP, as
+        // Linux's vfat without them; and opening by one needs a capability nobody has.
+        NAME_TO_HANDLE_AT if f.r8 & !(AT_SYMLINK_FOLLOW | AT_EMPTY_PATH) != 0 => -EINVAL,
+        NAME_TO_HANDLE_AT => -EOPNOTSUPP,
+        OPEN_BY_HANDLE_AT => -EPERM,
         BRK => brk(p, a),
         MADVISE => madvise(p, a, b, c),
         RT_SIGACTION => signals::action(p, a, b, c, d),
@@ -1308,6 +1650,8 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
             }
         }
         TIME => {
+            #[cfg(feature = "trace")]
+            crate::trace::time_called(f);
             let seconds = realtime_ns() / 1_000_000_000;
             if a != 0 && !copy_to_user(a, &seconds.to_le_bytes()) { -EFAULT } else { seconds as i64 }
         }
@@ -1390,17 +1734,30 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
             0 | 3 | 5 => 0,
             _ => -EINVAL,
         },
-        SCHED_SETAFFINITY => 0,
-        SCHED_GETAFFINITY => {
-            // One CPU, the first.
-            if b < 8 {
+        // Mejora 13, S4: the CPUs there are, one bit each in a long, and those a thread (0: the
+        // caller) may run on, kept and respected (sched.rs). One that may not run where it is
+        // leaves that CPU at its next entry to the kernel.
+        SCHED_SETAFFINITY => {
+            let mut bytes = [0u8; 8];
+            let n = (b as usize).min(8);
+            if n == 0 {
                 -EINVAL
-            } else if !copy_to_user(c, &1u64.to_le_bytes()) {
+            } else if !copy_from_user(c, &mut bytes[..n]) {
                 -EFAULT
+            } else if sched::affinity(a).is_none() {
+                -ESRCH
+            } else if !sched::set_affinity(a, u64::from_le_bytes(bytes)) {
+                -EINVAL // none of the CPUs there are
             } else {
-                8
+                0
             }
         }
+        SCHED_GETAFFINITY => match sched::affinity(a) {
+            None => -ESRCH,
+            Some(_) if b < 8 => -EINVAL,
+            Some(mask) if copy_to_user(c, &mask.to_le_bytes()) => 8,
+            Some(_) => -EFAULT,
+        },
         _ => not_here(name, nr),
     };
     signals::done(frame, result)
@@ -1615,6 +1972,17 @@ fn files(p: &mut Task, id: u64, name: &'static str, nr: u64, f: &TrapFrame) -> S
         },
         ACCESS => access(p, id, AT_FDCWD as u64, a, b),
         FACCESSAT | FACCESSAT2 => access(p, id, a, b, c),
+        // C2: extended attributes of a path: the name first, then the file, as Linux.
+        SETXATTR | LSETXATTR | GETXATTR | LGETXATTR | LISTXATTR | LLISTXATTR | REMOVEXATTR | LREMOVEXATTR => {
+            if let Err(e) = xattr_name(nr, b, f.r8) {
+                return Step::Done(e);
+            }
+            let follow = !matches!(nr, LSETXATTR | LGETXATTR | LLISTXATTR | LREMOVEXATTR);
+            match look_up(p, id, AT_FDCWD as u64, a, follow) {
+                Ok(_) => Step::Done(no_xattrs(nr)),
+                Err(step) => step,
+            }
+        }
         READLINK => readlink(p, id, AT_FDCWD as u64, a, b, c),
         READLINKAT => readlink(p, id, a, b, c, d),
         CHDIR => chdir(p, id, a),
@@ -1703,7 +2071,7 @@ fn net(p: &mut Task, id: u64, nr: u64, f: &TrapFrame) -> Step {
             {
                 // An inet socket (127.0.0.1): a sockaddr_in, not an AF_UNIX one (the old bug).
                 let a = if got.inet {
-                    sockets::inet_sockaddr([127, 0, 0, 1], 0)
+                    sockets::loopback_name(&socket)
                 } else {
                     let mut a = vec![1u8, 0];
                     if let Some(name) = &got.from {
@@ -1791,8 +2159,8 @@ fn net_io(p: &mut Task, id: u64, nr: u64, f: &TrapFrame, socket: &Rc<RefCell<Soc
                 && n >= 0
                 && f.r8 != 0
             {
-                let (ip, port) = got.from.unwrap_or(([0; 4], 0));
-                let addr = sockets::inet_sockaddr(ip, port);
+                let (ip, port) = got.from.unwrap_or(([0; 16], 0));
+                let addr = sockets::name_of(socket, ip, port);
                 let mut room = [0u8; 4];
                 if copy_from_user(f.r9, &mut room) {
                     let k = (u32::from_le_bytes(room) as usize).min(addr.len());
@@ -1822,8 +2190,8 @@ fn net_io(p: &mut Task, id: u64, nr: u64, f: &TrapFrame, socket: &Rc<RefCell<Soc
             {
                 // The sender's address, no control data, and MSG_TRUNC if a datagram did not fit.
                 if h.name != 0 {
-                    let (ip, port) = got.from.unwrap_or(([0; 4], 0));
-                    let addr = sockets::inet_sockaddr(ip, port);
+                    let (ip, port) = got.from.unwrap_or(([0; 16], 0));
+                    let addr = sockets::name_of(socket, ip, port);
                     let k = (h.name_len as usize).min(addr.len());
                     copy_to_user(h.name, &addr[..k]);
                     copy_to_user(b + 8, &(addr.len() as u32).to_le_bytes());
@@ -1923,9 +2291,11 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
         What::Null(access) if access & 3 != 1 => return Step::Done(0),
         What::Input(_)
         | What::Reads(_)
+        | What::Fifo(_)
         | What::Socket(_)
         | What::Counter(_)
         | What::Timer(_)
+        | What::Inotify(_)
         | What::Proposals(_)
         | What::PtyMaster(_)
         | What::PtySlave(_)
@@ -1956,6 +2326,8 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
             let (ptr, len) = buffers.first().copied().unwrap_or((0, 0));
             return crate::timers::read_timer(t, id, open.nonblocking.get(), ptr, len);
         }
+        What::Inotify(n) => return crate::inotify::read(n, id, open.nonblocking.get(), buffers),
+        What::Pidfd(_) => return Step::Done(-EINVAL), // P2: nothing to read, as Linux
         What::Made(made, _) | What::Proposals(made) => made,
         // ampliacion.md, R1: the next answer of a netlink socket.
         What::Netlink(nl) => {
@@ -1981,6 +2353,10 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
         What::Disk { access: 1, .. } => return Step::Done(-EBADF), // opened only to write
         What::Disk { handle, path, .. } => {
             let step = read_disk(p, id, *handle, buffers, at);
+            // I2: IN_ACCESS.
+            if matches!(step, Step::Done(n) if n > 0) && crate::inotify::watched() {
+                crate::inotify::changed(Change::Accessed { path });
+            }
             // Hito N11: a content of the sealed disk that does not match its inode.
             if seal::sealed()
                 && matches!(step, Step::Done(e) if e == -EIO)
@@ -1991,7 +2367,7 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
             }
             return step;
         }
-        What::Reads(pipe) => {
+        What::Reads(pipe) | What::Fifo(pipe) => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
                 return Step::Done(-EFAULT);
             }
@@ -2159,7 +2535,7 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
             crate::timers::write_counter(c, id, open.nonblocking.get(), ptr, len)
         }
         What::Disk { access: 0, .. } => Step::Done(-EBADF), // opened only to read
-        What::Disk { handle, .. } => write_disk(p, id, *handle, buffers, None),
+        What::Disk { handle, path, .. } => modified(write_disk(p, id, *handle, buffers, None), path),
         // ampliacion.md, I1.
         What::Raw(r) => crate::disks::write(p, id, r, buffers, None),
         // ampliacion.md, R1: requests to a netlink socket.
@@ -2271,6 +2647,35 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
             bytes.fill(0);
             if asked { Step::Block } else { Step::Done(-EINVAL) }
         }
+        // N14.2: "name\nfull name\npassword\n", all in one write, from the system's account only (the
+        // greeter's): the first person is made if there is none (the accounts thread says, and it
+        // waits meanwhile); EEXIST if there is one.
+        What::First => {
+            let total: u64 = buffers.iter().map(|b| b.1).sum();
+            if let Some(answer) = crate::accounts::first_answer(id) {
+                return Step::Done(if answer == 0 { total as i64 } else { answer });
+            }
+            if crate::accounts::first_waiting(id) {
+                return Step::Block;
+            }
+            if p.creds.uid != crate::startup::SYSTEM_ACCOUNT {
+                return Step::Done(-EACCES);
+            }
+            if total > 512 {
+                return Step::Done(-EINVAL);
+            }
+            let mut bytes = alloc::vec![0u8; total as usize];
+            let mut at = 0;
+            for &(ptr, len) in buffers {
+                if !copy_from_user(ptr, &mut bytes[at..at + len as usize]) {
+                    return Step::Done(-EFAULT);
+                }
+                at += len as usize;
+            }
+            let asked = crate::accounts::ask_first(id, &bytes);
+            bytes.fill(0);
+            if asked { Step::Block } else { Step::Done(-EINVAL) }
+        }
         // ampliacion.md, P1: a proposal, all of it in one write; reading the same descriptor then
         // gives what the kernel kept of it. Who made it is the kernel's to say.
         What::Proposals(made) => {
@@ -2354,7 +2759,7 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
                 Err(e) => Step::Done(e),
             }
         }
-        What::Writes(pipe) => {
+        What::Writes(pipe) | What::Fifo(pipe) => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, false, |_, _, _| {})) {
                 return Step::Done(-EFAULT);
             }
@@ -2367,7 +2772,7 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
                 Err(done) => {
                     // Nobody can read it: EPIPE, and SIGPIPE, which ends the writer by default.
                     p.written = 0;
-                    signals::send_thread(id, SIGPIPE, Info { code: SI_USER, pid: p.pid as u32, status: 0 });
+                    signals::send_thread(id, SIGPIPE, Info { code: SI_USER, pid: p.pid as u32, status: 0, value: 0 });
                     Step::Done(if done > 0 { done as i64 } else { -EPIPE })
                 }
             }
@@ -2434,7 +2839,7 @@ pub enum Step {
 /// The file server's answer to this very call, if the task asked it before and the answer
 /// has come; otherwise the request goes now, and the task waits. Gives (result, slot): the
 /// caller frees the slot.
-fn ask(p: &mut Task, id: u64, request: Request, path: Option<&[u8]>) -> Result<(i64, u8), Step> {
+pub(crate) fn ask(p: &mut Task, id: u64, request: Request, path: Option<&[u8]>) -> Result<(i64, u8), Step> {
     ask_with(p, id, request, path, &[])
 }
 
@@ -2477,7 +2882,7 @@ pub(crate) fn ask_with(
     }
 }
 
-fn request(op: u8, handle: u64, position: u64, length: u64) -> Request {
+pub(crate) fn request(op: u8, handle: u64, position: u64, length: u64) -> Request {
     Request { op, slot: 0, tag: 0, handle, position, length, path: 0, confined: 0, cred: 0 }
 }
 
@@ -2562,7 +2967,7 @@ fn open(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, flags
 fn helix_device_mode(path: &[u8]) -> Option<u32> {
     match path {
         b"/dev/helix/proposals" => Some(0o100666),
-        b"/dev/helix/login" | b"/dev/helix/passwd" => Some(0o100222),
+        b"/dev/helix/login" | b"/dev/helix/passwd" | b"/dev/helix/first" => Some(0o100222),
         b"/dev/helix/disks" => Some(0o100444),
         _ => None,
     }
@@ -2587,6 +2992,10 @@ fn device(path: &[u8]) -> Option<What> {
     // U2: changing one's own password, anyone's.
     if path == b"/dev/helix/passwd" {
         return Some(What::Passwd);
+    }
+    // N14.2: the first person; who may write it is checked when it is written.
+    if path == b"/dev/helix/first" {
+        return Some(What::First);
     }
     let n: usize = core::str::from_utf8(path.strip_prefix(b"/dev/input/event")?).ok()?.parse().ok()?;
     input::exists(n).then_some(What::Event(n))
@@ -2646,18 +3055,24 @@ fn open_path(p: &mut Task, id: u64, program: &'static str, full: Vec<u8>, folder
         return Step::Done(fd as i64);
     }
     // ampliacion.md, D4: ALSA's device to play, one at a time: a second open with O_NONBLOCK
-    // gives EBUSY, and without it waits for the first to close it, as snd_pcm_open.
-    if full == b"/dev/snd/pcmC0D0p" && crate::sound::present() {
+    // gives EBUSY, and without it waits for the first to close it, as snd_pcm_open. G2: and the
+    // one to record, if the card has an input stream.
+    let pcm = match full.as_slice() {
+        b"/dev/snd/pcmC0D0p" => Some(crate::sound::PLAYBACK),
+        b"/dev/snd/pcmC0D0c" => Some(crate::sound::CAPTURE),
+        _ => None,
+    };
+    if let Some(dir) = pcm.filter(|&d| crate::sound::present(d)) {
         if p.free_fd(0).is_none() {
             return Step::Done(-EMFILE);
         }
-        match crate::sound::open(id, flags & O_NONBLOCK != 0) {
+        match crate::sound::open(dir, id, flags & O_NONBLOCK != 0) {
             Err(e) => return Step::Done(e),
             Ok(false) => return Step::Block,
             Ok(true) => {}
         }
         let fd = p.free_fd(0).expect("checked above");
-        let open = Open::new(What::Sound);
+        let open = Open::new(What::Sound(dir));
         open.nonblocking.set(flags & O_NONBLOCK != 0);
         p.put(fd, Fd { open, cloexec: flags & O_CLOEXEC != 0 });
         return Step::Done(fd as i64);
@@ -2680,7 +3095,7 @@ fn open_path(p: &mut Task, id: u64, program: &'static str, full: Vec<u8>, folder
         }
         let Some(fd) = p.free_fd(0) else { return Step::Done(-EMFILE) };
         if matches!(what, What::Framebuffer) {
-            screen::give_away(); // the kernel's bars end: the screen is the program's now
+            screen::give_away(); // the kernel's text ends: the screen is the program's now
         }
         let open = Open::new(what);
         open.nonblocking.set(flags & O_NONBLOCK != 0);
@@ -2728,8 +3143,19 @@ fn open_path(p: &mut Task, id: u64, program: &'static str, full: Vec<u8>, folder
     };
     let attributes = storage::attributes(slot);
     let resolved = storage::resolved_path(slot);
+    let made = writes && flags & O_TMPFILE == 0 && storage::made(slot);
     storage::free(slot);
     if handle < 0 {
+        // Refused by a profile or by the permissions: the law looks at what it was all the same
+        // (N18.3), and a block of the law is told as one. fs writes the path before either.
+        if handle == -EACCES
+            && !writes
+            && resolved != full
+            && let Ok(text) = core::str::from_utf8(&resolved)
+            && !text.is_empty()
+        {
+            immune::law_allows_file(id, program, text, false);
+        }
         return Step::Done(errno(handle));
     }
     // The law looks at what it opened, too, its links followed (hito N10: Wine opens its files
@@ -2740,6 +3166,19 @@ fn open_path(p: &mut Task, id: u64, program: &'static str, full: Vec<u8>, folder
     {
         storage::close_handle(handle as u64);
         return Step::Done(-EACCES);
+    }
+    // F2: a named pipe: what goes through it is the kernel's, not the server's.
+    if attributes.is_fifo() {
+        storage::close_handle(handle as u64);
+        return crate::fifo::open(p, id, attributes.inode, flags);
+    }
+    // I2: IN_CREATE if it made it, and IN_OPEN.
+    if crate::inotify::watched() {
+        let folder = attributes.is_directory();
+        if made {
+            crate::inotify::changed(Change::Created { path: disk_path, folder: false });
+        }
+        crate::inotify::changed(Change::Opened { path: disk_path, folder });
     }
     let open = Open::new(What::Disk {
         handle: handle as u64,
@@ -3014,9 +3453,14 @@ fn stat_of(a: &Attributes) -> [u8; 144] {
     put(56, PAGE); // st_blksize
     // D8: the blocks the server says it takes (FAT: whole clusters), else its pages.
     put(64, if a.blocks != 0 { a.blocks as u64 } else { a.size.div_ceil(PAGE) * (PAGE / 512) }); // st_blocks
-    for at in [72, 88, 104] {
-        put(at, a.mtime as u64); // access, change and change of status: the same date
-        put(at + 8, a.mtime_ns as u64);
+    // T3: access, modification and change of status; a server that keeps only the second gives
+    // it for all three.
+    let or_mtime = |t: i64, ns: u32| if t == 0 && ns == 0 { (a.mtime, a.mtime_ns) } else { (t, ns) };
+    for (at, (t, ns)) in
+        [(72, or_mtime(a.atime, a.atime_ns)), (88, (a.mtime, a.mtime_ns)), (104, or_mtime(a.ctime, a.ctime_ns))]
+    {
+        put(at, t as u64);
+        put(at + 8, ns as u64);
     }
     st[24..28].copy_from_slice(&a.mode.to_le_bytes());
     st[28..32].copy_from_slice(&a.uid.to_le_bytes());
@@ -3140,10 +3584,11 @@ fn fstat(p: &mut Task, id: u64, fd: u64, at: u64) -> Step {
         st[56..64].copy_from_slice(&4096u64.to_le_bytes()); // st_blksize
         return Step::Done(if copy_to_user(at, &st) { 0 } else { -EFAULT });
     }
-    if let What::Framebuffer | What::Event(_) | What::Sound | What::PtyMaster(_) | What::PtySlave(_) = what {
+    if let What::Framebuffer | What::Event(_) | What::Sound(_) | What::PtyMaster(_) | What::PtySlave(_) = what {
         let rdev: u64 = match what {
             What::Event(n) => 13 << 8 | (64 + *n as u64),
-            What::Sound => 116 << 8 | 16,
+            // ALSA's minors: pcmC0D0p 16, pcmC0D0c 24.
+            What::Sound(dir) => 116 << 8 | if *dir == crate::sound::CAPTURE { 24 } else { 16 },
             What::PtyMaster(_) => 5 << 8 | 2,
             What::PtySlave(t) => 136 << 8 | t.borrow().number as u64,
             _ => 29 << 8,
@@ -3157,14 +3602,14 @@ fn fstat(p: &mut Task, id: u64, fd: u64, at: u64) -> Step {
         return Step::Done(if copy_to_user(at, &st) { 0 } else { -EFAULT });
     }
     let (inode, mode) = match what {
-        What::Reads(pipe) | What::Writes(pipe) => (pipe.borrow().number, 0o010600u32),
+        What::Reads(pipe) | What::Writes(pipe) | What::Fifo(pipe) => (pipe.borrow().number, 0o010600u32),
         What::Socket(socket) => (socket.borrow().number, 0o140777), // a socket, rwxrwxrwx
         // Hito N13: a file of /proc is r--r--r--, and says it is empty, as Linux's; a folder r-xr-xr-x;
         // an eventfd and a timerfd, rw------- with no kind, as Linux's anonymous inodes.
         What::Made(..) => (fd + 1, 0o100444),
         What::Proposals(_) => (fd + 1, 0o100666),
         What::MadeFolder(_) => (fd + 1, 0o040555),
-        What::Counter(_) | What::Timer(_) => (fd + 1, 0o600),
+        What::Counter(_) | What::Timer(_) | What::Inotify(_) | What::Pidfd(_) => (fd + 1, 0o600),
         _ => (fd + 1, 0o010600),
     };
     let mut st = [0u8; 144];
@@ -3334,9 +3779,9 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
         PWRITE64 if (d as i64) < 0 => Step::Done(-EINVAL),
         PWRITE64 => match p.what(a) {
             Some(What::Disk { access: 0, .. }) => Step::Done(-EBADF),
-            Some(What::Disk { handle, directory: false, .. }) => {
-                let handle = *handle;
-                write_disk(p, id, handle, &[(b, c)], Some(d))
+            Some(What::Disk { handle, directory: false, path, .. }) => {
+                let (handle, path) = (*handle, path.clone());
+                modified(write_disk(p, id, handle, &[(b, c)], Some(d)), &path)
             }
             Some(What::Disk { .. }) => Step::Done(-EISDIR),
             // ampliacion.md, I1.
@@ -3357,9 +3802,9 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
             Step::Done(-EINVAL)
         }
         FALLOCATE => match p.what(a) {
-            Some(What::Disk { handle, directory: false, access, .. }) if *access != 0 => {
-                let handle = *handle;
-                done(p, id, request(op::TRUNCATE, handle, c + d, 1), None)
+            Some(What::Disk { handle, directory: false, access, path, .. }) if *access != 0 => {
+                let (handle, path) = (*handle, path.clone());
+                modified(done(p, id, request(op::TRUNCATE, handle, c + d, 1), None), &path)
             }
             Some(What::Disk { directory: false, .. }) => Step::Done(-EBADF),
             Some(What::Disk { .. }) => Step::Done(-EISDIR),
@@ -3369,17 +3814,17 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
         },
         FTRUNCATE if (b as i64) < 0 => Step::Done(-EINVAL),
         FTRUNCATE => match p.what(a) {
-            Some(What::Disk { handle, directory: false, access, .. }) if *access != 0 => {
-                let handle = *handle;
-                done(p, id, request(op::TRUNCATE, handle, b, 0), None)
+            Some(What::Disk { handle, directory: false, access, path, .. }) if *access != 0 => {
+                let (handle, path) = (*handle, path.clone());
+                modified(done(p, id, request(op::TRUNCATE, handle, b, 0), None), &path)
             }
             Some(_) => Step::Done(-EINVAL),
             None => Step::Done(-EBADF),
         },
         FCHMOD => match p.what(a) {
-            Some(What::Disk { handle, .. }) => {
-                let handle = *handle;
-                done(p, id, request(op::CHMOD, handle, b & 0o7777, 0), None)
+            Some(What::Disk { handle, path, directory, .. }) => {
+                let (handle, path, folder) = (*handle, path.clone(), *directory);
+                attrib(done(p, id, request(op::CHMOD, handle, b & 0o7777, 0), None), &path, folder)
             }
             Some(_) => Step::Done(0), // a pipe, a socket: nothing to keep
             None => Step::Done(-EBADF),
@@ -3432,13 +3877,70 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
         }
         FCHOWNAT => on_path(p, id, program, a, b, request(op::CHOWN, 0, c as u32 as u64, d as u32 as u64)),
         FCHOWN => match p.what(a) {
-            Some(What::Disk { handle, .. }) => {
-                let handle = *handle;
-                done(p, id, request(op::CHOWN, handle, b as u32 as u64, c as u32 as u64), None)
+            Some(What::Disk { handle, path, directory, .. }) => {
+                let (handle, path, folder) = (*handle, path.clone(), *directory);
+                attrib(done(p, id, request(op::CHOWN, handle, b as u32 as u64, c as u32 as u64), None), &path, folder)
             }
             Some(_) => Step::Done(0), // a pipe, a socket: nothing to keep
             None => Step::Done(-EBADF),
         },
+        // C3: what was left of Linux's calls.
+        PREADV | PREADV2 if (d as i64) < -1 || (nr == PREADV && (d as i64) < 0) => Step::Done(-EINVAL),
+        PREADV2 | PWRITEV2 if f.r9 & !0x1f != 0 => Step::Done(-EOPNOTSUPP),
+        PREADV | PREADV2 => match iovecs(b, c) {
+            Ok(v) => read(p, id, a, &v, ((d as i64) >= 0).then_some(d)),
+            Err(e) => Step::Done(e),
+        },
+        PWRITEV | PWRITEV2 if (d as i64) < -1 || (nr == PWRITEV && (d as i64) < 0) => Step::Done(-EINVAL),
+        PWRITEV2 if d as i64 == -1 => match iovecs(b, c) {
+            Ok(v) => write(p, id, a, &v),
+            Err(e) => Step::Done(e),
+        },
+        PWRITEV | PWRITEV2 => match (iovecs(b, c), p.what(a)) {
+            (Err(e), _) => Step::Done(e),
+            (Ok(_), None) => Step::Done(-EBADF),
+            (Ok(_), Some(What::Disk { access: 0, .. })) => Step::Done(-EBADF),
+            (Ok(_), Some(What::Disk { directory: true, .. })) => Step::Done(-EISDIR),
+            (Ok(v), Some(What::Disk { handle, path, .. })) => {
+                let (handle, path) = (*handle, path.clone());
+                modified(write_disk(p, id, handle, &v, Some(d)), &path)
+            }
+            (Ok(_), Some(_)) => Step::Done(-ESPIPE),
+        },
+        SYNC_FILE_RANGE if (b as i64) < 0 || (c as i64) < 0 || d & !7 != 0 => Step::Done(-EINVAL),
+        SYNC_FILE_RANGE => Step::Done(match p.what(a) {
+            Some(What::Disk { .. }) => 0, // what is written reaches the disk with its commit
+            Some(What::Reads(_) | What::Writes(_) | What::Fifo(_)) => -ESPIPE,
+            Some(_) => -EINVAL,
+            None => -EBADF,
+        }),
+        READAHEAD => Step::Done(match p.what(a) {
+            Some(What::Disk { directory: false, .. }) => 0,
+            Some(_) => -EINVAL,
+            None => -EBADF,
+        }),
+        FCHMODAT2 if f.r10 & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 => Step::Done(-EINVAL),
+        FCHMODAT2 if f.r10 & AT_EMPTY_PATH != 0 && path(b).is_ok_and(|n| n.is_empty()) => match p.what(a) {
+            Some(What::Disk { handle, path, directory, .. }) => {
+                let (handle, path, folder) = (*handle, path.clone(), *directory);
+                attrib(done(p, id, request(op::CHMOD, handle, c & 0o7777, 0), None), &path, folder)
+            }
+            Some(_) => Step::Done(0),
+            None => Step::Done(-EBADF),
+        },
+        FCHMODAT2 => {
+            let nofollow = (f.r10 & AT_SYMLINK_NOFOLLOW != 0) as u64;
+            on_path(p, id, program, a, b, request(op::CHMOD, 0, c & 0o7777, nofollow))
+        }
+        // S3: copies in the kernel.
+        SENDFILE => crate::copy::sendfile(p, id, a, b, c, d),
+        SPLICE => crate::copy::splice(p, id, (a, b), (c, d), f.r8, f.r9),
+        TEE => crate::copy::tee(p, id, a, b, c, d),
+        COPY_FILE_RANGE => crate::copy::copy_file_range(p, id, (a, b), (c, d), f.r8, f.r9),
+        LINK => link(p, id, program, (AT_FDCWD as u64, a), (AT_FDCWD as u64, b), 0),
+        LINKAT => link(p, id, program, (a, b), (c, d), f.r8),
+        MKNOD => mknod(p, id, program, AT_FDCWD as u64, a, b),
+        MKNODAT => mknod(p, id, program, a, b, c),
         SYMLINK => symlink(p, id, program, a, AT_FDCWD as u64, b),
         SYMLINKAT => symlink(p, id, program, a, b, c),
         RENAME => rename(p, id, program, AT_FDCWD as u64, a, AT_FDCWD as u64, b),
@@ -3446,13 +3948,224 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
         RENAMEAT2 if f.r8 != 0 => Step::Done(-EINVAL), // RENAME_NOREPLACE and the others: not yet
         RENAMEAT2 => rename(p, id, program, a, b, c, d),
         // utimensat: the dates stay those of the disk (2026-11-02): the path has to be there.
-        UTIMENSAT if b == 0 => Step::Done(if p.open(a) { 0 } else { -EBADF }),
-        UTIMENSAT => match look_up(p, id, a, b, d & AT_SYMLINK_NOFOLLOW == 0) {
-            Ok(_) => Step::Done(0),
-            Err(step) => step,
+        // T3: the dates, kept by the file server: utimensat (futimens without a path), utimes,
+        // utime and futimesat.
+        UTIMENSAT => match timespecs(c) {
+            Ok(times) => set_times(p, id, program, a, b, times, d),
+            Err(e) => Step::Done(e),
         },
+        UTIMES | FUTIMESAT => {
+            let (dirfd, at, tv) = if nr == UTIMES { (AT_FDCWD as u64, a, b) } else { (a, b, c) };
+            match timevals(tv) {
+                Ok(times) => set_times(p, id, program, dirfd, at, times, 0),
+                Err(e) => Step::Done(e),
+            }
+        }
+        UTIME => {
+            let mut buf = [0u8; 16];
+            let times = if b == 0 {
+                [(0, UTIME_NOW); 2]
+            } else if copy_from_user(b, &mut buf) {
+                let w = |i: usize| i64::from_le_bytes(buf[i..i + 8].try_into().unwrap());
+                [(w(0), 0), (w(8), 0)]
+            } else {
+                return Step::Done(-EFAULT);
+            };
+            set_times(p, id, program, AT_FDCWD as u64, a, times, 0)
+        }
         _ => Step::Done(-ENOSYS),
     }
+}
+
+/// C3: sched_getattr(pid, attr, size, flags): SCHED_OTHER, as every thread is (struct sched_attr,
+/// its first VER1 56 bytes).
+fn sched_getattr(p: &Task, pid: u64, at: u64, size: u64, flags: u64) -> i64 {
+    if flags != 0 || (pid as i64) < 0 || size < 48 {
+        return -EINVAL;
+    }
+    if pid != 0 && pid != p.pid && sched::linux_of(pid).is_none() {
+        return -ESRCH;
+    }
+    let n = size.min(56) as usize;
+    let mut attr = [0u8; 56];
+    attr[..4].copy_from_slice(&(n as u32).to_le_bytes());
+    attr[52..56].copy_from_slice(&1024u32.to_le_bytes()); // sched_util_max
+    if copy_to_user(at, &attr[..n]) { 0 } else { -EFAULT }
+}
+
+/// C3: sched_setattr(pid, attr, flags): SCHED_OTHER, SCHED_BATCH and SCHED_IDLE are taken (the
+/// scheduler treats all alike); the real-time ones need a capability nobody has.
+fn sched_setattr(p: &Task, pid: u64, at: u64, flags: u64) -> i64 {
+    if flags != 0 || (pid as i64) < 0 {
+        return -EINVAL;
+    }
+    if pid != 0 && pid != p.pid && sched::linux_of(pid).is_none() {
+        return -ESRCH;
+    }
+    let mut head = [0u8; 8];
+    if !copy_from_user(at, &mut head) {
+        return -EFAULT;
+    }
+    let size = u32::from_le_bytes(head[..4].try_into().unwrap());
+    if size != 0 && size < 48 {
+        return -7; // E2BIG
+    }
+    match u32::from_le_bytes(head[4..].try_into().unwrap()) {
+        0 | 3 | 5 => 0,
+        1 | 2 | 6 => -EPERM,
+        _ => -EINVAL,
+    }
+}
+
+/// C3: membarrier(cmd, flags): each thread of the process that runs on another CPU now goes
+/// through a barrier before the call returns: a flush of its CPU's TLB (tlb.rs), whose interrupt
+/// is a serializing one. The private commands need their registration first, as Linux's.
+fn membarrier(p: &Task, cmd: u64, flags: u64) -> i64 {
+    use crate::arch::Global;
+    use alloc::collections::BTreeMap;
+    static REGISTERED: Global<BTreeMap<u64, u64>> = Global::new(BTreeMap::new());
+    let registered = unsafe { &mut *REGISTERED.get() };
+    registered.retain(|&pid, _| sched::linux_of(pid).is_some());
+    const SUPPORTED: u64 = 1 | 2 | 4 | 8 | 16 | 32 | 64;
+    if flags != 0 {
+        return -EINVAL;
+    }
+    let mine = registered.get(&p.pid).copied().unwrap_or(0);
+    match cmd {
+        0 => return SUPPORTED as i64,
+        512 => return mine as i64, // MEMBARRIER_CMD_GET_REGISTRATIONS
+        4 | 16 | 64 => {
+            *registered.entry(p.pid).or_default() |= cmd;
+            return 0;
+        }
+        8 if mine & 16 == 0 => return -EPERM,
+        32 if mine & 64 == 0 => return -EPERM,
+        2 if mine & 4 == 0 => return -EPERM,
+        1 | 2 | 8 | 32 => {}
+        _ => return -EINVAL,
+    }
+    if crate::tlb::remote(p.root) {
+        crate::tlb::changed(p.root);
+    }
+    0
+}
+
+/// C3: get_mempolicy(mode, nodemask, maxnode, addr, flags): one node, 0, and MPOL_DEFAULT.
+fn get_mempolicy(mode: u64, mask: u64, maxnode: u64, flags: u64) -> i64 {
+    // MPOL_F_NODE (1) asks for the node instead of the mode: 0 either way.
+    const MPOL_F_MEMS_ALLOWED: u64 = 4;
+    if flags & !7 != 0 {
+        return -EINVAL;
+    }
+    if mode != 0 && !copy_to_user(mode, &0i32.to_le_bytes()) {
+        return -EFAULT;
+    }
+    if mask != 0 && maxnode > 0 {
+        let words = maxnode.div_ceil(64) as usize;
+        let mut bits = vec![0u8; words * 8];
+        if flags & MPOL_F_MEMS_ALLOWED != 0 {
+            bits[0] = 1;
+        }
+        if !copy_to_user(mask, &bits) {
+            return -EFAULT;
+        }
+    }
+    0
+}
+
+/// T3: utimensat's two timespecs at `at` (none: both now), as (seconds, nanoseconds), checked.
+fn timespecs(at: u64) -> Result<[(i64, i64); 2], i64> {
+    if at == 0 {
+        return Ok([(0, UTIME_NOW); 2]);
+    }
+    let mut b = [0u8; 32];
+    if !copy_from_user(at, &mut b) {
+        return Err(-EFAULT);
+    }
+    let w = |i: usize| i64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+    let times = [(w(0), w(8)), (w(16), w(24))];
+    if times.iter().any(|&(_, ns)| !(0..1_000_000_000).contains(&ns) && ns != UTIME_NOW && ns != UTIME_OMIT) {
+        return Err(-EINVAL);
+    }
+    Ok(times)
+}
+
+/// T3: utimes' and futimesat's two timevals (seconds, microseconds), as timespecs.
+fn timevals(at: u64) -> Result<[(i64, i64); 2], i64> {
+    if at == 0 {
+        return Ok([(0, UTIME_NOW); 2]);
+    }
+    let mut b = [0u8; 32];
+    if !copy_from_user(at, &mut b) {
+        return Err(-EFAULT);
+    }
+    let w = |i: usize| i64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+    let times = [(w(0), w(8)), (w(16), w(24))];
+    if times.iter().any(|&(_, us)| !(0..1_000_000).contains(&us)) {
+        return Err(-EINVAL);
+    }
+    Ok(times.map(|(s, us)| (s, us * 1000)))
+}
+
+/// T3: sets the dates (access, modification) of the path at `at` from `dirfd`, or (no path) of
+/// the file `dirfd` has open, as the file server keeps them (SETTIMES). Both left as they are
+/// (UTIME_OMIT) changes nothing.
+fn set_times(
+    p: &mut Task,
+    id: u64,
+    program: &'static str,
+    dirfd: u64,
+    at: u64,
+    times: [(i64, i64); 2],
+    flags: u64,
+) -> Step {
+    if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 {
+        return Step::Done(-EINVAL);
+    }
+    let mut data = [0u8; 32];
+    for (i, (s, ns)) in times.iter().enumerate() {
+        data[i * 16..i * 16 + 8].copy_from_slice(&s.to_le_bytes());
+        data[i * 16 + 8..i * 16 + 16].copy_from_slice(&ns.to_le_bytes());
+    }
+    let name = if at == 0 { Vec::new() } else { path(at).unwrap_or_default() };
+    if at == 0 || (name.is_empty() && flags & AT_EMPTY_PATH != 0) {
+        // futimens: the file the descriptor has open; a pipe's or a socket's: nothing kept.
+        let (handle, path, folder) = match p.what(dirfd) {
+            Some(What::Disk { handle, path, directory, .. }) => (*handle, path.clone(), *directory),
+            Some(_) => return Step::Done(0),
+            None => return Step::Done(-EBADF),
+        };
+        if times.iter().all(|&(_, ns)| ns == UTIME_OMIT) {
+            return Step::Done(0);
+        }
+        let step = match ask_with(p, id, request(op::SETTIMES, handle, 0, 0), None, &data) {
+            Ok((result, slot)) => {
+                storage::free(slot);
+                Step::Done(errno(result))
+            }
+            Err(step) => step,
+        };
+        return attrib(step, &path, folder);
+    }
+    let full = match to_write(p, id, program, dirfd, &name) {
+        Ok(full) => full,
+        Err(e) => return Step::Done(e),
+    };
+    if times.iter().all(|&(_, ns)| ns == UTIME_OMIT) {
+        return match look_up_name(p, id, dirfd, &name, flags & AT_SYMLINK_NOFOLLOW == 0) {
+            Ok(_) => Step::Done(0),
+            Err(step) => step,
+        };
+    }
+    let asked = request(op::SETTIMES, 0, 0, (flags & AT_SYMLINK_NOFOLLOW != 0) as u64);
+    let step = match ask_with(p, id, asked, Some(&full), &data) {
+        Ok((result, slot)) => {
+            storage::free(slot);
+            Step::Done(errno(result))
+        }
+        Err(step) => step,
+    };
+    attrib(step, &full, false)
 }
 
 /// Asks the server `request` (with `path` in its slot) and gives its result.
@@ -3487,7 +4200,36 @@ fn on_path(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, re
         Ok(full) => full,
         Err(e) => return Step::Done(e),
     };
-    done(p, id, request, Some(&full))
+    let (what, length) = (request.op, request.length);
+    let step = done(p, id, request, Some(&full));
+    // I2: what it changed, to inotify.
+    if matches!(step, Step::Done(0)) && crate::inotify::watched() {
+        let path = full.as_slice();
+        crate::inotify::changed(match what {
+            op::MKDIR => Change::Created { path, folder: true },
+            op::MKSOCK => Change::Created { path, folder: false },
+            op::UNLINK => Change::Deleted { path, folder: length == 1 },
+            op::TRUNCATE => Change::Modified { path },
+            _ => Change::Attrib { path, folder: false }, // CHMOD, CHOWN
+        });
+    }
+    step
+}
+
+/// I2: a write that ended well (some bytes, or 0 from a truncation) to inotify, IN_MODIFY.
+fn modified(step: Step, path: &[u8]) -> Step {
+    if matches!(step, Step::Done(n) if n >= 0) && crate::inotify::watched() {
+        crate::inotify::changed(Change::Modified { path });
+    }
+    step
+}
+
+/// I2: a change of permissions, owner or dates that ended well, IN_ATTRIB.
+fn attrib(step: Step, path: &[u8], folder: bool) -> Step {
+    if matches!(step, Step::Done(0)) && crate::inotify::watched() && !path.is_empty() {
+        crate::inotify::changed(Change::Attrib { path, folder });
+    }
+    step
 }
 
 /// Two paths for the server, each with its ending 0 but the last (the slot adds it).
@@ -3502,6 +4244,113 @@ fn both(first: &[u8], second: &[u8]) -> Result<Vec<u8>, i64> {
     Ok(out)
 }
 
+/// L2: link and linkat: `to` becomes another name of the file at `from`, each (folder's
+/// descriptor, path). Its last link is followed only with AT_SYMLINK_FOLLOW; with AT_EMPTY_PATH
+/// and no path, the file the descriptor has open is the one; and /proc/self/fd/N, followed, is
+/// descriptor N's file (GLib names a file it made with O_TMPFILE so). Both names on one volume
+/// (EXDEV otherwise, as rename).
+fn link(p: &mut Task, id: u64, program: &'static str, from: (u64, u64), to: (u64, u64), flags: u64) -> Step {
+    if flags & !(AT_SYMLINK_FOLLOW | AT_EMPTY_PATH) != 0 {
+        return Step::Done(-EINVAL);
+    }
+    let to_full = match path(to.1).and_then(|name| to_write(p, id, program, to.0, &name)) {
+        Ok(full) => full,
+        Err(e) => return Step::Done(e),
+    };
+    let from_name = match path(from.1) {
+        Ok(name) => name,
+        Err(e) => return Step::Done(e),
+    };
+    let by_fd = if from_name.is_empty() && flags & AT_EMPTY_PATH != 0 {
+        Some(from.0)
+    } else if flags & AT_SYMLINK_FOLLOW != 0 {
+        proc_fd(p, &from_name)
+    } else {
+        None
+    };
+    if from_name.is_empty() && by_fd.is_none() {
+        return Step::Done(-ENOENT);
+    }
+    let (step, source) = match by_fd {
+        Some(fd) => match p.what(fd) {
+            Some(What::Disk { directory: true, .. }) => return Step::Done(-EPERM),
+            Some(What::Disk { handle, path: source, .. }) => {
+                if storage::volume_of(source) != storage::volume_of(&to_full) {
+                    return Step::Done(-EXDEV);
+                }
+                let (handle, source) = (*handle, source.clone());
+                (done(p, id, request(op::LINK, handle, 1, 0), Some(&to_full)), source)
+            }
+            Some(_) => return Step::Done(-ENOENT), // a pipe, a socket: nothing with a name
+            None => return Step::Done(-EBADF),
+        },
+        None => {
+            let from_full = match to_write(p, id, program, from.0, &from_name) {
+                Ok(full) => full,
+                Err(e) => return Step::Done(e),
+            };
+            if storage::volume_of(&from_full) != storage::volume_of(&to_full) {
+                return Step::Done(-EXDEV);
+            }
+            let follow = (flags & AT_SYMLINK_FOLLOW != 0) as u64;
+            match both(&from_full, &to_full) {
+                Ok(both) => (done(p, id, request(op::LINK, 0, 0, follow), Some(&both)), from_full),
+                Err(e) => return Step::Done(e),
+            }
+        }
+    };
+    // I2: IN_CREATE for the new name, IN_ATTRIB (its links) for the file.
+    if matches!(step, Step::Done(0)) && crate::inotify::watched() {
+        crate::inotify::changed(Change::Created { path: &to_full, folder: false });
+        crate::inotify::changed(Change::Attrib { path: &source, folder: false });
+    }
+    step
+}
+
+/// "/proc/self/fd/N" (or the process's own number for "self"): N.
+fn proc_fd(p: &Task, name: &[u8]) -> Option<u64> {
+    let rest = name.strip_prefix(b"/proc/")?;
+    let slash = rest.iter().position(|&c| c == b'/')?;
+    let (who, n) = (&rest[..slash], &rest[slash + 1..]);
+    let n = n.strip_prefix(b"fd/")?;
+    let mine = who == b"self" || core::str::from_utf8(who).ok()?.parse::<u64>().ok()? == p.pid;
+    let n: u64 = core::str::from_utf8(n).ok()?.parse().ok()?;
+    mine.then_some(n)
+}
+
+/// F2: mknod and mknodat: a named pipe (S_IFIFO), a socket's name (S_IFSOCK) or an empty file
+/// (S_IFREG, or no type), with `mode`'s permissions less the umask; a device needs a capability
+/// nobody has (EPERM), and a folder is mkdir's (EPERM, as Linux).
+fn mknod(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, mode: u64) -> Step {
+    let perms = mode & 0o7777 & !p.umask;
+    match mode & 0o170000 {
+        0o010000 => on_path(p, id, program, dirfd, at, request(op::MKSOCK, 0, perms, 1)),
+        0o140000 => on_path(p, id, program, dirfd, at, request(op::MKSOCK, 0, perms, 0)),
+        0 | 0o100000 => {
+            let full = match path(at).and_then(|name| to_write(p, id, program, dirfd, &name)) {
+                Ok(full) => full,
+                Err(e) => return Step::Done(e),
+            };
+            match ask(p, id, request(op::CREATE, 0, perms, O_CREAT | O_EXCL | 1), Some(&full)) {
+                Ok((handle, slot)) => {
+                    storage::free(slot);
+                    if handle < 0 {
+                        return Step::Done(errno(handle));
+                    }
+                    storage::close_handle(handle as u64);
+                    if crate::inotify::watched() {
+                        crate::inotify::changed(Change::Created { path: &full, folder: false });
+                    }
+                    Step::Done(0)
+                }
+                Err(step) => step,
+            }
+        }
+        0o020000 | 0o060000 | 0o040000 => Step::Done(-EPERM),
+        _ => Step::Done(-EINVAL),
+    }
+}
+
 /// symlink and symlinkat: a link at `at` (from `dirfd`) that points to `target`, as it is.
 fn symlink(p: &mut Task, id: u64, program: &'static str, target: u64, dirfd: u64, at: u64) -> Step {
     let target = match path(target) {
@@ -3509,11 +4358,19 @@ fn symlink(p: &mut Task, id: u64, program: &'static str, target: u64, dirfd: u64
         Ok(t) => t,
         Err(e) => return Step::Done(e),
     };
-    let asked = path(at).and_then(|name| to_write(p, id, program, dirfd, &name)).and_then(|full| both(&target, &full));
-    match asked {
+    let full = match path(at).and_then(|name| to_write(p, id, program, dirfd, &name)) {
+        Ok(full) => full,
+        Err(e) => return Step::Done(e),
+    };
+    let step = match both(&target, &full) {
         Ok(both) => done(p, id, request(op::SYMLINK, 0, 0, 0), Some(&both)),
         Err(e) => Step::Done(e),
+    };
+    // I2: IN_CREATE.
+    if matches!(step, Step::Done(0)) && crate::inotify::watched() {
+        crate::inotify::changed(Change::Created { path: &full, folder: false });
     }
+    step
 }
 
 /// rename, renameat and renameat2: the name `from` becomes `to` (what `to` named goes).
@@ -3524,7 +4381,15 @@ fn rename(p: &mut Task, id: u64, program: &'static str, from_dir: u64, from: u64
         // V1: from one volume to the other, as from one file system to another on Linux.
         (Ok(from), Ok(to)) if storage::volume_of(&from) != storage::volume_of(&to) => Step::Done(-EXDEV),
         (Ok(from), Ok(to)) => match both(&from, &to) {
-            Ok(both) => done(p, id, request(op::RENAME, 0, 0, 0), Some(&both)),
+            Ok(both) => {
+                let step = done(p, id, request(op::RENAME, 0, 0, 0), Some(&both));
+                // I2: IN_MOVED_FROM and IN_MOVED_TO, with one cookie.
+                if matches!(step, Step::Done(0)) && crate::inotify::watched() {
+                    let cookie = crate::inotify::cookie();
+                    crate::inotify::changed(Change::Moved { from: &from, to: &to, cookie });
+                }
+                step
+            }
             Err(e) => Step::Done(e),
         },
         (Err(e), _) | (_, Err(e)) => Step::Done(e),
@@ -3542,7 +4407,13 @@ pub(crate) fn make_socket(p: &mut Task, id: u64, name: &[u8]) -> Result<Attribut
     let attributes = storage::attributes(slot);
     storage::free(slot);
     match result {
-        0 => Ok(attributes),
+        0 => {
+            // I2: a socket's name made is IN_CREATE, as any file.
+            if crate::inotify::watched() {
+                crate::inotify::changed(Change::Created { path: &full, folder: false });
+            }
+            Ok(attributes)
+        }
         r if r == crate::storage::protocol::error::EXISTS => Err(Step::Done(-98)), // EADDRINUSE
         r => Err(Step::Done(errno(r))),
     }
@@ -3610,12 +4481,14 @@ fn poll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
         }
         let fd = i32::from_le_bytes(pfd[..4].try_into().unwrap());
         match p.what(fd as u64) {
-            Some(What::Reads(pipe) | What::Writes(pipe)) => pipe.borrow_mut().wait(id),
+            Some(What::Reads(pipe) | What::Writes(pipe) | What::Fifo(pipe)) => pipe.borrow_mut().wait(id),
             Some(What::Socket(socket)) => sockets::register_poll(socket, id),
             Some(What::Event(n)) => input::wait(*n, id),
             Some(What::Framebuffer) => crate::consoles::wait(id), // ampliacion.md, B1
             Some(What::PtyMaster(t) | What::PtySlave(t)) => t.borrow_mut().wait(id),
             Some(What::Counter(c)) => c.borrow_mut().wait(id),
+            Some(What::Inotify(n)) => crate::inotify::wait(n, id),
+            Some(What::Pidfd(pid)) => crate::pidfd::wait(*pid, id),
             Some(What::Timer(t)) => {
                 let mut t = t.borrow_mut();
                 t.wait(id);
@@ -3786,12 +4659,14 @@ fn select_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
             continue;
         }
         match p.what(fd as u64) {
-            Some(What::Reads(pipe) | What::Writes(pipe)) => pipe.borrow_mut().wait(id),
+            Some(What::Reads(pipe) | What::Writes(pipe) | What::Fifo(pipe)) => pipe.borrow_mut().wait(id),
             Some(What::Socket(socket)) => sockets::register_poll(socket, id),
             Some(What::Event(n)) => input::wait(*n, id),
             Some(What::Framebuffer) => crate::consoles::wait(id),
             Some(What::PtyMaster(t) | What::PtySlave(t)) => t.borrow_mut().wait(id),
             Some(What::Counter(c)) => c.borrow_mut().wait(id),
+            Some(What::Inotify(n)) => crate::inotify::wait(n, id),
+            Some(What::Pidfd(pid)) => crate::pidfd::wait(*pid, id),
             Some(What::Timer(t)) => {
                 let mut t = t.borrow_mut();
                 t.wait(id);
@@ -3840,7 +4715,7 @@ fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
         Some(What::Disk { .. }) => events & 5, // a file is always ready, as on Linux
         Some(What::Output(_)) => events & 4, // POLLOUT
         Some(What::Null(_)) => events & 5,  // always ready, as on Linux
-        Some(What::Login | What::Passwd) => events & 4, // U1, U2: written, never read
+        Some(What::Login | What::Passwd | What::First) => events & 4, // U1, U2, N14.2: written, never read
         Some(What::Netlink(nl)) => (if nl.borrow().readable() { 1 } else { 0 } | 4) & events, // R1
         Some(What::Socket(socket)) => socket.borrow().events(events),
         // A pipe, as Linux says: POLLIN with bytes, POLLHUP with no writers; POLLOUT with
@@ -3853,15 +4728,22 @@ fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
             let pipe = pipe.borrow();
             (if pipe.len() < crate::pipes::SIZE { events & 4 } else { 0 }) | if pipe.readers() == 0 { 8 } else { 0 }
         }
+        // F2: a named pipe opened both ways: it is its own reader and writer.
+        Some(What::Fifo(pipe)) => {
+            let pipe = pipe.borrow();
+            (if pipe.len() > 0 { events & 1 } else { 0 }) | if pipe.len() < crate::pipes::SIZE { events & 4 } else { 0 }
+        }
         // ampliacion.md, B1: POLLPRI when its console came to the front or went behind.
         Some(What::Framebuffer) => events & 5 | if crate::consoles::changed(p.pid) { events & 2 } else { 0 },
         // ampliacion.md, D4: POLLOUT with room in the buffer, POLLERR when it ran dry.
-        Some(What::Sound) => crate::sound::poll(events),
+        Some(What::Sound(dir)) => crate::sound::poll(*dir, events),
         Some(What::PtyMaster(t)) => crate::tty::poll(t, true, events),
         Some(What::PtySlave(t)) => crate::tty::poll(t, false, events),
         Some(What::Made(..) | What::MadeFolder(_) | What::Random | What::Proposals(_)) => events & 5,
         Some(What::Raw(_)) => events & 5, // I1: as a file
         Some(What::Counter(c)) => c.borrow().events(events),
+        Some(What::Inotify(n)) => crate::inotify::events(n, events),
+        Some(What::Pidfd(pid)) => crate::pidfd::events(*pid, events),
         Some(What::Timer(t)) => t.borrow_mut().events(events),
         Some(What::Event(n)) => {
             if input::gone(*n) {
@@ -3907,6 +4789,8 @@ pub fn waiting_for(p: &Task, frame: &TrapFrame) -> (alloc::string::String, bool)
             Some(What::Writes(_)) => "pipe-w",
             Some(What::Counter(_)) => "eventfd",
             Some(What::Timer(_)) => "timerfd",
+            Some(What::Inotify(_)) => "inotify",
+            Some(What::Pidfd(_)) => "pidfd",
             Some(What::Event(_)) => "evdev",
             Some(What::Epoll(_)) => "epoll",
             Some(What::PtyMaster(_) | What::PtySlave(_)) => "pty",
@@ -4085,12 +4969,38 @@ fn epoll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
     let Some(open) = p.file(epfd) else { return signals::done(frame, -EBADF) };
     let What::Epoll(epoll) = &open.what else { return signals::done(frame, -EINVAL) };
     let now = TICKS.load(Ordering::Relaxed);
-    let masked = nr == EPOLL_PWAIT && f.r8 != 0;
+    let masked = (nr == EPOLL_PWAIT || nr == EPOLL_PWAIT2) && f.r8 != 0;
     let until = match p.poll_until {
         Some(until) => until,
         None => {
-            let ms = f.r10 as i32;
-            let until = (ms >= 0).then(|| now + (ms as u64 * 1_000_000).div_ceil(NS_PER_TICK));
+            let until = if nr == EPOLL_PWAIT2 {
+                // C3: a timespec (none: no limit), read only this first time.
+                match f.r10 {
+                    0 => None,
+                    at => {
+                        let mut ts = [0u8; 16];
+                        if !copy_from_user(at, &mut ts) {
+                            return signals::done(frame, -EFAULT);
+                        }
+                        let (s, ns) = (
+                            i64::from_le_bytes(ts[..8].try_into().unwrap()),
+                            i64::from_le_bytes(ts[8..].try_into().unwrap()),
+                        );
+                        if s < 0 || !(0..1_000_000_000).contains(&ns) {
+                            return signals::done(frame, -EINVAL);
+                        }
+                        Some(
+                            now + (s as u64)
+                                .saturating_mul(1_000_000_000)
+                                .saturating_add(ns as u64)
+                                .div_ceil(NS_PER_TICK),
+                        )
+                    }
+                }
+            } else {
+                let ms = f.r10 as i32;
+                (ms >= 0).then(|| now + (ms as u64 * 1_000_000).div_ceil(NS_PER_TICK))
+            };
             if masked {
                 if f.r9 != 8 {
                     return signals::done(frame, -EINVAL);
@@ -4147,12 +5057,14 @@ fn epoll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
     let mut until = until;
     for &(fd, _, _) in &items {
         match p.what(fd) {
-            Some(What::Reads(pipe) | What::Writes(pipe)) => pipe.borrow_mut().wait(id),
+            Some(What::Reads(pipe) | What::Writes(pipe) | What::Fifo(pipe)) => pipe.borrow_mut().wait(id),
             Some(What::Socket(socket)) => sockets::register_poll(socket, id),
             Some(What::Event(n)) => input::wait(*n, id),
             Some(What::Framebuffer) => crate::consoles::wait(id), // ampliacion.md, B1
             Some(What::PtyMaster(t) | What::PtySlave(t)) => t.borrow_mut().wait(id),
             Some(What::Counter(c)) => c.borrow_mut().wait(id),
+            Some(What::Inotify(n)) => crate::inotify::wait(n, id),
+            Some(What::Pidfd(pid)) => crate::pidfd::wait(*pid, id),
             Some(What::Timer(t)) => {
                 let mut t = t.borrow_mut();
                 t.wait(id);
@@ -4302,8 +5214,8 @@ fn recv_one(
             && n >= 0
         {
             if h.name != 0 {
-                let (ip, port) = got.from.unwrap_or(([0; 4], 0));
-                let addr = sockets::inet_sockaddr(ip, port);
+                let (ip, port) = got.from.unwrap_or(([0; 16], 0));
+                let addr = sockets::name_of(socket, ip, port);
                 let k = (h.name_len as usize).min(addr.len());
                 copy_to_user(h.name, &addr[..k]);
                 copy_to_user(msghdr + 8, &(addr.len() as u32).to_le_bytes());
@@ -4357,20 +5269,22 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
         // with O_NONBLOCK if it is set.
         3 => {
             let mode = match &open.what {
-                What::Input(_) | What::Reads(_) => 0,
+                What::Input(_) | What::Reads(_) | What::Inotify(_) => 0,
                 What::Disk { access, .. } => 0o100000 | *access as i64,
                 What::Null(access) => (*access as i64) | 0o100000,
                 What::Socket(_)
                 | What::Framebuffer
+                | What::Pidfd(_)
+                | What::Fifo(_)
                 | What::Counter(_)
                 | What::Random
-                | What::Sound
+                | What::Sound(_)
                 | What::Proposals(_)
                 | What::PtyMaster(_)
                 | What::PtySlave(_) => {
                     2 // O_RDWR
                 }
-                What::Login | What::Passwd => 1, // O_WRONLY
+                What::Login | What::Passwd | What::First => 1, // O_WRONLY
                 What::Netlink(_) => 2,
                 What::Event(_) | What::Timer(_) | What::Made(..) | What::MadeFolder(_) | What::Epoll(_) => 0,
                 What::Output(_) | What::Writes(_) => 1,
@@ -4588,7 +5502,7 @@ fn realtime(clock: u64) -> bool {
 }
 
 /// The wall clock now, in nanoseconds since 1970.
-fn realtime_ns() -> u64 {
+pub(crate) fn realtime_ns() -> u64 {
     realtime_base_ns() + now_ns()
 }
 
@@ -4642,6 +5556,9 @@ fn itimer_set(pid: u64, which: u64, new: u64, old: u64) -> i64 {
 }
 
 fn clock(clock: u64, at: u64, resolution: bool) -> i64 {
+    if clock == 2 || clock == 3 || (clock as i64) < 0 {
+        return cpu_clock(clock, at, resolution);
+    }
     if clock > 11 {
         return -EINVAL;
     }
@@ -4653,6 +5570,171 @@ fn clock(clock: u64, at: u64, resolution: bool) -> i64 {
         now_ns()
     };
     if at != 0 && !copy_to_user(at, &timespec(ns / 1_000_000_000, ns % 1_000_000_000)) { -EFAULT } else { 0 }
+}
+
+/// C2: a CPU clock (until C2 they said the time since boot): the process's (2), the thread's (3),
+/// or another's, as glibc's clock_getcpuclockid and pthread_getcpuclockid make them (negative:
+/// the pid or tid, inverted, from bit 3; bit 2 a thread's; bits 0 and 1 what is counted: 0 ring 3
+/// and the kernel, 1 ring 3 only, 2 all of it). A thread's only of the caller's own process, as on
+/// Linux. Counted in timer ticks (`Task::charge`): its resolution is one.
+#[inline(never)]
+fn cpu_clock(clock: u64, at: u64, resolution: bool) -> i64 {
+    let Some(me) = sched::linux_task() else { return -EINVAL };
+    let (whose, thread, which) = match clock {
+        2 => (0, false, 2),
+        3 => (0, true, 2),
+        c => (!(c as i64 >> 3) as u64, c & 4 != 0, c & 3),
+    };
+    if which == 3 {
+        return -EINVAL;
+    }
+    let (user, system) = if whose == 0 || (thread && whose == sched::current_task().0) || (!thread && whose == me.pid) {
+        if thread { me.thread_cpu } else { (me.cpu.user, me.cpu.system) }
+    } else {
+        let pid = me.pid;
+        match sched::linux_of(whose) {
+            Some(t) if thread && t.pid == pid => t.thread_cpu,
+            Some(t) if !thread && t.pid == whose => (t.cpu.user, t.cpu.system),
+            _ => return -EINVAL,
+        }
+    };
+    let ticks = if which == 1 { user } else { user + system };
+    let ns = if resolution { NS_PER_TICK } else { ticks * NS_PER_TICK };
+    if at != 0 && !copy_to_user(at, &timespec(ns / 1_000_000_000, ns % 1_000_000_000)) { -EFAULT } else { 0 }
+}
+
+/// Clock ticks of times and /proc/<pid>/stat (USER_HZ, 100 a second), from timer ticks.
+pub fn user_hz(ticks: u64) -> u64 {
+    ticks * NS_PER_TICK / 10_000_000
+}
+
+/// times (C2): the process's CPU time and its reaped children's, in clock ticks; and the clock
+/// ticks since boot, a point in the past as Linux says.
+fn times(p: &mut Task, at: u64) -> i64 {
+    let c = p.cpu;
+    let mut tms = [0u8; 32];
+    for (i, v) in [c.user, c.system, c.children_user, c.children_system].into_iter().enumerate() {
+        tms[i * 8..i * 8 + 8].copy_from_slice(&user_hz(v).to_le_bytes());
+    }
+    if at != 0 && !copy_to_user(at, &tms) {
+        return -EFAULT;
+    }
+    (now_ns() / 10_000_000) as i64
+}
+
+/// A struct rusage with CPU times (in timer ticks) and ru_maxrss (KiB): what Hélix counts. The
+/// rest (page faults, blocks, switches) it does not count: zero.
+pub fn rusage(user: u64, system: u64, max_kib: u64) -> [u8; 144] {
+    let mut r = [0u8; 144];
+    for (at, ticks) in [(0, user), (16, system)] {
+        let us = ticks * NS_PER_TICK / 1000;
+        r[at..at + 8].copy_from_slice(&(us / 1_000_000).to_le_bytes());
+        r[at + 8..at + 16].copy_from_slice(&(us % 1_000_000).to_le_bytes());
+    }
+    r[32..40].copy_from_slice(&max_kib.to_le_bytes());
+    r
+}
+
+/// getrusage (C2): of the process (RUSAGE_SELF), of its reaped children (RUSAGE_CHILDREN), or of
+/// the thread (RUSAGE_THREAD).
+fn getrusage(p: &mut Task, who: u64, at: u64) -> i64 {
+    let r = match who as i64 {
+        0 => {
+            let kib = p.max_kib();
+            rusage(p.cpu.user, p.cpu.system, kib)
+        }
+        -1 => rusage(p.cpu.children_user, p.cpu.children_system, p.cpu.children_max_kib),
+        1 => {
+            let kib = p.max_kib();
+            rusage(p.thread_cpu.0, p.thread_cpu.1, kib)
+        }
+        _ => return -EINVAL,
+    };
+    if copy_to_user(at, &r) { 0 } else { -EFAULT }
+}
+
+const CAPABILITY_V1: u32 = 0x1998_0330;
+const CAPABILITY_V2: u32 = 0x2007_1026;
+const CAPABILITY_V3: u32 = 0x2008_0522;
+
+/// The header of capget and capset: (version's 32-bit words, pid), or the error, as Linux's
+/// cap_validate_magic: an unknown version gets the one it knows written in it (V3).
+fn capability_header(hdr: u64) -> Result<(usize, i32), i64> {
+    let mut h = [0u8; 8];
+    if !copy_from_user(hdr, &mut h) {
+        return Err(-EFAULT);
+    }
+    let words = match u32::from_le_bytes(h[..4].try_into().unwrap()) {
+        CAPABILITY_V1 => 1,
+        CAPABILITY_V2 | CAPABILITY_V3 => 2,
+        _ => {
+            if !copy_to_user(hdr, &CAPABILITY_V3.to_le_bytes()) {
+                return Err(-EFAULT);
+            }
+            return Err(-EINVAL);
+        }
+    };
+    Ok((words, i32::from_le_bytes(h[4..].try_into().unwrap())))
+}
+
+/// capget (C2): no process of Hélix has a capability (U1: there is no root, and nobody gets a
+/// root's rights), so every set of every process is empty. dbus-daemon asks.
+fn capget(p: &Task, hdr: u64, data: u64) -> i64 {
+    let (words, pid) = match capability_header(hdr) {
+        Ok(h) => h,
+        Err(e) if e == -EINVAL && data == 0 => return 0,
+        Err(e) => return e,
+    };
+    if data == 0 {
+        return 0;
+    }
+    if pid < 0 {
+        return -EINVAL;
+    }
+    if pid != 0 && pid as u64 != p.pid && sched::linux_of(pid as u64).is_none() {
+        return -ESRCH;
+    }
+    if copy_to_user(data, &vec![0u8; 12 * words]) { 0 } else { -EFAULT }
+}
+
+/// capset (C2): only of itself, and only to keep its sets empty: a capability it would gain is
+/// EPERM, as for anyone without them on Linux.
+fn capset(p: &Task, hdr: u64, data: u64) -> i64 {
+    let (words, pid) = match capability_header(hdr) {
+        Ok(h) => h,
+        Err(e) => return e,
+    };
+    if pid != 0 && pid as u64 != p.pid {
+        return -EPERM;
+    }
+    let mut sets = vec![0u8; 12 * words];
+    if !copy_from_user(data, &mut sets) {
+        return -EFAULT;
+    }
+    if sets.iter().any(|&b| b != 0) { -EPERM } else { 0 }
+}
+
+/// C2: the name of an extended attribute (and setxattr's flags), as Linux looks at them before
+/// the file: empty or longer than 255 bytes, ERANGE.
+fn xattr_name(nr: u64, name: u64, flags: u64) -> Result<(), i64> {
+    if matches!(nr, SETXATTR | LSETXATTR | FSETXATTR) && flags & !3 != 0 {
+        return Err(-EINVAL);
+    }
+    if matches!(nr, LISTXATTR | LLISTXATTR | FLISTXATTR) {
+        return Ok(());
+    }
+    match path(name) {
+        Ok(n) if !n.is_empty() && n.len() <= 255 => Ok(()),
+        Err(e) if e != -ENAMETOOLONG => Err(e),
+        _ => Err(-ERANGE),
+    }
+}
+
+/// C2: what an extended attribute call on a file that is there gives. Hélix's file systems have
+/// none, as Linux's vfat: a list of them is empty, and getting, setting or removing one is
+/// EOPNOTSUPP (Wine keeps DOS attributes without them; Python's shutil copies none).
+fn no_xattrs(nr: u64) -> i64 {
+    if matches!(nr, LISTXATTR | LLISTXATTR | FLISTXATTR) { 0 } else { -EOPNOTSUPP }
 }
 
 /// statx (hito N13): what stat says, in statx's form. The struct stat is made first where the
@@ -4994,7 +6076,7 @@ fn set_prot(p: &mut Task, start: u64, end: u64, prot: u64) {
         .regions
         .iter()
         .filter(|&&(s, e, _)| s < end && e > start)
-        .map(|&(s, e, old)| (s.max(start), e.min(end), old & (FROM_LAYER | ANONYMOUS)))
+        .map(|&(s, e, old)| (s.max(start), e.min(end), old & (FROM_LAYER | ANONYMOUS | MAPS_FILE | SHM)))
         .collect();
     for (s, e, kept) in inside {
         forget(p, s, e);
@@ -5013,8 +6095,9 @@ pub fn demand(at: u64, write: bool) -> bool {
     let Some(p) = sched::linux_task() else { return false };
     let page = at & !(PAGE - 1);
     let root = sched::current_root();
-    if memory::page(root, page).is_some() {
-        return false;
+    if let Some((_, flags)) = memory::page(root, page) {
+        // K3: the kernel writes to a page fork shares (copy_user): a frame of its own first.
+        return write && flags & memory::COPY_ON_WRITE != 0 && memory::break_cow(root, page);
     }
     match region_prot(p, page) {
         Some(prot) if prot & (PROT_READ | PROT_WRITE | PROT_EXEC) != 0 && (!write || prot & PROT_WRITE != 0) => {
@@ -5028,6 +6111,17 @@ pub fn demand(at: u64, write: bool) -> bool {
 /// A page fault of the running task at `address` (`error` as the CPU gave it): a Linux task's
 /// page that is not there yet but may be (`demand`). Whether it goes on.
 pub fn fault(address: u64, error: u64) -> bool {
+    // Mejora 13: two threads of a process can fault on the same page at once, on two CPUs. The
+    // first makes it (a fresh page, the stack growing, W^X's alternation) and the second finds it
+    // made: if the page now lets what the access wanted, the instruction runs again.
+    if allows_now(address, error) {
+        crate::arch::invlpg(address);
+        return true;
+    }
+    // K3: a write to a page fork shares: a frame of its own now.
+    if error & 3 == 3 && memory::break_cow(sched::current_root(), address & !(PAGE - 1)) {
+        return true;
+    }
     if error & 1 != 0 {
         return alternate(address, error); // the page is there: only one that may alternate goes on
     }
@@ -5038,6 +6132,16 @@ pub fn fault(address: u64, error: u64) -> bool {
         return false; // running what is not code
     }
     demand(address, error & 2 != 0)
+}
+
+/// Whether the running task's page at `address` lets now what a fault with `error` wanted: to
+/// read, to write (bit 1) or to run (bit 4), from ring 3.
+fn allows_now(address: u64, error: u64) -> bool {
+    if address >= USER_END {
+        return false;
+    }
+    let Some((_, flags)) = memory::lookup(sched::current_root(), address) else { return false };
+    flags & USER != 0 && (error & 2 == 0 || flags & WRITABLE != 0) && (error & 0x10 == 0 || flags & NO_EXECUTE == 0)
 }
 
 /// Page-aligned [start, end) of a call's address and length, inside the task's half.
@@ -5095,7 +6199,7 @@ fn map_framebuffer(p: &mut Task, hint: u64, len: u64, prot: u64, flags: u64, off
         Ok(start) => start,
         Err(e) => return Step::Done(e),
     };
-    let r = reserve(p, start, len, prot);
+    let r = reserve(p, start, len, prot | MAPS_FILE);
     if r < 0 {
         return Step::Done(r);
     }
@@ -5205,7 +6309,7 @@ fn map_file(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, f
                 Err(e) => return Step::Done(e),
             };
             if prot == 0 {
-                return Step::Done(reserve(p, start, len, 0));
+                return Step::Done(reserve(p, start, len, MAPS_FILE));
             }
             Fill { start, size: len.div_ceil(PAGE) * PAGE, offset }
         }
@@ -5315,7 +6419,7 @@ fn map_kept(p: &mut Task, fill: Fill, prot: u64, inode: u64, first: u64, in_file
     // V1: a file of the data volume is not on the sealed disk either; A1: unless approved.
     let mark = if inode >= LAYER_INODES && p.approved_map != Some(inode) { FROM_LAYER } else { 0 };
     p.approved_map = None;
-    p.regions.push((fill.start, fill.start + fill.size, prot | mark));
+    p.regions.push((fill.start, fill.start + fill.size, prot | mark | MAPS_FILE));
     fill.start as i64
 }
 
@@ -5324,6 +6428,42 @@ fn map_kept(p: &mut Task, fill: Fill, prot: u64, inode: u64, first: u64, in_file
 const FROM_LAYER: u64 = 1 << 32;
 /// In a region's protection: anonymous private memory, which madvise can give back (hito N13).
 const ANONYMOUS: u64 = 1 << 33;
+/// In a region's protection (C2): a mapping of a file, or of the framebuffer, whose pages were
+/// all mapped by mmap: mremap moves it, but cannot make it larger (nothing would fill the rest).
+const MAPS_FILE: u64 = 1 << 34;
+/// In a region's protection (M2): a System V shared memory segment attached (shmat): shmdt finds
+/// it where it was attached, so mremap does not move it.
+const SHM: u64 = 1 << 35;
+
+/// M2: `frames` (a segment's, each held once more here) mapped at a place as shmat asks: `hint`
+/// (0: where mmap would put it), MAP_FIXED or MAP_FIXED_NOREPLACE in `flags`; read-only or not.
+/// Where, or the error.
+pub(crate) fn attach_frames(p: &mut Task, hint: u64, flags: u64, frames: &[u64], read_only: bool) -> Result<u64, i64> {
+    let len = frames.len() as u64 * PAGE;
+    let start = place(p, hint, len, flags)?;
+    let prot = if read_only { PROT_READ } else { PROT_READ | PROT_WRITE };
+    let root = sched::current_root();
+    for (i, &frame) in frames.iter().enumerate() {
+        memory::hold(frame);
+        memory::map(root, start + i as u64 * PAGE, frame, page_flags(prot) | memory::SHARED);
+    }
+    p.regions.push((start, start + len, prot | MAPS_FILE | SHM));
+    Ok(start)
+}
+
+/// M2: the segment attached at `start`, `pages` long, goes from the task's memory (shmdt).
+pub(crate) fn detach_frames(p: &mut Task, start: u64, pages: u64) {
+    let root = sched::current_root();
+    let end = start + pages * PAGE;
+    for a in memory::mapped_in(root, start, end) {
+        release(root, a);
+    }
+    forget(p, start, end);
+}
+
+/// M2: MAP_FIXED and MAP_FIXED_NOREPLACE, for shmat.
+pub(crate) const PLACE_FIXED: u64 = MAP_FIXED;
+pub(crate) const PLACE_NOREPLACE: u64 = MAP_FIXED_NOREPLACE;
 
 /// mmap of a file of the writable layer (hito N9): the server says where its pages are, made
 /// if missing (PAGES), and a shared mapping maps those very pages, so that what one process
@@ -5393,7 +6533,7 @@ fn map_pages(p: &mut Task, fill: Fill, prot: u64, shared: bool, server: u64, pag
     }
     // A1: from a file the person approved, it may become code later (mprotect).
     let mark = if p.approved_map.take().is_some() { 0 } else { FROM_LAYER };
-    p.regions.push((fill.start, fill.start + fill.size, prot | mark));
+    p.regions.push((fill.start, fill.start + fill.size, prot | mark | MAPS_FILE));
     fill.start as i64
 }
 
@@ -5441,8 +6581,16 @@ fn mprotect(p: &mut Task, at: u64, len: u64, prot: u64) -> i64 {
                 unsafe { core::ptr::copy_nonoverlapping(memory::virt(frame), memory::virt(copy), PAGE as usize) };
                 memory::remap(root, a, copy, flags);
                 if old & memory::SHARED != 0 {
-                    memory::let_go(frame); // a kept page of a file: this task holds it no more
+                    // A kept page of a file: this task holds it no more (once no CPU of it can
+                    // reach it, mejora 13).
+                    memory::let_go_unmapped(root, frame);
                 }
+            }
+            // K3: a page fork shares stays read-only while it is shared: writable means copy on
+            // write.
+            Some((frame, old)) if old & memory::PRIVATE != 0 => {
+                let cow = if prot & PROT_WRITE != 0 { memory::COPY_ON_WRITE } else { 0 };
+                memory::remap(root, a, frame, (flags & !WRITABLE) | memory::SHARED | memory::PRIVATE | cow);
             }
             Some((frame, old)) => {
                 memory::remap(root, a, frame, flags | (old & (BORROWED | memory::SHARED)));
@@ -5487,6 +6635,194 @@ fn munmap(p: &mut Task, at: u64, len: u64) -> i64 {
         release(root, a);
     }
     forget(p, start, end);
+    0
+}
+
+const MREMAP_MAYMOVE: u64 = 1;
+const MREMAP_FIXED: u64 = 2;
+const MREMAP_DONTUNMAP: u64 = 4;
+
+/// The region mmap gave that `at` is in, as one of Linux's VMAs: with the regions next to it that
+/// have the same protection and marks (mprotect splits regions where Linux splits VMAs, and
+/// putting a protection back joins them, as Linux merges).
+fn vma_at(p: &Task, at: u64) -> Option<(u64, u64, u64)> {
+    let &(mut start, mut end, prot) = p.regions.iter().find(|&&(s, e, _)| (s..e).contains(&at))?;
+    loop {
+        if let Some(&(s, _, _)) = p.regions.iter().find(|&&(_, e, q)| e == start && q == prot) {
+            start = s;
+        } else if let Some(&(_, e, _)) = p.regions.iter().find(|&&(s, _, q)| s == end && q == prot) {
+            end = e;
+        } else {
+            return Some((start, end, prot));
+        }
+    }
+}
+
+/// Whether [start, end) is nobody's: no region, no page (a program's segment), not the stack's
+/// place nor the break's.
+fn nobody_has(p: &Task, root: u64, start: u64, end: u64) -> bool {
+    end <= USER_END
+        && !(end > STACK_GUARD && start < STACK_TOP)
+        && !(end > p.brk_start && start < p.brk_start + BRK_MAX)
+        && !overlaps(p, start, end)
+        && memory::mapped_in(root, start, end).is_empty()
+}
+
+/// mremap (C2), as Linux 6.8's: a region mmap gave made smaller (its end unmapped), larger (in
+/// place if nothing is after it; elsewhere with MREMAP_MAYMOVE), or moved (MREMAP_FIXED to a
+/// place; MREMAP_DONTUNMAP leaves the old place mapped, and empty). Its pages go with it, their
+/// frames and not copies (`memory::move_page`): what glibc's and musl's realloc of a large block
+/// does. Only anonymous memory grows: a file's mapping has all its pages from mmap, and nothing
+/// would fill the rest (ENOMEM, as when Linux cannot grow one); the framebuffer's mapping stays
+/// where the consoles know it (EINVAL). The program's segments, its break and its stack are not
+/// regions of mmap here (EFAULT). With an old size of 0, Linux copies a shared mapping: not here
+/// (EINVAL, as Linux for a private one).
+fn mremap(p: &mut Task, old: u64, old_len: u64, new_len: u64, flags: u64, new_at: u64) -> i64 {
+    if flags & !(MREMAP_MAYMOVE | MREMAP_FIXED | MREMAP_DONTUNMAP) != 0 || !old.is_multiple_of(PAGE) {
+        return -EINVAL;
+    }
+    if flags & (MREMAP_FIXED | MREMAP_DONTUNMAP) != 0 && flags & MREMAP_MAYMOVE == 0 {
+        return -EINVAL;
+    }
+    let round = |n: u64| n.checked_add(PAGE - 1).map(|n| n & !(PAGE - 1));
+    let (Some(old_size), Some(new_size)) = (round(old_len), round(new_len)) else { return -EINVAL };
+    if old_size == 0 || new_size == 0 || old.checked_add(new_size).is_none_or(|e| e > USER_END) {
+        return -EINVAL;
+    }
+    if flags & MREMAP_DONTUNMAP != 0 && old_size != new_size {
+        return -EINVAL;
+    }
+    let root = sched::current_root();
+    // The framebuffer's pages are borrowed and not shared (map_framebuffer).
+    let framebuffer = |root: u64, s: u64, e: u64| {
+        memory::mapped_in(root, s, e)
+            .into_iter()
+            .any(|a| memory::page(root, a).is_some_and(|(_, f)| f & memory::BORROWED != 0 && f & memory::SHARED == 0))
+    };
+    if old.checked_add(old_size).is_some_and(|e| e <= USER_END) && framebuffer(root, old, old + old_size) {
+        return -EINVAL;
+    }
+    // M2: a System V segment stays where shmat put it (shmdt finds it there).
+    if vma_at(p, old).is_some_and(|(_, _, prot)| prot & SHM != 0) {
+        return -EINVAL;
+    }
+    if flags & (MREMAP_FIXED | MREMAP_DONTUNMAP) == 0 {
+        // Smaller, or the same: always, as munmap of the end.
+        if old_size >= new_size {
+            if old_size > new_size {
+                let r = munmap(p, old + new_size, old_size - new_size);
+                if r < 0 {
+                    return r;
+                }
+            }
+            return old as i64;
+        }
+        let Some((_, end, prot)) = vma_at(p, old) else { return -EFAULT };
+        if old + old_size > end {
+            return -EFAULT;
+        }
+        if prot & MAPS_FILE != 0 {
+            return -ENOMEM;
+        }
+        // At the region's end, with nobody after it: it grows where it is.
+        if old + old_size == end && nobody_has(p, root, end, old + new_size) {
+            p.regions.push((end, old + new_size, prot));
+            return old as i64;
+        }
+        if flags & MREMAP_MAYMOVE == 0 {
+            return -ENOMEM;
+        }
+        let to = match place(p, 0, new_size, 0) {
+            Ok(to) => to,
+            Err(e) => return e,
+        };
+        move_region(p, root, (old, old_size), (to, new_size), prot, false);
+        return to as i64;
+    }
+    // Linux's mremap_to: the new place freed (MREMAP_FIXED), the end that goes unmapped, then the
+    // move.
+    let fixed = flags & MREMAP_FIXED != 0;
+    if fixed {
+        if !new_at.is_multiple_of(PAGE) || new_at.checked_add(new_size).is_none_or(|e| e > USER_END) {
+            return -EINVAL;
+        }
+        if old + old_size > new_at && new_at + new_size > old {
+            return -EINVAL;
+        }
+        if let Err(e) = place(p, new_at, new_size, MAP_FIXED) {
+            return e;
+        }
+    }
+    let mut old_size = old_size;
+    if old_size > new_size {
+        let r = munmap(p, old + new_size, old_size - new_size);
+        if r < 0 {
+            return r;
+        }
+        old_size = new_size;
+    }
+    let Some((_, end, prot)) = vma_at(p, old) else { return -EFAULT };
+    if old + old_size > end {
+        return -EFAULT;
+    }
+    if new_size > old_size && prot & MAPS_FILE != 0 {
+        return -ENOMEM;
+    }
+    let keep = flags & MREMAP_DONTUNMAP != 0;
+    if keep && prot & MAPS_FILE != 0 {
+        return -EINVAL; // its old place would have no pages, and nothing to fill them
+    }
+    let to = if fixed {
+        new_at
+    } else {
+        match place(p, 0, new_size, 0) {
+            Ok(to) => to,
+            Err(e) => return e,
+        }
+    };
+    move_region(p, root, (old, old_size), (to, new_size), prot, keep);
+    to as i64
+}
+
+/// The pages of [from, from + size) go to `to` (`memory::move_page`), and the region is there
+/// from now on, `new_size` long (the rest a fresh anonymous part); the old place stays a region,
+/// without its pages, if `keep` (MREMAP_DONTUNMAP).
+fn move_region(p: &mut Task, root: u64, (from, size): (u64, u64), (to, new_size): (u64, u64), prot: u64, keep: bool) {
+    for a in memory::mapped_in(root, from, from + size) {
+        memory::move_page(root, a, to + (a - from));
+    }
+    if !keep {
+        forget(p, from, from + size);
+    }
+    p.regions.push((to, to + new_size, prot));
+}
+
+/// msync (C2): nothing to write back. A shared mapping of a file of the writable layer maps the
+/// server's own pages (hito N9), which every reader of the file sees at once, and the rest is
+/// private; what reaches a disk goes with fsync (mejora 7). It checks what Linux checks: its
+/// flags, the alignment, and that all of [at, at + len) is the task's (ENOMEM).
+fn msync(p: &mut Task, at: u64, len: u64, flags: u64) -> i64 {
+    const MS_ASYNC: u64 = 1;
+    const MS_INVALIDATE: u64 = 2;
+    const MS_SYNC: u64 = 4;
+    if flags & !(MS_ASYNC | MS_INVALIDATE | MS_SYNC) != 0 || !at.is_multiple_of(PAGE) {
+        return -EINVAL;
+    }
+    if flags & MS_ASYNC != 0 && flags & MS_SYNC != 0 {
+        return -EINVAL;
+    }
+    if len == 0 {
+        return 0;
+    }
+    let Some((start, end)) = span(at, len) else { return -ENOMEM };
+    let root = sched::current_root();
+    for (s, e) in uncovered(p, start, end) {
+        for a in (s..e).step_by(PAGE as usize) {
+            if !(STACK_LOWEST..STACK_TOP).contains(&a) && memory::page(root, a).is_none() {
+                return -ENOMEM;
+            }
+        }
+    }
     0
 }
 

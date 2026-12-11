@@ -53,6 +53,27 @@ TRACE=1 ONLY=N10 RUNS=1 bash kernel/run.sh      # lo mismo, y el núcleo escribe
 ONLY=N12 RUNS=0 bash kernel/run.sh              # solo el arranque de N12 (kernel/n12.sh): Hélix y luego Linux, con la misma entrada
 ONLY=N13 RUNS=0 N13_HELIX_ONLY=1 bash kernel/run.sh   # solo el arranque del escritorio (kernel/n13.sh), y sin el de Linux
 ONLY=N15 RUNS=0 bash kernel/run.sh              # solo el arranque de la red (kernel/n15.sh): Hélix y luego Linux, con la misma red y los mismos programas
+bash kernel/linux-yardstick.sh                  # el Linux de la vara de medir (Ubuntu 6.8.0-155) en el volumen helix-os-work, donde os/os.sh nunca corrió (el Mac)
+# N14 (docs/nucleo.md), Hélix sin Linux debajo: la imagen que arranca una persona es out/helix.img (IMAGE=1)
+IMAGE=1 ONLY=N14 RUNS=0 bash kernel/run.sh      # kernel/n14.sh: tres arranques de la imagen; el primero aprende y lo guarda, los otros dos vigilan con ello (N14.4, N14.5) y apagan (N14.8)
+ONLY=N141 RUNS=0 bash kernel/run.sh             # kernel/n141.py (N14.1): la imagen leída desde el anfitrión, sin arrancarla: sin núcleo Linux, sin cuenta con contraseña, sin fichero de prueba. Dos veces seguidas: la segunda dice si salió igual byte a byte
+NIC=rtl8139 ONLY=N15 RUNS=0 bash kernel/run.sh  # N16, D4: la prueba de la red con la RTL8139 de QEMU, cuyo driver es el 8139cp.ko de Ubuntu con linuxkpi
+ONLY=N16 RUNS=0 bash kernel/run.sh              # kernel/n16.sh (N16): el 8139cp.ko de Ubuntu, sin tocar, con linuxkpi y la RTL8139 de QEMU (descarga linux-modules, 39 MB, con su SHA-256)
+(cd kernel && cargo test -q -p linuxkpi)         # N16: el cargador de módulos y los formatos de printk; LINUXKPI_KO=ruta/8139cp.ko lo prueba también con el de verdad
+ONLY=N17 RUNS=0 bash kernel/run.sh              # kernel/n17.sh (N17): el netkvm.sys de virtio-win, sin tocar, con ndiskpi y la virtio-net de QEMU (baja el MSI de virtio-win, 4,9 MB, con su SHA-256)
+NIC=netkvm ONLY=N15 RUNS=0 bash kernel/run.sh   # N17, W4: la prueba de la red con la virtio-net de Hélix llevada por NetKVM
+(cd kernel && cargo test -q -p ndiskpi)          # N17: el cargador de PE, _vsnprintf y las estructuras de NDIS 6 contra los tamaños que escribe NetKVM; NDISKPI_SYS=ruta/netkvm.sys lo prueba también con el de verdad
+ONLY=N18 RUNS=0 bash kernel/run.sh              # kernel/n18.sh (N18): la RTL8139 con 8139cp.ko y la virtio-net con NetKVM a la vez, wget y curl.exe por ellas, y el arranque con 8139cp.ko cambiado (baja el zip de curl.se con su SHA-256)
+docker run --rm -v "$(pwd)/kernel/out:/o" -v "$(pwd)/kernel:/k:ro" -v "$(pwd)/lab/wine:/l:ro" helix-wine-ref bash /l/n18.sh   # N18: qué abre Wine al correr curl.exe (kernel/n18-files.txt), con inotify
+bash kernel/n19-host.sh                         # N19: tres versiones (la 3 con la pantalla rota), el disco instalado con la 1, y los arranques: actualizar a la 2, las negativas, la 3 a A y la vuelta atrás sola (N19_REUSE=1 no vuelve a construir)
+(cd kernel && cargo test -q -p helix-install)   # I1 y N19: también el estado de las ranuras (slots-protocol.rs) y helix-update (update.rs)
+bash kernel/lint.sh                             # el lazo rápido: cada crate del núcleo compilado y pasado por clippy para su target, nativo, en segundos (no arranca nada)
+(cd kernel && cargo test -q -p helix-sign)      # N20: RSA, DER, PEM, la db de EFI y el núcleo firmado, contra lo que firmó openssl
+HELIX_KEYS=~/.helix-keys bash kernel/run.sh     # N20: con las claves de la persona (os/keys.sh, fuera del repositorio): las públicas en el disco sellado, y el cargador y el núcleo firmados (kernel/sign.sh)
+bash kernel/n20-host.sh                         # N20: claves de prueba (os/keys.sh en ~/.helix-n20-keys, de nadie), las versiones 1 y 2 firmadas en out/n20, y los arranques con Secure Boot: el firmware, las cuatro actualizaciones rechazadas, la 2 a B, un byte de /usr/bin/sort, los tres núcleos de B rechazados y N20.6 (N20_REUSE=1 no vuelve a construir)
+bash kernel/n21-host.sh                         # N21: con las versiones y las claves de N20: la 2 arranca bien, deja de hacerlo (un byte de helix-display en B) y vuelve sola a la 1; el núcleo de B rechazado; y con A rota también, el rescate escribe la 2 desde un disco firmado
+bash kernel/ndiskpi/layout.sh                    # N17: rehace ndiskpi/src/layout.rs (ndis6.h sobre las cabeceras de NT de mingw-w64, con clang); python3 kernel/ndiskpi/layout.py fetch rehace ndis6.h desde la documentación de Microsoft
+ONLY=N147 RUNS=0 bash kernel/run.sh             # kernel/n147.sh (N14.7): «Instalar Hélix» desde la sesión de la persona, y el disco instalado arrancando solo (hace la imagen él mismo)
 # la cuarta tanda (docs/ampliacion.md), cada pieza con su arranque: B1, L1, U2, R2, S2, C1, I1, H1 y F1 (con T1.3)
 ONLY=B1 RUNS=0 bash kernel/run.sh               # el arranque del sistema: la pantalla de entrada, y la consola detrás (Ctrl+Alt+F2)
 ONLY=F1 RUNS=0 bash kernel/run.sh               # F1.2, F1.3 y T1.3: dos arranques del sistema, ana entra y ui/test/session_check.py habla como ella con su serve.py (llave en /tmp/run-<uid>/key.json)
@@ -75,9 +96,20 @@ rustc --edition 2024 --test kernel/accounts-test.rs --out-dir target/accounts-te
 ONLY=D8 RUNS=0 bash kernel/run.sh               # D8, memorias USB (FAT32 y exFAT), en Hélix y en Linux, con QMP de persona
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W)/kernel/out:/out" -v "$(pwd -W)/kernel:/k:ro" helix-os-builder bash /k/d8-images.sh   # D8, las dos memorias
 rustc --edition 2024 --test kernel/helix-user/src/bin/fat/tests.rs -o target/fat-tests && target/fat-tests   # D8, el servidor fat sobre ellas
+bash kernel/e2-images.sh                        # E2: las memorias ext2, ext3 y ext4 (e2fsprogs; en el Mac, brew install e2fsprogs), en kernel/out/e2
+target/fat-tests e2_                            # E2: solo las pruebas de ext, tras compilar las de D8
+docker run --rm --platform linux/amd64 -v "$(pwd)/kernel/out:/out" -v "$(pwd)/kernel:/k:ro" helix-os-builder bash /k/e3-images.sh   # E3: las memorias NTFS (libntfs-3g desde Python, sin FUSE), en kernel/out/e3
+target/fat-tests e3_                            # E3: solo las pruebas de NTFS
+rustc --edition 2024 --test kernel/inotify-test.rs -o target/inotify-test && target/inotify-test   # I2, la lógica de inotify
 (cd kernel && cargo test -q -p helix-install)   # I1: GPT, CRC32, FAT32, el volumen de datos, PBKDF2
 (cd kernel && cargo test -q -p helix-get)       # A3: versiones y dependencias de Debian, índices, ar, tar, gzip, zstd y xz
 ONLY=A3 RUNS=0 bash kernel/run.sh               # A3: helix-get instala, con el espejo de prueba (kernel/a3-archive.sh) y QMP de persona
+ONLY=M14 RUNS=0 bash kernel/run.sh              # mejora 14 en QEMU (kernel/m14.sh): los discos internos solo leídos, el arranque desde el pendrive y el del PC
+bash kernel/real.sh stick                       # mejora 14: escribe el pendrive del PC (solo en un disco USB, con confirmación y permiso de administrador)
+bash kernel/real.sh judge                       # mejora 14: de vuelta en Windows, juzga lo que el PC guardó en el pendrive
+bash kernel/m13.sh                              # mejora 13 mientras se hace: el núcleo nuevo, con el disco y la partición de arranque de un kernel/run.sh anterior, un arranque con -smp 4 y otro con -smp 1 (nunca cuenta como pasada)
+ONLY=M13 SMP=4 bash kernel/m13.sh               # mejora 13: el disco, N8 cuatro veces y S2 a S4 (para buscar carreras entre CPUs; nunca cuenta como pasada)
+bash kernel/m13-linux.sh                        # mejora 13, S6: lo de S2 en el Linux de Ubuntu, con -smp 4, con el disco de un kernel/run.sh anterior (nunca cuenta como pasada)
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/src:ro" ubuntu:24.04 bash /src/kernel/n13-debs.sh > kernel/n13-debs.txt   # rehace la lista de paquetes de N13
 MSYS_NO_PATHCONV=1 python kernel/helixfs.py disk.img --tree out/   # la imagen helixfs (docs/helixfs.md) y su árbol; con --file DESTINO=ORIGEN, programas (N6)
 
@@ -100,10 +132,31 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     paquetes de x86 y ejecutan programas de x86.
   - Donde los comandos de arriba dicen `$(pwd -W)`, en el Mac es `$(pwd)`, y `MSYS_NO_PATHCONV`
     sobra.
+  - `windows-check` (N10) se compila para `x86_64-pc-windows-gnu`: en el Mac hace falta ese target
+    (`rustup target add x86_64-pc-windows-gnu`) y su enlazador, `brew install mingw-w64`. En Windows
+    los traía el propio Rust.
   - Lo que se compila en el anfitrión y se prueba en él tiene que compilar también en ARM: el código
     de x86 va tras `#[cfg(target_arch = "x86_64")]` (como `sha_ni` en `helix-user/src/sha256.rs`).
   - Una medida con tiempos (ciclos, segundos) hecha en el Mac no se compara con las del PC en el que
     se fijó su criterio.
+  - Desde aquí `archive.ubuntu.com` va muy lento o no contesta: `MIRROR=http://es.archive.ubuntu.com/ubuntu`
+    antes de `kernel/run.sh` (los mismos ficheros, y el SHA-256 se comprueba igual). Lo que una
+    actualización sacó del archivo se baja de Launchpad (`fetch_deb`).
+  - Una tanda larga corre con el Mac despierto (`caffeinate -i -s -w <pid de la tanda>`): el
+    2026-12-10 el Mac se durmió 16 minutos a mitad del segundo arranque de N14, la máquina emulada
+    se paró con él, y las esperas de `n14.py` (con el reloj del anfitrión) se acabaron: «Archivos
+    opens» falló sin que fuera de Hélix. `pmset -g log` dice cuándo durmió.
+  - El Linux de la vara de medir sale del volumen `helix-os-work` (`/work/root/boot` y
+    `/work/root/lib/modules`), que llena `os/os.sh`. En el Mac `os/os.sh` no se ha corrido: hasta el
+    2026-12-10 el volumen estaba vacío y ningún arranque comparaba con Linux (`linux-bench/boot.sh`
+    decía «not measured» y N4–N10, N12, N13 y N15 no tenían con qué comparar).
+    `bash kernel/linux-yardstick.sh` pone ahí el núcleo 6.8.0-155 de Ubuntu y sus módulos, de los dos
+    paquetes de N16 (`kernel/out/n16`, con su SHA-256), y nada más: `os/build.sh`, sin `apt-get` en
+    `/work/root`, sigue haciendo su base desde cero. Las medidas contra ese Linux no se comparan
+    con las del PC, cuyo volumen tenía el 6.8 de Ubuntu de entonces.
+  - `strace` no sirve en el Mac para un programa de x86 bajo Rosetta: cada llamada sale como
+    `syscall_0x…`. Para saber qué ficheros abre algo, inotify desde dentro del contenedor
+    (`lab/wine/opened.py`), que ve el núcleo de la máquina de Docker.
   - El laboratorio eBPF (`lab/lab.sh`) no se ha probado en el Mac. El kernel de Docker es ARM, y
     las llamadas al sistema de un programa x86 que corre con Rosetta le llegan ya traducidas a las
     de ARM.
@@ -141,11 +194,15 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     directamente desde `target/<triple>/release`, que cargo deja como enlace duro. Hay que
     copiarlo antes a otra carpeta (`kernel/run.sh` lo copia a `kernel/out/`).
   - Los registros de coma flotante y SSE son de la tarea, nunca del núcleo, que se compila
-    sin SSE. Una tarea los recibe la primera vez que los usa (#NM con CR0.TS,
-    `sched::fpu_first_use`); desde entonces `sched::switch` se los guarda y repone. Una
-    tarea que no los usa corre con ellos limpios, nunca con los de otra (LazyFP). El
-    ensamblador acepta instrucciones SSE en `asm!` aunque el target no las tenga
-    (`helix-user/src/bin/fpu.rs`).
+    sin SSE. Desde la mejora 13, `sched::switch_once` se los guarda cada vez que la tarea deja
+    una CPU y se los repone cada vez que la toma (no al primer uso: con varias CPUs, los de una
+    tarea podían seguir en la FPU de otra). CR0.TS no se pone nunca. Una tarea nueva empieza con
+    ellos como al arrancar, nunca con los de otra (LazyFP). Se guardan con XSAVEOPT si la CPU lo
+    tiene, y `arch::save_registers` marca en la cabecera las partes que quedan como al arrancar:
+    XRSTOR las deja así sin leerlas (en QEMU, XSAVE y XRSTOR cuestan unos 15 000 ciclos por cambio
+    de hilo, docs/nucleo.md, mejora 13). La recuperación pide siempre todas las partes: una que no
+    pidiera conservaría la del hilo anterior. El ensamblador acepta instrucciones SSE y AVX en
+    `asm!` aunque el target no las tenga (`helix-user/src/bin/fpu.rs`, `fpu-wide.rs`).
   - En la máquina emulada, cada llamada y cada retorno del camino de una interrupción o
     de una llamada al sistema cuestan una búsqueda en la caché de traducción de QEMU. Por
     eso los ayudantes pequeños de ese camino llevan `#[inline(always)]`, y el camino va
@@ -533,6 +590,124 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     enciende la persona (`network on`) o lo que recuerda `/home/.helix/network`. Lo que ven los
     programas (`/sys/class/net`, `/proc/net`, `/etc/resolv.conf`, `SIOCGIF*` y netlink) sale de lo
     último que dijo la pila (`net::state`, `netif.rs`), sin preguntarle: nada de eso espera.
+  - N18, dos tarjetas: `net.rs` lleva una lista de `Card` (cada una con su driver, su canal de
+    control y su cuenta de arranques); el driver de la segunda habla con `net` por su ranura 4, y la
+    pila (`helix-net`) elige la tarjeta de cada paquete por la subred de su destino. Lo que ven los
+    programas (R1: `/sys/class/net`, `netif.rs`) es solo la primera. Una prueba que necesite la
+    dirección de otra la pide con `net::config_on(i)`.
+  - N19, las dos ranuras: un disco instalado tiene la partición de arranque, Sistema A, Sistema B (las
+    dos del tipo del sistema; la primera es A) y Datos. El estado está en el sector 2 de la partición
+    de arranque (FAT32 no lo usa), con el formato de `kernel/slots-protocol.rs`, que incluyen el
+    cargador, el núcleo, el instalador y `helix-update`: un cambio ahí toca los cuatro. El núcleo de
+    cada ranura es `\HELIX\A\KERNEL` o `\HELIX\B\KERNEL`, ficheros enteros de 16 MiB hechos al
+    instalar en un solo tramo, que se reescriben en su sitio: no escribas la FAT desde Hélix.
+  - El cargador elige la ranura (gasta un intento o vuelve a la buena) con el Block I/O de UEFI sobre
+    su partición, y dice cuál en `BootInfo::slot`; sin estado, el núcleo que lleva dentro, como
+    antes. El núcleo es el tercer cliente del driver del disco del sistema (`block::layout_with`):
+    sus peticiones llevan `KERNEL_TAG` y van por el canal de informes, como las de `xhci` en la
+    mejora 14. Solo `slots.rs` las hace, y solo al estado, a los núcleos de las ranuras y a la
+    ranura que no está en uso.
+  - Arrancar bien (N19) es la pantalla de entrada (`helix-display`, `helix-session`, `helix-kiosk`)
+    y el sistema inmune vigilando, medio minuto seguido, antes de 10 minutos; si no, el núcleo
+    reinicia (`slots::watch_boot`). En el primer arranque de la máquina (nada aprendido guardado,
+    `learning::first_boot`) basta con que aprenda: solo empieza cuando entra una persona. Un cambio que retrase la pantalla de entrada en la máquina
+    emulada puede hacer que una versión buena vuelva atrás sola.
+  - `helix-update` es `helix-install` con otro nombre (un enlace en el disco): `--update N`. Lee el
+    disco N solo con la propuesta `update N` aprobada, y lo comprueba entero antes de escribir.
+  - N20, el arranque verificado: con Secure Boot activo (la variable `SecureBoot`), el cargador arranca
+    el núcleo de una ranura solo si lleva una firma de una clave RSA de la `db` del firmware
+    (`helix-sign`: ELF, firma y 16 bytes al final). Si no, va a la ranura buena (`last::REFUSED`). El
+    cargador no tiene clave propia. `helix-update` toma sus claves de `/etc/helix/keys` del disco
+    sellado; sin ellas, comprueba solo los SHA-256, como en N19. Las firmas las hace openssl (`kernel/sign.sh`,
+    `helix-install --sign-kernel`, `--make-update --sign`): el código de Hélix nunca lee una clave
+    privada. La única que hay en el repositorio es la de las pruebas (`helix-sign`, `rsa::testing`,
+    con la *feature* `test-signing`), que no es de nadie.
+  - N21, cada arranque cuenta y el rescate. El estado es el segundo formato (`HXSLOTS2`):
+    - Cada ranura tiene sus intentos. El cargador gasta uno por arranque, y `slots::watch_boot` se
+      los devuelve al arrancar bien, en todo arranque desde una ranura.
+    - Sin intentos en ninguna ranura, el cargador arranca su propio núcleo con `BootInfo::rescue`,
+      y `rescue.rs` corre `helix-install --rescue` desde `\HELIX\PROGRAMS` (lo copia el
+      instalador), solo si su SHA-256 es el de `HELIX_RESCUE_SHA256` (`run.sh`).
+    - En el rescate, el driver del disco sirve solo al núcleo (`partitions.rs`, un `LAYOUT` sin
+      más clientes), y `storage::system_device` dice cuál es el disco del sistema aunque no haya
+      volumen.
+    - Lo que decide el rescate (`helix-install/src/rescue.rs`, `sealed.rs`) se prueba en el
+      anfitrión. Cada núcleo lleva su sello detrás de `HELIX-SEAL-MARK1` (`seal.rs`, `SEAL_MARK`):
+      no quites `seal::mark()` de `main`, o el enlazador la tira.
+  - W1, PulseAudio: `helix-sound` habla también el protocolo nativo de PulseAudio por el mismo
+    socket (`helix-sound/src/pulse/`; una conexión que no empieza por `HSND` ni `HVOL` lo habla). En
+    la sesión, `helix-session` escucha en `$XDG_RUNTIME_DIR/pulse/native` y pasa cada cliente a una
+    conexión `sound` del gestor. Un cambio en lo que el servidor contesta se prueba contra
+    `connection/tests.rs`, que lee como `libpulse` 16.1.
+  - D3, interrupciones: el dispositivo `n` de PCI tiene el vector `0x50 + n` (`irq.rs`). Sus entradas en
+    la IDT van en `.text`, no en `.text.hot.0`. Un driver pide las suyas con `Interrupts::enable`
+    (`helix-user/src/irq.rs`); con MSI-X escribe él la entrada de la tabla. Espera con
+    `Interrupts::wait`: un tic como mucho, así que una interrupción que no llega no cuelga nada. Un
+    driver virtio solo quita `VIRTQ_AVAIL_F_NO_INTERRUPT` si el dispositivo aceptó el vector de la cola.
+  - G2, grabar: cada dirección del sonido es un `Pcm` de `sound.rs` (`PLAYBACK`, `CAPTURE`), y
+    `What::Sound` lleva la suya. Un driver solo tiene captura si dice `READY_IN` y comparte
+    `SHARED_PAGES_CAPTURE` páginas: `hda` no lo hace. Las etiquetas de las órdenes son de las dos
+    direcciones (`NEXT_TAG`), porque un `DONE` solo dice la suya.
+  - C2 (docs/ampliacion.md):
+    - El tiempo de CPU de una tarea de Linux son tics del temporizador. `sched::tick` apunta cada tic
+      al hilo que interrumpió, en el anillo 3 o en el núcleo (`Task::charge`), y `wait4` suma el
+      del hijo al padre. Los relojes de CPU de `clock_gettime` (2, 3 y los negativos) leen eso,
+      no el tiempo desde el arranque.
+    - Una región de `mmap` que mapea un fichero o el *framebuffer* lleva `MAPS_FILE`: `mremap` la
+      mueve, pero no la hace crecer.
+    - `mremap` mueve las entradas de la tabla de páginas (`memory::move_page`), no copia nada.
+    - Una llamada nueva de número 335 o más tiene que ir también en `linux-check odd`, que espera
+      `ENOSYS` en todas las que Hélix no tiene (N4.3).
+  - I2, inotify: las vigilancias son rutas, no inodos (`inotify_logic.rs`, probado en el
+    anfitrión). Los eventos los da la personalidad al terminar bien cada llamada que cambia algo:
+    `on_path`, `rename`, `symlink`, `open` (crear lo dice `storage::made`, un byte del `CREATE`
+    de `fs` tras la ruta), `read` y `write` de un fichero del disco, `Drop for Open` (cerrar), y
+    `media.rs`. Una llamada nueva que cambie ficheros tiene que llamar a `inotify::changed`, o
+    los programas no se enteran. Sin instancias, `inotify::watched()` es falso y no cuesta nada.
+  - P2, pidfds y `waitid`: un pidfd es `What::Pidfd(pid)` y se puede leer cuando el proceso ha
+    terminado. Quien espera en `poll` lo despierta `processes::ended`, por `pidfd::ended`. `wait4`
+    y `waitid` comparten `usage_of` y `account` (el tiempo de los hijos, C2).
+  - T2, los temporizadores de POSIX: los guarda `alarms.rs`, con el mismo hilo que `setitimer`, por
+    `(pid, número)`. Se ponen en marcha con `kick`, que lo despierta. Su señal lleva `SI_TIMER`, y
+    entonces `Info::pid` es el número del temporizador, `Info::status` sus vencimientos de más y
+    `Info::value` su `sigval`. `execve` los borra (`alarms::forget`).
+  - F2, las tuberías con nombre: el nombre es de `fs` (`Kind::Fifo`, con `MKSOCK` y `length` 1) y lo
+    que pasa por ella es una tubería del núcleo (`fifo.rs`, por inodo). `open` cierra enseguida el
+    *handle* de `fs` de una tubería con nombre (`attributes.is_fifo()`). Quien espera al otro lado
+    guarda su extremo en `Task::fifo_pending`.
+  - L2, los enlaces duros: un nodo de la capa cuenta sus nombres (`Upper::names`). `fs` lo libera
+    sin nombres ni *handles*, y el commit lo escribe una vez, con `links` igual a sus nombres. La
+    operación `LINK` funciona por ruta o por *handle* (con `position` 1, para `O_TMPFILE`).
+  - M2, la memoria compartida de System V: los segmentos y las uniones `(pid, dirección)` están en
+    `shm.rs`, y mapear y desmapear en `linux.rs` (`attach_frames`, `detach_frames`, marca `SHM`).
+    `fork`, `execve` y el final del proceso avisan a `shm` (`forked`, `gone`).
+  - S3, las copias dentro del núcleo (`copy.rs`): una llamada que hace varias peticiones al
+    servidor guarda en la tarea qué petición espera (`Task::copying`). Al repetirse, `ask` da la
+    respuesta pendiente a cualquiera que la pida. Una llamada nueva que encadene peticiones tiene
+    que hacer lo mismo (lo hacen `read_disk` y `write_disk` con `disk_done`).
+  - T3, las fechas: el núcleo pone la hora en cada mensaje de petición a `fs`, tras la petición
+    (`NOW_AT`). `fs` guarda tres fechas por nodo (`Upper::times`; las de las carpetas del disco que
+    cambian, en `dir_times`), y el commit escribe la de modificación. `ATTRIBUTES` mide 72: un
+    servidor que deja `atime` y `ctime` a 0 da la de modificación para las tres.
+  - K3, `fork` con copia al escribir: una página privada escribible pasa a `SHARED | PRIVATE |
+    COPY_ON_WRITE` y de solo lectura en el padre y en el hijo. La primera escritura la rompe
+    (`memory::break_cow`): en `linux::fault`, en `linux::demand` (las copias del núcleo) y en
+    `processes::write_in`. Código nuevo que escriba en la memoria de una tarea por otro camino
+    tiene que llamar antes a `break_cow`. Y nada debe hacer escribible una entrada con `PRIVATE`.
+  - N2a, IPv6: cada tarjeta de `helix-net` tiene su `ipv6::Ipv6`, con sus direcciones, sus vecinos,
+    sus routers y su ICMPv6, y sus tramas salen por `poll` como las demás. Una prueba de
+    `helix-net` que cuente las tramas que salen tiene que dejar aparte las de IPv6 (`Kind::Ipv6`):
+    al encenderse se comprueba la dirección y se pregunta por routers.
+  - N2b y N2c, IPv6 para los programas: en `helix-net`, en el protocolo con `net` y en `sockets.rs`,
+    una dirección IP es de 16 bytes, con la IPv4 mapeada (`::ffff:a.b.c.d`). Cada socket IP sabe su
+    familia: lo que llega en un `sockaddr` se lee por su propia familia (`sockaddr_of`) y lo que se
+    da sale en la del socket (`name_of`). `::1` y 127.0.0.0/8 son la misma tubería del núcleo.
+  - `MSG_PEEK` en un socket de red va a la pila como `PEEK`/`PEEK_FROM` y deja los bytes donde están:
+    el servidor de Wine mira un byte de cada socket que se puede leer, y hasta N18 cada vistazo se
+    comía uno (una descarga de `curl.exe` acababa con «~200 bytes missing»).
+  - La ley mira la ruta resuelta de un `OPEN` aunque los permisos o un perfil lo nieguen (`fs` la
+    escribe antes de mirarlos): Wine abre por `dosdevices/z:`, y sin eso un `/etc/shadow` negado por
+    sus permisos no contaba como bloqueo de la ley (N18.3).
   - A1, los programas aprobados: con sello, un fichero que no está en el disco sellado es
     código si la persona aprobó su SHA-256 (`approvals.rs`). La lista está en
     `/home/.helix/programs` del volumen de datos, del usuario 0. Una prueba que copia un programa
@@ -649,6 +824,18 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `kernel/d8-images.sh` (en `kernel/out/d8/`). Lo que `fat` muestra de la FAT32 tiene que ser lo que
     da el `vfat` de Linux (`d8-fat32.list`, hecha montándola en un contenedor privilegiado): no
     cambies modos, enlaces, tamaños de carpeta ni bloques sin mirar esa lista.
+  - E2, ext2 a ext4, solo lectura: es el tercer sistema de ficheros de `fat` (`fat/ext4.rs`), no un
+    servidor aparte. Una `Entry` de ext lleva `unix` (su modo y sus enlaces), y su sitio es su inodo
+    (`Place { dir: 0, .. }`). Un bloque 0 en sus tramos es un hueco (ceros). Lo que da `fat` de ext se
+    compara con el árbol del que salen las imágenes (`kernel/e2-images.sh`, `tree.list`), no con un
+    Linux montado: `mke2fs -d` pierde los nanosegundos y lo que pasa de 2038, y el guion los vuelve a
+    poner con `debugfs`.
+  - E3, NTFS, solo lectura: el cuarto sistema de ficheros de `fat` (`fat/ntfs.rs`). Lee sus
+    ficheros él mismo (`Ntfs::read`), no por el camino de clusters de `volume.rs`. Las imágenes de
+    prueba las escribe la libntfs-3g de Ubuntu llamada desde Python (`kernel/e3-fill.py`).
+    libntfs-3g da `EBUSY` o pierde cambios si una carpeta está abierta dos veces: el guion cierra
+    cada fichero por su carpeta (`ntfs_inode_close_in_dir`) y hace el enlace duro al final, con
+    todo cerrado. Sus enlaces simbólicos son de Interix: el lector los esconde como ntfs-3g.
   - El núcleo tiene un tercer volumen, MEDIA (`storage.rs`), y `media.rs` lo monta en
     `/media/<etiqueta>`: `/media` está en el disco sellado, es de 0 y es un sitio de datos, así que
     solo el núcleo hace ahí la carpeta de cada memoria. Los *handles* de una memoria llevan el número
@@ -662,6 +849,92 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
   - Los paquetes de N6 (`libc6`, `coreutils`) se bajan a `kernel/out/packages/` con sus
     SHA-256 fijados en `kernel/run.sh`, que también fija el de cada fichero que va al disco
     (`kernel/out/packages/files.txt`, escrito por `run.sh`).
+  - Mejora 13, fase 1 (S1): el cargador pasa una página por debajo de 1 MiB (`MEMORY_TRAMPOLINE`,
+    `BootInfo::trampoline`), y la MADT se lee por la RSDP de E1 (`BootInfo::acpi`). Las demás CPUs
+    arrancan en `smp::start`, antes de las pruebas, y dicen que
+    están. Desde la fase 2 entran luego en el planificador: esperan en su bucle ocioso, en la pila con
+    la que arrancaron, hasta que otra las despierta (un `WAKE`, `smp::wake_one`), y desde entonces
+    corren hilos como la de arranque.
+  - El trampolín (`smp.rs`) está en `.rodata` y se copia a esa página; el núcleo escribe en la copia
+    lo que solo se sabe al arrancar. Corre sobre unas tablas de páginas suyas (la mitad del núcleo y
+    la página uno a uno: las del núcleo no mapean la mitad baja), que se sueltan cuando han llegado
+    todas.
+  - Dentro del núcleo, GS es el bloque de la CPU (`smp::PerCpu`): `swapgs` al entrar desde el anillo 3
+    y antes de volver (`trap_common`, `syscall_entry`). Mientras, el GS de la tarea (el de Wine) está
+    en `KERNEL_GS_BASE`, y es ahí donde lo escribe `sched`. Cargar un selector en GS (`gdt::load`) pone
+    su base a cero: el bloque se escribe después. Las pilas de cada CPU van en ranuras propias, después
+    de las de los hilos (`memory::alloc_cpu_stack`): un caso de N8 corre 48 hilos, de 64 ranuras.
+  - `serial::print` toma un cerrojo por línea (el id de APIC de quien escribe). Una CPU que falla a mitad
+    de su propia línea sigue escribiendo, para decir por qué.
+  - Mejora 13, fase 2: el cerrojo grande (`bkl.rs`, de turnos). Lo toma toda entrada al núcleo de una
+    CPU que no lo tiene ya, y lo suelta `trap_common` al volver al anillo 3 o al bucle ocioso, ya en la
+    pila de lo que retoma (`PerCpu::exit`, una palabra con todo lo que hace la salida, casi siempre 0).
+    Mientras la CPU de arranque es la única en el planificador (`bkl::SOLO`, siempre con `-smp 1`), lo
+    tiene para siempre y ninguna entrada paga por él. Un hilo del núcleo lo tiene mientras corre: con hilos del
+    núcleo listos, las demás CPUs esperan a la entrada, con las interrupciones apagadas. Por eso un hilo
+    del núcleo que espera algo de otra CPU duerme al menos un tic (`sched::sleep`), nunca cede en bucle.
+  - Solo la CPU de arranque cuenta `TICKS`, y antes de tomar el cerrojo: una CPU que lo espera no para
+    el tiempo. Las demás, sin nada que hacer, paran su temporizador (`apic::timer`: en la máquina
+    emulada cada interrupción y su fin toman el cerrojo global de QEMU, que necesitan también las CPUs
+    que corren) y esperan un `WAKE`. Un hilo que se despierta espera al siguiente cambio de la CPU que
+    lo despertó (como con una CPU; como mucho un tic), y `switch_once` despierta otra CPU con un `WAKE`
+    cuando deja un hilo que aún podría correr (se le acabó el turno o lo cedió) y hay alguno que otra
+    CPU podría tomar. Con un `WAKE` en cada despertar, una petición y su respuesta (N3.6) iban de una
+    CPU a otra con una interrupción en cada sentido: 551 275 ciclos la ida y vuelta, en vez de unos
+    91 000. Mirar los 64 huecos en cada cambio también se notaba en cada ida y vuelta (M11.1).
+  - Cada CPU tiene su hilo en marcha (`PerCpu::current`, que `smp::current` lee de una vez: vale en un
+    hilo del núcleo con interrupciones, que puede seguir en otra CPU) y su bucle ocioso, que no es una
+    ranura (la CPU de arranque lo tiene en su pila de CPU). `smp::this()` solo con las interrupciones
+    apagadas. Un hilo corre en una sola CPU a la vez (`Thread::cpu`).
+  - Al cambiar de hilo `trap_common` carga CR3 (toda la TLB, también con el mismo espacio) ya fuera de
+    la pila del que deja: cargado antes en `switch_once`, la CPU volvía a tomar entradas de esa pila, y
+    escribir luego el primer marco de un hilo nuevo en la ranura reutilizada iba a parar al marco
+    viejo. Entre medias nada necesita el espacio siguiente: el núcleo llega a la memoria de una tarea
+    recorriendo él sus tablas (`syscall::copy_user`), nunca por CR3. El bucle ocioso corre sobre las
+    tablas del núcleo.
+  - Mejora 13, fase 3 (S3): los hilos de un mismo proceso corren a la vez en varias CPUs (ya no hay
+    `busy_elsewhere`). Cuando una entrada al núcleo quita o rebaja una página de un espacio que otra
+    CPU tiene en CR3 (`PerCpu::root`), `memory` lo apunta en `tlb.rs`, y la página física se suelta
+    después. Antes de soltar el cerrojo, `tlb::finish` pide a cada una de esas CPUs que vacíe su TLB
+    (`PerCpu::flush_wanted` y un IPI `FLUSH`) y espera a que lo haga (`flush_done`). Una CPU contesta
+    en la interrupción `FLUSH`, que no toma el cerrojo, o, si espera el cerrojo con las interrupciones
+    apagadas, en su bucle de espera (`bkl::wait_for`, `smp::flush_if_asked`): si no, las dos se
+    esperarían para siempre. Así `munmap` y `mprotect` no vuelven antes, y nada se suelta antes.
+    `memory::destroy_address_space` se para si otra CPU aún tiene ese espacio.
+  - La mitad del núcleo también: la CPU que crea un hilo escribe su primer marco en la pila del hilo
+    y la guarda en su TLB hasta su siguiente cambio. Por eso `memory::free_kernel_stack` suelta los
+    marcos solo tras una ronda de `FLUSH` a todas las CPUs que no están en su bucle ocioso
+    (`tlb::kernel_stack_gone`). Sin eso, el primer marco de un hilo nuevo en una ranura reusada iba
+    al marco viejo, y el hilo arrancaba de ceros (un `#GP` en el `iretq` de `trap_common`). Código
+    nuevo que toque la pila de un hilo que no corre en esa CPU tiene el mismo problema.
+  - Dos hilos que fallan a la vez en la misma página sin tocar: el segundo la encuentra ya puesta.
+    `linux::fault` mira primero si la página ya permite el acceso (`allows_now`), y entonces solo
+    invalida su entrada y vuelve. `execve` espera (`sched::retry_later`) hasta que ninguna otra CPU
+    corre el espacio viejo, salvo el prestado de `vfork`.
+  - La afinidad (S4): `Thread::affinity`, que heredan los hilos y procesos nuevos. `can_run` la mira, y
+    `must_leave` saca a un hilo de una CPU que ya no le toca. Una llamada al sistema que se queda sin
+    hacer porque el hilo deja su CPU a la entrada se repite (`rip -= 2`) cuando vuelve a correr.
+    `/sys/devices/system/cpu/online` y `possible` dicen las CPUs en marcha (`smp::online_mask`).
+  - El APIC (para la mejora 14): `apic.rs` va por la ventana de memoria o, si el firmware dejó el modo
+    x2APIC (`IA32_APIC_BASE`, EXTD), por los MSR. La CPU de arranque mira el modo (`apic::learn_mode`)
+    antes de tocar su APIC, y las demás se ponen en el mismo al arrancar (`apic::match_mode`). La MADT
+    da CPUs con entradas de tipo 0 y de tipo 9. Una línea de arranque (`smp::tell_firmware`) dice lo
+    que dejó el firmware. `X2APIC=1 SMP=4 bash kernel/m13.sh` lo prueba en QEMU (un fichero de arranque
+    `x2apic`).
+  - S6: `bkl::wait_for` cuenta las esperas de cada CPU (`PerCpu::lock_waits` y `lock_cycles`), y
+    `tests_m13.rs` las dice en líneas de desarrollo. `kernel/m13-linux.sh` corre lo de S2 en el Linux
+    de Ubuntu, en la misma máquina emulada.
+  - Una tarea que otra CPU termina, congela o para (G1, `sched::set_stopped`) mientras corre, o una de
+    Linux cuando se abre la consola de la persona (P1, `sched::PERSON`), deja su CPU en su siguiente
+    entrada al núcleo (`sched::must_leave`, y un `WAKE` para que sea ya): no hace ni una llamada más.
+    Solo se mira cuando `sched::leave_now` lo marca (`PerCpu::leave`): quien termine, congele o pare
+    un hilo, o cierre el paso a las tareas de Linux, pasa por ahí.
+    Apagar, reiniciar o parar (E1, `power.rs`) para antes las demás CPUs con un `STOP`
+    (`smp::stop_others`): ningún programa sigue corriendo en ellas. Si se recoge
+    (`reap`) antes, desde una llamada al sistema, queda libre para todos (`Thread::reaped`) y su pila, el
+    espacio de una tarea de Hélix y su `linux::Task` (que puede soltar el del proceso) los suelta
+    `sched::bury` en una entrada al núcleo, cuando ninguna CPU está ya en ella. Un hilo del núcleo que
+    recoge espera un tic.
 - El escritorio (`ui/`):
   - El servidor de la shell (`ui/serve.py`) ejecuta programas en dos sitios, y en ninguno más:
     el intérprete de la persona por un pseudoterminal (T1, `serve_pty.py`, solo con `--terminal`)
@@ -721,6 +994,11 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
 - `sha2` necesita `force-soft` para `x86_64-unknown-none` (ya configurado en
   `crates/helix-audit/Cargo.toml`); sin eso, rustc sale con el código 101.
 - Las explicaciones y la salida de la CLI están en inglés como el resto del código.
+- El corrector ortográfico (cSpell) lee `cspell.json`: inglés y español, y las palabras propias del
+  proyecto en `.cspell/helix-words.txt` (Linux, los nombres de Hélix, el español de los comentarios).
+  Una palabra nueva y correcta va ahí (el arreglo rápido «Add to project dictionary»). Para los
+  documentos, que están en español, hace falta la extensión del diccionario español
+  (`.vscode/extensions.json` la recomienda).
 - Los ganchos LSM-BPF son **globales al kernel de WSL2** (lo comparten Docker Desktop y
   las distros). `helix-enforcer` solo actúa sobre los cgroups que recibe; no lo lances
   pasándole el cgroup raíz. Si muere su padre, muere él y se sueltan los enlaces.
