@@ -51,7 +51,9 @@ unsafe fn unit(at: u64, wide: bool, n: usize) -> u16 {
 /// # Safety
 /// `at` must be readable up to its NUL (`wide`: its 16-bit NUL), or up to `max` units.
 unsafe fn string(out: &mut Out, at: u64, wide: bool, max: Option<usize>, s: &Spec) {
-    let (null, at) = if at == 0 { (true, b"(null)".as_ptr() as u64) } else { (false, at) };
+    // NUL-ended, as every string it reads: a byte literal of Rust has no NUL after it, and without
+    // one this read on past "(null)" into what came after it (the CI's x86_64 found it).
+    let (null, at) = if at == 0 { (true, b"(null)\0".as_ptr() as u64) } else { (false, at) };
     let wide = wide && !null;
     let mut n = 0;
     while max.is_none_or(|m| n < m) {
