@@ -57,7 +57,7 @@ check() {
 slot_sha() {
   local at
   if [ "$1" = A ]; then
-    at=$(sed -n 's/^I1 check: [0-9]* sectors; ESP at [0-9]* ([0-9]*), system at \([0-9]*\) (\([0-9]*\)).*/\1 \2/p' /tmp/n19-check.txt)
+    at=$(sed -n 's/^I1 check: [0-9]* sectors; ESP at [0-9]* ([0-9]* sectors), system at \([0-9]*\) (\([0-9]*\)).*/\1 \2/p' /tmp/n19-check.txt)
   else
     at=$(sed -n 's/^I1 check: slot B at \([0-9]*\) (\([0-9]*\))/\1 \2/p' /tmp/n19-check.txt)
   fi
@@ -68,7 +68,7 @@ slot_sha() {
 slot_is() {
   local at bytes
   if [ "$1" = A ]; then
-    at=$(sed -n 's/^I1 check: [0-9]* sectors; ESP at [0-9]* ([0-9]*), system at \([0-9]*\) .*/\1/p' /tmp/n19-check.txt)
+    at=$(sed -n 's/^I1 check: [0-9]* sectors; ESP at [0-9]* ([0-9]* sectors), system at \([0-9]*\) .*/\1/p' /tmp/n19-check.txt)
   else
     at=$(sed -n 's/^I1 check: slot B at \([0-9]*\) .*/\1/p' /tmp/n19-check.txt)
   fi
