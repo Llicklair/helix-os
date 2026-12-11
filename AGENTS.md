@@ -70,6 +70,8 @@ bash kernel/n19-host.sh                         # N19: tres versiones (la 3 con 
 bash kernel/lint.sh                             # el lazo rápido: cada crate del núcleo compilado y pasado por clippy para su target, nativo, en segundos (no arranca nada)
 (cd kernel && cargo test -q -p helix-sign)      # N20: RSA, DER, PEM, la db de EFI y el núcleo firmado, contra lo que firmó openssl
 HELIX_KEYS=~/.helix-keys bash kernel/run.sh     # N20: con las claves de la persona (os/keys.sh, fuera del repositorio): las públicas en el disco sellado, y el cargador y el núcleo firmados (kernel/sign.sh)
+bash kernel/n20-host.sh                         # N20: claves de prueba (os/keys.sh en ~/.helix-n20-keys, de nadie), las versiones 1 y 2 firmadas en out/n20, y los arranques con Secure Boot: el firmware, las cuatro actualizaciones rechazadas, la 2 a B, un byte de /usr/bin/sort, los tres núcleos de B rechazados y N20.6 (N20_REUSE=1 no vuelve a construir)
+bash kernel/n21-host.sh                         # N21: con las versiones y las claves de N20: la 2 arranca bien, deja de hacerlo (un byte de helix-display en B) y vuelve sola a la 1; el núcleo de B rechazado; y con A rota también, el rescate escribe la 2 desde un disco firmado
 bash kernel/ndiskpi/layout.sh                    # N17: rehace ndiskpi/src/layout.rs (ndis6.h sobre las cabeceras de NT de mingw-w64, con clang); python3 kernel/ndiskpi/layout.py fetch rehace ndis6.h desde la documentación de Microsoft
 ONLY=N147 RUNS=0 bash kernel/run.sh             # kernel/n147.sh (N14.7): «Instalar Hélix» desde la sesión de la persona, y el disco instalado arrancando solo (hace la imagen él mismo)
 # la cuarta tanda (docs/ampliacion.md), cada pieza con su arranque: B1, L1, U2, R2, S2, C1, I1, H1 y F1 (con T1.3)
