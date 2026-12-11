@@ -2496,7 +2496,7 @@ diario. Como las anteriores de este día, cada pieza se construye antes de fijar
 | Pieza | Qué es | Estado |
 |---|---|---|
 | I2 | inotify: los programas se enteran de lo que cambia en los ficheros (GLib, dbus-daemon, WebKit) | construida, su lógica probada en el anfitrión, sin probar en una máquina (2026-12-11) |
-| P2 | pidfd y waitid: esperar a un proceso por un descriptor (GLib, Python) | propuesta |
+| P2 | pidfd y waitid: esperar a un proceso por un descriptor (GLib, Python) | construida, sin probar en una máquina (2026-12-11) |
 | T2 | Los temporizadores de POSIX (`timer_create` y los suyos) | propuesta |
 | F2 | Tuberías con nombre (`mkfifo`) | propuesta |
 | L2 | Enlaces duros en la capa escribible (`link`, `linkat`) | propuesta |
@@ -2556,6 +2556,39 @@ Linux (`kernel/inotify-test.rs`; `check.sh` las corre). Prueban:
 - una memoria USB que se va.
 
 El núcleo y `fs` compilan, y clippy no dice nada del código nuevo. Nada se ha arrancado.
+
+## P2 · pidfd y waitid (construida el 2026-12-11, antes de fijar su prueba)
+
+GLib 2.80 vigila sus procesos hijos con `pidfd_open` (20 veces `ENOSYS` en los arranques: el
+quiosco), y el asyncio de Python también. Con `ENOSYS` volvían a `SIGCHLD`. `waitid` no estaba.
+
+**Diseño**, como Linux 6.8:
+- **`pidfd_open(pid, flags)`** (`pidfd.rs`):
+  - da un descriptor para un proceso, por el número de su primer hilo (`EINVAL` para un hilo que
+    no lo es, `ESRCH` si no existe);
+  - el descriptor siempre se cierra con `execve`, y `PIDFD_NONBLOCK` se acepta;
+  - se puede leer (`POLLIN`) cuando el proceso ha terminado, recogido o no. `processes::ended`
+    despierta a quien lo espera en `poll`, `select` o `epoll`;
+  - leerlo da `EINVAL`, como en Linux.
+- **`pidfd_send_signal(pidfd, sig, info, flags)`**: como `kill` a su proceso (`ESRCH` si ya
+  terminó). `info` y `flags` solo valen nulos.
+- **`waitid(idtype, id, infop, options, rusage)`** (`processes.rs`):
+  - qué hijo: cualquiera, por su número, por su grupo o por un pidfd (`P_PIDFD`);
+  - qué cambio: `WEXITED`, `WSTOPPED` o `WCONTINUED`;
+  - lo dice en un `siginfo_t`: `SIGCHLD`, `CLD_EXITED`, `CLD_KILLED`, `CLD_STOPPED` o
+    `CLD_CONTINUED`, con el número, el usuario, el estado y el tiempo de CPU del hijo;
+  - lo recoge, salvo con `WNOWAIT`;
+  - con `WNOHANG` y nada, 0 y un `siginfo_t` a cero; por un pidfd con `PIDFD_NONBLOCK`, `EAGAIN`;
+  - `wait4` y `waitid` comparten la cuenta del tiempo de los hijos (C2).
+- **N4.3**: `linux-check odd` sabe que 424 y 434 ya existen; sus ceros son un error propio (`EBADF`,
+  `EINVAL`), no `ENOSYS`.
+
+**Cómo se probará** (la propuesta): un modo de `linux-check` con un hijo que espera, un pidfd por el
+que se vigila y se le manda una señal, y `waitid` de las cuatro formas, en Hélix y en Linux
+(`ONLY=BOTH PIECE=P2`). Además, el quiosco no dice ya que le falta `pidfd_open`.
+
+**Al construirlo**: el núcleo y `linux-check` compilan, y clippy no dice nada del código nuevo. Nada
+se ha arrancado.
 
 ## E3 · Leer discos y memorias de Windows (construida el 2026-12-11, antes de fijar su prueba)
 

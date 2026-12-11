@@ -238,8 +238,10 @@ fn plain(args: &[String]) -> ! {
 }
 
 /// Every number from 335 to 511, and one no system has: each one Hélix does not have has
-/// to be ENOSYS. Two it has: faccessat2 (439), which with no path is an error of its own, and
-/// close_range (436, hito N13), which with fds 0..0 closes fd 0 here and says 0.
+/// to be ENOSYS. Those it has: faccessat2 (439), which with no path is an error of its own;
+/// close_range (436, hito N13), which with fds 0..0 closes fd 0 here and says 0; and (P2,
+/// docs/ampliacion.md) pidfd_send_signal (424) and pidfd_open (434), whose zeros are an error of
+/// their own (EBADF, EINVAL).
 fn odd() {
     let mut wrong = 0;
     for nr in (335..=511).chain([u64::MAX - 7]) {
@@ -247,7 +249,7 @@ fn odd() {
             continue; // close_range(0, 0, 0) would close this program's standard input
         }
         let r = unsafe { syscall(nr, 0, 0, 0, 0, 0, 0) };
-        if nr != 439 && r != ENOSYS {
+        if ![439, 424, 434].contains(&nr) && r != ENOSYS {
             println!("call {nr}: {r}");
             wrong += 1;
         }

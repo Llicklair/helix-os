@@ -156,6 +156,8 @@ pub(crate) enum What {
     Raw(crate::disks::Raw),
     /// I2: an inotify instance (inotify.rs).
     Inotify(Rc<RefCell<crate::inotify::Inotify>>),
+    /// P2: a pidfd, for the process of this number (pidfd.rs).
+    Pidfd(u64),
 }
 
 /// Hito N15: what an epoll instance watches. Level-triggered: epoll_wait reports whatever is
@@ -826,6 +828,10 @@ const INOTIFY_INIT: u64 = 253;
 const INOTIFY_ADD_WATCH: u64 = 254;
 const INOTIFY_RM_WATCH: u64 = 255;
 const INOTIFY_INIT1: u64 = 294;
+// P2: waitid and pidfds (GLib, Python's asyncio).
+const WAITID: u64 = 247;
+const PIDFD_SEND_SIGNAL: u64 = 424;
+const PIDFD_OPEN: u64 = 434;
 
 /// Every call the personality answers (published with hito N4.3; hito N7's at the end).
 pub const IMPLEMENTED: &[u64] = &[
@@ -1035,6 +1041,10 @@ pub const IMPLEMENTED: &[u64] = &[
     INOTIFY_ADD_WATCH,
     INOTIFY_RM_WATCH,
     INOTIFY_INIT1,
+    // P2: waitid and pidfds.
+    WAITID,
+    PIDFD_SEND_SIGNAL,
+    PIDFD_OPEN,
 ];
 
 // Linux's error numbers, returned negated.
@@ -1385,6 +1395,13 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         MUNMAP => munmap(p, a, b),
         MREMAP => mremap(p, a, b, c, d, f.r8),
         MSYNC => msync(p, a, b, c),
+        // P2: waitid and pidfds.
+        WAITID => return processes::waitid(frame),
+        PIDFD_OPEN => crate::pidfd::open(p, a, b),
+        PIDFD_SEND_SIGNAL => match crate::pidfd::target(p, a, c, d) {
+            Ok(pid) => return signals::kill(frame, id, pid, b),
+            Err(e) => e,
+        },
         // I2: inotify.
         INOTIFY_INIT => crate::inotify::init(p, 0),
         INOTIFY_INIT1 => crate::inotify::init(p, a),
@@ -2154,6 +2171,7 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
             return crate::timers::read_timer(t, id, open.nonblocking.get(), ptr, len);
         }
         What::Inotify(n) => return crate::inotify::read(n, id, open.nonblocking.get(), buffers),
+        What::Pidfd(_) => return Step::Done(-EINVAL), // P2: nothing to read, as Linux
         What::Made(made, _) | What::Proposals(made) => made,
         // ampliacion.md, R1: the next answer of a netlink socket.
         What::Netlink(nl) => {
@@ -3425,7 +3443,7 @@ fn fstat(p: &mut Task, id: u64, fd: u64, at: u64) -> Step {
         What::Made(..) => (fd + 1, 0o100444),
         What::Proposals(_) => (fd + 1, 0o100666),
         What::MadeFolder(_) => (fd + 1, 0o040555),
-        What::Counter(_) | What::Timer(_) | What::Inotify(_) => (fd + 1, 0o600),
+        What::Counter(_) | What::Timer(_) | What::Inotify(_) | What::Pidfd(_) => (fd + 1, 0o600),
         _ => (fd + 1, 0o010600),
     };
     let mut st = [0u8; 144];
@@ -3938,6 +3956,7 @@ fn poll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
             Some(What::PtyMaster(t) | What::PtySlave(t)) => t.borrow_mut().wait(id),
             Some(What::Counter(c)) => c.borrow_mut().wait(id),
             Some(What::Inotify(n)) => crate::inotify::wait(n, id),
+            Some(What::Pidfd(pid)) => crate::pidfd::wait(*pid, id),
             Some(What::Timer(t)) => {
                 let mut t = t.borrow_mut();
                 t.wait(id);
@@ -4115,6 +4134,7 @@ fn select_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
             Some(What::PtyMaster(t) | What::PtySlave(t)) => t.borrow_mut().wait(id),
             Some(What::Counter(c)) => c.borrow_mut().wait(id),
             Some(What::Inotify(n)) => crate::inotify::wait(n, id),
+            Some(What::Pidfd(pid)) => crate::pidfd::wait(*pid, id),
             Some(What::Timer(t)) => {
                 let mut t = t.borrow_mut();
                 t.wait(id);
@@ -4186,6 +4206,7 @@ fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
         Some(What::Raw(_)) => events & 5, // I1: as a file
         Some(What::Counter(c)) => c.borrow().events(events),
         Some(What::Inotify(n)) => crate::inotify::events(n, events),
+        Some(What::Pidfd(pid)) => crate::pidfd::events(*pid, events),
         Some(What::Timer(t)) => t.borrow_mut().events(events),
         Some(What::Event(n)) => {
             if input::gone(*n) {
@@ -4232,6 +4253,7 @@ pub fn waiting_for(p: &Task, frame: &TrapFrame) -> (alloc::string::String, bool)
             Some(What::Counter(_)) => "eventfd",
             Some(What::Timer(_)) => "timerfd",
             Some(What::Inotify(_)) => "inotify",
+            Some(What::Pidfd(_)) => "pidfd",
             Some(What::Event(_)) => "evdev",
             Some(What::Epoll(_)) => "epoll",
             Some(What::PtyMaster(_) | What::PtySlave(_)) => "pty",
@@ -4479,6 +4501,7 @@ fn epoll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
             Some(What::PtyMaster(t) | What::PtySlave(t)) => t.borrow_mut().wait(id),
             Some(What::Counter(c)) => c.borrow_mut().wait(id),
             Some(What::Inotify(n)) => crate::inotify::wait(n, id),
+            Some(What::Pidfd(pid)) => crate::pidfd::wait(*pid, id),
             Some(What::Timer(t)) => {
                 let mut t = t.borrow_mut();
                 t.wait(id);
@@ -4688,6 +4711,7 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
                 What::Null(access) => (*access as i64) | 0o100000,
                 What::Socket(_)
                 | What::Framebuffer
+                | What::Pidfd(_)
                 | What::Counter(_)
                 | What::Random
                 | What::Sound(_)

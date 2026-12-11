@@ -661,6 +661,9 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     de `fs` tras la ruta), `read` y `write` de un fichero del disco, `Drop for Open` (cerrar), y
     `media.rs`. Una llamada nueva que cambie ficheros tiene que llamar a `inotify::changed`, o
     los programas no se enteran. Sin instancias, `inotify::watched()` es falso y no cuesta nada.
+  - P2, pidfds y `waitid`: un pidfd es `What::Pidfd(pid)` y se puede leer cuando el proceso ha
+    terminado. Quien espera en `poll` lo despierta `processes::ended`, por `pidfd::ended`. `wait4`
+    y `waitid` comparten `usage_of` y `account` (el tiempo de los hijos, C2).
   - `MSG_PEEK` en un socket de red va a la pila como `PEEK`/`PEEK_FROM` y deja los bytes donde están:
     el servidor de Wine mira un byte de cada socket que se puede leer, y hasta N18 cada vistazo se
     comía uno (una descarga de `curl.exe` acababa con «~200 bytes missing»).

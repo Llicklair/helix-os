@@ -43,6 +43,7 @@ mod irq;
 mod netif;
 mod pci;
 mod person;
+mod pidfd;
 mod pipes;
 mod power;
 mod processes;
