@@ -75,6 +75,8 @@ slot_is() {
   bytes=$(stat -c %s "$V/$2/disk.img")
   [ "$(dd if="$IMG" bs=512 skip="$at" count=$((bytes / 512)) status=none | sha256sum)" = "$(sha256sum < "$V/$2/disk.img")" ]
 }
+# N21: the state's second format, each slot its tries, and well and rescued at the end:
+# boot X good Y tries TA TB versions VA VB last L from F well WA WB rescued R.
 state() { grep -a "^I1 check: slots " /tmp/n19-check.txt | sed "s/^I1 check: slots //"; }
 # A file of nuria's home, from the data volume (n14-read.py: the data volume is /home), and her note.
 home() { python3 /k/n14-read.py "$IMG" "/nuria/$1" 2> /dev/null; }
@@ -107,7 +109,7 @@ check
 st=$(state)
 echo "[n19] the installed disk: $st"
 case "$st" in
-  "boot A good A tries 0 versions 1 0 "*) ;;
+  "boot A good A tries 3 0 versions 1 0 "*) ;;
   *) bad "N19.1: the installed disk is not slot A, version 1, the good one ($st)" ;;
 esac
 grep -q "^I1 check: good" /tmp/n19-check.txt || bad "N19.1: helix-install --check does not find the installed disk good"
@@ -121,7 +123,7 @@ echo "[n19] after the update: $st"
 [ "$(slot_sha A)" = "$a0" ] || bad "N19.2: slot A changed with the update"
 slot_is B v2 || bad "N19.2: slot B does not have version 2's image"
 case "$st" in
-  "boot B good A tries 3 versions 1 2 "*) ;;
+  "boot B good A tries "[23]" 3 versions 1 2 "*) ;;
   *) bad "N19.2: the state is not version 2 in B, with 3 tries ($st)" ;;
 esac
 
@@ -131,7 +133,7 @@ check
 st=$(state)
 echo "[n19] after version 2 came up: $st"
 case "$st" in
-  "boot B good B tries 0 "*) ;;
+  "boot B good B tries "[0-3]" 3 versions 1 2 "*) ;;
   *) bad "N19.4: version 2 is not the good one ($st)" ;;
 esac
 [ "$(slot_sha A)" = "$a0" ] || bad "N19.6: slot A changed with an update that was refused"
@@ -154,7 +156,7 @@ st=$(state)
 echo "[n19] after the second update: $st"
 [ "$(slot_sha B)" = "$b2" ] || bad "N19.2: slot B (the running one) changed with the update to version 3"
 case "$st" in
-  "boot A good B tries 3 versions 3 2 "*) ;;
+  "boot A good B tries 3 3 versions 3 2 "*) ;;
   *) bad "the state is not version 3 in A, with 3 tries ($st)" ;;
 esac
 
@@ -164,7 +166,7 @@ check
 st=$(state)
 echo "[n19] after going back: $st"
 case "$st" in
-  "boot B good B tries 0 versions 3 2 last 1 from A") ;;
+  "boot B good B tries 0 3 versions 3 2 last 1 from A well 0 2 rescued -") ;;
   *) bad "N19.5: the state is not back on version 2, having gone back from A ($st)" ;;
 esac
 home n19-about-5.json | grep -q '"state": "rolled-back"' || bad "N19.5: «Acerca de» does not say version 3 did not come up"

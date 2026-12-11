@@ -607,7 +607,8 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     ranura que no está en uso.
   - Arrancar bien (N19) es la pantalla de entrada (`helix-display`, `helix-session`, `helix-kiosk`)
     y el sistema inmune vigilando, medio minuto seguido, antes de 10 minutos; si no, el núcleo
-    reinicia (`slots::watch_boot`). Un cambio que retrase la pantalla de entrada en la máquina
+    reinicia (`slots::watch_boot`). En el primer arranque de la máquina (nada aprendido guardado,
+    `learning::first_boot`) basta con que aprenda: solo empieza cuando entra una persona. Un cambio que retrase la pantalla de entrada en la máquina
     emulada puede hacer que una versión buena vuelva atrás sola.
   - `helix-update` es `helix-install` con otro nombre (un enlace en el disco): `--update N`. Lee el
     disco N solo con la propuesta `update N` aprobada, y lo comprueba entero antes de escribir.

@@ -133,8 +133,9 @@ def third(p, seconds):
 
 
 def back(p, seconds):
-    went = wait_for(p, "HELIX-KERNEL: slots: version 3 (slot A) did not come up well in 3 tries: back on version 2 "
-                       "(slot B) by itself", seconds)
+    # N21: the kernel says it with the loader's words for what it did (slots-protocol.rs, last_said).
+    went = wait_for(p, "HELIX-KERNEL: slots: version 3 (slot A) did not come up well: it used up its tries: "
+                       "on version 2 (slot B) by itself", seconds)
     text = serial_text(p)
     tries = text.count("helix-boot: slots: booting slot A (version 3), on trial")
     restarts = text.count("HELIX-KERNEL: slots: slot A did not come up well")

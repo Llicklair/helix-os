@@ -4237,6 +4237,20 @@ En QEMU con OVMF y Secure Boot, sin red (la propuesta):
 - **La línea `I1 check: slots ...`** dice ahora los intentos de cada ranura, `well` y `rescued`.
   `n19.sh` y `n19.py` la leían con el formato de antes, y se ajustarán al integrar.
 
+**Al integrarlo** (2026-12-11, con los primeros arranques de desarrollo de N19 a N21, que pidió
+Marcos ese día):
+- **`n19.sh` y `n19.py`, con el estado nuevo.** Lo que esperan en cada paso sale de las reglas de
+  `slots-protocol.rs`: tras instalar, `tries 3 0`; la versión 2 escrita en B, `tries 3` en B; al
+  volver atrás, `tries 0 3 ... well 0 2 rescued -`. El núcleo dice la vuelta atrás con las palabras
+  del cargador (`last_said`): «did not come up well: it used up its tries: on version 2 (slot B) by
+  itself».
+- **El primer arranque de la máquina también arranca bien.** Arrancar bien pedía el sistema inmune
+  vigilando, pero en el primer arranque aprende, y solo cuenta sus 120 s desde que entra una persona
+  (`learning.rs`). Con «cada arranque cuenta», un disco recién instalado en el que nadie entra en 10
+  minutos reiniciaba tres veces y acababa en el rescate. Ahora, si no había nada aprendido guardado,
+  el inmune aprendiendo cuenta como su estado bueno (`learning::first_boot`). Si había algo guardado y
+  no se puede leer, no: una versión que pierde lo aprendido no arranca bien.
+
 ## Mejora 13 · varios núcleos de la CPU, con un cerrojo grande (fijada el 2026-11-06, antes de escribir el código)
 
 Hoy el núcleo corre en una sola CPU, y está hecho para eso:

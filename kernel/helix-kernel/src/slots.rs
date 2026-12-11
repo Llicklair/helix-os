@@ -33,7 +33,7 @@ use crate::arch::{Global, without_interrupts};
 use crate::ipc::{self, MESSAGE, Message};
 use crate::sched::{self, Personality};
 use crate::storage::block;
-use crate::{immune, memory, power, trap};
+use crate::{immune, learning, memory, power, trap};
 
 #[allow(dead_code)]
 pub mod protocol {
@@ -425,11 +425,15 @@ pub fn tell() {
     }
 }
 
-/// Whether the login screen is up and the immune system watches.
+/// Whether the login screen is up and the immune system watches. On the machine's first boot it
+/// learns by design, and only once a person has entered (learning.rs): there it comes up well while
+/// learning, or a disk just installed would restart until the rescue if no one entered within the
+/// deadline (found at integrating N21, docs/nucleo.md).
 fn up_well() -> bool {
     let tasks = sched::tasks();
     let running = |name: &str| tasks.iter().any(|t| t.name == name && !t.ended && !t.frozen);
-    SCREEN.iter().all(|n| running(n)) && immune::mode_name(Personality::Linux) == "watching"
+    let immune = immune::mode_name(Personality::Linux) == "watching" || learning::first_boot();
+    SCREEN.iter().all(|n| running(n)) && immune
 }
 
 /// The system boot, on a slot: a kernel thread that marks it good once it came up well (N21: its

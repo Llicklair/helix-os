@@ -13,7 +13,7 @@
 //! (a test's machine), what is learned holds for this boot only.
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use helix_immune::Settings;
 
@@ -55,6 +55,8 @@ static STATE: AtomicU8 = AtomicU8::new(State::Off as u8);
 /// The tick the learning ends at, once a person entered (0 before).
 static UNTIL: AtomicU64 = AtomicU64::new(0);
 static THREAD: AtomicU64 = AtomicU64::new(0);
+/// Nothing was kept on the data volume: this is the machine's first boot (N21: the boot watch).
+static FIRST: AtomicBool = AtomicBool::new(false);
 
 pub fn state() -> State {
     match STATE.load(Ordering::SeqCst) {
@@ -80,6 +82,13 @@ pub fn name(s: State) -> &'static str {
         State::Training => "training",
         State::Done => "done",
     }
+}
+
+/// Whether this is the machine's first boot: nothing kept from an earlier one, so the engines learn
+/// by design (slots.rs: such a boot comes up well while learning). False when something was kept but
+/// cannot be read: a version that loses what was learned does not come up well.
+pub fn first_boot() -> bool {
+    FIRST.load(Ordering::SeqCst)
 }
 
 /// Seconds of learning left, while counting.
@@ -111,14 +120,18 @@ pub fn settings() -> Settings {
 
 /// In the person's boot, before the system's services: watch with what was learned, or learn.
 pub fn start() {
-    let mut loaded = 0;
+    let (mut loaded, mut kept) = (0, 0);
     for (p, path) in PERSONALITIES {
         match read(path).map(|bytes| immune::watch_saved(p, &bytes, settings().window)) {
             Some(Ok(programs)) => {
                 loaded += 1;
+                kept += 1;
                 kprintln!("HELIX-IMMUNE: {p:?}: watching with what this machine learned ({programs} programs)");
             }
-            Some(Err(why)) => kprintln!("HELIX-IMMUNE: {p:?}: what was kept cannot be read ({why:?}): learning again"),
+            Some(Err(why)) => {
+                kept += 1;
+                kprintln!("HELIX-IMMUNE: {p:?}: what was kept cannot be read ({why:?}): learning again");
+            }
             None => {}
         }
     }
@@ -126,6 +139,7 @@ pub fn start() {
         set(State::Loaded);
         return;
     }
+    FIRST.store(kept == 0, Ordering::SeqCst);
     // Both learn again, together: one engine's self without the other's would be half a machine.
     for (p, _) in PERSONALITIES {
         immune::learn_within(p, SEGMENT, BUDGET);
