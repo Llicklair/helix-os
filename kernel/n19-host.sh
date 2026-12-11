@@ -18,8 +18,10 @@ for v in 3 2 1; do
   broken=
   [ "$v" = 3 ] && broken=screen
   echo "[n19] building version $v${broken:+, its screen broken}"
-  # ONLY with no boot of its own: run.sh builds everything and ends (with 1, as every ONLY).
-  HELIX_RELEASE=$v HELIX_BROKEN=$broken ONLY=N19BUILD RUNS=0 bash run.sh > "$V/build-$v.log" 2>&1
+  # ONLY with no boot of its own: run.sh builds everything and ends (with 1, as every ONLY). The
+  # system a person installs (IMAGE=1: the sealed disk with the system's accounts only and no test
+  # service, N14.1), not the test disk, whose accounts (helix, ana) the login screen would offer.
+  IMAGE=1 HELIX_RELEASE=$v HELIX_BROKEN=$broken ONLY=N19BUILD RUNS=0 bash run.sh > "$V/build-$v.log" 2>&1
   grep -q "^\[kernel\] kernel .* with the seal" "$V/build-$v.log" || {
     echo "[n19] version $v did not build: $V/build-$v.log"
     exit 1
