@@ -2495,10 +2495,46 @@ lo que los programas pidieron.
 | Pieza | Qué es | Estado |
 |---|---|---|
 | T3 | Las fechas de los ficheros: cada uno las suyas, y `utimensat` las cambia | construida, sin probar en una máquina (2026-12-11) |
-| K3 | `fork` con copia al escribir: las páginas se copian cuando alguien escribe, no al hacer el hijo | propuesta |
+| K3 | `fork` con copia al escribir: las páginas se copian cuando alguien escribe, no al hacer el hijo | construida, sin probar en una máquina (2026-12-11) |
 | N2 | IPv6 en la pila de red | propuesta |
 | C3 | Las llamadas de Linux que aún faltan (`preadv`, `pwritev`, `getcpu`, `personality`...) | propuesta |
 | V2 | virtio-gpu: la pantalla con su driver (resolución, cursor) | propuesta |
+
+## K3 · `fork` con copia al escribir (construida el 2026-12-11, antes de fijar su prueba)
+
+`fork` copiaba cada página privada del padre al hacer el hijo. Un hijo de Python, de WebKit o del
+`sh` que enseguida hace `execve` copiaba así decenas o cientos de MiB para tirarlos al momento.
+
+**Diseño** (`memory.rs`, como el copy-on-write de Linux):
+- **Al hacer el hijo**, una página privada que se puede escribir no se copia. Los dos la tienen, de
+  solo lectura, y la sujetan los dos (`SHARED`, `hold`). Las marcas son dos bits del que la CPU no
+  hace caso:
+  - `PRIVATE`: memoria privada cuyo marco comparte `fork`;
+  - `COPY_ON_WRITE`: que, además, se puede escribir.
+
+  La entrada del padre cambia también, y las CPUs que corren el padre olvidan la vieja (`tlb.rs`).
+  Las páginas privadas de solo lectura (el código que alterna con W^X, lo protegido con
+  `mprotect`) se siguen copiando, como antes.
+- **La primera escritura** (de quien sea) da a esa página un marco suyo (`break_cow`). Si nadie
+  más lo sujeta ya, es el mismo, sin copiar. Queda escribible y nunca ejecutable (W^X).
+- **Quien escribe en ella**:
+  - el programa (un fallo de página de escritura, `linux::fault`);
+  - el núcleo al copiar a su memoria (`copy_user`, por `linux::demand`);
+  - el núcleo en otro espacio (`processes::write_in`: el número del hilo hijo tras `fork`).
+- **`mprotect`**: una página compartida así sigue de solo lectura. Pedirla escribible solo le pone
+  `COPY_ON_WRITE`.
+- **Soltarla** (`munmap`, `madvise`, el final del proceso) es dejar de sujetarla: el último la
+  libera.
+
+**Cómo se probará** (la propuesta):
+- los casos de N7 y N8 (`fork`, `execve`, hilos) y los arranques que más hacen `fork` (el escritorio,
+  Wine) siguen pasando;
+- un modo de `linux-check` comprueba que padre e hijo no ven lo que escribe el otro, también tras
+  `mprotect` y con `fork` de un hijo de un hijo;
+- se mide lo que cuesta `fork` de un proceso grande, antes y después.
+
+**Al construirlo**: el núcleo compila, y clippy no dice nada del código nuevo. Nada se ha arrancado.
+Es de lo más delicado de esta tanda: toca la memoria de todos los procesos.
 
 ## T3 · Las fechas de los ficheros (construida el 2026-12-11, antes de fijar su prueba)
 

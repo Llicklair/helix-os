@@ -261,6 +261,8 @@ fn clone_thread(
 fn write_in(root: u64, at: u64, bytes: &[u8]) {
     for (i, &byte) in bytes.iter().enumerate() {
         let a = at + i as u64;
+        // K3: a page fork shares gets its own frame first, or the write would reach the other's.
+        memory::break_cow(root, a & !(memory::PAGE - 1));
         if let Some(phys) = memory::user_page(root, a & !(memory::PAGE - 1), true) {
             unsafe { *memory::virt(phys + (a & (memory::PAGE - 1))) = byte };
         }

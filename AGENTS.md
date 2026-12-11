@@ -686,6 +686,11 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     (`NOW_AT`). `fs` guarda tres fechas por nodo (`Upper::times`; las de las carpetas del disco que
     cambian, en `dir_times`), y el commit escribe la de modificación. `ATTRIBUTES` mide 72: un
     servidor que deja `atime` y `ctime` a 0 da la de modificación para las tres.
+  - K3, `fork` con copia al escribir: una página privada escribible pasa a `SHARED | PRIVATE |
+    COPY_ON_WRITE` y de solo lectura en el padre y en el hijo. La primera escritura la rompe
+    (`memory::break_cow`): en `linux::fault`, en `linux::demand` (las copias del núcleo) y en
+    `processes::write_in`. Código nuevo que escriba en la memoria de una tarea por otro camino
+    tiene que llamar antes a `break_cow`. Y nada debe hacer escribible una entrada con `PRIVATE`.
   - `MSG_PEEK` en un socket de red va a la pila como `PEEK`/`PEEK_FROM` y deja los bytes donde están:
     el servidor de Wine mira un byte de cada socket que se puede leer, y hasta N18 cada vistazo se
     comía uno (una descarga de `curl.exe` acababa con «~200 bytes missing»).

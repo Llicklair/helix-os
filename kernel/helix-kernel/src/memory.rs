@@ -41,6 +41,12 @@ pub const BORROWED: u64 = 1 << 9;
 pub const SHARED: u64 = 1 << 10;
 /// A page another task shared with this one: not its own, so it cannot share it on.
 pub const RECEIVED: u64 = 1 << 11;
+/// K3 (docs/ampliacion.md): private memory whose frame fork shares between a parent and its child
+/// (with SHARED, so that each holds it and the last to let it go frees it). Never writable while
+/// it is so: bits the CPU does not look at.
+pub const PRIVATE: u64 = 1 << 53;
+/// K3: such a page that may be written: the first write gives it a frame of its own (`break_cow`).
+pub const COPY_ON_WRITE: u64 = 1 << 52;
 pub const NO_EXECUTE: u64 = 1 << 63;
 const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
 /// Where the lower half, a task's own, ends.
@@ -635,6 +641,7 @@ pub fn destroy_address_space(root: u64) {
 /// get one more holder. `None` if memory runs out (nothing of the copy is left then).
 pub fn fork_space(parent: u64) -> Option<u64> {
     let child = new_address_space()?;
+    let mut cow_parent = false;
     let entries = |table: u64| unsafe { core::slice::from_raw_parts(virt(table) as *const u64, 512) };
     for (i4, &e4) in entries(parent)[..256].iter().enumerate() {
         if e4 & PRESENT == 0 {
@@ -654,10 +661,21 @@ pub fn fork_space(parent: u64) -> Option<u64> {
                     }
                     let at = (i4 as u64) << 39 | (i3 as u64) << 30 | (i2 as u64) << 21 | (i1 as u64) << 12;
                     let (frame, flags) = (e1 & ADDRESS, e1 & !ADDRESS & !PRESENT);
+                    let mut flags = flags;
                     let mapped = if e1 & SHARED != 0 {
                         hold(frame);
                         frame
                     } else if e1 & BORROWED != 0 {
+                        frame
+                    } else if e1 & WRITABLE != 0 {
+                        // K3: shared by the two, read-only, until one of them writes it: the parent's
+                        // entry too (and any CPU that runs the parent forgets its old one, tlb.rs).
+                        hold(frame);
+                        flags = (flags & !WRITABLE) | SHARED | PRIVATE | COPY_ON_WRITE;
+                        let pt = virt(e2 & ADDRESS) as *mut u64;
+                        unsafe { *pt.add(i1) = frame | PRESENT | flags };
+                        arch::invlpg(at);
+                        cow_parent = true;
                         frame
                     } else {
                         let Some(copy) = alloc_frame() else {
@@ -672,7 +690,42 @@ pub fn fork_space(parent: u64) -> Option<u64> {
             }
         }
     }
+    if cow_parent && crate::tlb::remote(parent) {
+        crate::tlb::changed(parent);
+    }
     Some(child)
+}
+
+/// How many hold `frame` (one, unless more were added: SHARED).
+fn holders_of(frame: u64) -> u32 {
+    unsafe { &*HOLDERS.get() }.get(&frame).copied().unwrap_or(1)
+}
+
+/// K3: a write to the copy-on-write page at `virt_addr` of `root`: it gets a frame of its own (the
+/// same one, if nobody else holds it any more), writable and never executable (W^X). Whether it
+/// was such a page.
+pub fn break_cow(root: u64, virt_addr: u64) -> bool {
+    without_interrupts(|| {
+        let Some(entry) = leaf(root, virt_addr) else { return false };
+        let old = *entry;
+        if old & PRESENT == 0 || old & COPY_ON_WRITE == 0 {
+            return false;
+        }
+        let frame = old & ADDRESS;
+        let flags = (old & !ADDRESS & !(COPY_ON_WRITE | PRIVATE | SHARED)) | WRITABLE | NO_EXECUTE;
+        if holders_of(frame) == 1 {
+            *entry = frame | flags;
+            arch::invlpg(virt_addr);
+            return true;
+        }
+        let Some(copy) = alloc_frame() else { return false };
+        unsafe { core::ptr::copy_nonoverlapping(virt(frame), virt(copy), PAGE as usize) };
+        *entry = copy | flags;
+        arch::invlpg(virt_addr);
+        // The shared frame: one holder less, once no CPU of this space can reach it.
+        let_go_unmapped(root, frame);
+        true
+    })
 }
 
 /// A kernel stack: its slot and the address of its top. The page below it is never

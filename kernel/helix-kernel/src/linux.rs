@@ -5847,8 +5847,9 @@ pub fn demand(at: u64, write: bool) -> bool {
     let Some(p) = sched::linux_task() else { return false };
     let page = at & !(PAGE - 1);
     let root = sched::current_root();
-    if memory::page(root, page).is_some() {
-        return false;
+    if let Some((_, flags)) = memory::page(root, page) {
+        // K3: the kernel writes to a page fork shares (copy_user): a frame of its own first.
+        return write && flags & memory::COPY_ON_WRITE != 0 && memory::break_cow(root, page);
     }
     match region_prot(p, page) {
         Some(prot) if prot & (PROT_READ | PROT_WRITE | PROT_EXEC) != 0 && (!write || prot & PROT_WRITE != 0) => {
@@ -5867,6 +5868,10 @@ pub fn fault(address: u64, error: u64) -> bool {
     // made: if the page now lets what the access wanted, the instruction runs again.
     if allows_now(address, error) {
         crate::arch::invlpg(address);
+        return true;
+    }
+    // K3: a write to a page fork shares: a frame of its own now.
+    if error & 3 == 3 && memory::break_cow(sched::current_root(), address & !(PAGE - 1)) {
         return true;
     }
     if error & 1 != 0 {
@@ -6332,6 +6337,12 @@ fn mprotect(p: &mut Task, at: u64, len: u64, prot: u64) -> i64 {
                     // reach it, mejora 13).
                     memory::let_go_unmapped(root, frame);
                 }
+            }
+            // K3: a page fork shares stays read-only while it is shared: writable means copy on
+            // write.
+            Some((frame, old)) if old & memory::PRIVATE != 0 => {
+                let cow = if prot & PROT_WRITE != 0 { memory::COPY_ON_WRITE } else { 0 };
+                memory::remap(root, a, frame, (flags & !WRITABLE) | memory::SHARED | memory::PRIVATE | cow);
             }
             Some((frame, old)) => {
                 memory::remap(root, a, frame, flags | (old & (BORROWED | memory::SHARED)));
