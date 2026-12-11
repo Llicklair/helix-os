@@ -14,6 +14,7 @@
 
 use core::sync::atomic::{AtomicU64, Ordering, fence};
 
+use helix_user::irq::Interrupts;
 use helix_user::sound::{self, Command, Info, SHARED_PAGES, control, kind, start};
 use helix_user::{
     device_config, dma, error, exit, map_device, send, share, sleep_until, time, try_receive, write, yield_now,
@@ -52,6 +53,10 @@ const DEVICE_FEATURE_SELECT: u64 = 0x00;
 const DEVICE_FEATURE: u64 = 0x04;
 const DRIVER_FEATURE_SELECT: u64 = 0x08;
 const DRIVER_FEATURE: u64 = 0x0c;
+/// D3: the device's MSI-X vector for changes of its configuration, and the selected queue's.
+const MSIX_CONFIG: u64 = 0x10;
+const QUEUE_MSIX_VECTOR: u64 = 0x1a;
+const NO_VECTOR: u16 = 0xffff;
 const DEVICE_STATUS: u64 = 0x14;
 const QUEUE_SELECT: u64 = 0x16;
 const QUEUE_SIZE_REG: u64 = 0x18;
@@ -123,6 +128,8 @@ struct Layout {
     device: u64,
     /// The first byte after the common configuration's BAR, which is nobody's.
     beyond: u64,
+    /// D3: the device's interrupts, with MSI-X entry 0 written if it could be.
+    interrupts: Interrupts,
 }
 
 /// Where its configurations and notifications are, as the device's capabilities in its
@@ -179,7 +186,9 @@ fn layout() -> Layout {
     if common == 0 || notify == 0 || device == 0 {
         fail("virtio-snd: not a virtio 1.0 device");
     }
-    Layout { common, notify, notify_multiplier: multiplier, device, beyond }
+    // D3: its interrupts, as virtio-blk's (never a reason to fail).
+    let interrupts = Interrupts::with_entry_zero(DEVICE, &config, |bar| mapped[bar] != 0);
+    Layout { common, notify, notify_multiplier: multiplier, device, beyond, interrupts }
 }
 
 /// One virtqueue (virtio 1.2, 2.7), in a page of its own, with its descriptors chained as each
@@ -198,13 +207,20 @@ struct Queue {
 }
 
 impl Queue {
-    fn new(l: &Layout, index: u16, at: u64, phys: u64) -> Queue {
+    /// Queue `index`; D3: its interrupts on MSI-X entry 0 if `interrupts` (and whether the device
+    /// took it).
+    fn new(l: &Layout, index: u16, at: u64, phys: u64, interrupts: bool) -> (Queue, bool) {
         write16(l.common + QUEUE_SELECT, index);
         if read16(l.common + QUEUE_SIZE_REG) < QUEUE_SIZE {
             fail("virtio-snd: a queue of the device is too small");
         }
         write16(l.common + QUEUE_SIZE_REG, QUEUE_SIZE);
-        write16(at + AVAIL, 1); // no interrupts: the driver looks
+        let taken = interrupts && {
+            write16(l.common + QUEUE_MSIX_VECTOR, 0);
+            read16(l.common + QUEUE_MSIX_VECTOR) == 0
+        };
+        // Without its interrupts, none: the driver looks.
+        write16(at + AVAIL, if taken { 0 } else { 1 });
         write64(l.common + QUEUE_DESC, phys);
         write64(l.common + QUEUE_DRIVER, phys + AVAIL);
         write64(l.common + QUEUE_DEVICE, phys + USED);
@@ -214,7 +230,7 @@ impl Queue {
         for (i, f) in free.iter_mut().enumerate() {
             *f = i as u16;
         }
-        Queue {
+        let queue = Queue {
             at,
             phys,
             notify: index,
@@ -224,7 +240,8 @@ impl Queue {
             chain: [0; QUEUE_SIZE as usize],
             next_avail: 0,
             last_used: 0,
-        }
+        };
+        (queue, taken)
     }
 
     /// Puts a request in: its parts (physical address, length, whether the device writes it),
@@ -282,6 +299,8 @@ impl Queue {
 struct Driver {
     controlq: Queue,
     txq: Queue,
+    /// D3: the device's interrupts, for the periods it has played (the transmit queue).
+    interrupts: Interrupts,
     /// The shared pages' physical addresses: the control page, then the buffer.
     shared: [u64; SHARED_PAGES as usize],
     info: Info,
@@ -502,8 +521,16 @@ pub extern "C" fn _start(arg: u64) -> ! {
     }
     // Queue 0, control; queue 2, transmit. The event queue (no jacks) and receive (no
     // recording) are not used.
-    let controlq = Queue::new(&l, 0, DMA_AT, phys[0]);
-    let txq = Queue::new(&l, 2, DMA_AT + 4096, phys[1]);
+    // D3: the transmit queue's interrupts on MSI-X entry 0 (a played period wakes the driver);
+    // the control queue's requests stay polled.
+    let mut interrupts = l.interrupts;
+    let msix = interrupts.msix() && interrupts.ready();
+    if msix {
+        write16(l.common + MSIX_CONFIG, NO_VECTOR);
+    }
+    let (controlq, _) = Queue::new(&l, 0, DMA_AT, phys[0], false);
+    let (txq, on) = Queue::new(&l, 2, DMA_AT + 4096, phys[1], msix);
+    interrupts.set_on(on);
     write8(l.common + DEVICE_STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OK | DRIVER_OK);
     let streams = read32(l.device + 4);
     let mut shared = [0u64; SHARED_PAGES as usize];
@@ -511,6 +538,7 @@ pub extern "C" fn _start(arg: u64) -> ! {
     let mut d = Driver {
         controlq,
         txq,
+        interrupts,
         shared,
         info: Info::default(),
         buffer_bytes: 0,
@@ -552,7 +580,8 @@ pub extern "C" fn _start(arg: u64) -> ! {
         }
         busy |= d.hand();
         if !busy {
-            sleep_until(time() + LOOK_EVERY);
+            // D3: until it plays a period (its interrupt), LOOK_EVERY at most, as before.
+            d.interrupts.wait_until(time() + LOOK_EVERY);
         }
     }
 }

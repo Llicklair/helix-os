@@ -35,6 +35,7 @@ use core::sync::atomic::{Ordering, fence};
 use helix_user::block::{self, WINDOW_PAGES};
 use helix_user::heap::Heap;
 use helix_user::input::{self, KEY_BITS};
+use helix_user::irq::Interrupts;
 use helix_user::{device_config, dma, exit, map_device, send, sleep_until, time, write, yield_now};
 
 #[global_allocator]
@@ -97,12 +98,20 @@ const DCBAAP: u64 = 0x30;
 const CONFIG: u64 = 0x38;
 const PORTS: u64 = 0x400;
 // Interrupter 0's registers, in the runtime ones.
+/// D3: its management (IP, write 1 to clear; IE) and moderation.
+const IMAN: u64 = 0x20;
+const IMAN_IP: u32 = 1;
+const IMAN_IE: u32 = 1 << 1;
 const ERSTSZ: u64 = 0x28;
 const ERSTBA: u64 = 0x30;
 const ERDP: u64 = 0x38;
 
 const CMD_RUN: u32 = 1;
 const CMD_RESET: u32 = 2;
+/// D3: the controller's interrupts on (USBCMD), and its event-interrupt flag (USBSTS, write 1 to
+/// clear).
+const CMD_INTE: u32 = 1 << 2;
+const STS_EINT: u32 = 1 << 3;
 const STS_HALTED: u32 = 1;
 const STS_NOT_READY: u32 = 1 << 11;
 
@@ -332,6 +341,8 @@ struct Xhci {
     takes_stick: bool,
     system_stick: Option<stick::Stick>,
     beyond: u64,
+    /// D3: the controller's interrupts (interrupter 0), if it sends them.
+    interrupts: Interrupts,
 }
 
 /// The bits of PORTSC to write to leave port `p` as it is, besides `bits`.
@@ -361,6 +372,9 @@ impl Xhci {
             fail("cannot map the controller's registers");
         }
         let regs = DEVICE_AT;
+        // D3: the controller's interrupts: MSI-X entry 0 (or its MSI), for interrupter 0. Never
+        // a reason to fail: without them, it polls.
+        let mut interrupts = Interrupts::with_entry_zero(DEVICE, &config, |bar| bar == 0);
         let cap = |at: u64| read32(regs + at);
         let op = regs + (cap(CAPLENGTH) & 0xff) as u64;
         let run = regs + (cap(RTSOFF) & !0x1f) as u64;
@@ -420,7 +434,13 @@ impl Xhci {
         write32(run + ERSTSZ, 1);
         write64(run + ERDP, phys[P_EVENTS]);
         write64(run + ERSTBA, phys[P_BASE] + ERST);
-        write32(op + USBCMD, CMD_RUN);
+        // D3: interrupter 0 interrupts (IE), and the controller does (INTE), if the message is in
+        // place; otherwise neither, and the driver polls.
+        interrupts.set_on(interrupts.ready());
+        if interrupts.on() {
+            write32(run + IMAN, IMAN_IE | IMAN_IP);
+        }
+        write32(op + USBCMD, CMD_RUN | if interrupts.on() { CMD_INTE } else { 0 });
         if !wait_for(100, || read32(op + USBSTS) & STS_HALTED == 0) {
             fail("the controller did not start");
         }
@@ -462,6 +482,27 @@ impl Xhci {
             takes_stick,
             system_stick: None,
             beyond: DEVICE_AT + size as u64,
+            interrupts,
+        }
+    }
+
+    /// D3: waits for the controller's next interrupt, `until` at most (without interrupts, as
+    /// before: sleeping until then). Its flags are cleared first, so that the next event
+    /// interrupts again (xHCI 1.2, 4.17.2: IP and EINT, written 1).
+    fn wait_until(&self, until: u64) {
+        if self.interrupts.on() {
+            write32(self.op + USBSTS, STS_EINT);
+            write32(self.run + IMAN, IMAN_IE | IMAN_IP);
+        }
+        self.interrupts.wait_until(until);
+    }
+
+    /// D3: as `wait_until`, a tick at most; without interrupts, the turn given up, as before.
+    fn wait_a_little(&self) {
+        if self.interrupts.on() {
+            self.wait_until(time() + 1);
+        } else {
+            yield_now();
         }
     }
 
@@ -502,7 +543,7 @@ impl Xhci {
             if time() > end {
                 return None;
             }
-            yield_now();
+            self.wait_a_little();
         }
     }
 
@@ -1075,9 +1116,10 @@ pub extern "C" fn _start(arg: u64) -> ! {
         any |= x.save_log();
         if !any && !x.rescan {
             if time() < busy {
-                yield_now();
+                x.wait_a_little();
             } else {
-                sleep_until(time() + LOOK_EVERY);
+                // D3: until an event (its interrupt), LOOK_EVERY at most, as before.
+                x.wait_until(time() + LOOK_EVERY);
             }
         }
     }

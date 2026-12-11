@@ -21,9 +21,8 @@ use core::sync::atomic::{Ordering, fence};
 
 use helix_user::net::{self, BUFFER, FRAME_MAX, HEADER, RX_BUFFERS, SHARED_PAGES, TX_BUFFERS, control, start};
 use helix_user::{
-    device_config, dma, error, exit,
-    irq::{self, Interrupts},
-    map_device, share, sleep_until, time, try_receive, write, yield_now,
+    device_config, dma, error, exit, irq::Interrupts, map_device, share, sleep_until, time, try_receive, write,
+    yield_now,
 };
 
 const NET: u64 = 0;
@@ -128,8 +127,8 @@ struct Layout {
     device: u64,
     /// The first byte after the common configuration's BAR, which is nobody's.
     beyond: u64,
-    /// D3: the device's MSI-X table, where it is mapped, if it has one.
-    msix_table: Option<u64>,
+    /// D3: the device's interrupts, with MSI-X entry 0 written if it could be.
+    interrupts: Interrupts,
 }
 
 fn fail(why: &str) -> ! {
@@ -195,13 +194,9 @@ fn layout() -> Layout {
     if common == 0 || notify == 0 || device == 0 {
         fail("virtio-net: not a virtio 1.0 device");
     }
-    // D3: its MSI-X table, as virtio-blk's: mapped if it can be, and never a reason to fail.
-    let msix_table = irq::msix_table(&config).filter(|&(bar, _, _)| bar < 6).and_then(|(bar, offset, _)| {
-        let at = DEVICE_AT + bar as u64 * (16 << 20);
-        let mapped = mapped[bar] != 0 || map_device(DEVICE, bar as u64, at) > 0;
-        mapped.then_some(at + offset)
-    });
-    Layout { common, notify, notify_multiplier: multiplier, device, beyond, msix_table }
+    // D3: its interrupts, as virtio-blk's (never a reason to fail).
+    let interrupts = Interrupts::with_entry_zero(DEVICE, &config, |bar| mapped[bar] != 0);
+    Layout { common, notify, notify_multiplier: multiplier, device, beyond, interrupts }
 }
 
 /// One virtqueue (virtio 1.0, 2.4), and which buffer each of its descriptors holds. Every
@@ -394,16 +389,15 @@ impl Driver {
             }
         };
         let page = |n: usize| DMA_AT + n as u64 * 4096;
-        // D3: the device's interrupts, for what it receives: the kernel turns MSI-X on and the
-        // driver writes entry 0 of its table; what it sends stays polled. Without them, it polls.
-        let mut interrupts = Interrupts::enable(DEVICE);
-        let table = layout.msix_table.filter(|_| interrupts.msix());
-        if let Some(table) = table {
-            irq::write_msix_entry(table, 0, interrupts.message());
+        // D3: the device's interrupts, for what it receives, on MSI-X entry 0 if it was written;
+        // what it sends stays polled. Without them, it polls.
+        let mut interrupts = layout.interrupts;
+        let msix = interrupts.msix() && interrupts.ready();
+        if msix {
             write16(common + MSIX_CONFIG, NO_VECTOR);
         }
         // Queue 0 is receiveq1, queue 1 transmitq1 (virtio 1.0, 5.1.2).
-        let (rx, on) = Queue::new(&layout, 0, page(RX_QUEUE_PAGE), phys[RX_QUEUE_PAGE], table.is_some());
+        let (rx, on) = Queue::new(&layout, 0, page(RX_QUEUE_PAGE), phys[RX_QUEUE_PAGE], msix);
         interrupts.set_on(on);
         let (tx, _) = Queue::new(&layout, 1, page(TX_QUEUE_PAGE), phys[TX_QUEUE_PAGE], false);
         let mut driver = Driver {

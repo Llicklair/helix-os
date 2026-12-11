@@ -19,6 +19,7 @@
 use core::sync::atomic::{Ordering, fence};
 
 use helix_user::block::{self, SECTOR, WINDOW_PAGES, WINDOW_SECTORS, start};
+use helix_user::irq::Interrupts;
 use helix_user::sha256::Sha256;
 use helix_user::{cycles, device_config, dma, exit, map_device, receive, send, share, write, yield_now};
 
@@ -115,11 +116,14 @@ struct Queues {
     /// The phase tag the next completion carries (it flips every time round).
     phase: u16,
     next_id: u16,
+    /// D3: the controller's interrupts for this completion queue, if it sends them.
+    interrupts: Interrupts,
 }
 
 impl Queues {
-    fn new(sq: u64, cq: u64, entries: u16, registers: u64, id: u64, stride: u64) -> Queues {
+    fn new(sq: u64, cq: u64, entries: u16, registers: u64, id: u64, stride: u64, interrupts: Interrupts) -> Queues {
         Queues {
+            interrupts,
             sq,
             cq,
             entries,
@@ -160,7 +164,8 @@ impl Queues {
             let at = self.cq + self.head as u64 * 16;
             let word = read32(at + 12);
             if (word >> 16) as u16 & 1 != self.phase {
-                yield_now();
+                // D3: its interrupt, a tick at most; without them, the turn given up (as before).
+                self.interrupts.wait();
                 continue;
             }
             fence(Ordering::SeqCst);
@@ -236,6 +241,10 @@ impl Driver {
             fail("nvme: cannot map the controller's registers");
         }
         let registers = DEVICE_AT;
+        // D3: the controller's interrupts: MSI-X entry 0 (or its MSI), which the admin completion
+        // queue always uses, and the I/O one is given below. Never a reason to fail.
+        let mut interrupts = Interrupts::with_entry_zero(DEVICE, &config, |bar| bar == 0);
+        interrupts.set_on(interrupts.ready());
         let cap = read64(registers + CAP);
         let most = (cap & 0xffff) as u16 + 1;
         let stride = 4u64 << ((cap >> 32) & 0xf);
@@ -270,7 +279,7 @@ impl Driver {
         write64(registers + ACQ, phys[ADMIN_CQ]);
         write32(registers + CC, CC_ENABLE | CC_ENTRY_SIZES);
         wait_ready(registers, true, timeout);
-        let mut admin = Queues::new(virt[ADMIN_SQ], virt[ADMIN_CQ], ADMIN_ENTRIES, registers, 0, stride);
+        let mut admin = Queues::new(virt[ADMIN_SQ], virt[ADMIN_CQ], ADMIN_ENTRIES, registers, 0, stride, interrupts);
 
         // What the controller is (CNS 1): its largest transfer and whether it caches writes.
         if admin.command(ADMIN_IDENTIFY, 0, phys[IDENTIFY], 0, [1, 0, 0, 0, 0, 0]) != 0 {
@@ -298,15 +307,17 @@ impl Driver {
             fail("nvme: namespace 1 is empty");
         }
 
-        // One I/O queue pair, number 1, physically contiguous, without interrupts.
+        // One I/O queue pair, number 1, physically contiguous; D3: its completions interrupt on
+        // vector 0 (IEN) if the controller's interrupts are in place, else none, and it polls.
         let entries = (IO_ENTRIES as u32 - 1) << 16 | 1;
-        if admin.command(ADMIN_CREATE_CQ, 0, phys[IO_CQ], 0, [entries, 1, 0, 0, 0, 0]) != 0 {
+        let ien = if interrupts.on() { 1 << 1 } else { 0 };
+        if admin.command(ADMIN_CREATE_CQ, 0, phys[IO_CQ], 0, [entries, 1 | ien, 0, 0, 0, 0]) != 0 {
             fail("nvme: the I/O completion queue was refused");
         }
         if admin.command(ADMIN_CREATE_SQ, 0, phys[IO_SQ], 0, [entries, 1 << 16 | 1, 0, 0, 0, 0]) != 0 {
             fail("nvme: the I/O submission queue was refused");
         }
-        let io = Queues::new(virt[IO_SQ], virt[IO_CQ], IO_ENTRIES, registers, 1, stride);
+        let io = Queues::new(virt[IO_SQ], virt[IO_CQ], IO_ENTRIES, registers, 1, stride, interrupts);
         Driver {
             beyond: registers + size as u64,
             virt,

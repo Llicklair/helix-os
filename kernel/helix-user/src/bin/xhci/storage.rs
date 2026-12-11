@@ -17,7 +17,7 @@ use alloc::vec::Vec;
 
 use helix_user::block::{self, WINDOW_PAGES};
 use helix_user::media::{self, Attached};
-use helix_user::{dma, send, share, time, try_receive, yield_now};
+use helix_user::{dma, send, share, time, try_receive};
 
 use crate::{
     DEVICE, P_DEVICES, PORT_CONNECTED, Ring, SHORT_PACKET, SUCCESS, TICKS_PER_MS, TIMED_OUT, TRB_CONFIGURE_ENDPOINT,
@@ -398,7 +398,8 @@ impl Xhci {
                 self.stop_pipe(input);
                 return Err(Fail::Transport(TIMED_OUT));
             }
-            yield_now();
+            // D3: the controller's next event, a tick at most (as before without interrupts).
+            self.wait_a_little();
         }
     }
 

@@ -281,12 +281,26 @@ su prueba, y nada se ha probado aún en una máquina.
   - si el dispositivo no tiene interrupciones, sigue con `yield_now`, como antes.
 
   Así nada depende de que lleguen: solo ahorran el sondeo.
-- **Los drivers que las usan**:
+- **Los drivers que las usan**. Todos escriben su entrada 0 con el mismo código
+  (`Interrupts::with_entry_zero`, `helix-user/src/irq.rs`), que mapea la BAR de la tabla donde los
+  drivers mapean sus BARs y nunca hace fallar al driver.
   - `virtio-blk`: la cola 0 en la entrada 0. El anillo deja de decir «sin interrupciones»
     (`VIRTQ_AVAIL_F_NO_INTERRUPT`) solo si el dispositivo aceptó el vector.
   - `virtio-net`: la cola de recibir. Lo enviado sigue sondeado.
-  - Los demás (NVMe, AHCI, e1000, xHCI, HDA, virtio-snd y los de Linux y Windows) siguen
-    sondeando: se pasan cuando se integre.
+  - `virtio-snd`: la cola de enviar, así que un periodo tocado despierta al driver. Las peticiones
+    de control siguen sondeadas.
+  - `nvme`: la cola de completar de administración, que siempre usa el vector 0, y la de E/S,
+    creada con `IEN` solo si el mensaje está en su sitio.
+  - `xhci`: el interruptor 0 (`IMAN.IE`) y el controlador (`USBCMD.INTE`). Antes de esperar borra
+    `IMAN.IP` y `USBSTS.EINT`, que si no impiden la siguiente interrupción. Espera tanto en su
+    bucle como en `wait_event`, y en el almacenamiento USB de D8.
+  - `ahci`: el puerto que sirve (`PxIE`) y el controlador (`GHC.IE`), una vez elegido el puerto.
+    Antes de cada orden borra `PxIS` e `IS`.
+  - Siguen sondeando:
+    - `e1000`: la de QEMU no tiene MSI;
+    - `hda`: su control de interrupciones toca sus propias corrientes y el CORB/RIRB;
+    - los de solo leer de la mejora 14 (`nvme-read`, `ahci-read`);
+    - los drivers de Linux y de Windows (`linuxkpi`, `ndiskpi`).
 - **Al terminar un driver**, el núcleo dice cuántas interrupciones tuvo su dispositivo
   (`HELIX-KERNEL: irq: ... had N interrupts`). Ninguna quiere decir que sondeó.
 

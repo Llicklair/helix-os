@@ -29,7 +29,7 @@ use core::sync::atomic::{Ordering, fence};
 
 use helix_user::block::{self, Client, SECTOR, WINDOW_PAGES, WINDOW_SECTORS, start};
 use helix_user::gpt;
-use helix_user::irq::{self, Interrupts};
+use helix_user::irq::Interrupts;
 use helix_user::sha256::Sha256;
 use helix_user::{cycles, device_config, dma, exit, map_device, receive, send, share, write, yield_now};
 
@@ -126,8 +126,8 @@ struct Layout {
     device: u64,
     /// The first byte after the common configuration's BAR, which is nobody's.
     beyond: u64,
-    /// D3: the device's MSI-X table, where it is mapped, if it has one.
-    msix_table: Option<u64>,
+    /// D3: the device's interrupts, with MSI-X entry 0 written if it could be.
+    interrupts: Interrupts,
 }
 
 fn fail(why: &str) -> ! {
@@ -183,15 +183,10 @@ fn layout() -> Layout {
     if common == 0 || notify == 0 || device == 0 {
         fail("virtio-blk: not a virtio 1.0 device");
     }
-    // D3: its MSI-X table, in the BAR its capability names: mapped if it is not yet, and if that
-    // cannot be (the kernel refuses a BAR that shares its page), none: the driver polls. Never a
-    // reason for the driver to fail.
-    let msix_table = irq::msix_table(&config).filter(|&(bar, _, _)| bar < 6).and_then(|(bar, offset, _)| {
-        let at = DEVICE_AT + bar as u64 * (16 << 20);
-        let mapped = mapped[bar] != 0 || map_device(DEVICE, bar as u64, at) > 0;
-        mapped.then_some(at + offset)
-    });
-    Layout { common, notify, notify_multiplier: multiplier, device, beyond, msix_table }
+    // D3: its interrupts, MSI-X entry 0 written in the BAR its capability names (never a reason
+    // to fail: without them, it polls). A virtio device has MSI-X only.
+    let interrupts = Interrupts::with_entry_zero(DEVICE, &config, |bar| mapped[bar] != 0);
+    Layout { common, notify, notify_multiplier: multiplier, device, beyond, interrupts }
 }
 
 struct Driver {
@@ -276,12 +271,11 @@ impl Driver {
         if read8(common + DEVICE_STATUS) & FEATURES_OK == 0 {
             fail("virtio-blk: the device refused the features");
         }
-        // D3: the device's interrupts: the kernel turns MSI-X on, the driver writes entry 0 of its
-        // table, and queue 0 is given that entry below. Without them, it polls.
-        let mut interrupts = Interrupts::enable(DEVICE);
-        let table = layout.msix_table.filter(|_| interrupts.msix());
-        if let Some(table) = table {
-            irq::write_msix_entry(table, 0, interrupts.message());
+        // D3: queue 0 is given MSI-X entry 0 below, if it was written; changes of the
+        // configuration interrupt nobody. Without them, it polls.
+        let mut interrupts = layout.interrupts;
+        let msix = interrupts.msix() && interrupts.ready();
+        if msix {
             write16(common + MSIX_CONFIG, NO_VECTOR);
         }
         write16(common + QUEUE_SELECT, 0);
@@ -296,7 +290,7 @@ impl Driver {
         write64(common + QUEUE_DEVICE, queue + 0x800);
         // D3: queue 0's interrupts on entry 0, if the device takes it (it says NO_VECTOR if it
         // cannot); without them, the ring tells the device not to send any, and the driver polls.
-        if table.is_some() {
+        if msix {
             write16(common + QUEUE_MSIX_VECTOR, 0);
             interrupts.set_on(read16(common + QUEUE_MSIX_VECTOR) == 0);
         }
