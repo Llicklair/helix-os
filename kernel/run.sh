@@ -378,7 +378,10 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
     mkdir -p "/out/n12-root$(dirname "$f")" && cp "/tmp/pk/$from" "/out/n12-root$f" || exit 1
   done
   mkdir -p /out/n12-root/usr/bin /out/n12-root/usr/share/helix
-  cp /out/helix-display /out/esp/HELIX/PROGRAMS/linux-check /out/esp/HELIX/PROGRAMS/busybox /out/n12-root/usr/bin/
+  # Programs, whatever mode their copy on the boot partition has (644 on the Mac, where Docker shows
+  # a file as it is; on Windows every file looked executable): without it the init of N12 and N13
+  # cannot run BusyBox, and Linux says "No working init found".
+  install -m 755 /out/helix-display /out/esp/HELIX/PROGRAMS/linux-check /out/esp/HELIX/PROGRAMS/busybox /out/n12-root/usr/bin/
   cp /k/n12-steps.sh /out/n12-root/usr/share/helix/
   mkdir -p /out/n12-root/usr/share/X11/xkb && cp /k/xkb-note.txt /out/n12-root/usr/share/X11/xkb/README.helix
   # Mejora 9: the service manager, and its services.

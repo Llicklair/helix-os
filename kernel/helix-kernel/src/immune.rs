@@ -62,13 +62,38 @@ pub struct Said {
 static SAID: Global<VecDeque<Said>> = Global::new(VecDeque::new());
 static SAID_SEQ: AtomicU64 = AtomicU64::new(0);
 const SAID_KEPT: usize = 32;
+/// Every entry takes the same room, whatever it says: a program's name in SAID_PROGRAM bytes and
+/// a text in SAID_TEXT (cut at a character, if longer; the serial port has it whole). So one entry
+/// pushing out another never changes the heap, which the second rounds of the boot tests count
+/// (mejora 9's M9.5 saw 16 bytes go: a law's block pushing out a longer sentence).
+const SAID_PROGRAM: usize = 64;
+const SAID_TEXT: usize = 512;
+
+/// `text` in a String of exactly `room` bytes of capacity, whitespace as `blank` turns it (a
+/// program's name: `_`), if given.
+fn bounded(text: &str, room: usize, blank: Option<char>) -> String {
+    let mut out = String::with_capacity(room);
+    for c in text.chars().map(|c| match blank {
+        Some(b) if c.is_whitespace() => b,
+        _ => c,
+    }) {
+        if out.len() + c.len_utf8() > room {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
 
 fn say(id: u64, program: &str, what: &'static str, text: String) {
     let ms = crate::trap::TICKS.load(Ordering::Relaxed) * crate::linux::NS_PER_TICK / 1_000_000;
-    let one_line = |t: &str| t.replace(['\n', '\r'], " ");
-    let said = Said { seq: 0, ms, id, program: program.replace(char::is_whitespace, "_"), what, text: one_line(&text) };
+    let text = bounded(&text.replace(['\n', '\r'], " "), SAID_TEXT, None);
+    let said = Said { seq: 0, ms, id, program: bounded(program, SAID_PROGRAM, Some('_')), what, text };
     without_interrupts(|| {
         let kept = unsafe { &mut *SAID.get() };
+        if kept.capacity() < SAID_KEPT {
+            kept.reserve_exact(SAID_KEPT - kept.len());
+        }
         if kept.len() == SAID_KEPT {
             kept.pop_front();
         }
