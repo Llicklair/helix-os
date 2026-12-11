@@ -854,6 +854,11 @@ const MKNODAT: u64 = 259;
 // L2: hard links.
 const LINK: u64 = 86;
 const LINKAT: u64 = 265;
+// M2: System V shared memory (shm.rs).
+const SHMGET: u64 = 29;
+const SHMAT: u64 = 30;
+const SHMCTL: u64 = 31;
+const SHMDT: u64 = 67;
 
 /// Every call the personality answers (published with hito N4.3; hito N7's at the end).
 pub const IMPLEMENTED: &[u64] = &[
@@ -1079,6 +1084,11 @@ pub const IMPLEMENTED: &[u64] = &[
     // L2: hard links.
     LINK,
     LINKAT,
+    // M2: System V shared memory.
+    SHMGET,
+    SHMAT,
+    SHMCTL,
+    SHMDT,
 ];
 
 // Linux's error numbers, returned negated.
@@ -1430,6 +1440,11 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         MUNMAP => munmap(p, a, b),
         MREMAP => mremap(p, a, b, c, d, f.r8),
         MSYNC => msync(p, a, b, c),
+        // M2: System V shared memory.
+        SHMGET => crate::shm::shmget(p, a, b, c),
+        SHMAT => crate::shm::shmat(p, a, b, c),
+        SHMDT => crate::shm::shmdt(p, a),
+        SHMCTL => crate::shm::shmctl(p, a, b, c),
         // T2: POSIX's timers.
         TIMER_CREATE => crate::alarms::timer_create(p, a, b, c),
         TIMER_SETTIME => crate::alarms::timer_settime(p, a, b, c, d),
@@ -5103,7 +5118,7 @@ fn realtime(clock: u64) -> bool {
 }
 
 /// The wall clock now, in nanoseconds since 1970.
-fn realtime_ns() -> u64 {
+pub(crate) fn realtime_ns() -> u64 {
     realtime_base_ns() + now_ns()
 }
 
@@ -5677,7 +5692,7 @@ fn set_prot(p: &mut Task, start: u64, end: u64, prot: u64) {
         .regions
         .iter()
         .filter(|&&(s, e, _)| s < end && e > start)
-        .map(|&(s, e, old)| (s.max(start), e.min(end), old & (FROM_LAYER | ANONYMOUS | MAPS_FILE)))
+        .map(|&(s, e, old)| (s.max(start), e.min(end), old & (FROM_LAYER | ANONYMOUS | MAPS_FILE | SHM)))
         .collect();
     for (s, e, kept) in inside {
         forget(p, s, e);
@@ -6027,6 +6042,39 @@ const ANONYMOUS: u64 = 1 << 33;
 /// In a region's protection (C2): a mapping of a file, or of the framebuffer, whose pages were
 /// all mapped by mmap: mremap moves it, but cannot make it larger (nothing would fill the rest).
 const MAPS_FILE: u64 = 1 << 34;
+/// In a region's protection (M2): a System V shared memory segment attached (shmat): shmdt finds
+/// it where it was attached, so mremap does not move it.
+const SHM: u64 = 1 << 35;
+
+/// M2: `frames` (a segment's, each held once more here) mapped at a place as shmat asks: `hint`
+/// (0: where mmap would put it), MAP_FIXED or MAP_FIXED_NOREPLACE in `flags`; read-only or not.
+/// Where, or the error.
+pub(crate) fn attach_frames(p: &mut Task, hint: u64, flags: u64, frames: &[u64], read_only: bool) -> Result<u64, i64> {
+    let len = frames.len() as u64 * PAGE;
+    let start = place(p, hint, len, flags)?;
+    let prot = if read_only { PROT_READ } else { PROT_READ | PROT_WRITE };
+    let root = sched::current_root();
+    for (i, &frame) in frames.iter().enumerate() {
+        memory::hold(frame);
+        memory::map(root, start + i as u64 * PAGE, frame, page_flags(prot) | memory::SHARED);
+    }
+    p.regions.push((start, start + len, prot | MAPS_FILE | SHM));
+    Ok(start)
+}
+
+/// M2: the segment attached at `start`, `pages` long, goes from the task's memory (shmdt).
+pub(crate) fn detach_frames(p: &mut Task, start: u64, pages: u64) {
+    let root = sched::current_root();
+    let end = start + pages * PAGE;
+    for a in memory::mapped_in(root, start, end) {
+        release(root, a);
+    }
+    forget(p, start, end);
+}
+
+/// M2: MAP_FIXED and MAP_FIXED_NOREPLACE, for shmat.
+pub(crate) const PLACE_FIXED: u64 = MAP_FIXED;
+pub(crate) const PLACE_NOREPLACE: u64 = MAP_FIXED_NOREPLACE;
 
 /// mmap of a file of the writable layer (hito N9): the server says where its pages are, made
 /// if missing (PAGES), and a shared mapping maps those very pages, so that what one process
@@ -6257,6 +6305,10 @@ fn mremap(p: &mut Task, old: u64, old_len: u64, new_len: u64, flags: u64, new_at
             .any(|a| memory::page(root, a).is_some_and(|(_, f)| f & memory::BORROWED != 0 && f & memory::SHARED == 0))
     };
     if old.checked_add(old_size).is_some_and(|e| e <= USER_END) && framebuffer(root, old, old + old_size) {
+        return -EINVAL;
+    }
+    // M2: a System V segment stays where shmat put it (shmdt finds it there).
+    if vma_at(p, old).is_some_and(|(_, _, prot)| prot & SHM != 0) {
         return -EINVAL;
     }
     if flags & (MREMAP_FIXED | MREMAP_DONTUNMAP) == 0 {

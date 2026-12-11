@@ -173,6 +173,7 @@ pub fn fork(p: &mut Task, frame: &TrapFrame, clone: bool) -> i64 {
     let _ = me;
     let Some(id) = sched::fork_current(&registers, root, child) else { return -EAGAIN };
     immune::appears(id, name, Personality::Linux);
+    crate::shm::forked(p.pid, id); // M2: its System V attachments, the parent's
     let tid = (id as u32).to_le_bytes();
     if flags & CLONE_CHILD_SETTID != 0 && child_tid != 0 {
         write_in(root, child_tid, &tid);
@@ -412,6 +413,7 @@ pub fn execve(frame: *mut TrapFrame) -> *mut TrapFrame {
     p.start_image(image.end, image.stack_low);
     p.close_on_exec();
     crate::alarms::forget(p.pid); // T2: execve deletes the POSIX timers
+    crate::shm::gone(p.pid); // M2: and the System V attachments end, with the old memory
     p.actions.exec();
     p.signals.altstack = None;
     p.exe = image.exe;
@@ -886,6 +888,7 @@ pub fn ended(id: u64, ending: Ending) {
     }
     sched::wake_waiter(pid);
     crate::pidfd::ended(pid); // P2: its pidfds are readable now
+    crate::shm::gone(pid); // M2: its System V attachments end
     if parent == 0 {
         return;
     }

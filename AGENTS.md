@@ -675,6 +675,9 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
   - L2, los enlaces duros: un nodo de la capa cuenta sus nombres (`Upper::names`). `fs` lo libera
     sin nombres ni *handles*, y el commit lo escribe una vez, con `links` igual a sus nombres. La
     operación `LINK` funciona por ruta o por *handle* (con `position` 1, para `O_TMPFILE`).
+  - M2, la memoria compartida de System V: los segmentos y las uniones `(pid, dirección)` están en
+    `shm.rs`, y mapear y desmapear en `linux.rs` (`attach_frames`, `detach_frames`, marca `SHM`).
+    `fork`, `execve` y el final del proceso avisan a `shm` (`forked`, `gone`).
   - `MSG_PEEK` en un socket de red va a la pila como `PEEK`/`PEEK_FROM` y deja los bytes donde están:
     el servidor de Wine mira un byte de cada socket que se puede leer, y hasta N18 cada vistazo se
     comía uno (una descarga de `curl.exe` acababa con «~200 bytes missing»).

@@ -55,6 +55,7 @@ mod rescue;
 mod sched;
 mod screen;
 mod seal;
+mod shm;
 mod signals;
 mod smp;
 mod sockets;

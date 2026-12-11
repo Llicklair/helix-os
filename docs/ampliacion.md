@@ -2500,7 +2500,7 @@ diario. Como las anteriores de este día, cada pieza se construye antes de fijar
 | T2 | Los temporizadores de POSIX (`timer_create` y los suyos) | construida, sin probar en una máquina (2026-12-11) |
 | F2 | Tuberías con nombre (`mkfifo`) | construida, sin probar en una máquina (2026-12-11) |
 | L2 | Enlaces duros en la capa escribible (`link`, `linkat`) | construida, sin probar en una máquina (2026-12-11) |
-| M2 | Memoria compartida de System V (`shmget`; el MIT-SHM de X11) | propuesta |
+| M2 | Memoria compartida de System V (`shmget`; el MIT-SHM de X11) | construida, sin probar en una máquina (2026-12-11) |
 | S3 | `sendfile`, `splice` y `copy_file_range` dentro del núcleo | propuesta |
 
 ## I2 · inotify (construida el 2026-12-11, antes de fijar su prueba)
@@ -2556,6 +2556,36 @@ Linux (`kernel/inotify-test.rs`; `check.sh` las corre). Prueban:
 - una memoria USB que se va.
 
 El núcleo y `fs` compilan, y clippy no dice nada del código nuevo. Nada se ha arrancado.
+
+## M2 · Memoria compartida de System V (construida el 2026-12-11, antes de fijar su prueba)
+
+La extensión MIT-SHM de X11 es `shmget` y `shmat`. Un cliente pone sus imágenes en un segmento y el
+servidor (cada Xwayland de X1) las lee allí, sin copiarlas por el socket. Daban `ENOSYS`, y los
+programas de X11 mandaban cada imagen por el socket.
+
+**Diseño**, como Linux 6.8 (`shm.rs`):
+- **Un segmento** son marcos del núcleo, a cero al principio. Los sujeta el segmento mientras
+  existe, y cada sitio donde está unido (`memory::hold`, como el `MAP_SHARED` de la capa
+  escribible). El último que suelta un marco lo libera.
+- **`shmget`**: por clave o `IPC_PRIVATE`, con `IPC_CREAT` e `IPC_EXCL`, y los permisos como los de
+  un fichero (U1). El más grande es de 1 GiB, y como mucho hay 4096 segmentos.
+- **`shmat` y `shmdt`**:
+  - donde lo pondría `mmap`, o en una dirección (`SHM_RND`; `SHM_REMAP` para quitar lo que hubiera);
+  - de solo lectura con `SHM_RDONLY`;
+  - la región lleva la marca `SHM`: `mremap` no la mueve, y `shmdt` la encuentra donde se unió.
+- **Con los procesos**: las uniones pasan a un hijo con `fork` (su memoria ya tiene las páginas), y
+  terminan con `execve` y con el final del proceso.
+- **`shmctl`**:
+  - `IPC_STAT`, `SHM_STAT`, `IPC_SET`, `IPC_INFO` y `SHM_INFO`;
+  - `IPC_RMID` le quita la clave en el acto, y el segmento se libera cuando nada lo tiene unido;
+  - cambiarlo o quitarlo solo puede su dueño o quien lo creó.
+
+**Cómo se probará** (la propuesta):
+- un modo de `linux-check` con un segmento entre dos procesos (uno escribe, el otro lee),
+  `IPC_RMID` con uniones, `fork` y `shmctl`, en Hélix y en Linux (`ONLY=BOTH PIECE=M2`);
+- en X1, `xdpyinfo` dice que hay MIT-SHM, y `xterm` lo usa.
+
+**Al construirlo**: el núcleo compila, y clippy no dice nada del código nuevo. Nada se ha arrancado.
 
 ## L2 · Enlaces duros (construida el 2026-12-11, antes de fijar su prueba)
 
