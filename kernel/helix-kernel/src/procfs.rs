@@ -237,7 +237,12 @@ fn process_file(t: &Task, pid: u64, file: &[u8]) -> Vec<u8> {
         }
         b"statm" => format!("{pages} {resident} {shared} {text} 0 {data} 0\n").into_bytes(),
         b"stat" => format!(
-            "{pid} ({comm}) {state} {ppid} {pgid} {sid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 {threads} 0 0 {} {resident} 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+            "{pid} ({comm}) {state} {ppid} {pgid} {sid} 0 -1 4194560 0 0 0 0 {} {} {} {} 20 0 {threads} 0 0 {} {resident} 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+            // C2: utime, stime, cutime and cstime, in clock ticks.
+            linux::user_hz(t.cpu.user),
+            linux::user_hz(t.cpu.system),
+            linux::user_hz(t.cpu.children_user),
+            linux::user_hz(t.cpu.children_system),
             pages * memory::PAGE
         )
         .into_bytes(),

@@ -3,6 +3,16 @@
 # words the dictionaries lack. Made on 2026-12-11 from every word of the code that an English
 # dictionary does not know, after looking at the rare ones for real typos (there were none).
 # A new word: the editor's quick fix "Add to project dictionary" writes it here.
+CPUCLOCK
+DONTUNMAP
+ENODATA
+ENOTSUP
+EROFS
+HELIXEXT
+IFDIR
+IFMT
+IFREG
+MAYMOVE
 aarch
 abajo
 abbr
@@ -455,6 +465,7 @@ cristal
 crlf
 cron
 crypto
+cstime
 csum
 ctime
 ctlseqs
@@ -466,6 +477,7 @@ cuadran
 cuando
 cuenta
 cuentas
+cutime
 cuándo
 cuánto
 cvolume
@@ -692,7 +704,6 @@ epoll
 eprintln
 equipo
 erms
-EROFS
 errno
 errorcode
 esac
@@ -915,6 +926,7 @@ getaffinity
 getattr
 getconf
 getcpu
+getcpuclockid
 getcwd
 getdents
 getegid
@@ -1022,7 +1034,6 @@ heard
 hecha
 hecho
 held
-HELIXEXT
 helixfb
 helixfs
 hexadecimal
@@ -1075,13 +1086,10 @@ iface
 ifaces
 ifconfig
 ifdef
-IFDIR
 ifindex
 iflag
 ifma
-IFMT
 ifndef
-IFREG
 ifreq
 iguales
 iihl
@@ -1386,6 +1394,7 @@ maximizar
 maxlen
 maxlength
 maxmem
+maxrss
 maxsplit
 maxval
 mayús
@@ -2115,6 +2124,7 @@ ruiz
 ruleset
 runtime
 runuser
+rusage
 rustc
 rustflags
 rustfmt
@@ -2322,6 +2332,7 @@ stdint
 stdio
 stdlib
 stdout
+stime
 strace
 strcasecmp
 strchr

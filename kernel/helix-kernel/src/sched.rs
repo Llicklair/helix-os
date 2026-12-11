@@ -739,6 +739,14 @@ pub fn tick(frame: *mut TrapFrame) -> *mut TrapFrame {
     match current() {
         Some(t) => {
             t.frame = frame;
+            // C2 (docs/ampliacion.md): the CPU's time of a Linux task, as Linux's tick accounting
+            // counts it: each tick of this CPU's timer, to the thread it found running, in ring 3
+            // or in the kernel.
+            if unsafe { (*frame).vector } == crate::trap::TIMER
+                && let Some(l) = t.linux.as_deref_mut()
+            {
+                l.charge(unsafe { (*frame).cs } & 3 == 3);
+            }
             // Development (wakes.rs): who had the CPU at each timer tick, and where.
             if SAMPLING.load(Ordering::Relaxed) && unsafe { (*frame).vector } == crate::trap::TIMER {
                 let f = unsafe { &*frame };

@@ -253,6 +253,22 @@ pub struct Process {
     /// U1 (docs/ampliacion.md): who it is, as Linux's credentials: kept through fork and
     /// execve; only the kernel makes it another user (login.rs).
     pub creds: crate::users::Credentials,
+    /// C2: the CPU's time it has had, and its children's.
+    pub cpu: Cpu,
+}
+
+/// C2 (docs/ampliacion.md): a process's CPU time, in timer ticks (`sched::tick` counts them, as
+/// Linux's tick accounting does): in ring 3 and in the kernel, of all its threads, the ended ones
+/// too; and of the children it reaped, with their own reaped children (wait4). The most memory
+/// it was seen to have (getrusage's ru_maxrss), and its children's, in KiB.
+#[derive(Clone, Copy, Default)]
+pub struct Cpu {
+    pub user: u64,
+    pub system: u64,
+    pub children_user: u64,
+    pub children_system: u64,
+    pub max_kib: u64,
+    pub children_max_kib: u64,
 }
 
 /// G1: a process stopped by a signal, and what its parent's wait4 has not seen yet: that it
@@ -331,6 +347,8 @@ pub struct Task {
     /// A1: the file (its inode) whose code the person approved, for the mmap this thread is
     /// making now.
     pub approved_map: Option<u64>,
+    /// C2: this thread's CPU time, in timer ticks: (in ring 3, in the kernel).
+    pub thread_cpu: (u64, u64),
 }
 
 impl Deref for Task {
@@ -404,6 +422,7 @@ impl Task {
             execed: false,
             stop: StopState::default(),
             creds: Default::default(),
+            cpu: Cpu::default(),
         };
         process.start_image(program_end, stack_low);
         Task::of(Rc::new(UnsafeCell::new(process)), Mask::new())
@@ -428,6 +447,7 @@ impl Task {
             futex: None,
             thread_name: None,
             approved_map: None,
+            thread_cpu: (0, 0),
         }
     }
 
@@ -465,6 +485,7 @@ impl Task {
             execed: false,
             stop: StopState::default(),
             creds: p.creds,
+            cpu: Cpu::default(),
         };
         Task::of(Rc::new(UnsafeCell::new(process)), self.signals.forked())
     }
@@ -473,6 +494,25 @@ impl Task {
     /// alternate stack.
     pub fn thread(&self) -> Task {
         Task::of(self.process.clone(), self.signals.for_thread())
+    }
+
+    /// C2: a tick of the CPU's time, to this thread and its process, in ring 3 (`user`) or in
+    /// the kernel.
+    pub fn charge(&mut self, user: bool) {
+        if user {
+            self.thread_cpu.0 += 1;
+            self.cpu.user += 1;
+        } else {
+            self.thread_cpu.1 += 1;
+            self.cpu.system += 1;
+        }
+    }
+
+    /// C2: the most memory its process was seen with, in KiB, now looked at again.
+    pub fn max_kib(&mut self) -> u64 {
+        let now = if self.root == 0 { 0 } else { memory::resident_in(self.root, 0, USER_END).0 * (PAGE / 1024) };
+        self.cpu.max_kib = self.cpu.max_kib.max(now);
+        self.cpu.max_kib
     }
 }
 
@@ -748,6 +788,29 @@ const SENDMMSG: u64 = 307;
 // with descriptors (xterm's loop; glibc's select is pselect6).
 const SELECT: u64 = 23;
 const PSELECT6: u64 = 270;
+// C2 (docs/ampliacion.md): what programs asked for and got ENOSYS (the boots' logs): mremap (glibc's
+// and musl's realloc), the CPU's time (Wine's times), extended attributes (Wine, WebKit,
+// Python's shutil), capabilities (dbus-daemon) and file handles (Wine).
+const MREMAP: u64 = 25;
+const MSYNC: u64 = 26;
+const GETRUSAGE: u64 = 98;
+const TIMES: u64 = 100;
+const CAPGET: u64 = 125;
+const CAPSET: u64 = 126;
+const SETXATTR: u64 = 188;
+const LSETXATTR: u64 = 189;
+const FSETXATTR: u64 = 190;
+const GETXATTR: u64 = 191;
+const LGETXATTR: u64 = 192;
+const FGETXATTR: u64 = 193;
+const LISTXATTR: u64 = 194;
+const LLISTXATTR: u64 = 195;
+const FLISTXATTR: u64 = 196;
+const REMOVEXATTR: u64 = 197;
+const LREMOVEXATTR: u64 = 198;
+const FREMOVEXATTR: u64 = 199;
+const NAME_TO_HANDLE_AT: u64 = 303;
+const OPEN_BY_HANDLE_AT: u64 = 304;
 
 /// Every call the personality answers (published with hito N4.3; hito N7's at the end).
 pub const IMPLEMENTED: &[u64] = &[
@@ -931,6 +994,27 @@ pub const IMPLEMENTED: &[u64] = &[
     // W2: select and pselect6, to sleep; X1: on descriptors, too.
     SELECT,
     PSELECT6,
+    // C2: memory, the CPU's time, extended attributes, capabilities and file handles.
+    MREMAP,
+    MSYNC,
+    GETRUSAGE,
+    TIMES,
+    CAPGET,
+    CAPSET,
+    SETXATTR,
+    LSETXATTR,
+    FSETXATTR,
+    GETXATTR,
+    LGETXATTR,
+    FGETXATTR,
+    LISTXATTR,
+    LLISTXATTR,
+    FLISTXATTR,
+    REMOVEXATTR,
+    LREMOVEXATTR,
+    FREMOVEXATTR,
+    NAME_TO_HANDLE_AT,
+    OPEN_BY_HANDLE_AT,
 ];
 
 // Linux's error numbers, returned negated.
@@ -966,6 +1050,7 @@ const ENOTSOCK: i64 = 88;
 pub const AT_FDCWD: i32 = -100;
 const AT_EMPTY_PATH: u64 = 0x1000;
 const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
+const AT_SYMLINK_FOLLOW: u64 = 0x400;
 const AT_REMOVEDIR: u64 = 0x200;
 const O_CREAT: u64 = 0o100;
 const O_EXCL: u64 = 0o200;
@@ -1118,7 +1203,8 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         }
         PWRITE64 | CREAT | TRUNCATE | FTRUNCATE | FSYNC | FDATASYNC | RENAME | MKDIR | RMDIR | UNLINK | SYMLINK
         | CHMOD | FCHMOD | MKDIRAT | UNLINKAT | RENAMEAT | SYMLINKAT | FCHMODAT | UTIMENSAT | RENAMEAT2 | SYNC
-        | SYNCFS | MEMFD_CREATE | FALLOCATE | STATX | STATFS | CHOWN | FCHOWN | LCHOWN | FCHOWNAT => {
+        | SYNCFS | MEMFD_CREATE | FALLOCATE | STATX | STATFS | CHOWN | FCHOWN | LCHOWN | FCHOWNAT | SETXATTR
+        | LSETXATTR | GETXATTR | LGETXATTR | LISTXATTR | LLISTXATTR | REMOVEXATTR | LREMOVEXATTR => {
             let step = files(p, id, name, nr, f);
             return finish(p, frame, step);
         }
@@ -1266,6 +1352,23 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         MPROTECT => mprotect(p, a, b, c),
         MINCORE => mincore(p, a, b, c),
         MUNMAP => munmap(p, a, b),
+        MREMAP => mremap(p, a, b, c, d, f.r8),
+        MSYNC => msync(p, a, b, c),
+        // C2: the CPU's time, capabilities, extended attributes of an open file, file handles.
+        TIMES => times(p, a),
+        GETRUSAGE => getrusage(p, a, b),
+        CAPGET => capget(p, a, b),
+        CAPSET => capset(p, a, b),
+        FSETXATTR | FGETXATTR | FLISTXATTR | FREMOVEXATTR if !p.open(a) => -EBADF,
+        FSETXATTR | FGETXATTR | FLISTXATTR | FREMOVEXATTR => match xattr_name(nr, b, f.r8) {
+            Ok(()) => no_xattrs(nr),
+            Err(e) => e,
+        },
+        // No file system of Hélix gives handles (Linux's export operations): EOPNOTSUPP, as
+        // Linux's vfat without them; and opening by one needs a capability nobody has.
+        NAME_TO_HANDLE_AT if f.r8 & !(AT_SYMLINK_FOLLOW | AT_EMPTY_PATH) != 0 => -EINVAL,
+        NAME_TO_HANDLE_AT => -EOPNOTSUPP,
+        OPEN_BY_HANDLE_AT => -EPERM,
         BRK => brk(p, a),
         MADVISE => madvise(p, a, b, c),
         RT_SIGACTION => signals::action(p, a, b, c, d),
@@ -1658,6 +1761,17 @@ fn files(p: &mut Task, id: u64, name: &'static str, nr: u64, f: &TrapFrame) -> S
         },
         ACCESS => access(p, id, AT_FDCWD as u64, a, b),
         FACCESSAT | FACCESSAT2 => access(p, id, a, b, c),
+        // C2: extended attributes of a path: the name first, then the file, as Linux.
+        SETXATTR | LSETXATTR | GETXATTR | LGETXATTR | LISTXATTR | LLISTXATTR | REMOVEXATTR | LREMOVEXATTR => {
+            if let Err(e) = xattr_name(nr, b, f.r8) {
+                return Step::Done(e);
+            }
+            let follow = !matches!(nr, LSETXATTR | LGETXATTR | LLISTXATTR | LREMOVEXATTR);
+            match look_up(p, id, AT_FDCWD as u64, a, follow) {
+                Ok(_) => Step::Done(no_xattrs(nr)),
+                Err(step) => step,
+            }
+        }
         READLINK => readlink(p, id, AT_FDCWD as u64, a, b, c),
         READLINKAT => readlink(p, id, a, b, c, d),
         CHDIR => chdir(p, id, a),
@@ -4735,6 +4849,9 @@ fn itimer_set(pid: u64, which: u64, new: u64, old: u64) -> i64 {
 }
 
 fn clock(clock: u64, at: u64, resolution: bool) -> i64 {
+    if clock == 2 || clock == 3 || (clock as i64) < 0 {
+        return cpu_clock(clock, at, resolution);
+    }
     if clock > 11 {
         return -EINVAL;
     }
@@ -4746,6 +4863,171 @@ fn clock(clock: u64, at: u64, resolution: bool) -> i64 {
         now_ns()
     };
     if at != 0 && !copy_to_user(at, &timespec(ns / 1_000_000_000, ns % 1_000_000_000)) { -EFAULT } else { 0 }
+}
+
+/// C2: a CPU clock (until C2 they said the time since boot): the process's (2), the thread's (3),
+/// or another's, as glibc's clock_getcpuclockid and pthread_getcpuclockid make them (negative:
+/// the pid or tid, inverted, from bit 3; bit 2 a thread's; bits 0 and 1 what is counted: 0 ring 3
+/// and the kernel, 1 ring 3 only, 2 all of it). A thread's only of the caller's own process, as on
+/// Linux. Counted in timer ticks (`Task::charge`): its resolution is one.
+#[inline(never)]
+fn cpu_clock(clock: u64, at: u64, resolution: bool) -> i64 {
+    let Some(me) = sched::linux_task() else { return -EINVAL };
+    let (whose, thread, which) = match clock {
+        2 => (0, false, 2),
+        3 => (0, true, 2),
+        c => (!(c as i64 >> 3) as u64, c & 4 != 0, c & 3),
+    };
+    if which == 3 {
+        return -EINVAL;
+    }
+    let (user, system) = if whose == 0 || (thread && whose == sched::current_task().0) || (!thread && whose == me.pid) {
+        if thread { me.thread_cpu } else { (me.cpu.user, me.cpu.system) }
+    } else {
+        let pid = me.pid;
+        match sched::linux_of(whose) {
+            Some(t) if thread && t.pid == pid => t.thread_cpu,
+            Some(t) if !thread && t.pid == whose => (t.cpu.user, t.cpu.system),
+            _ => return -EINVAL,
+        }
+    };
+    let ticks = if which == 1 { user } else { user + system };
+    let ns = if resolution { NS_PER_TICK } else { ticks * NS_PER_TICK };
+    if at != 0 && !copy_to_user(at, &timespec(ns / 1_000_000_000, ns % 1_000_000_000)) { -EFAULT } else { 0 }
+}
+
+/// Clock ticks of times and /proc/<pid>/stat (USER_HZ, 100 a second), from timer ticks.
+pub fn user_hz(ticks: u64) -> u64 {
+    ticks * NS_PER_TICK / 10_000_000
+}
+
+/// times (C2): the process's CPU time and its reaped children's, in clock ticks; and the clock
+/// ticks since boot, a point in the past as Linux says.
+fn times(p: &mut Task, at: u64) -> i64 {
+    let c = p.cpu;
+    let mut tms = [0u8; 32];
+    for (i, v) in [c.user, c.system, c.children_user, c.children_system].into_iter().enumerate() {
+        tms[i * 8..i * 8 + 8].copy_from_slice(&user_hz(v).to_le_bytes());
+    }
+    if at != 0 && !copy_to_user(at, &tms) {
+        return -EFAULT;
+    }
+    (now_ns() / 10_000_000) as i64
+}
+
+/// A struct rusage with CPU times (in timer ticks) and ru_maxrss (KiB): what Hélix counts. The
+/// rest (page faults, blocks, switches) it does not count: zero.
+pub fn rusage(user: u64, system: u64, max_kib: u64) -> [u8; 144] {
+    let mut r = [0u8; 144];
+    for (at, ticks) in [(0, user), (16, system)] {
+        let us = ticks * NS_PER_TICK / 1000;
+        r[at..at + 8].copy_from_slice(&(us / 1_000_000).to_le_bytes());
+        r[at + 8..at + 16].copy_from_slice(&(us % 1_000_000).to_le_bytes());
+    }
+    r[32..40].copy_from_slice(&max_kib.to_le_bytes());
+    r
+}
+
+/// getrusage (C2): of the process (RUSAGE_SELF), of its reaped children (RUSAGE_CHILDREN), or of
+/// the thread (RUSAGE_THREAD).
+fn getrusage(p: &mut Task, who: u64, at: u64) -> i64 {
+    let r = match who as i64 {
+        0 => {
+            let kib = p.max_kib();
+            rusage(p.cpu.user, p.cpu.system, kib)
+        }
+        -1 => rusage(p.cpu.children_user, p.cpu.children_system, p.cpu.children_max_kib),
+        1 => {
+            let kib = p.max_kib();
+            rusage(p.thread_cpu.0, p.thread_cpu.1, kib)
+        }
+        _ => return -EINVAL,
+    };
+    if copy_to_user(at, &r) { 0 } else { -EFAULT }
+}
+
+const CAPABILITY_V1: u32 = 0x1998_0330;
+const CAPABILITY_V2: u32 = 0x2007_1026;
+const CAPABILITY_V3: u32 = 0x2008_0522;
+
+/// The header of capget and capset: (version's 32-bit words, pid), or the error, as Linux's
+/// cap_validate_magic: an unknown version gets the one it knows written in it (V3).
+fn capability_header(hdr: u64) -> Result<(usize, i32), i64> {
+    let mut h = [0u8; 8];
+    if !copy_from_user(hdr, &mut h) {
+        return Err(-EFAULT);
+    }
+    let words = match u32::from_le_bytes(h[..4].try_into().unwrap()) {
+        CAPABILITY_V1 => 1,
+        CAPABILITY_V2 | CAPABILITY_V3 => 2,
+        _ => {
+            if !copy_to_user(hdr, &CAPABILITY_V3.to_le_bytes()) {
+                return Err(-EFAULT);
+            }
+            return Err(-EINVAL);
+        }
+    };
+    Ok((words, i32::from_le_bytes(h[4..].try_into().unwrap())))
+}
+
+/// capget (C2): no process of Hélix has a capability (U1: there is no root, and nobody gets a
+/// root's rights), so every set of every process is empty. dbus-daemon asks.
+fn capget(p: &Task, hdr: u64, data: u64) -> i64 {
+    let (words, pid) = match capability_header(hdr) {
+        Ok(h) => h,
+        Err(e) if e == -EINVAL && data == 0 => return 0,
+        Err(e) => return e,
+    };
+    if data == 0 {
+        return 0;
+    }
+    if pid < 0 {
+        return -EINVAL;
+    }
+    if pid != 0 && pid as u64 != p.pid && sched::linux_of(pid as u64).is_none() {
+        return -ESRCH;
+    }
+    if copy_to_user(data, &vec![0u8; 12 * words]) { 0 } else { -EFAULT }
+}
+
+/// capset (C2): only of itself, and only to keep its sets empty: a capability it would gain is
+/// EPERM, as for anyone without them on Linux.
+fn capset(p: &Task, hdr: u64, data: u64) -> i64 {
+    let (words, pid) = match capability_header(hdr) {
+        Ok(h) => h,
+        Err(e) => return e,
+    };
+    if pid != 0 && pid as u64 != p.pid {
+        return -EPERM;
+    }
+    let mut sets = vec![0u8; 12 * words];
+    if !copy_from_user(data, &mut sets) {
+        return -EFAULT;
+    }
+    if sets.iter().any(|&b| b != 0) { -EPERM } else { 0 }
+}
+
+/// C2: the name of an extended attribute (and setxattr's flags), as Linux looks at them before
+/// the file: empty or longer than 255 bytes, ERANGE.
+fn xattr_name(nr: u64, name: u64, flags: u64) -> Result<(), i64> {
+    if matches!(nr, SETXATTR | LSETXATTR | FSETXATTR) && flags & !3 != 0 {
+        return Err(-EINVAL);
+    }
+    if matches!(nr, LISTXATTR | LLISTXATTR | FLISTXATTR) {
+        return Ok(());
+    }
+    match path(name) {
+        Ok(n) if !n.is_empty() && n.len() <= 255 => Ok(()),
+        Err(e) if e != -ENAMETOOLONG => Err(e),
+        _ => Err(-ERANGE),
+    }
+}
+
+/// C2: what an extended attribute call on a file that is there gives. Hélix's file systems have
+/// none, as Linux's vfat: a list of them is empty, and getting, setting or removing one is
+/// EOPNOTSUPP (Wine keeps DOS attributes without them; Python's shutil copies none).
+fn no_xattrs(nr: u64) -> i64 {
+    if matches!(nr, LISTXATTR | LLISTXATTR | FLISTXATTR) { 0 } else { -EOPNOTSUPP }
 }
 
 /// statx (hito N13): what stat says, in statx's form. The struct stat is made first where the
@@ -5087,7 +5369,7 @@ fn set_prot(p: &mut Task, start: u64, end: u64, prot: u64) {
         .regions
         .iter()
         .filter(|&&(s, e, _)| s < end && e > start)
-        .map(|&(s, e, old)| (s.max(start), e.min(end), old & (FROM_LAYER | ANONYMOUS)))
+        .map(|&(s, e, old)| (s.max(start), e.min(end), old & (FROM_LAYER | ANONYMOUS | MAPS_FILE)))
         .collect();
     for (s, e, kept) in inside {
         forget(p, s, e);
@@ -5205,7 +5487,7 @@ fn map_framebuffer(p: &mut Task, hint: u64, len: u64, prot: u64, flags: u64, off
         Ok(start) => start,
         Err(e) => return Step::Done(e),
     };
-    let r = reserve(p, start, len, prot);
+    let r = reserve(p, start, len, prot | MAPS_FILE);
     if r < 0 {
         return Step::Done(r);
     }
@@ -5315,7 +5597,7 @@ fn map_file(p: &mut Task, id: u64, hint: u64, len: u64, prot: u64, flags: u64, f
                 Err(e) => return Step::Done(e),
             };
             if prot == 0 {
-                return Step::Done(reserve(p, start, len, 0));
+                return Step::Done(reserve(p, start, len, MAPS_FILE));
             }
             Fill { start, size: len.div_ceil(PAGE) * PAGE, offset }
         }
@@ -5425,7 +5707,7 @@ fn map_kept(p: &mut Task, fill: Fill, prot: u64, inode: u64, first: u64, in_file
     // V1: a file of the data volume is not on the sealed disk either; A1: unless approved.
     let mark = if inode >= LAYER_INODES && p.approved_map != Some(inode) { FROM_LAYER } else { 0 };
     p.approved_map = None;
-    p.regions.push((fill.start, fill.start + fill.size, prot | mark));
+    p.regions.push((fill.start, fill.start + fill.size, prot | mark | MAPS_FILE));
     fill.start as i64
 }
 
@@ -5434,6 +5716,9 @@ fn map_kept(p: &mut Task, fill: Fill, prot: u64, inode: u64, first: u64, in_file
 const FROM_LAYER: u64 = 1 << 32;
 /// In a region's protection: anonymous private memory, which madvise can give back (hito N13).
 const ANONYMOUS: u64 = 1 << 33;
+/// In a region's protection (C2): a mapping of a file, or of the framebuffer, whose pages were
+/// all mapped by mmap: mremap moves it, but cannot make it larger (nothing would fill the rest).
+const MAPS_FILE: u64 = 1 << 34;
 
 /// mmap of a file of the writable layer (hito N9): the server says where its pages are, made
 /// if missing (PAGES), and a shared mapping maps those very pages, so that what one process
@@ -5503,7 +5788,7 @@ fn map_pages(p: &mut Task, fill: Fill, prot: u64, shared: bool, server: u64, pag
     }
     // A1: from a file the person approved, it may become code later (mprotect).
     let mark = if p.approved_map.take().is_some() { 0 } else { FROM_LAYER };
-    p.regions.push((fill.start, fill.start + fill.size, prot | mark));
+    p.regions.push((fill.start, fill.start + fill.size, prot | mark | MAPS_FILE));
     fill.start as i64
 }
 
@@ -5599,6 +5884,190 @@ fn munmap(p: &mut Task, at: u64, len: u64) -> i64 {
         release(root, a);
     }
     forget(p, start, end);
+    0
+}
+
+const MREMAP_MAYMOVE: u64 = 1;
+const MREMAP_FIXED: u64 = 2;
+const MREMAP_DONTUNMAP: u64 = 4;
+
+/// The region mmap gave that `at` is in, as one of Linux's VMAs: with the regions next to it that
+/// have the same protection and marks (mprotect splits regions where Linux splits VMAs, and
+/// putting a protection back joins them, as Linux merges).
+fn vma_at(p: &Task, at: u64) -> Option<(u64, u64, u64)> {
+    let &(mut start, mut end, prot) = p.regions.iter().find(|&&(s, e, _)| (s..e).contains(&at))?;
+    loop {
+        if let Some(&(s, _, _)) = p.regions.iter().find(|&&(_, e, q)| e == start && q == prot) {
+            start = s;
+        } else if let Some(&(_, e, _)) = p.regions.iter().find(|&&(s, _, q)| s == end && q == prot) {
+            end = e;
+        } else {
+            return Some((start, end, prot));
+        }
+    }
+}
+
+/// Whether [start, end) is nobody's: no region, no page (a program's segment), not the stack's
+/// place nor the break's.
+fn nobody_has(p: &Task, root: u64, start: u64, end: u64) -> bool {
+    end <= USER_END
+        && !(end > STACK_GUARD && start < STACK_TOP)
+        && !(end > p.brk_start && start < p.brk_start + BRK_MAX)
+        && !overlaps(p, start, end)
+        && memory::mapped_in(root, start, end).is_empty()
+}
+
+/// mremap (C2), as Linux 6.8's: a region mmap gave made smaller (its end unmapped), larger (in
+/// place if nothing is after it; elsewhere with MREMAP_MAYMOVE), or moved (MREMAP_FIXED to a
+/// place; MREMAP_DONTUNMAP leaves the old place mapped, and empty). Its pages go with it, their
+/// frames and not copies (`memory::move_page`): what glibc's and musl's realloc of a large block
+/// does. Only anonymous memory grows: a file's mapping has all its pages from mmap, and nothing
+/// would fill the rest (ENOMEM, as when Linux cannot grow one); the framebuffer's mapping stays
+/// where the consoles know it (EINVAL). The program's segments, its break and its stack are not
+/// regions of mmap here (EFAULT). With an old size of 0, Linux copies a shared mapping: not here
+/// (EINVAL, as Linux for a private one).
+fn mremap(p: &mut Task, old: u64, old_len: u64, new_len: u64, flags: u64, new_at: u64) -> i64 {
+    if flags & !(MREMAP_MAYMOVE | MREMAP_FIXED | MREMAP_DONTUNMAP) != 0 || !old.is_multiple_of(PAGE) {
+        return -EINVAL;
+    }
+    if flags & (MREMAP_FIXED | MREMAP_DONTUNMAP) != 0 && flags & MREMAP_MAYMOVE == 0 {
+        return -EINVAL;
+    }
+    let round = |n: u64| n.checked_add(PAGE - 1).map(|n| n & !(PAGE - 1));
+    let (Some(old_size), Some(new_size)) = (round(old_len), round(new_len)) else { return -EINVAL };
+    if old_size == 0 || new_size == 0 || old.checked_add(new_size).is_none_or(|e| e > USER_END) {
+        return -EINVAL;
+    }
+    if flags & MREMAP_DONTUNMAP != 0 && old_size != new_size {
+        return -EINVAL;
+    }
+    let root = sched::current_root();
+    // The framebuffer's pages are borrowed and not shared (map_framebuffer).
+    let framebuffer = |root: u64, s: u64, e: u64| {
+        memory::mapped_in(root, s, e)
+            .into_iter()
+            .any(|a| memory::page(root, a).is_some_and(|(_, f)| f & memory::BORROWED != 0 && f & memory::SHARED == 0))
+    };
+    if old.checked_add(old_size).is_some_and(|e| e <= USER_END) && framebuffer(root, old, old + old_size) {
+        return -EINVAL;
+    }
+    if flags & (MREMAP_FIXED | MREMAP_DONTUNMAP) == 0 {
+        // Smaller, or the same: always, as munmap of the end.
+        if old_size >= new_size {
+            if old_size > new_size {
+                let r = munmap(p, old + new_size, old_size - new_size);
+                if r < 0 {
+                    return r;
+                }
+            }
+            return old as i64;
+        }
+        let Some((_, end, prot)) = vma_at(p, old) else { return -EFAULT };
+        if old + old_size > end {
+            return -EFAULT;
+        }
+        if prot & MAPS_FILE != 0 {
+            return -ENOMEM;
+        }
+        // At the region's end, with nobody after it: it grows where it is.
+        if old + old_size == end && nobody_has(p, root, end, old + new_size) {
+            p.regions.push((end, old + new_size, prot));
+            return old as i64;
+        }
+        if flags & MREMAP_MAYMOVE == 0 {
+            return -ENOMEM;
+        }
+        let to = match place(p, 0, new_size, 0) {
+            Ok(to) => to,
+            Err(e) => return e,
+        };
+        move_region(p, root, (old, old_size), (to, new_size), prot, false);
+        return to as i64;
+    }
+    // Linux's mremap_to: the new place freed (MREMAP_FIXED), the end that goes unmapped, then the
+    // move.
+    let fixed = flags & MREMAP_FIXED != 0;
+    if fixed {
+        if !new_at.is_multiple_of(PAGE) || new_at.checked_add(new_size).is_none_or(|e| e > USER_END) {
+            return -EINVAL;
+        }
+        if old + old_size > new_at && new_at + new_size > old {
+            return -EINVAL;
+        }
+        if let Err(e) = place(p, new_at, new_size, MAP_FIXED) {
+            return e;
+        }
+    }
+    let mut old_size = old_size;
+    if old_size > new_size {
+        let r = munmap(p, old + new_size, old_size - new_size);
+        if r < 0 {
+            return r;
+        }
+        old_size = new_size;
+    }
+    let Some((_, end, prot)) = vma_at(p, old) else { return -EFAULT };
+    if old + old_size > end {
+        return -EFAULT;
+    }
+    if new_size > old_size && prot & MAPS_FILE != 0 {
+        return -ENOMEM;
+    }
+    let keep = flags & MREMAP_DONTUNMAP != 0;
+    if keep && prot & MAPS_FILE != 0 {
+        return -EINVAL; // its old place would have no pages, and nothing to fill them
+    }
+    let to = if fixed {
+        new_at
+    } else {
+        match place(p, 0, new_size, 0) {
+            Ok(to) => to,
+            Err(e) => return e,
+        }
+    };
+    move_region(p, root, (old, old_size), (to, new_size), prot, keep);
+    to as i64
+}
+
+/// The pages of [from, from + size) go to `to` (`memory::move_page`), and the region is there
+/// from now on, `new_size` long (the rest a fresh anonymous part); the old place stays a region,
+/// without its pages, if `keep` (MREMAP_DONTUNMAP).
+fn move_region(p: &mut Task, root: u64, (from, size): (u64, u64), (to, new_size): (u64, u64), prot: u64, keep: bool) {
+    for a in memory::mapped_in(root, from, from + size) {
+        memory::move_page(root, a, to + (a - from));
+    }
+    if !keep {
+        forget(p, from, from + size);
+    }
+    p.regions.push((to, to + new_size, prot));
+}
+
+/// msync (C2): nothing to write back. A shared mapping of a file of the writable layer maps the
+/// server's own pages (hito N9), which every reader of the file sees at once, and the rest is
+/// private; what reaches a disk goes with fsync (mejora 7). It checks what Linux checks: its
+/// flags, the alignment, and that all of [at, at + len) is the task's (ENOMEM).
+fn msync(p: &mut Task, at: u64, len: u64, flags: u64) -> i64 {
+    const MS_ASYNC: u64 = 1;
+    const MS_INVALIDATE: u64 = 2;
+    const MS_SYNC: u64 = 4;
+    if flags & !(MS_ASYNC | MS_INVALIDATE | MS_SYNC) != 0 || !at.is_multiple_of(PAGE) {
+        return -EINVAL;
+    }
+    if flags & MS_ASYNC != 0 && flags & MS_SYNC != 0 {
+        return -EINVAL;
+    }
+    if len == 0 {
+        return 0;
+    }
+    let Some((start, end)) = span(at, len) else { return -ENOMEM };
+    let root = sched::current_root();
+    for (s, e) in uncovered(p, start, end) {
+        for a in (s..e).step_by(PAGE as usize) {
+            if !(STACK_LOWEST..STACK_TOP).contains(&a) && memory::page(root, a).is_none() {
+                return -ENOMEM;
+            }
+        }
+    }
     0
 }
 

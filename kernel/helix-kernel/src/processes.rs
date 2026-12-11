@@ -397,6 +397,7 @@ pub fn execve(frame: *mut TrapFrame) -> *mut TrapFrame {
         Ok(image) => image,
         Err(errno) => return signals::done(frame, -errno),
     };
+    p.max_kib(); // C2: the old program's memory counts for ru_maxrss, as on Linux
     let old = p.root;
     p.root = image.root;
     let before = sched::current_task().1;
@@ -558,10 +559,22 @@ pub fn wait4(frame: *mut TrapFrame) -> *mut TrapFrame {
             (options & WCONTINUED != 0 && t.stop.unseen_continue).then_some((c, 0xffff, false))
         })
     };
+    // C2: a child's rusage, as Linux's wait4 gives it: its own and its reaped children's.
+    let usage_of = |c: u64| {
+        sched::linux_of(c).map_or([0; 144], |t| {
+            let kib = t.max_kib();
+            let cpu = t.cpu;
+            crate::linux::rusage(
+                cpu.user + cpu.children_user,
+                cpu.system + cpu.children_system,
+                kib.max(cpu.children_max_kib),
+            )
+        })
+    };
     let Some(child) = ended else {
         if let Some((c, status, stop)) = changed() {
             if (status_at != 0 && !copy_to_user(status_at, &status.to_le_bytes()))
-                || (usage_at != 0 && !copy_to_user(usage_at, &[0; 144]))
+                || (usage_at != 0 && !copy_to_user(usage_at, &usage_of(c)))
             {
                 return signals::done(frame, -EFAULT);
             }
@@ -584,6 +597,14 @@ pub fn wait4(frame: *mut TrapFrame) -> *mut TrapFrame {
     {
         return signals::done(frame, -EFAULT);
     }
+    // C2: what the child had goes to its parent's children's time (times, getrusage).
+    let usage = usage_of(child);
+    let child_cpu = sched::linux_of(child).map(|t| t.cpu);
+    if let (Some(c), Some(me)) = (child_cpu, sched::linux_task()) {
+        me.cpu.children_user += c.user + c.children_user;
+        me.cpu.children_system += c.system + c.children_system;
+        me.cpu.children_max_kib = me.cpu.children_max_kib.max(c.max_kib).max(c.children_max_kib);
+    }
     let status = match sched::reap(child) {
         Some(Ending::Exited(code)) => ((code & 0xff) << 8) as i32,
         Some(Ending::Signaled(sig)) => sig as i32,
@@ -594,7 +615,7 @@ pub fn wait4(frame: *mut TrapFrame) -> *mut TrapFrame {
         copy_to_user(status_at, &status.to_le_bytes());
     }
     if usage_at != 0 {
-        copy_to_user(usage_at, &[0; 144]);
+        copy_to_user(usage_at, &usage);
     }
     signals::done(frame, child as i64)
 }

@@ -462,6 +462,30 @@ pub fn release(root: u64, virt_addr: u64) -> bool {
     })
 }
 
+/// C2 (mremap): the page mapped at `from` goes to `to`, which nothing maps, with its frame and
+/// every bit of its entry (who holds the frame does not change: one mapping of it still). Another
+/// CPU that runs `root` flushes `from` before the call returns (tlb.rs). False if nothing was
+/// mapped at `from`.
+pub fn move_page(root: u64, from: u64, to: u64) -> bool {
+    without_interrupts(|| {
+        let Some(entry) = leaf(root, from) else { return false };
+        let old = *entry;
+        if old & PRESENT == 0 {
+            return false;
+        }
+        *entry = 0;
+        arch::invlpg(from);
+        if crate::tlb::remote(root) {
+            crate::tlb::changed(root);
+        }
+        let pt = walk(root, to, 3);
+        let target = unsafe { &mut *pt.add(index(to, 0)) };
+        assert!(*target & PRESENT == 0, "{to:#x} is already mapped");
+        *target = old;
+        true
+    })
+}
+
 /// The page at `virt_addr` as mapped: its frame and its flags (the entry's own bits).
 pub fn page(root: u64, virt_addr: u64) -> Option<(u64, u64)> {
     without_interrupts(|| {

@@ -642,6 +642,16 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `What::Sound` lleva la suya. Un driver solo tiene captura si dice `READY_IN` y comparte
     `SHARED_PAGES_CAPTURE` páginas: `hda` no lo hace. Las etiquetas de las órdenes son de las dos
     direcciones (`NEXT_TAG`), porque un `DONE` solo dice la suya.
+  - C2 (docs/ampliacion.md):
+    - El tiempo de CPU de una tarea de Linux son tics del temporizador. `sched::tick` apunta cada tic
+      al hilo que interrumpió, en el anillo 3 o en el núcleo (`Task::charge`), y `wait4` suma el
+      del hijo al padre. Los relojes de CPU de `clock_gettime` (2, 3 y los negativos) leen eso,
+      no el tiempo desde el arranque.
+    - Una región de `mmap` que mapea un fichero o el *framebuffer* lleva `MAPS_FILE`: `mremap` la
+      mueve, pero no la hace crecer.
+    - `mremap` mueve las entradas de la tabla de páginas (`memory::move_page`), no copia nada.
+    - Una llamada nueva de número 335 o más tiene que ir también en `linux-check odd`, que espera
+      `ENOSYS` en todas las que Hélix no tiene (N4.3).
   - `MSG_PEEK` en un socket de red va a la pila como `PEEK`/`PEEK_FROM` y deja los bytes donde están:
     el servidor de Wine mira un byte de cada socket que se puede leer, y hasta N18 cada vistazo se
     comía uno (una descarga de `curl.exe` acababa con «~200 bytes missing»).

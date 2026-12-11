@@ -2376,7 +2376,7 @@ pruebas van juntas al integrar.
 | G2 | Grabar sonido: el micrófono, para las llamadas y los programas de Windows | construida, sin probar en una máquina (2026-12-11) |
 | E2 | Leer discos y memorias de Linux (ext4, solo lectura), con un servidor como el `fat` de D8 | construida, probada en el anfitrión, sin probar en una máquina (2026-12-11) |
 | E3 | Leer discos de Windows (NTFS, solo lectura) | propuesta |
-| C2 | Lo que los programas de Linux aún piden y se les niega (`mremap` da `ENOSYS`, entre otras) | propuesta |
+| C2 | Lo que los programas de Linux aún piden y se les niega (`mremap` da `ENOSYS`, entre otras) | construida, sin probar en una máquina (2026-12-11) |
 
 ## G2 · Grabar sonido (construida el 2026-12-11, antes de fijar su prueba)
 
@@ -2486,6 +2486,81 @@ formateada en Linux.
   a escribir con `debugfs` como las escribe Linux.
 
 El servidor y el núcleo compilan. Nada se ha arrancado.
+
+## C2 · Lo que los programas de Linux pedían y se les negaba (construida el 2026-12-11, antes de fijar su prueba)
+
+Cada llamada que la personalidad Linux no tiene da `ENOSYS`, y el núcleo lo dice la primera vez
+(«asked for … not in Hélix yet»). Los registros de los arranques anteriores dicen qué pedían los
+programas de verdad. Contando las veces y quién pedía cada llamada:
+- `mremap` (34): el `realloc` de la glibc y de musl con bloques grandes (Python, el quiosco,
+  `helix-install`).
+- `inotify_init1` (34): GLib, dbus-daemon y WebKit.
+- `sendfile` (31): el `cat` de BusyBox.
+- `pidfd_open` (20): GLib.
+- Los atributos extendidos (32): Wine y WebKit.
+- `capget` (10): dbus-daemon.
+- `name_to_handle_at` (8): Wine.
+- `times` (6): Wine.
+
+`rseq` y `clone3` las prueba la glibc, y con `ENOSYS` hace lo de antes. Las de 335 en adelante que
+salen 6 veces son `linux-check odd`, que las pide todas (N4.3).
+
+**Qué se hizo**, todo en la personalidad (`linux.rs`, `processes.rs`, `procfs.rs`, `sched.rs`,
+`memory.rs`):
+- **`mremap`**, como el de Linux 6.8:
+  - una región de `mmap` se hace más pequeña (se quita su final), más grande (en su sitio, si detrás
+    no hay nada; si no, en otro con `MREMAP_MAYMOVE`) o se mueve (`MREMAP_FIXED`; con
+    `MREMAP_DONTUNMAP` el sitio viejo sigue reservado y vacío);
+  - sus páginas se mueven, no se copian: cada entrada de la tabla pasa a su sitio nuevo
+    (`memory::move_page`), y las demás CPUs que corren ese espacio vacían su TLB antes de volver,
+    como en la mejora 13;
+  - solo crece la memoria anónima. Una región que mapea un fichero (la marca nueva `MAPS_FILE`)
+    tiene todas sus páginas desde `mmap`, y nada llenaría lo nuevo: `ENOMEM`, como cuando Linux no
+    puede, y el programa hace otra cosa (SQLite, por ejemplo);
+  - la del *framebuffer* no se mueve (`EINVAL`), porque las consolas saben dónde está;
+  - lo que no es una región de `mmap` (los segmentos del programa, el *break*, la pila) da `EFAULT`.
+- **`msync`**: no hay nada que escribir. Un mapeo compartido de la capa escribible son las páginas
+  del propio servidor; lo que llega al disco va con `fsync` (mejora 7). Comprueba lo que comprueba
+  Linux.
+- **El tiempo de CPU**, que no existía: `clock()` de la glibc daba el tiempo desde el arranque.
+  - Se cuenta como la contabilidad por tics de Linux: cada tic del temporizador de una CPU se apunta
+    al hilo que encontró corriendo, en el anillo 3 o en el núcleo (`sched::tick`, `Task::charge`).
+    Se apunta en el hilo y en su proceso, así que los hilos que terminaron siguen contando.
+  - `wait4` suma al padre el tiempo del hijo y el de los hijos que recogió el hijo, y da su
+    `rusage` (antes, ceros).
+  - Lo leen `times` (Wine), `getrusage` (con `ru_maxrss`, la memoria más alta vista),
+    `clock_gettime` y `clock_getres` de los relojes de CPU (2, 3, y los de otro proceso o hilo que
+    hacen `clock_getcpuclockid` y `pthread_getcpuclockid`) y `/proc/<pid>/stat` (utime, stime,
+    cutime y cstime).
+  - Con este modelo, el tiempo en el núcleo de una tarea de Linux sale casi siempre a cero: sus
+    llamadas corren con las interrupciones cerradas, y el tic no las ve.
+- **Los atributos extendidos** (las 12 llamadas): los sistemas de ficheros de Hélix no tienen,
+  como el `vfat` de Linux. Primero se mira el nombre y luego el fichero, como en Linux; después,
+  listarlos da una lista vacía y lo demás da `EOPNOTSUPP`. Con `ENOSYS`, el `shutil.copy2` de
+  Python fallaba, porque solo perdona `ENOTSUP`, `ENODATA` y `EINVAL`.
+- **`capget` y `capset`**: en Hélix nadie tiene capacidades (U1: no hay root), así que todo
+  conjunto está vacío, y ganar una da `EPERM`.
+- **`name_to_handle_at`**: `EOPNOTSUPP`, como un sistema de ficheros sin `export_operations`.
+  **`open_by_handle_at`**: `EPERM`, porque pide una capacidad que nadie tiene.
+
+**Lo que queda fuera**:
+- `inotify`: necesita que el servidor de ficheros avise de los cambios; es una pieza aparte. GLib
+  vigila sondeando si no lo tiene.
+- `sendfile`, `pidfd_open`, `clone3` y `rseq`: quien las pide sigue de otra forma con `ENOSYS`.
+- Las llamadas de 335 en adelante: N4.3 pide `ENOSYS` en todas las que Hélix no tiene, y
+  `linux-check odd` tendría que saber de cada una nueva.
+
+**Cómo se probará** (la propuesta): un modo de `linux-check` que comprueba `mremap` en Hélix y en
+Linux (`ONLY=BOTH PIECE=C2`) y compara las líneas «C2 ...»:
+- encoger, crecer en su sitio y moverse con los datos intactos;
+- `ENOMEM` sin `MREMAP_MAYMOVE`;
+- `EFAULT` fuera de una región y `EINVAL` con banderas malas;
+- un bucle de CPU que hace subir `times` y `getrusage`.
+
+Además, que los programas de los arranques del escritorio y de Wine dejen de decir que les faltan
+esas llamadas.
+
+**Al construirlo**: el núcleo compila, y clippy no dice nada del código nuevo. Nada se ha arrancado.
 
 ## G1 · Grupos de procesos, sesiones, y parar y reanudar
 
