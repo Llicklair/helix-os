@@ -369,8 +369,8 @@ impl Driver {
         if sectors == 0
             || sectors > WINDOW_SECTORS
             || sector.checked_add(sectors).is_none_or(|e| e > self.sectors)
-            || sector % self.per_lba != 0
-            || sectors % self.per_lba != 0
+            || !sector.is_multiple_of(self.per_lba)
+            || !sectors.is_multiple_of(self.per_lba)
         {
             return BAD_REQUEST;
         }

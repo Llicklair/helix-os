@@ -335,7 +335,7 @@ impl Xhci {
         s.block = block;
         s.read_only = read_only;
         let id: [u8; 24] = inquiry[8..32].try_into().unwrap();
-        let mib = (last + 1) * block as u64 >> 20;
+        let mib = ((last + 1) * block as u64) >> 20;
         Ok((
             format!(
                 "{maker} {model}, {} blocks of {block} bytes ({mib} MiB){}{}",
@@ -581,7 +581,11 @@ impl Xhci {
     fn io(&mut self, read: bool, sector: u64, sectors: u64) -> Result<(), Fail> {
         let s = self.stick.as_ref().ok_or(Fail::Gone)?;
         let per = s.block as u64 / 512;
-        if sectors == 0 || sectors > block::WINDOW_SECTORS || sector % per != 0 || sectors % per != 0 {
+        if sectors == 0
+            || sectors > block::WINDOW_SECTORS
+            || !sector.is_multiple_of(per)
+            || !sectors.is_multiple_of(per)
+        {
             return Err(Fail::Check(5, 0x24, 0));
         }
         if !read && s.read_only {

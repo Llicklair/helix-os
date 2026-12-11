@@ -109,7 +109,8 @@ impl Stick {
         self.tag
     }
 
-    fn window(&self) -> &mut [u8] {
+    /// The driver's window: `&mut self`, so no two views of it can be alive at once.
+    fn window(&mut self) -> &mut [u8] {
         unsafe { core::slice::from_raw_parts_mut(self.window as *mut u8, (WINDOW_PAGES * 4096) as usize) }
     }
 }

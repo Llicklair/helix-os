@@ -282,7 +282,7 @@ impl Driver {
             d.namespace,
             d.blocks,
             d.block_size,
-            d.blocks * d.block_size >> 20
+            (d.blocks * d.block_size) >> 20
         ));
         // The I/O queue pair, number 1: its completions first, physically contiguous, no
         // interrupts.

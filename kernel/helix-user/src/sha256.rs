@@ -82,7 +82,7 @@ impl Sha256 {
             unsafe { sha_ni::compress(&mut self.state, data) };
             return;
         }
-        for block in data.chunks_exact(64) {
+        for block in data.as_chunks::<64>().0 {
             self.compress_plain(block.try_into().unwrap());
         }
     }

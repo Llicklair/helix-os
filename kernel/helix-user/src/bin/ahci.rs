@@ -263,9 +263,9 @@ impl Driver {
         };
         driver.disk = disk;
         let model = core::str::from_utf8(&disk.model).unwrap_or("?").trim();
-        let _ = write!(
+        let _ = writeln!(
             line,
-            "; serving port {n} ({}): \"{model}\", {} sectors of {} bytes, write cache {}\n",
+            "; serving port {n} ({}): \"{model}\", {} sectors of {} bytes, write cache {}",
             if first_helixfs.is_some() { "helixfs on it" } else { "no disk with helixfs: the first" },
             disk.sectors / disk.per_lba,
             disk.per_lba * SECTOR,
@@ -451,8 +451,8 @@ impl Driver {
         if sectors == 0
             || sectors > WINDOW_SECTORS
             || sector.checked_add(sectors).is_none_or(|e| e > self.disk.sectors)
-            || sector % per_lba != 0
-            || sectors % per_lba != 0
+            || !sector.is_multiple_of(per_lba)
+            || !sectors.is_multiple_of(per_lba)
         {
             return BAD_REQUEST;
         }

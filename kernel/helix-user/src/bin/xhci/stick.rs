@@ -330,7 +330,7 @@ impl Xhci {
         let w = self.virt[P_WINDOW];
         let be = |at: u64| u32::from_be(read32(w + at)) as u64;
         let (blocks, block_size) = (be(0) + 1, be(4));
-        say(&format!("the stick: {blocks} blocks of {block_size} bytes ({} MiB)", blocks * block_size >> 20));
+        say(&format!("the stick: {blocks} blocks of {block_size} bytes ({} MiB)", (blocks * block_size) >> 20));
         let s = self.system_stick.as_mut().unwrap();
         (s.blocks, s.block_size) = (blocks, block_size);
         block_size == SECTOR

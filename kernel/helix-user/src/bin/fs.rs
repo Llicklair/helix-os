@@ -750,7 +750,7 @@ impl Server {
     /// as `out` holds and the volume has, read from the disk itself (not through the cache, which
     /// they would only push out): what the installer copies, byte for byte.
     fn read_volume(&mut self, position: u64, out: &mut [u8]) -> Result<usize, i64> {
-        if position % BLOCK != 0 {
+        if !position.is_multiple_of(BLOCK) {
             return Err(error::INVALID);
         }
         let first = position / BLOCK;
@@ -1094,7 +1094,7 @@ impl Server {
         let u = self.upper_mut(id);
         let gone: Vec<u64> = if u.pages.len() > keep { u.pages.split_off(keep) } else { Vec::new() };
         // What is left of the last page past the end reads as zeros from now on.
-        if size % PAGE != 0
+        if !size.is_multiple_of(PAGE)
             && let Some(&page) = u.pages.get(keep - 1)
             && page != 0
         {

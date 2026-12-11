@@ -267,7 +267,7 @@ impl Port {
             self.number,
             self.sectors,
             self.sector_size,
-            self.sectors * self.sector_size >> 20
+            (self.sectors * self.sector_size) >> 20
         ));
         true
     }

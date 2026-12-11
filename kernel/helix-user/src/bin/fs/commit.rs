@@ -273,7 +273,7 @@ fn put_entry(out: &mut Vec<u8>, n: u32, kind: u16, name: &[u8]) {
     out.push(kind as u8);
     out.push(name.len() as u8);
     out.extend_from_slice(name);
-    while out.len() % 8 != 0 {
+    while !out.len().is_multiple_of(8) {
         out.push(0);
     }
 }

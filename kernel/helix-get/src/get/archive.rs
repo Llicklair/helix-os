@@ -125,13 +125,13 @@ pub fn update(cache: &Path, n: usize, source: &Source) -> Result<(Signed, Vec<Pa
             }
         };
         let plain = inflate::gunzip(&gz).map_err(|e| format!("{}: {path}: {e}", source.name()))?;
-        if let Some(p) = release.find(&format!("{component}/binary-amd64/Packages")) {
-            if plain.len() as u64 != p.size || sha(&plain) != p.sha256 {
-                return Err(format!(
-                    "{}: {path}: what it holds is not the Packages the signed Release says",
-                    source.name()
-                ));
-            }
+        if let Some(p) = release.find(&format!("{component}/binary-amd64/Packages"))
+            && (plain.len() as u64 != p.size || sha(&plain) != p.sha256)
+        {
+            return Err(format!(
+                "{}: {path}: what it holds is not the Packages the signed Release says",
+                source.name()
+            ));
         }
         let text = String::from_utf8(plain).map_err(|_| format!("{}: {path}: not text", source.name()))?;
         all.extend(packages(&text, n).map_err(|e| format!("{}: {path}: {e}", source.name()))?);

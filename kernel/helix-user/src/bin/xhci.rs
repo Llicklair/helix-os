@@ -342,7 +342,7 @@ fn port_write(regs: u64, bits: u32) {
 
 /// UTF-16LE (a string descriptor's) as UTF-8.
 fn utf16(bytes: &[u8]) -> String {
-    let units = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]]));
+    let units = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]]));
     char::decode_utf16(units).map(|c| c.unwrap_or('\u{fffd}')).collect()
 }
 

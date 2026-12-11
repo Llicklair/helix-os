@@ -9,7 +9,7 @@ pub extern "C" fn _start(_arg: u64) -> ! {
     let mut n: u64 = 0;
     loop {
         n = n.wrapping_add(1);
-        if n % (1 << 14) == 0 {
+        if n.is_multiple_of(1 << 14) {
             helix_user::time();
         }
         core::hint::spin_loop();
