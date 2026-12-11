@@ -27,7 +27,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from b1 import Person, kind, press  # noqa: E402
 from k1 import type_text  # noqa: E402
-from n14 import greeter, power_off, serial_text, typed_in_terminal, wait_for, write_note  # noqa: E402
+from n14 import greeter, power_off, serial_text, skip_assistant, typed_in_terminal, wait_for, write_note  # noqa: E402
 
 USER, PASSWORD = "nuria", "puerta-nuria"
 ABOUT = "/usr/bin/python3.12 /usr/share/helix/ui/test/session_check.py --key-file /tmp/run-$(id -u)/key.json system"
@@ -82,6 +82,9 @@ def decide(p, n, approve=True, seconds=900):
 def first(p, seconds):
     if not enter(p):
         return
+    # Her first session opens with the welcome assistant over the desktop: skipped, or the note's
+    # click goes nowhere (the first development boot, 2026-12-11: N19.3 failed so).
+    p.check("her first session's welcome assistant comes and is skipped", skip_assistant(p, 180) is True)
     kept = wait_for(p, ("is kept in /home/.helix/immune", "holds for this boot only"), seconds)
     p.check("version 1's first boot learns, and keeps what it learned (N14.3)",
             kept and "is kept in /home/.helix/immune" in serial_text(p))
