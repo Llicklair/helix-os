@@ -1,5 +1,5 @@
-//! A USB stick's file server (docs/ampliacion.md, D8): FAT32, read and written, and exFAT, read,
-//! as a task in ring 3, as `fs` is for helixfs. It asks the stick's driver (`xhci`) for sectors
+//! A USB stick's file server (docs/ampliacion.md, D8): FAT32, read and written, and exFAT and (E2)
+//! ext2, ext3 and ext4, read, as a task in ring 3, as `fs` is for helixfs. It asks the stick's driver (`xhci`) for sectors
 //! with the block protocol (block-protocol.rs) and answers the kernel's requests about files
 //! (fs-protocol.rs); it knows nothing of Linux or of USB. What is FAT or exFAT is in fat/: pure
 //! logic, tested on the host over images made by mkfs (fat/tests.rs).
@@ -11,8 +11,10 @@
 //!
 //! Everything on the stick is its owner's: folders 0700, files 0600 (0400 with the read-only
 //! attribute), as Linux shows a vfat or exfat mounted with fmask=0177 and dmask=0077, and the
-//! permissions are Linux's for who is not root, with each request's credentials (U1). A confined
-//! program (mejora 10) gets CONFINED: no profile names a stick.
+//! permissions are Linux's for who is not root, with each request's credentials (U1). On ext4
+//! (E2), each file's own mode and links, and still its owner's, as udisks would not make it: the
+//! uids written on a stick are another machine's. A confined program (mejora 10) gets CONFINED:
+//! no profile names a stick.
 #![no_std]
 #![no_main]
 
@@ -25,6 +27,9 @@ mod disk;
 #[allow(dead_code)]
 #[path = "fat/exfat.rs"]
 mod exfat;
+#[allow(dead_code)]
+#[path = "fat/ext4.rs"]
+mod ext4;
 #[allow(dead_code)]
 #[path = "fat/fat32.rs"]
 mod fat32;
@@ -700,15 +705,17 @@ impl Server {
     fn medium(&mut self, data: &mut [u8]) -> Result<i64, i64> {
         let v = self.volume()?;
         let label = v.label();
+        let serial = v.serial();
         let mut m = Medium {
-            kind: if v.kind() == "FAT32" { media::MEDIUM_FAT32 } else { media::MEDIUM_EXFAT },
+            kind: media::medium_kind(v.kind()),
             read_only: v.read_only,
             label: [0; 64],
             label_len: label.len().min(64),
-            serial: [0; 9],
+            serial: [0; 36],
+            serial_len: serial.len().min(36),
         };
         m.label[..m.label_len].copy_from_slice(&label.as_bytes()[..m.label_len]);
-        m.serial.copy_from_slice(&v.serial().as_bytes()[..9]);
+        m.serial[..m.serial_len].copy_from_slice(&serial.as_bytes()[..m.serial_len]);
         Ok(m.encode(data) as i64)
     }
 

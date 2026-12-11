@@ -10,6 +10,9 @@
 //! Writing (FAT32): what D8.2 does and more, on a copy, read back, and left in
 //! kernel/out/d8/test-written.img with what it should have (test-written.expect), for
 //! kernel/d8-check.sh (fsck.fat -n and mtools).
+//!
+//! E2: the ext2, ext3 and ext4 sticks of kernel/e2-images.sh (in kernel/out/e2), every file and
+//! folder against the tree mke2fs made them from (tree.list). Only those: `target/fat-tests e2_`.
 
 extern crate alloc;
 
@@ -19,6 +22,9 @@ mod disk;
 #[path = "exfat.rs"]
 #[allow(dead_code)]
 mod exfat;
+#[path = "ext4.rs"]
+#[allow(dead_code)]
+mod ext4;
 #[path = "fat32.rs"]
 #[allow(dead_code)]
 mod fat32;
@@ -385,4 +391,161 @@ fn fat32_writes_and_stays_good() {
         }
     }
     std::fs::write(out.join("test-written.expect"), text).unwrap();
+}
+
+// E2: ext2, ext3 and ext4, read only.
+
+fn e2_folder() -> PathBuf {
+    for f in ["kernel/out/e2", "out/e2", "../out/e2"] {
+        let p = PathBuf::from(f);
+        if p.join("e2-ext4.img").exists() {
+            return p;
+        }
+    }
+    panic!("no kernel/out/e2/e2-ext4.img: make the sticks first with kernel/e2-images.sh");
+}
+
+fn e2_mount(name: &str) -> Volume<Image> {
+    let bytes = std::fs::read(e2_folder().join(name)).unwrap();
+    Volume::mount(Image { bytes }, false).unwrap()
+}
+
+/// What the tree should be on a stick: tree.list, without blocks (sparse files) nor folders' sizes
+/// (the host's own: on ext, whole blocks); on ext2's 128-byte inodes, the dates as mke2fs leaves
+/// them (seconds, up to 2038).
+fn e2_expected(small_inodes: bool) -> Vec<Row> {
+    let text = std::fs::read_to_string(e2_folder().join("tree.list")).unwrap();
+    text.lines()
+        .map(|l| {
+            let n = |k: &str| field(l, k).unwrap().parse::<i64>().unwrap();
+            let (mtime, mtime_ns) =
+                if small_inodes { (n("mtime").min(0x7fff_ffff), 0) } else { (n("mtime"), n("mtime_ns") as u32) };
+            let mode = n("mode") as u32;
+            Row {
+                path: field(l, "path").unwrap(),
+                mode,
+                nlink: n("nlink") as u32,
+                size: if mode & 0o040000 != 0 { 0 } else { n("size") as u64 },
+                blocks: 0,
+                mtime,
+                mtime_ns,
+                sha256: field(l, "sha256"),
+            }
+        })
+        .collect()
+}
+
+/// What the server shows, but for the root, lost+found and what debugfs added (docs/reservado);
+/// folders' sizes are whole blocks.
+fn e2_walk(v: &mut Volume<Image>) -> Vec<Row> {
+    let block = v.cluster_bytes();
+    walk(v)
+        .into_iter()
+        .filter(|r| !r.path.is_empty() && r.path != "lost+found" && r.path != "docs/reservado")
+        .map(|r| {
+            let folder = r.mode & 0o040000 != 0;
+            assert!(!folder || (r.size > 0 && r.size % block == 0), "{}: {} bytes", r.path, r.size);
+            Row { blocks: 0, size: if folder { 0 } else { r.size }, ..r }
+        })
+        .collect()
+}
+
+fn e2_same(name: &str, kind: &str, label: &str, uuid: &str, small_inodes: bool) {
+    let mut v = e2_mount(name);
+    assert_eq!((v.kind(), v.label().as_str(), v.serial().as_str()), (kind, label, uuid), "{name}");
+    assert!(v.read_only, "{name}: ext is read only");
+    let ours = e2_walk(&mut v);
+    let tree = e2_expected(small_inodes);
+    for (a, b) in ours.iter().zip(tree.iter()) {
+        assert_eq!(a, b, "{name}: the server and the tree differ");
+    }
+    assert_eq!(ours.len(), tree.len(), "{name}");
+}
+
+#[test]
+fn e2_ext4_reads_as_its_tree() {
+    e2_same("e2-ext4.img", "ext4", "HELIXEXT4", "4c696e75-7820-4865-6c69-782045322121", false);
+}
+
+#[test]
+fn e2_ext4_in_a_partition() {
+    e2_same("e2-ext4-mbr.img", "ext4", "HELIXEXT4", "4c696e75-7820-4865-6c69-782045322121", false);
+}
+
+#[test]
+fn e2_ext3_reads_as_its_tree() {
+    e2_same("e2-ext3.img", "ext3", "diario", "65787433-0000-4000-8000-000000000003", false);
+}
+
+#[test]
+fn e2_ext2_reads_through_its_block_maps() {
+    e2_same("e2-ext2.img", "ext2", "viejo", "65787432-0000-4000-8000-000000000002", true);
+    // disperso.bin's last island is past 64 MiB: triple indirection with 1 KiB blocks.
+    let mut v = e2_mount("e2-ext2.img");
+    let (_, e) = at(&mut v, "disperso.bin");
+    assert_eq!(v.cluster_bytes(), 1024);
+    let runs = v.runs(&e).unwrap();
+    let blocks: u64 = runs.iter().map(|r| r.1 as u64).sum();
+    assert_eq!(blocks, e.size.div_ceil(1024));
+    assert!(runs.iter().any(|r| r.0 == 0), "holes in disperso.bin");
+}
+
+#[test]
+fn e2_ext4_details() {
+    let mut v = e2_mount("e2-ext4.img");
+    let root = v.root();
+    assert!(root.folder && root.at.is_none());
+    let names: Vec<String> = v.list(&root).unwrap().into_iter().map(|e| e.name).collect();
+    // A symbolic link is not served; lost+found is a folder like any other.
+    assert!(!names.contains(&"enlace".to_string()), "{names:?}");
+    assert!(names.contains(&"lost+found".to_string()));
+    // An htree folder, read as a list.
+    let (_, muchos) = at(&mut v, "muchos");
+    assert_eq!(v.list(&muchos).unwrap().len(), 3000);
+    let f = v.find(&muchos, "f2999").unwrap();
+    assert_eq!(whole(&mut v, &f), b"fichero 2999\n");
+    // Names are bytes: case counts.
+    assert_eq!(v.find(&root, "HOLA.TXT").unwrap_err(), disk::err::NOT_FOUND);
+    // Hard links: one inode, one number, its links.
+    let (_, a) = at(&mut v, "hola.txt");
+    let (_, b) = at(&mut v, "docs/duro.txt");
+    assert_eq!((a.first, a.at), (b.first, b.at));
+    assert_eq!(v.links_of(&a).unwrap(), 2);
+    // An uninitialized extent reads as zeros, and so do holes.
+    let (_, r) = at(&mut v, "docs/reservado");
+    let data = whole(&mut v, &r);
+    assert_eq!(data.len(), 65536);
+    assert_eq!(&data[..20], b"# E2\n\nSolo lectura.\n");
+    assert!(data[20..].iter().all(|&b| b == 0));
+    let runs = v.runs(&r).unwrap();
+    assert_eq!(runs.iter().map(|r| r.1).sum::<u32>(), 16);
+    assert_eq!(runs.iter().filter(|r| r.0 != 0).map(|r| r.1).sum::<u32>(), 1, "{runs:?}");
+    // Across an island's end: data, then zeros.
+    let (_, d) = at(&mut v, "disperso.bin");
+    let runs = v.runs(&d).unwrap();
+    let mut out = [0xffu8; 16];
+    assert_eq!(v.read(&d, &runs, 8192 - 8, &mut out).unwrap(), 16);
+    assert!(out[8..].iter().all(|&b| b == 0) && out[..8].iter().any(|&b| b != 0), "{out:?}");
+    // Its extents are more than the inode holds: a tree of depth 1.
+    let x = match &v.fs {
+        volume::Fs::Ext4(x) => x,
+        _ => unreachable!(),
+    };
+    let inode = x.inode(&mut v.disk, d.first).unwrap();
+    assert_eq!(u16::from_le_bytes([inode.blocks[6], inode.blocks[7]]), 1, "disperso.bin's depth");
+    // Nothing is written.
+    assert_eq!(v.create(&root, "nuevo.txt", false, NOW).unwrap_err(), disk::err::READ_ONLY);
+    let (_, mut e) = at(&mut v, "hola.txt");
+    let mut runs = v.runs(&e).unwrap();
+    assert_eq!(v.write(&mut e, &mut runs, 0, b"x", NOW).unwrap_err(), disk::err::READ_ONLY);
+}
+
+#[test]
+fn e2_refuses_what_it_does_not_read() {
+    // A superblock with an incompatible feature it does not know (inline data): not mounted.
+    let mut bytes = std::fs::read(e2_folder().join("e2-ext4.img")).unwrap();
+    let incompat = 1024 + 0x60;
+    let f = u32::from_le_bytes(bytes[incompat..incompat + 4].try_into().unwrap()) | 0x8000;
+    bytes[incompat..incompat + 4].copy_from_slice(&f.to_le_bytes());
+    assert_eq!(Volume::mount(Image { bytes }, false).err(), Some(disk::err::INVALID));
 }

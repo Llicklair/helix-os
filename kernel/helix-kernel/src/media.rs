@@ -1,13 +1,14 @@
 //! USB sticks (docs/ampliacion.md, D8): the kernel passes messages and nothing more. The xHCI
 //! driver (helix-user's xhci, D5) speaks USB mass storage and says on a notices channel when a
 //! stick is ready, pulled out or ejected (media-protocol.rs); a file server of its own, `fat`
-//! (FAT32 and exFAT), serves it as the stick's volume (storage.rs, MEDIA), at /media/<name>.
+//! (FAT32 and exFAT; since E2, ext2, ext3 and ext4 read only), serves it as the stick's volume
+//! (storage.rs, MEDIA), at /media/<name>.
 //!
 //! A kernel thread, `media`, looks at the notices every 100 ms:
 //! - ATTACHED: it starts `fat` with a page of parameters (the owner, the stick's number, the
 //!   clock), asks it what the volume is (MEDIUM), and makes /media/<name> in the system's writable
 //!   layer (the kernel's own request: /media is nobody's and a data place, helixfs.py). The name is
-//!   the label, or the serial number, as udisks. The owner is the person in front (`person`).
+//!   the label, or the serial number (ext4's, its UUID), as udisks. The owner is the person in front (`person`).
 //! - DETACHED (pulled out without ejecting): `fat` stops; what waited for it, and what asks after,
 //!   gets EIO; the name stays in /media until it is ejected or the stick comes back.
 //! - Ejecting is umount2 of /media/<name> by its owner (linux.rs): UNMOUNT to `fat` (EBUSY if
@@ -162,7 +163,7 @@ pub fn person() -> (u32, u32) {
 pub fn state() -> Option<(String, &'static str, bool, u32)> {
     without_interrupts(|| {
         mounted().as_ref().map(|m| {
-            let kind = if m.kind == protocol_media::MEDIUM_FAT32 { "FAT32" } else { "exFAT" };
+            let kind = protocol_media::medium_name(m.kind);
             (String::from_utf8_lossy(&m.name).into_owned(), kind, m.gone, m.uid)
         })
     })
@@ -266,7 +267,7 @@ fn attach(l: Lane, a: Attached) {
         }
         Ok((n, slot)) => {
             storage::free(slot);
-            kprintln!("HELIX-KERNEL: media: stick {}: no FAT32 or exFAT on it ({n}); not mounted", a.number);
+            kprintln!("HELIX-KERNEL: media: stick {}: no FAT32, exFAT or ext on it ({n}); not mounted", a.number);
             None
         }
         Err(why) => {
@@ -278,7 +279,7 @@ fn attach(l: Lane, a: Attached) {
         storage::stop_media(false);
         return;
     };
-    let name = name_of(&m.label[..m.label_len], &m.serial);
+    let name = name_of(&m.label[..m.label_len], &m.serial[..m.serial_len]);
     let made = place(&name, true);
     if made < 0 && made != protocol::error::EXISTS {
         kprintln!("HELIX-KERNEL: media: /media/{} could not be made ({made})", String::from_utf8_lossy(&name));
@@ -297,9 +298,9 @@ fn attach(l: Lane, a: Attached) {
         a.sectors >> 11,
         if a.read_only { ", write-protected" } else { "" },
         String::from_utf8_lossy(&name),
-        if m.kind == protocol_media::MEDIUM_FAT32 { "FAT32" } else { "exFAT" },
+        protocol_media::medium_name(m.kind),
         String::from_utf8_lossy(&m.label[..m.label_len]),
-        String::from_utf8_lossy(&m.serial),
+        String::from_utf8_lossy(&m.serial[..m.serial_len]),
         if m.read_only { ", read only" } else { "" },
     );
     without_interrupts(|| {

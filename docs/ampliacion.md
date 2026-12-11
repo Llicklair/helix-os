@@ -2374,7 +2374,7 @@ pruebas van juntas al integrar.
 | Pieza | Qué es | Estado |
 |---|---|---|
 | G2 | Grabar sonido: el micrófono, para las llamadas y los programas de Windows | construida, sin probar en una máquina (2026-12-11) |
-| E2 | Leer discos y memorias de Linux (ext4, solo lectura), con un servidor como el `fat` de D8 | propuesta |
+| E2 | Leer discos y memorias de Linux (ext4, solo lectura), con un servidor como el `fat` de D8 | construida, probada en el anfitrión, sin probar en una máquina (2026-12-11) |
 | E3 | Leer discos de Windows (NTFS, solo lectura) | propuesta |
 | C2 | Lo que los programas de Linux aún piden y se les niega (`mremap` da `ENOSYS`, entre otras) | propuesta |
 
@@ -2423,6 +2423,69 @@ que una llamada o un programa de Windows no tenían micrófono.
 **Al construirlo**: el protocolo de PulseAudio se prueba en el anfitrión (`cargo test -p helix-sound
 --lib`, 19 pruebas): un flujo de grabación como lo pide Wine, sus bloques de un fragmento en float y
 su tiempo. El driver y el núcleo compilan; nada se ha arrancado.
+
+## E2 · Leer memorias y discos de Linux (construida el 2026-12-11, antes de fijar su prueba)
+
+Una memoria formateada en Linux suele llevar ext4. D8 solo montaba FAT32 y exFAT, así que esa
+memoria no se veía.
+
+**Diseño**:
+- **Dónde**: en el mismo servidor `fat` de D8, como su tercer sistema de ficheros
+  (`helix-user/src/bin/fat/ext4.rs`, lógica pura). `volume.rs` lo sirve como sirve los otros dos. Lee
+  ext2, ext3 y ext4, siempre de solo lectura: escribir da `EROFS`, como en exFAT.
+- **Encontrarlo** (`volume::find`): el superbloque está en el byte 1024 de la memoria entera (sin
+  tabla de particiones) o de la primera partición de su MBR o GPT que tenga uno.
+- **Qué lee**, tal como lo guarda Linux 6.8:
+  - el superbloque y los descriptores de grupo, de 32 y de 64 bits;
+  - los inodos, con los nanosegundos y los bits de época de su parte extra: las fechas pasan de 2038
+    como en `ext4_decode_extra_time`;
+  - los ficheros:
+    - árboles de *extents* de cualquier profundidad, con los no inicializados leídos como ceros;
+    - los mapas de bloques de ext2 y ext3, hasta la triple indirección;
+    - los huecos, leídos como ceros;
+  - las carpetas, como listas de entradas. Las de índice (*htree*) también: sus bloques de índice
+    son entradas vacías para quien lee en lineal, como las hizo Linux.
+- **Qué rechaza al montar**: compresión, datos dentro del inodo (*inline data*), cifrado,
+  `casefold`, `meta_bg` y el diario en otro dispositivo.
+- **Qué no muestra**: enlaces simbólicos, dispositivos, sockets y tuberías.
+- **Lo que ven los programas**:
+  - el modo y los enlaces de cada fichero son los suyos;
+  - el dueño es la persona, como en FAT: los uid escritos en una memoria son de otra máquina;
+  - el número de inodo es el de ext4 (más `LAYER_INODES`), así que los enlaces duros son un mismo
+    fichero abierto;
+  - los nombres son bytes y distinguen mayúsculas.
+- **El protocolo de los medios** (`media-protocol.rs`):
+  - `MEDIUM` dice el tipo (ext2, ext3 o ext4, como `blkid`);
+  - `MEDIUM` dice también el número de serie entero: en ext4 es el UUID, de 36 caracteres;
+  - una memoria sin etiqueta se monta en `/media/<UUID>`, como con udisks;
+  - la respuesta pasa de 88 a 112 bytes.
+
+**Cómo se probará** (la propuesta): `ONLY=D8` con una tercera memoria, ext4. Hélix y Linux muestran
+lo mismo de ella: modos, enlaces, tamaños, fechas y SHA-256. En una máquina, una memoria de verdad
+formateada en Linux.
+
+**Al construirlo** se probó en el anfitrión.
+- **Las imágenes**: `kernel/e2-images.sh` hace cuatro con `mke2fs -d` de e2fsprogs (en el Mac,
+  `brew install e2fsprogs`), todas desde el mismo árbol:
+  - ext4 de 4 KiB;
+  - la misma en una partición MBR;
+  - ext2 de 1 KiB con inodos de 128 bytes;
+  - ext3.
+- **Lo que comprueban las pruebas**
+  (`rustc --edition 2024 --test kernel/helix-user/src/bin/fat/tests.rs -o target/fat-tests && target/fat-tests e2_`,
+  6 pruebas): cada fichero y cada carpeta de las cuatro imágenes contra el árbol, con modo, enlaces,
+  tamaño, fecha y SHA-256. Además:
+  - una carpeta de 3000 ficheros convertida en *htree* por `e2fsck -D`;
+  - un fichero disperso de 70 MiB, que en ext4 es un árbol de profundidad 1 y en ext2 llega a la
+    triple indirección;
+  - un *extent* no inicializado (`debugfs fallocate`);
+  - una fecha de 2040;
+  - un enlace duro;
+  - un nombre de 255 bytes.
+- **Las fechas**: `mke2fs -d` (1.47) no guarda los nanosegundos y corta en 2038. El guion las vuelve
+  a escribir con `debugfs` como las escribe Linux.
+
+El servidor y el núcleo compilan. Nada se ha arrancado.
 
 ## G1 · Grupos de procesos, sesiones, y parar y reanudar
 

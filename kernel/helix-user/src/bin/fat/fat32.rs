@@ -177,6 +177,7 @@ impl Fat32 {
             read_only: false,
             mtime: 0,
             mtime_ns: 0,
+            unix: None,
         }
     }
 
@@ -541,6 +542,7 @@ impl Fat32 {
             read_only: attr & ATTR_READ_ONLY != 0,
             mtime: unix_of(wdate, wtime),
             mtime_ns: 0,
+            unix: None,
         })
     }
 
@@ -756,6 +758,7 @@ pub fn parse(bytes: &[u8], dir: u32) -> Vec<Entry> {
             read_only: e[11] & ATTR_READ_ONLY != 0,
             mtime: unix_of(u16_of(e, 24), u16_of(e, 22)),
             mtime_ns: 0,
+            unix: None,
         });
     }
     out

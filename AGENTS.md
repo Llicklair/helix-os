@@ -94,6 +94,8 @@ rustc --edition 2024 --test kernel/accounts-test.rs --out-dir target/accounts-te
 ONLY=D8 RUNS=0 bash kernel/run.sh               # D8, memorias USB (FAT32 y exFAT), en Hélix y en Linux, con QMP de persona
 MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W)/kernel/out:/out" -v "$(pwd -W)/kernel:/k:ro" helix-os-builder bash /k/d8-images.sh   # D8, las dos memorias
 rustc --edition 2024 --test kernel/helix-user/src/bin/fat/tests.rs -o target/fat-tests && target/fat-tests   # D8, el servidor fat sobre ellas
+bash kernel/e2-images.sh                        # E2: las memorias ext2, ext3 y ext4 (e2fsprogs; en el Mac, brew install e2fsprogs), en kernel/out/e2
+target/fat-tests e2_                            # E2: solo las pruebas de ext, tras compilar las de D8
 (cd kernel && cargo test -q -p helix-install)   # I1: GPT, CRC32, FAT32, el volumen de datos, PBKDF2
 (cd kernel && cargo test -q -p helix-get)       # A3: versiones y dependencias de Debian, índices, ar, tar, gzip, zstd y xz
 ONLY=A3 RUNS=0 bash kernel/run.sh               # A3: helix-get instala, con el espejo de prueba (kernel/a3-archive.sh) y QMP de persona
@@ -762,6 +764,12 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `kernel/d8-images.sh` (en `kernel/out/d8/`). Lo que `fat` muestra de la FAT32 tiene que ser lo que
     da el `vfat` de Linux (`d8-fat32.list`, hecha montándola en un contenedor privilegiado): no
     cambies modos, enlaces, tamaños de carpeta ni bloques sin mirar esa lista.
+  - E2, ext2 a ext4, solo lectura: es el tercer sistema de ficheros de `fat` (`fat/ext4.rs`), no un
+    servidor aparte. Una `Entry` de ext lleva `unix` (su modo y sus enlaces), y su sitio es su inodo
+    (`Place { dir: 0, .. }`). Un bloque 0 en sus tramos es un hueco (ceros). Lo que da `fat` de ext se
+    compara con el árbol del que salen las imágenes (`kernel/e2-images.sh`, `tree.list`), no con un
+    Linux montado: `mke2fs -d` pierde los nanosegundos y lo que pasa de 2038, y el guion los vuelve a
+    poner con `debugfs`.
   - El núcleo tiene un tercer volumen, MEDIA (`storage.rs`), y `media.rs` lo monta en
     `/media/<etiqueta>`: `/media` está en el disco sellado, es de 0 y es un sitio de datos, así que
     solo el núcleo hace ahí la carpeta de cada memoria. Los *handles* de una memoria llevan el número

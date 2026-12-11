@@ -296,6 +296,7 @@ cargar
 carpeta
 carpetas
 casa
+casefold
 casi
 cdata
 cdate
@@ -568,17 +569,20 @@ dhcp
 diag
 dialog
 dialogs
+diario
 dict
 diff
 dirección
 directorysizes
 dirent
+dirents
 dirfd
 dirname
 dirs
 dirá
 disco
 discos
+disperso
 disposición
 dispositivos
 dist
@@ -621,6 +625,7 @@ dword
 dwords
 dwork
 dónde
+e2fsprogs
 eacces
 earlier
 editable
@@ -635,6 +640,7 @@ efivars
 efmt
 egid
 ejecuta
+ejecutable
 ejecutar
 elegir
 elem
@@ -686,6 +692,7 @@ epoll
 eprintln
 equipo
 erms
+EROFS
 errno
 errorcode
 esac
@@ -803,6 +810,7 @@ filename
 fileno
 filesize
 filesz
+filetype
 filp
 findall
 findmnt
@@ -885,6 +893,7 @@ funciona
 futex
 futexes
 futimesat
+futuro
 fxrstor
 fxsave
 fxsr
@@ -1013,6 +1022,7 @@ heard
 hecha
 hecho
 held
+HELIXEXT
 helixfb
 helixfs
 hexadecimal
@@ -1039,6 +1049,7 @@ hsize
 html
 htonl
 htons
+htree
 http
 httpd
 https
@@ -1064,10 +1075,13 @@ iface
 ifaces
 ifconfig
 ifdef
+IFDIR
 ifindex
 iflag
 ifma
+IFMT
 ifndef
+IFREG
 ifreq
 iguales
 iihl
@@ -1080,6 +1094,7 @@ imágenes
 inactivo
 inbox
 incl
+incompat
 incompleta
 incorrecta
 inet
@@ -1098,6 +1113,7 @@ inmune
 inmunidad
 innata
 inode
+inodos
 inotify
 inout
 inseguro
@@ -1429,6 +1445,7 @@ mismo
 mkdir
 mkdirat
 mkdtemp
+mke2fs
 mkfifo
 mkfs
 mknod
@@ -1493,6 +1510,7 @@ mtoolsrc
 mtrr
 mtype
 mucho
+muchos
 muestra
 mueve
 mueven
@@ -1581,6 +1599,7 @@ nivel
 niño
 nkeys
 nlen
+nlink
 nlog
 nlwp
 nmal
@@ -1885,6 +1904,7 @@ procfs
 procps
 procs
 profil
+profundo
 programa
 programas
 programming
@@ -1973,6 +1993,7 @@ quién
 quotactl
 qwertyuiop
 qword
+randbytes
 randint
 ranuras
 rapida
@@ -2022,6 +2043,7 @@ regex
 registro
 reglas
 reindex
+reindexed
 reindexing
 reinicia
 reiniciando
@@ -2051,6 +2073,7 @@ reqs
 requeue
 resampler
 rescate
+reservado
 resetting
 resolv
 respuesta
@@ -2347,6 +2370,7 @@ sumar
 summing
 superblock
 superblocks
+superbloque
 surrogateescape
 surtiera
 suyo
@@ -2503,6 +2527,7 @@ unicast
 unicode
 unicodedata
 unigram
+uninit
 uninstall
 uniq
 unistd
@@ -2743,6 +2768,7 @@ xsdt
 xsetbv
 xtensible
 xterm
+xtime
 xtpr
 xwayland
 xwaylands

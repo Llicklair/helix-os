@@ -133,6 +133,7 @@ impl Exfat {
             read_only: false,
             mtime: 0,
             mtime_ns: 0,
+            unix: None,
         }
     }
 
@@ -299,6 +300,7 @@ impl Exfat {
                 read_only: attr & ATTR_READ_ONLY != 0,
                 mtime,
                 mtime_ns,
+                unix: None,
             });
             i += secondary + 1;
         }

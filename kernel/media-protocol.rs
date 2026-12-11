@@ -104,20 +104,46 @@ pub mod param {
     pub const READ_ONLY: usize = 4;
 }
 
-/// What the server's MEDIUM answer says, in the slot's data: the file system (1 FAT32, 2 exFAT),
-/// whether it is mounted read-only, its label (UTF-8) and its serial number ("ABCD-1234").
+/// What the server's MEDIUM answer says, in the slot's data: the file system (1 FAT32, 2 exFAT;
+/// since E2, 3 to 5 ext2, ext3 and ext4, always read only), whether it is mounted read-only, its
+/// label (UTF-8) and its serial number as blkid writes it ("ABCD-1234"; ext4's, its UUID).
 pub const MEDIUM_FAT32: u8 = 1;
 pub const MEDIUM_EXFAT: u8 = 2;
+pub const MEDIUM_EXT2: u8 = 3;
+pub const MEDIUM_EXT3: u8 = 4;
+pub const MEDIUM_EXT4: u8 = 5;
+
+/// A MEDIUM kind's name, as blkid says it.
+pub fn medium_name(kind: u8) -> &'static str {
+    match kind {
+        MEDIUM_FAT32 => "FAT32",
+        MEDIUM_EXFAT => "exFAT",
+        MEDIUM_EXT2 => "ext2",
+        MEDIUM_EXT3 => "ext3",
+        MEDIUM_EXT4 => "ext4",
+        _ => "unknown",
+    }
+}
+
+/// A MEDIUM kind, from its name.
+pub fn medium_kind(name: &str) -> u8 {
+    [MEDIUM_FAT32, MEDIUM_EXFAT, MEDIUM_EXT2, MEDIUM_EXT3, MEDIUM_EXT4]
+        .into_iter()
+        .find(|&k| medium_name(k) == name)
+        .unwrap_or(0)
+}
 
 pub struct Medium {
     pub kind: u8,
     pub read_only: bool,
     pub label: [u8; 64],
     pub label_len: usize,
-    pub serial: [u8; 9],
+    /// "ABCD-1234", or a UUID's 36 characters.
+    pub serial: [u8; 36],
+    pub serial_len: usize,
 }
 
-pub const MEDIUM: usize = 88;
+pub const MEDIUM: usize = 112;
 
 impl Medium {
     pub fn encode(&self, out: &mut [u8]) -> usize {
@@ -125,8 +151,9 @@ impl Medium {
         out[0] = self.kind;
         out[1] = self.read_only as u8;
         out[2] = self.label_len.min(64) as u8;
+        out[3] = self.serial_len.min(36) as u8;
         out[8..72].copy_from_slice(&self.label);
-        out[72..81].copy_from_slice(&self.serial);
+        out[72..108].copy_from_slice(&self.serial);
         MEDIUM
     }
 
@@ -136,7 +163,8 @@ impl Medium {
             read_only: b[1] != 0,
             label: b[8..72].try_into().unwrap(),
             label_len: (b[2] as usize).min(64),
-            serial: b[72..81].try_into().unwrap(),
+            serial: b[72..108].try_into().unwrap(),
+            serial_len: (b[3] as usize).min(36),
         }
     }
 }

@@ -1,8 +1,9 @@
-//! A FAT32 or exFAT volume (docs/ampliacion.md, D8): where it is on the stick (the whole stick, or
-//! the first partition of its MBR or its GPT that has one), and what the `fat` server asks of it,
-//! whichever it is: finding names, listing folders, reading, and on FAT32 writing, making, removing
-//! and renaming. What a file or folder looks like to programs (owner, mode, links) is the server's;
-//! here, sizes and dates as Linux's vfat and exfat give them. Pure logic.
+//! A FAT32 or exFAT volume (docs/ampliacion.md, D8), or since E2 an ext2, ext3 or ext4 one, read
+//! only: where it is on the stick (the whole stick, or the first partition of its MBR or its GPT
+//! that has one), and what the `fat` server asks of it, whichever it is: finding names, listing
+//! folders, reading, and on FAT32 writing, making, removing and renaming. What a file or folder
+//! looks like to programs (owner, mode, links) is the server's; here, sizes and dates as Linux's
+//! vfat and exfat give them, and ext4's own modes and links. Pure logic.
 
 use alloc::format;
 use alloc::string::String;
@@ -11,6 +12,7 @@ use alloc::vec::Vec;
 
 use crate::disk::{Device, Disk, SECTOR, err};
 use crate::exfat::{self, Exfat};
+use crate::ext4::{self, Ext4};
 use crate::fat32::{self, Fat32};
 use crate::names;
 
@@ -41,6 +43,15 @@ pub struct Entry {
     pub read_only: bool,
     pub mtime: i64,
     pub mtime_ns: u32,
+    /// E2: what ext4 says of it (FAT and exFAT have no modes nor links: None).
+    pub unix: Option<Unix>,
+}
+
+/// An ext4 inode's mode (with its type) and links.
+#[derive(Clone, Copy, Debug)]
+pub struct Unix {
+    pub mode: u32,
+    pub links: u32,
 }
 
 /// Days since 1970-01-01 of a date of the proleptic Gregorian calendar (H. Hinnant's algorithm).
@@ -69,9 +80,11 @@ pub fn civil_from_days(z: i64) -> (i64, i64, i64) {
 
 /// Its mode, as Linux shows a FAT or exFAT entry mounted with fmask=0177 and dmask=0077: folders
 /// 0700, files 0600, and without write with the read-only attribute (folders keep it, as vfat
-/// without `rodir`).
+/// without `rodir`). ext4's, its own (E2).
 pub fn mode_of(e: &Entry) -> u32 {
-    if e.folder {
+    if let Some(u) = e.unix {
+        u.mode
+    } else if e.folder {
         0o040700
     } else if e.read_only {
         0o100400
@@ -83,26 +96,53 @@ pub fn mode_of(e: &Entry) -> u32 {
 pub enum Fs {
     Fat32(Fat32),
     Exfat(Exfat),
+    Ext4(Ext4),
 }
 
 pub struct Volume<D: Device> {
     pub disk: Disk<D>,
     pub fs: Fs,
-    /// The stick says it cannot be written, or the file system is exFAT.
+    /// The stick says it cannot be written, or the file system is exFAT or ext4.
     pub read_only: bool,
 }
 
-/// The first sector of a volume on `dev`, and its boot sector: the stick's sector 0 itself, or the
-/// first partition of its MBR, or of its GPT, with FAT32 or exFAT.
-fn find<D: Device>(dev: &mut D) -> Result<(u64, Vec<u8>), i64> {
+/// What starts a volume: FAT's boot sector, or ext4's superblock (its byte 1024 on).
+enum Start {
+    Boot(Vec<u8>),
+    Super(Vec<u8>),
+}
+
+/// The volume that starts at sector `start` of `dev`, if one does.
+fn probe<D: Device>(dev: &mut D, start: u64) -> Result<Option<Start>, i64> {
+    let mut s = vec![0u8; SECTOR];
+    dev.read(start, &mut s)?;
+    if fat32::is_fat32(&s) || exfat::is_exfat(&s) {
+        return Ok(Some(Start::Boot(s)));
+    }
+    if start + 4 <= dev.sectors() {
+        let mut sb = vec![0u8; 2 * SECTOR];
+        dev.read(start + 2, &mut sb)?;
+        if ext4::is_ext4(&sb) {
+            return Ok(Some(Start::Super(sb)));
+        }
+    }
+    Ok(None)
+}
+
+/// The first sector of a volume on `dev`, and what starts it: the stick's sector 0 itself, or the
+/// first partition of its MBR, or of its GPT, with FAT32, exFAT or ext4.
+fn find<D: Device>(dev: &mut D) -> Result<(u64, Start), i64> {
     let mut b = vec![0u8; SECTOR];
     dev.read(0, &mut b)?;
-    let any = |s: &[u8]| fat32::is_fat32(s) || exfat::is_exfat(s);
-    if any(&b) {
-        return Ok((0, b));
+    if fat32::is_fat32(&b) || exfat::is_exfat(&b) {
+        return Ok((0, Start::Boot(b)));
     }
     if b[510] != 0x55 || b[511] != 0xaa {
-        return Err(err::INVALID);
+        // No partitions: ext4 on the whole stick (mke2fs leaves its first sectors zero).
+        return match probe(dev, 0)? {
+            Some(s) => Ok((0, s)),
+            None => Err(err::INVALID),
+        };
     }
     let mut starts = Vec::new();
     for i in 0..4 {
@@ -138,9 +178,7 @@ fn find<D: Device>(dev: &mut D) -> Result<(u64, Vec<u8>), i64> {
         if start >= dev.sectors() {
             continue;
         }
-        let mut s = vec![0u8; SECTOR];
-        dev.read(start, &mut s)?;
-        if any(&s) {
+        if let Some(s) = probe(dev, start)? {
             return Ok((start, s));
         }
     }
@@ -150,21 +188,22 @@ fn find<D: Device>(dev: &mut D) -> Result<(u64, Vec<u8>), i64> {
 impl<D: Device> Volume<D> {
     /// The volume on `dev` (`read_only` if the stick says it cannot be written).
     pub fn mount(mut dev: D, read_only: bool) -> Result<Volume<D>, i64> {
-        let (base, boot) = find(&mut dev)?;
+        let (base, start) = find(&mut dev)?;
         let mut disk = Disk::new(dev, base);
-        let fs = if exfat::is_exfat(&boot) {
-            Fs::Exfat(Exfat::mount(&mut disk, &boot)?)
-        } else {
-            Fs::Fat32(Fat32::mount(&mut disk, &boot)?)
+        let fs = match start {
+            Start::Super(sb) => Fs::Ext4(Ext4::mount(&mut disk, &sb)?),
+            Start::Boot(boot) if exfat::is_exfat(&boot) => Fs::Exfat(Exfat::mount(&mut disk, &boot)?),
+            Start::Boot(boot) => Fs::Fat32(Fat32::mount(&mut disk, &boot)?),
         };
-        let read_only = read_only || matches!(fs, Fs::Exfat(_));
+        let read_only = read_only || !matches!(fs, Fs::Fat32(_));
         Ok(Volume { disk, fs, read_only })
     }
 
     pub fn kind(&self) -> &'static str {
-        match self.fs {
+        match &self.fs {
             Fs::Fat32(_) => "FAT32",
             Fs::Exfat(_) => "exFAT",
+            Fs::Ext4(x) => x.kind,
         }
     }
 
@@ -172,14 +211,16 @@ impl<D: Device> Volume<D> {
         match &self.fs {
             Fs::Fat32(f) => f.label.clone(),
             Fs::Exfat(x) => x.label.clone(),
+            Fs::Ext4(x) => x.label.clone(),
         }
     }
 
-    /// Its serial number as blkid and udisks write it: ABCD-1234.
+    /// Its serial number as blkid and udisks write it: ABCD-1234; ext4's, its UUID.
     pub fn serial(&self) -> String {
         let s = match &self.fs {
             Fs::Fat32(f) => f.serial,
             Fs::Exfat(x) => x.serial,
+            Fs::Ext4(x) => return x.uuid_text(),
         };
         format!("{:04X}-{:04X}", s >> 16, s & 0xffff)
     }
@@ -188,6 +229,7 @@ impl<D: Device> Volume<D> {
         match &self.fs {
             Fs::Fat32(f) => f.cluster_bytes,
             Fs::Exfat(x) => x.cluster_bytes,
+            Fs::Ext4(x) => x.block,
         }
     }
 
@@ -195,6 +237,7 @@ impl<D: Device> Volume<D> {
         match &self.fs {
             Fs::Fat32(f) => f.root_entry(),
             Fs::Exfat(x) => x.root_entry(),
+            Fs::Ext4(x) => x.root.clone(),
         }
     }
 
@@ -205,6 +248,7 @@ impl<D: Device> Volume<D> {
         match &self.fs {
             Fs::Fat32(f) => f.list(&mut self.disk, dir),
             Fs::Exfat(x) => x.list(&mut self.disk, dir),
+            Fs::Ext4(x) => x.list(&mut self.disk, dir),
         }
     }
 
@@ -213,10 +257,11 @@ impl<D: Device> Volume<D> {
         match &self.fs {
             Fs::Fat32(_) => names::same(a, b),
             Fs::Exfat(x) => x.same(a, b),
+            Fs::Ext4(_) => a == b,
         }
     }
 
-    /// The entry named `name` in folder `dir` (case does not count).
+    /// The entry named `name` in folder `dir` (on FAT and exFAT, case does not count).
     pub fn find(&mut self, dir: &Entry, name: &str) -> Result<Entry, i64> {
         let list = self.list(dir)?;
         list.into_iter().find(|e| self.same(&e.name, name)).ok_or(err::NOT_FOUND)
@@ -244,17 +289,18 @@ impl<D: Device> Volume<D> {
             Fs::Exfat(x) if e.at.is_none() => x.runs(&mut self.disk, e.first, false, 0),
             Fs::Exfat(_) if e.size == 0 => Ok(Vec::new()),
             Fs::Exfat(x) => x.runs(&mut self.disk, e.first, e.contiguous, e.size),
+            Fs::Ext4(x) => x.runs(&mut self.disk, e.first),
         }
     }
 
-    /// Its size as Linux gives it: a file's bytes, a folder's clusters.
+    /// Its size as Linux gives it: a file's bytes, a folder's clusters (ext4: its own size).
     pub fn size_of(&mut self, e: &Entry) -> Result<u64, i64> {
         if !e.folder {
             return Ok(e.size);
         }
         match &self.fs {
             Fs::Exfat(x) if e.at.is_none() => x.root_size(&mut self.disk),
-            Fs::Exfat(_) => Ok(e.size),
+            Fs::Exfat(_) | Fs::Ext4(_) => Ok(e.size),
             Fs::Fat32(_) => {
                 let runs = self.runs(e)?;
                 Ok(runs.iter().map(|r| r.1 as u64).sum::<u64>() * self.cluster_bytes())
@@ -262,16 +308,20 @@ impl<D: Device> Volume<D> {
         }
     }
 
-    /// Its links: 1 for a file; 2 and its subfolders for a folder.
+    /// Its links: 1 for a file; 2 and its subfolders for a folder; ext4's, its own.
     pub fn links_of(&mut self, e: &Entry) -> Result<u32, i64> {
+        if let Some(u) = e.unix {
+            return Ok(u.links);
+        }
         if !e.folder {
             return Ok(1);
         }
         Ok(2 + self.list(e)?.iter().filter(|c| c.folder).count() as u32)
     }
 
-    /// Where file byte `pos` is on the volume, and how many bytes follow it there.
-    fn place_of(&self, runs: &[(u32, u32)], pos: u64) -> Option<(u64, u64)> {
+    /// Where file byte `pos` is on the volume (None: in a hole of an ext4 file, zeros), and how
+    /// many bytes follow it there.
+    fn place_of(&self, runs: &[(u32, u32)], pos: u64) -> Option<(Option<u64>, u64)> {
         let cb = self.cluster_bytes();
         let mut skip = pos;
         for &(c, n) in runs {
@@ -280,8 +330,10 @@ impl<D: Device> Volume<D> {
                 let at = match &self.fs {
                     Fs::Fat32(f) => f.offset(c),
                     Fs::Exfat(x) => x.offset(c),
+                    Fs::Ext4(_) if c == 0 => return Some((None, run - skip)),
+                    Fs::Ext4(x) => x.offset(c),
                 };
-                return Some((at + skip, run - skip));
+                return Some((Some(at + skip), run - skip));
             }
             skip -= run;
         }
@@ -289,7 +341,7 @@ impl<D: Device> Volume<D> {
     }
 
     /// Bytes of a file from `pos` (its `runs`): how many, up to its size; past exFAT's valid
-    /// length, zeros.
+    /// length, and in ext4's holes, zeros.
     pub fn read(&mut self, e: &Entry, runs: &[(u32, u32)], pos: u64, out: &mut [u8]) -> Result<usize, i64> {
         if e.folder {
             return Err(err::IS_DIRECTORY);
@@ -308,6 +360,11 @@ impl<D: Device> Volume<D> {
             }
             let (disk, here) = self.place_of(runs, at).ok_or(err::IO)?;
             let take = (n - done).min(here as usize).min((valid - at) as usize).min(256 * SECTOR);
+            let Some(disk) = disk else {
+                out[done..done + take].fill(0);
+                done += take;
+                continue;
+            };
             let first = disk / SECTOR as u64;
             let last = (disk + take as u64).div_ceil(SECTOR as u64);
             let mut buf = vec![0u8; ((last - first) as usize) * SECTOR];
@@ -326,7 +383,7 @@ impl<D: Device> Volume<D> {
         }
         match &mut self.fs {
             Fs::Fat32(f) => Ok((f, &mut self.disk)),
-            Fs::Exfat(_) => Err(err::READ_ONLY),
+            Fs::Exfat(_) | Fs::Ext4(_) => Err(err::READ_ONLY),
         }
     }
 
@@ -354,6 +411,7 @@ impl<D: Device> Volume<D> {
         let mut done = 0;
         while done < data.len() {
             let (disk, here) = self.place_of(runs, pos + done as u64).ok_or(err::IO)?;
+            let disk = disk.ok_or(err::IO)?;
             let take = (data.len() - done).min(here as usize).min(256 * SECTOR);
             self.put_data(disk, &data[done..done + take])?;
             done += take;

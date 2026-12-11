@@ -45,7 +45,7 @@
 //! one driver serving both file servers (partitions.rs).
 //!
 //! ampliacion.md, D8: a third volume, MEDIA, a USB stick: its driver is the xHCI one (D5), its
-//! file server `fat` (FAT32 and exFAT), started by media.rs when a stick comes, at /media/<name>.
+//! file server `fat` (FAT32 and exFAT; E2, ext2 to ext4 read only), started by media.rs when a stick comes, at /media/<name>.
 //! Its handles carry MEDIA_HANDLE and the number of the mount (one of a stick before gives EIO),
 //! its inodes MEDIA_INODES, and none of its pages is kept. Pulled out, its server stops: what
 //! waited gets EIO, and what asks after it too.
