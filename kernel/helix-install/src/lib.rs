@@ -13,6 +13,10 @@
 pub mod gpt;
 #[path = "../../helix-user/src/sha256.rs"]
 pub mod sha256;
+/// N19: the two slots' state (kernel/slots-protocol.rs, the loader's, the kernel's and
+/// helix-update's too).
+#[path = "../../slots-protocol.rs"]
+pub mod slots;
 
 pub mod check;
 pub mod fat;
@@ -160,5 +164,75 @@ mod gpt_tests {
         mbr[511] = 0xAA;
         let f = gpt::probe(&mbr, 1 << 20);
         assert!(!f.empty && !f.gpt && f.system.is_none());
+    }
+}
+
+/// kernel/slots-protocol.rs (N19), which the loader and the kernel include with no tests of their
+/// own: what the loader does with each state, from installing to going back by itself.
+#[cfg(test)]
+mod slots_tests {
+    use crate::slots::{Kernel, NONE, STATE_BYTES, State, TRIES, crc32, last};
+
+    fn installed() -> State {
+        let k = |first| Kernel { first, sectors: 32 * 1024, bytes: 4_000_000 };
+        State::installed(1, [k(4096), k(4096 + 32 * 1024)])
+    }
+
+    #[test]
+    fn it_reads_back_what_it_wrote_and_nothing_else() {
+        let s = installed();
+        let b = s.encode();
+        assert_eq!(b.len(), STATE_BYTES);
+        assert_eq!(State::decode(&b), Some(s));
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926, "the same CRC-32 as GPT's");
+        let mut changed = b;
+        changed[20] ^= 1;
+        assert_eq!(State::decode(&changed), None, "a changed byte: no state");
+        assert_eq!(State::decode(&[0u8; STATE_BYTES]), None, "an empty sector: no state");
+    }
+
+    #[test]
+    fn a_new_version_gets_three_tries_then_the_loader_goes_back() {
+        let mut s = installed();
+        assert_eq!(s.choose(), 0, "the installed one, without counting");
+        assert_eq!(s.tries, 0);
+        s.written(1, 3, 4_100_000);
+        assert_eq!((s.boot, s.good, s.tries), (1, 0, TRIES));
+        // Three boots of B, none of which comes up well.
+        for left in (0..TRIES).rev() {
+            assert_eq!(s.choose(), 1);
+            assert_eq!(s.tries, left);
+        }
+        // The fourth: back to A, and said.
+        assert_eq!(s.choose(), 0);
+        assert_eq!((s.last, s.from, s.versions[1]), (last::ROLLED_BACK, 1, 3));
+        // From then on, A without counting.
+        assert_eq!(s.choose(), 0);
+        assert_eq!(s.tries, 0);
+    }
+
+    #[test]
+    fn a_version_that_comes_up_well_stays() {
+        let mut s = installed();
+        s.written(1, 2, 4_100_000);
+        assert_eq!(s.choose(), 1);
+        s.came_up_well(1);
+        assert_eq!((s.boot, s.good, s.tries), (1, 1, 0));
+        for _ in 0..5 {
+            assert_eq!(s.choose(), 1, "no counting once it is the good one");
+        }
+        // The next update goes into A, and B stays the good one meanwhile.
+        s.written(State::other(1), 3, 4_200_000);
+        assert_eq!((s.boot, s.good), (0, 1));
+    }
+
+    #[test]
+    fn with_no_good_slot_it_boots_what_it_has() {
+        let mut s = installed();
+        s.good = NONE;
+        s.boot = 1;
+        s.tries = 0;
+        assert_eq!(s.choose(), 1);
+        assert_eq!(s.last, last::NOTHING);
     }
 }
