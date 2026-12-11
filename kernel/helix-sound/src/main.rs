@@ -14,6 +14,10 @@
 //! (helix_sound::pulse): Wine's winepulse.drv and any program with libpulse. Its streams are mixed
 //! with the rest. The device is open while something plays: a PulseAudio client that is connected
 //! but corked does not hold it.
+//!
+//! G2: recording. While a PulseAudio client records, the server reads the card's capture device
+//! (/dev/snd/pcmC0D0c, opened without blocking) at 48000 Hz, 16 bits, stereo, and gives what came
+//! to each record stream, in its own spec. With nobody recording, it lets the device go.
 
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
@@ -196,9 +200,10 @@ impl Pulse {
     }
 }
 
-/// W1: the sink as PulseAudio's clients see it now.
-fn sink_now(device: &Option<(Pcm, Params)>, level: Volume, cookie: u32) -> Sink {
+/// W1: the sink as PulseAudio's clients see it now (G2: and the source, if the card records).
+fn sink_now(device: &Option<(Pcm, Params)>, capture: &Option<Pcm>, records: bool, level: Volume, cookie: u32) -> Sink {
     let queued = device.as_ref().map_or(0, |(pcm, _)| pcm.delay().unwrap_or(0).max(0) as u64);
+    let recorded = capture.as_ref().map_or(0, |pcm| pcm.delay().unwrap_or(0).max(0) as u64);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     Sink {
         latency_usec: queued * 1_000_000 / RATE as u64,
@@ -207,6 +212,81 @@ fn sink_now(device: &Option<(Pcm, Params)>, level: Volume, cookie: u32) -> Sink 
         muted: level.muted,
         now: (now.as_secs() as u32, now.subsec_micros()),
         cookie,
+        capture: records,
+        capture_latency_usec: recorded * 1_000_000 / RATE as u64,
+    }
+}
+
+/// G2: whether the card records: its capture device opens (or someone has it). Asked once: the
+/// kernel knows the path only when opening it, and cards do not come and go.
+fn card_records() -> bool {
+    match Pcm::open(alsa::CAPTURE_DEVICE, true) {
+        Ok(_) => true,      // closed again as it goes
+        Err(e) => e == -16, // EBUSY
+    }
+}
+
+/// G2: the capture device, set as the server records: 48000 Hz, 16 bits, stereo, without
+/// blocking; started.
+fn open_capture() -> Result<Pcm, String> {
+    let pcm =
+        Pcm::open(alsa::CAPTURE_DEVICE, true).map_err(|e| format!("cannot open {}: {e}", alsa::CAPTURE_DEVICE))?;
+    pcm.set(alsa::S16_LE, RATE, CHANNELS as u32, PERIOD as u32, PERIODS)
+        .map_err(|e| format!("the capture device does not take 48000 Hz, 16 bits, stereo: {e}"))?;
+    match (pcm.prepare(), pcm.start()) {
+        (0, 0) => Ok(pcm),
+        (p, s) => Err(format!("the capture device did not start: PREPARE {p}, START {s}")),
+    }
+}
+
+/// G2: what the card recorded since the last look, to every PulseAudio client that records. The
+/// device is opened when one starts and let go when none does; `failed` keeps a device that would
+/// not open from being tried on every turn (once in five seconds).
+fn record(capture: &mut Option<Pcm>, failed: &mut Option<Instant>, pulses: &mut [Pulse]) {
+    if !pulses.iter().any(|p| p.conn.recording()) {
+        if let Some(pcm) = capture.take() {
+            pcm.drop_now();
+            eprintln!("helix-sound: nobody records: the capture device let go");
+        }
+        return;
+    }
+    if capture.is_none() {
+        if failed.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
+            return;
+        }
+        match open_capture() {
+            Ok(pcm) => {
+                *capture = Some(pcm);
+                *failed = None;
+            }
+            Err(why) => {
+                eprintln!("helix-sound: {why}");
+                *failed = Some(Instant::now());
+                return;
+            }
+        }
+    }
+    let Some(pcm) = capture.as_ref() else { return };
+    let mut buf = vec![0i16; PERIOD * CHANNELS as usize];
+    loop {
+        match pcm.read(&mut buf, CHANNELS as usize) {
+            Ok(n) if n > 0 => {
+                let frames: Vec<[i16; 2]> = buf[..n as usize * 2].as_chunks::<2>().0.to_vec();
+                for p in pulses.iter_mut() {
+                    p.conn.record(&frames);
+                }
+                if (n as usize) < PERIOD {
+                    break;
+                }
+            }
+            // An overrun: what was not read is lost, and it records on.
+            Err(EPIPE) => {
+                pcm.prepare();
+                pcm.start();
+                break;
+            }
+            _ => break, // nothing yet (EAGAIN)
+        }
     }
 }
 
@@ -281,6 +361,10 @@ fn main() {
     // W1: the PulseAudio clients' numbers (clients, streams, sink inputs), and the server's cookie.
     let mut ids = 0u32;
     let cookie = std::process::id().wrapping_mul(2_654_435_761);
+    // G2: the capture device while someone records, and when it last would not open.
+    let mut capture: Option<Pcm> = None;
+    let mut capture_failed: Option<Instant> = None;
+    let records = card_records();
     loop {
         while let Ok((stream, _)) = listener.accept() {
             let _ = stream.set_nonblocking(true);
@@ -305,7 +389,7 @@ fn main() {
             if pulse::is_pulse(&first) {
                 ids += 1;
                 let mut p = Pulse { stream: f.stream, conn: Connection::new(ids), out: Vec::new() };
-                let sink = sink_now(&device, level, cookie);
+                let sink = sink_now(&device, &capture, records, level, cookie);
                 if p.conn.receive(&first, &sink, &mut ids).is_ok() {
                     pulses.push(p);
                 }
@@ -335,8 +419,11 @@ fn main() {
             }
         }
         clients = kept;
-        let sink = sink_now(&device, level, cookie);
+        let sink = sink_now(&device, &capture, records, level, cookie);
         pulses.retain_mut(|p| p.read(&sink, &mut ids, &mut level));
+        // G2: what was recorded, to whoever records.
+        record(&mut capture, &mut capture_failed, &mut pulses);
+        pulses.retain_mut(Pulse::flush);
         // S2: nobody has said yet that it plays (a volume request may be on its way), and no
         // PulseAudio stream plays: the device is not opened, or is let go.
         let players = clients.iter().any(|c| c.header.len() == HEADER) || pulses.iter().any(|p| p.conn.playing());
@@ -355,7 +442,9 @@ fn main() {
                 continue;
             }
             idle = Instant::now();
-            wait(&fds(&listener, &fresh, &clients, &pulses), 20);
+            let mut waits = fds(&listener, &fresh, &clients, &pulses);
+            waits.extend(capture.as_ref().map(Pcm::fd));
+            wait(&waits, 20);
             continue;
         }
         idle = Instant::now();

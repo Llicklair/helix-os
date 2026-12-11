@@ -1,14 +1,15 @@
 //! A client of PulseAudio's native protocol (pulsecore/protocol-native.c, 16.1, the server's side),
 //! as libpulse speaks it: what it asks, answered, and its playback streams, which the server mixes
 //! (`mix_into`). The server offers protocol version VERSION and no shared memory: every block of
-//! audio comes in its frame. One sink, `helix`; no sources, so recording fails as with none.
+//! audio comes in its frame. One sink, `helix`. G2: and one source, `helix.input`, if the card
+//! records: its record streams get what the server records, in their spec, a fragment at a time.
 //!
-//! What it does not do, and answers so: recording, uploaded samples, modules, cards, and moving
-//! streams. An unknown command is answered with PA_ERR_NOTSUPPORTED, not by closing.
+//! What it does not do, and answers so: uploaded samples, modules, cards, and moving streams. An
+//! unknown command is answered with PA_ERR_NOTSUPPORTED, not by closing.
 
 use std::collections::{BTreeMap, VecDeque};
 
-use super::convert::{self, Resampler};
+use super::convert::{self, Encoder, Resampler};
 use super::frame::{self, Frame, Framer};
 use super::tagstruct::{Reader, SampleSpec, Writer};
 
@@ -16,6 +17,8 @@ use super::tagstruct::{Reader, SampleSpec, Writer};
 /// for a sink without ports, which is the only one there is.
 pub const VERSION: u32 = 32;
 pub const SINK_NAME: &str = "helix";
+/// G2: the source, when the card records.
+pub const SOURCE_NAME: &str = "helix.input";
 /// PA_VOLUME_NORM: 100 %.
 pub const VOLUME_NORM: u32 = 0x10000;
 const INVALID: u32 = u32::MAX;
@@ -30,14 +33,18 @@ pub mod command {
     pub const CREATE_PLAYBACK_STREAM: u32 = 3;
     pub const DELETE_PLAYBACK_STREAM: u32 = 4;
     pub const CREATE_RECORD_STREAM: u32 = 5;
+    pub const DELETE_RECORD_STREAM: u32 = 6;
     pub const AUTH: u32 = 8;
     pub const SET_CLIENT_NAME: u32 = 9;
     pub const LOOKUP_SINK: u32 = 10;
+    pub const LOOKUP_SOURCE: u32 = 11;
     pub const DRAIN_PLAYBACK_STREAM: u32 = 12;
     pub const GET_PLAYBACK_LATENCY: u32 = 14;
     pub const GET_SERVER_INFO: u32 = 20;
     pub const GET_SINK_INFO: u32 = 21;
     pub const GET_SINK_INFO_LIST: u32 = 22;
+    pub const GET_SOURCE_INFO: u32 = 23;
+    pub const GET_SOURCE_INFO_LIST: u32 = 24;
     pub const SUBSCRIBE: u32 = 35;
     pub const SET_SINK_VOLUME: u32 = 36;
     pub const SET_SINK_INPUT_VOLUME: u32 = 37;
@@ -46,20 +53,23 @@ pub mod command {
     pub const FLUSH_PLAYBACK_STREAM: u32 = 42;
     pub const TRIGGER_PLAYBACK_STREAM: u32 = 43;
     pub const SET_PLAYBACK_STREAM_NAME: u32 = 46;
+    pub const GET_RECORD_LATENCY: u32 = 57;
+    pub const CORK_RECORD_STREAM: u32 = 58;
+    pub const FLUSH_RECORD_STREAM: u32 = 59;
     pub const PREBUF_PLAYBACK_STREAM: u32 = 60;
     pub const REQUEST: u32 = 61;
     pub const UNDERFLOW: u32 = 63;
     pub const SET_SINK_INPUT_MUTE: u32 = 69;
     pub const SET_PLAYBACK_STREAM_BUFFER_ATTR: u32 = 72;
+    pub const SET_RECORD_STREAM_BUFFER_ATTR: u32 = 73;
     pub const UPDATE_PLAYBACK_STREAM_SAMPLE_RATE: u32 = 74;
     pub const UPDATE_PLAYBACK_STREAM_PROPLIST: u32 = 81;
     pub const UPDATE_CLIENT_PROPLIST: u32 = 82;
     pub const REMOVE_PLAYBACK_STREAM_PROPLIST: u32 = 84;
     pub const REMOVE_CLIENT_PROPLIST: u32 = 85;
     pub const STARTED: u32 = 86;
-    /// The lists answered empty: sources, modules, clients, sink inputs, source outputs, samples,
-    /// cards.
-    pub const EMPTY_LISTS: [u32; 7] = [24, 26, 28, 30, 32, 34, 89];
+    /// The lists answered empty: modules, clients, sink inputs, source outputs, samples, cards.
+    pub const EMPTY_LISTS: [u32; 6] = [26, 28, 30, 32, 34, 89];
 }
 
 /// pa_error_code (pulse/def.h).
@@ -82,8 +92,12 @@ pub struct Sink {
     pub muted: bool,
     /// The time now (CLOCK_REALTIME), as a timeval.
     pub now: (u32, u32),
-    /// The host's and the user's names, for GET_SERVER_INFO.
+    /// The server's cookie, for GET_SERVER_INFO.
     pub cookie: u32,
+    /// G2: whether the card records (then there is a source), and what it has recorded that the
+    /// server has not read yet.
+    pub capture: bool,
+    pub capture_latency_usec: u64,
 }
 
 /// A client asked to change the sink's volume or mute: the server applies it (S2's volume).
@@ -116,6 +130,18 @@ struct Stream {
     drains: Vec<u32>,
 }
 
+/// G2: a record stream: what the server records goes to it, in its spec, `fragsize` bytes a block.
+struct Record {
+    spec: SampleSpec,
+    maxlength: u32,
+    fragsize: u32,
+    corked: bool,
+    encoder: Encoder,
+    /// Encoded and not sent yet (less than a fragment), and the bytes sent so far.
+    pending: Vec<u8>,
+    sent: i64,
+}
+
 pub struct Connection {
     framer: Framer,
     out: Vec<u8>,
@@ -123,6 +149,8 @@ pub struct Connection {
     authorized: bool,
     client: u32,
     streams: BTreeMap<u32, Stream>,
+    /// G2: its record streams.
+    records: BTreeMap<u32, Record>,
     pub sink_change: Option<SinkChange>,
 }
 
@@ -136,7 +164,35 @@ impl Connection {
             authorized: false,
             client,
             streams: BTreeMap::new(),
+            records: BTreeMap::new(),
             sink_change: None,
+        }
+    }
+
+    /// G2: whether a record stream of it wants what the server records.
+    pub fn recording(&self) -> bool {
+        self.records.values().any(|r| !r.corked)
+    }
+
+    /// G2: `frames` the server recorded (48000 Hz stereo): each record stream that is not corked
+    /// gets them, in its spec, a whole fragment at a time (a memory block on its channel).
+    pub fn record(&mut self, frames: &[[i16; 2]]) {
+        for (&index, r) in self.records.iter_mut().filter(|(_, r)| !r.corked) {
+            r.encoder.push(frames, &mut r.pending);
+            let fragment = r.fragsize.max(1) as usize;
+            while r.pending.len() >= fragment {
+                let data: Vec<u8> = r.pending.drain(..fragment).collect();
+                for w in [data.len() as u32, index, 0, 0, 0] {
+                    self.out.extend_from_slice(&w.to_be_bytes());
+                }
+                self.out.extend_from_slice(&data);
+                r.sent += data.len() as i64;
+            }
+            // What the client is too slow for is dropped (its maxlength), the oldest first.
+            let most = r.maxlength as usize;
+            if r.pending.len() > most {
+                r.pending.drain(..r.pending.len() - most);
+            }
         }
     }
 
@@ -227,7 +283,7 @@ impl Connection {
                     .string(Some("helix"))
                     .sample_spec(SINK_SPEC)
                     .string(Some(SINK_NAME))
-                    .string(None)
+                    .string(sink.capture.then_some(SOURCE_NAME))
                     .u32(sink.cookie)
                     .channel_map(&SINK_MAP);
                 self.send(w);
@@ -253,7 +309,84 @@ impl Connection {
                 }
             }
             CREATE_PLAYBACK_STREAM => self.create(&mut r, tag, ids).map_err(|_| bad())?,
-            CREATE_RECORD_STREAM => self.error(tag, error::NOENTITY),
+            // G2: the source, and its record streams.
+            GET_SOURCE_INFO_LIST => {
+                let mut w = Self::reply(tag);
+                if sink.capture {
+                    source_info(&mut w, sink);
+                }
+                self.send(w);
+            }
+            GET_SOURCE_INFO | LOOKUP_SOURCE => {
+                let index = if cmd == GET_SOURCE_INFO { r.u32().ok_or_else(bad)? } else { INVALID };
+                let name = r.string().ok_or_else(bad)?;
+                if !sink.capture || !is_source(index, name) {
+                    self.error(tag, error::NOENTITY);
+                } else {
+                    let mut w = Self::reply(tag);
+                    if cmd == LOOKUP_SOURCE {
+                        w.u32(0);
+                    } else {
+                        source_info(&mut w, sink);
+                    }
+                    self.send(w);
+                }
+            }
+            CREATE_RECORD_STREAM => self.create_record(&mut r, tag, sink, ids).map_err(|_| bad())?,
+            DELETE_RECORD_STREAM => {
+                let index = r.u32().ok_or_else(bad)?;
+                match self.records.remove(&index) {
+                    Some(_) => self.send(Self::reply(tag)),
+                    None => self.error(tag, error::NOENTITY),
+                }
+            }
+            CORK_RECORD_STREAM | FLUSH_RECORD_STREAM => {
+                let index = r.u32().ok_or_else(bad)?;
+                let corked = if cmd == CORK_RECORD_STREAM { r.boolean().ok_or_else(bad)? } else { false };
+                let Some(rec) = self.records.get_mut(&index) else {
+                    self.error(tag, error::NOENTITY);
+                    return Ok(());
+                };
+                if cmd == CORK_RECORD_STREAM {
+                    rec.corked = corked;
+                } else {
+                    rec.pending.clear();
+                    rec.encoder.reset();
+                }
+                self.send(Self::reply(tag));
+            }
+            GET_RECORD_LATENCY => {
+                let index = r.u32().ok_or_else(bad)?;
+                let (sec, usec) = r.timeval().ok_or_else(bad)?;
+                let Some(rec) = self.records.get(&index) else {
+                    self.error(tag, error::NOENTITY);
+                    return Ok(());
+                };
+                let waiting = usec_of(rec.spec, rec.pending.len() as u32);
+                let mut w = Self::reply(tag);
+                w.usec(0)
+                    .usec(sink.capture_latency_usec + waiting)
+                    .boolean(!rec.corked && sink.capture)
+                    .timeval(sec, usec)
+                    .timeval(sink.now.0, sink.now.1)
+                    .s64(rec.sent)
+                    .s64(rec.sent);
+                self.send(w);
+            }
+            SET_RECORD_STREAM_BUFFER_ATTR => {
+                let index = r.u32().ok_or_else(bad)?;
+                let (max, frag) = (r.u32().ok_or_else(bad)?, r.u32().ok_or_else(bad)?);
+                r.boolean().ok_or_else(bad)?; // adjust latency
+                r.boolean().ok_or_else(bad)?; // early requests
+                let Some(rec) = self.records.get_mut(&index) else {
+                    self.error(tag, error::NOENTITY);
+                    return Ok(());
+                };
+                (rec.maxlength, rec.fragsize) = record_attributes(rec.spec, max, frag);
+                let mut w = Self::reply(tag);
+                w.u32(rec.maxlength).u32(rec.fragsize).usec(usec_of(rec.spec, rec.fragsize));
+                self.send(w);
+            }
             DELETE_PLAYBACK_STREAM => {
                 let index = r.u32().ok_or_else(bad)?;
                 match self.streams.remove(&index) {
@@ -487,6 +620,78 @@ impl Connection {
         Ok(())
     }
 
+    /// G2: CREATE_RECORD_STREAM, as protocol version VERSION has it (pulse/stream.c's
+    /// create_stream for a record stream, and the server's command_create_record_stream).
+    fn create_record(&mut self, r: &mut Reader, tag: u32, sink: &Sink, ids: &mut u32) -> Result<(), ()> {
+        let v = self.version;
+        let spec = r.sample_spec().ok_or(())?;
+        let map = r.channel_map().ok_or(())?;
+        let source_index = r.u32().ok_or(())?;
+        let source_name = r.string().ok_or(())?;
+        let maxlength = r.u32().ok_or(())?;
+        let corked = r.boolean().ok_or(())?;
+        let fragsize = r.u32().ok_or(())?;
+        for _ in 0..7 {
+            r.boolean().ok_or(())?; // no remap ... variable rate
+        }
+        r.boolean().ok_or(())?; // peak detect
+        r.boolean().ok_or(())?; // adjust latency
+        r.proplist().ok_or(())?;
+        r.u32().ok_or(())?; // direct on input
+        if v >= 14 {
+            r.boolean().ok_or(())?; // early requests
+        }
+        if v >= 15 {
+            r.boolean().ok_or(())?; // don't inhibit auto-suspend
+            r.boolean().ok_or(())?; // fail on suspend
+        }
+        let mut formats = 0;
+        if v >= 22 {
+            formats = r.u8().ok_or(())?;
+            for _ in 0..formats {
+                r.format_info().ok_or(())?;
+            }
+            r.cvolume().ok_or(())?;
+            for _ in 0..5 {
+                r.boolean().ok_or(())?; // muted, volume set, muted set, relative volume, passthrough
+            }
+        }
+        if !r.eof() {
+            return Err(());
+        }
+        if !sink.capture || !is_source(source_index, source_name) {
+            self.error(tag, error::NOENTITY);
+            return Ok(());
+        }
+        if formats > 0 || !convert::taken(spec) || map.len() != spec.channels as usize {
+            self.error(tag, if formats > 0 { error::NOTSUPPORTED } else { error::INVALID });
+            return Ok(());
+        }
+        let (maxlength, fragsize) = record_attributes(spec, maxlength, fragsize);
+        *ids += 1;
+        let index = *ids;
+        *ids += 1;
+        let output = *ids;
+        self.records.insert(
+            index,
+            Record { spec, maxlength, fragsize, corked, encoder: Encoder::new(spec), pending: Vec::new(), sent: 0 },
+        );
+        let mut w = Self::reply(tag);
+        w.u32(index)
+            .u32(output)
+            .u32(maxlength)
+            .u32(fragsize)
+            .sample_spec(spec)
+            .channel_map(&map)
+            .u32(0)
+            .string(Some(SOURCE_NAME))
+            .boolean(false) // not suspended
+            .usec(usec_of(spec, fragsize))
+            .format_info_pcm();
+        self.send(w);
+        Ok(())
+    }
+
     /// What stream `index` is missing to have its target length, asked of the client if it is at
     /// least its minimum request (PulseAudio's REQUEST).
     fn request(&mut self, index: u32) {
@@ -562,6 +767,51 @@ fn is_sink(index: u32, name: Option<&str>) -> bool {
         (INVALID, Some(n)) => n == SINK_NAME || n == "@DEFAULT_SINK@",
         _ => false,
     }
+}
+
+/// G2: whether a source named by `index` or `name` is this server's one.
+fn is_source(index: u32, name: Option<&str>) -> bool {
+    match (index, name) {
+        (INVALID, None) | (0, None) => true,
+        (INVALID, Some(n)) => n == SOURCE_NAME || n == "@DEFAULT_SOURCE@",
+        _ => false,
+    }
+}
+
+/// G2: the source's fields, as source_fill_tagstruct writes them for this protocol version (the
+/// same shape as a sink's).
+fn source_info(w: &mut Writer, sink: &Sink) {
+    w.u32(0)
+        .string(Some(SOURCE_NAME))
+        .string(Some("Hélix (micrófono)"))
+        .sample_spec(SINK_SPEC)
+        .channel_map(&SINK_MAP)
+        .u32(INVALID) // its module
+        .cvolume(&[VOLUME_NORM, VOLUME_NORM])
+        .boolean(false)
+        .u32(INVALID) // not a monitor of a sink
+        .string(None)
+        .usec(sink.capture_latency_usec)
+        .string(Some("helix-sound"))
+        .u32(0x2); // PA_SOURCE_LATENCY
+    w.proplist(&[("device.description", "Hélix (micrófono)\0".as_bytes()), ("device.class", b"sound\0")]).usec(0);
+    w.volume(VOLUME_NORM).u32(0).u32(VOLUME_NORM + 1).u32(INVALID);
+    w.u32(0).string(None); // no ports
+    w.u8(1).format_info_pcm();
+}
+
+/// G2: a record stream's buffer, as the client asked (u32::MAX or 0: the server chooses): its
+/// fragment at least a mixer period's worth (21 ms) and at most 2 s, 25 ms when not asked; its
+/// most at least four fragments. Whole frames.
+fn record_attributes(spec: SampleSpec, max: u32, frag: u32) -> (u32, u32) {
+    let frame = convert::frame_bytes(spec) as u64;
+    let second = spec.rate as u64 * frame;
+    let whole = |b: u64| (b / frame).max(1) * frame;
+    let asked = |v: u32| (v != u32::MAX && v != 0).then_some(v as u64);
+    let least = whole((1024 * second).div_ceil(48_000));
+    let fragsize = whole(asked(frag).unwrap_or(second / 40).clamp(least, 2 * second));
+    let maxlength = whole(asked(max).unwrap_or(4 * second).max(4 * fragsize));
+    (maxlength as u32, fragsize as u32)
 }
 
 /// A stream's buffer, as the client asked (u32::MAX or 0: the server chooses), made to fit: its

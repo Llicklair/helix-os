@@ -5,13 +5,24 @@
 use super::*;
 use crate::pulse::frame::{Frame, Framer, packet};
 
+/// A card that plays and does not record (G2: no source).
 fn sink() -> Sink {
-    Sink { latency_usec: 42_000, running: true, volume: VOLUME_NORM, muted: false, now: (100, 0), cookie: 7 }
+    Sink {
+        latency_usec: 42_000,
+        running: true,
+        volume: VOLUME_NORM,
+        muted: false,
+        now: (100, 0),
+        cookie: 7,
+        capture: false,
+        capture_latency_usec: 0,
+    }
 }
 
 /// libpulse's side: requests out, replies in, as Frames.
 struct Client {
     server: Connection,
+    sink: Sink,
     ids: u32,
     tag: u32,
     framer: Framer,
@@ -19,7 +30,7 @@ struct Client {
 
 impl Client {
     fn new() -> Client {
-        Client { server: Connection::new(1), ids: 0, tag: 0, framer: Framer::default() }
+        Client { server: Connection::new(1), sink: sink(), ids: 0, tag: 0, framer: Framer::default() }
     }
 
     /// A request (its command and a new tag, then `body`), sent; its tag.
@@ -28,18 +39,25 @@ impl Client {
         let mut w = Writer::default();
         w.u32(cmd).u32(self.tag);
         body(&mut w);
-        self.server.receive(&packet(&w.0), &sink(), &mut self.ids).unwrap();
+        let sink = self.sink;
+        self.server.receive(&packet(&w.0), &sink, &mut self.ids).unwrap();
         self.tag
     }
 
-    /// The packets the server sent since, each as (command, tag, the rest).
+    /// The packets the server sent since, each as (command, tag, the rest); G2: the blocks of
+    /// audio it sent go to `blocks`, (channel, bytes).
     fn heard(&mut self) -> Vec<(u32, u32, Vec<u8>)> {
         self.framer.push(&self.server.output());
         let mut out = Vec::new();
-        while let Some(Frame::Packet(p)) = self.framer.next_frame().unwrap() {
-            let mut r = Reader::new(&p);
-            let (cmd, tag) = (r.u32().unwrap(), r.u32().unwrap());
-            out.push((cmd, tag, p[10..].to_vec()));
+        while let Some(f) = self.framer.next_frame().unwrap() {
+            match f {
+                Frame::Packet(p) => {
+                    let mut r = Reader::new(&p);
+                    let (cmd, tag) = (r.u32().unwrap(), r.u32().unwrap());
+                    out.push((cmd, tag, p[10..].to_vec()));
+                }
+                Frame::Block { channel, data, .. } => out.push((u32::MAX, channel, data)),
+            }
         }
         out
     }
@@ -141,8 +159,8 @@ fn it_connects_and_says_its_sink_as_libpulse_reads_it() {
     // pa_context_get_source_info_list: none.
     let t = c.ask(24, |_| {});
     assert!(c.reply(t).is_empty());
-    // A record stream: no source to record from.
-    let t = c.ask(command::CREATE_RECORD_STREAM, |_| {});
+    // A record stream, well asked for: no source to record from.
+    let t = create_record(&mut c, FLOAT, 480 * 8);
     let heard = c.heard();
     assert_eq!(heard[0].0, command::ERROR);
     assert_eq!((heard[0].1, Reader::new(&heard[0].2).u32()), (t, Some(error::NOENTITY)));
@@ -279,4 +297,90 @@ fn what_it_does_not_do_it_says() {
     });
     assert!(c.reply(t).is_empty());
     assert_eq!(c.server.sink_change, Some(SinkChange::Volume(0x8000)));
+}
+
+/// G2: pa_stream_connect_record, as create_stream writes it for protocol version VERSION.
+fn create_record(c: &mut Client, spec: SampleSpec, fragsize: u32) -> u32 {
+    c.ask(command::CREATE_RECORD_STREAM, |w| {
+        w.sample_spec(spec)
+            .channel_map(&[1, 2][..spec.channels as usize])
+            .u32(u32::MAX)
+            .string(None)
+            .u32(u32::MAX)
+            .boolean(false) // not corked
+            .u32(fragsize);
+        for flag in [false, false, false, true, true, false, false] {
+            w.boolean(flag);
+        }
+        w.boolean(false).boolean(true).proplist(&[("media.name", b"audio stream #2\0")]).u32(u32::MAX);
+        w.boolean(true); // early requests
+        w.boolean(false).boolean(false); // don't inhibit auto-suspend, fail on suspend
+        w.u8(0); // no extended formats
+        w.cvolume(&vec![VOLUME_NORM; spec.channels as usize]);
+        for flag in [false, false, false, false, false] {
+            w.boolean(flag); // muted, volume set, muted set, relative volume, passthrough
+        }
+    })
+}
+
+#[test]
+fn with_a_card_that_records_there_is_a_source_and_its_streams_get_what_is_recorded() {
+    let mut c = Client::new();
+    c.sink.capture = true;
+    c.connect();
+    // The default source, and the source as context_get_source_info_callback reads it.
+    let t = c.ask(command::GET_SERVER_INFO, |_| {});
+    let r = c.reply(t);
+    let mut r = Reader::new(&r);
+    for _ in 0..4 {
+        r.string();
+    }
+    r.sample_spec();
+    r.string();
+    assert_eq!(r.string(), Some(Some(SOURCE_NAME)));
+    let t = c.ask(command::GET_SOURCE_INFO_LIST, |_| {});
+    let r = c.reply(t);
+    let mut r = Reader::new(&r);
+    assert_eq!((r.u32(), r.string()), (Some(0), Some(Some(SOURCE_NAME))));
+    // A record stream in float at 48000 Hz, a fragment of 10 ms (as Wine's).
+    let t = create_record(&mut c, FLOAT, 480 * 8);
+    let r = c.reply(t);
+    let mut r = Reader::new(&r);
+    let channel = r.u32().unwrap();
+    r.u32();
+    let (max, frag) = (r.u32().unwrap(), r.u32().unwrap());
+    assert!(frag > 0 && max >= frag && frag % 8 == 0, "{max} {frag}");
+    assert_eq!(r.sample_spec(), Some(FLOAT));
+    assert_eq!(r.channel_map(), Some(vec![1, 2]));
+    assert_eq!((r.u32(), r.string(), r.boolean()), (Some(0), Some(Some(SOURCE_NAME)), Some(false)));
+    assert!(r.usec().is_some() && r.format_info() == Some(1) && r.eof());
+    assert!(c.server.recording());
+    // What the server records comes as blocks of a fragment, on the stream's channel, in float.
+    let recorded: Vec<[i16; 2]> = (0..4096).map(|_| [16384, -16384]).collect();
+    c.server.record(&recorded);
+    let blocks: Vec<_> = c.heard().into_iter().filter(|h| h.0 == u32::MAX).collect();
+    assert!(!blocks.is_empty());
+    assert!(blocks.iter().all(|(_, ch, data)| *ch == channel && data.len() == frag as usize));
+    let first = f32::from_le_bytes(blocks[0].2[8..12].try_into().unwrap());
+    assert!((first - 0.5).abs() < 0.001, "{first}");
+    // Its time, as stream_get_timing_info_callback reads a record stream's (no underrun counts).
+    let t = c.ask(command::GET_RECORD_LATENCY, |w| {
+        w.u32(channel).timeval(99, 0);
+    });
+    let r = c.reply(t);
+    let mut r = Reader::new(&r);
+    assert!(r.usec().is_some() && r.usec().is_some() && r.boolean() == Some(true));
+    assert!(r.timeval().is_some() && r.timeval().is_some());
+    let (write, read) = (r.s64().unwrap(), r.s64().unwrap());
+    assert_eq!(write, (blocks.len() * frag as usize) as i64);
+    assert_eq!(read, write);
+    assert!(r.eof());
+    // Corked, it gets nothing.
+    let t = c.ask(command::CORK_RECORD_STREAM, |w| {
+        w.u32(channel).boolean(true);
+    });
+    assert!(c.reply(t).is_empty());
+    assert!(!c.server.recording());
+    c.server.record(&recorded);
+    assert!(c.heard().iter().all(|h| h.0 != u32::MAX));
 }

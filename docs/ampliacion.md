@@ -2363,6 +2363,67 @@ de noble son unos 18 MB de índice comprimido), y un paquete con varios programa
 
 No cuenta: falta su tanda.
 
+
+## La sexta tanda: lo que falta para el día a día (desde el 2026-12-11)
+
+Con N20, N21, W1 y D3 construidos se acabó la hoja de ruta. El 2026-12-11, con Hélix en unas 158 000
+líneas de código propio, Marcos dijo «manos a la obra». Esta tanda reúne lo que más se nota al usarlo
+cada día. Como lo anterior de este día, cada pieza se construye antes de fijar su prueba, y las
+pruebas van juntas al integrar.
+
+| Pieza | Qué es | Estado |
+|---|---|---|
+| G2 | Grabar sonido: el micrófono, para las llamadas y los programas de Windows | construida, sin probar en una máquina (2026-12-11) |
+| E2 | Leer discos y memorias de Linux (ext4, solo lectura), con un servidor como el `fat` de D8 | propuesta |
+| E3 | Leer discos de Windows (NTFS, solo lectura) | propuesta |
+| C2 | Lo que los programas de Linux aún piden y se les niega (`mremap` da `ENOSYS`, entre otras) | propuesta |
+
+## G2 · Grabar sonido (construida el 2026-12-11, antes de fijar su prueba)
+
+D4 y W1 solo reproducían: ni el núcleo daba un dispositivo de captura, ni el servidor fuentes, así
+que una llamada o un programa de Windows no tenían micrófono.
+
+**Diseño**:
+- **El protocolo del driver** (`sound-protocol.rs`) tiene un segundo flujo:
+  - un driver cuyo dispositivo graba lo dice con `READY_IN` tras su `READY`, y comparte también el
+    búfer de captura (33 páginas en vez de 17);
+  - cada orden dice su flujo (`Command::capture`, el byte 19, que era 0);
+  - `CAPTURED` dice cuánto grabó;
+  - el núcleo dice en la página de control hasta dónde leyó (`TAKEN`), y el driver solo vuelve a dar
+    un periodo al dispositivo cuando ya se leyó.
+
+  `hda` no cambia: sin `READY_IN` no hay captura.
+- **El núcleo** (`sound.rs`): cada dirección es un `Pcm`, con las etiquetas de las órdenes contadas
+  entre las dos. `/dev/snd/pcmC0D0c` (menor 24) tiene las llamadas de siempre y `READI_FRAMES`, como
+  `snd_pcm_lib_read1` de Linux 6.8:
+  - arranca con la primera lectura;
+  - espera a que haya algo, o da `EAGAIN` sin bloquear;
+  - tras un desbordamiento, `EPIPE` hasta otro `PREPARE`;
+  - `POLLIN` cuando hay algo que leer, y `DRAIN` la para.
+- **`virtio-snd`**:
+  - el estado de cada dirección es un `Stream`;
+  - el primer flujo de entrada va en la cola 3, con sus periodos dados al dispositivo para que
+    escriba en ellos;
+  - D3: con la misma interrupción.
+- **`helix-sound`**:
+  - una fuente, `helix.input`, si la tarjeta graba (abre el dispositivo una vez, al arrancar);
+  - flujos de grabación de PulseAudio, como los pide `libpulse` (`CREATE_RECORD_STREAM`, `CORK`,
+    `FLUSH`, `GET_RECORD_LATENCY`, `SET_RECORD_STREAM_BUFFER_ATTR`);
+  - mientras alguien graba, lee el dispositivo sin bloquear a 48000 Hz, 16 bits y estéreo, y da lo
+    leído a cada flujo en su formato (`convert::Encoder`, la vuelta del remuestreo de W1);
+  - el dispositivo de captura está abierto solo mientras alguien graba.
+
+**Cómo se probará** (la propuesta):
+- QEMU graba de un fichero WAV fijo (`-audiodev wav` de entrada, o el `none` con silencio).
+- `linux-check grabar` lee con ALSA, sin `alsa-lib`, en Hélix y en Linux, y las líneas «G2 ...» son
+  las mismas.
+- Lo grabado por un programa de Windows con `waveIn` coincide con la señal, muestra a muestra tras el
+  cambio de formato.
+
+**Al construirlo**: el protocolo de PulseAudio se prueba en el anfitrión (`cargo test -p helix-sound
+--lib`, 19 pruebas): un flujo de grabación como lo pide Wine, sus bloques de un fragmento en float y
+su tiempo. El driver y el núcleo compilan; nada se ha arrancado.
+
 ## G1 · Grupos de procesos, sesiones, y parar y reanudar
 
 Hoy cada proceso de Linux está solo: no hay grupos ni sesiones (`setpgid` da `ENOSYS`), `kill`

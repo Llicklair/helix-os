@@ -636,6 +636,10 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     (`helix-user/src/irq.rs`); con MSI-X escribe él la entrada de la tabla. Espera con
     `Interrupts::wait`: un tic como mucho, así que una interrupción que no llega no cuelga nada. Un
     driver virtio solo quita `VIRTQ_AVAIL_F_NO_INTERRUPT` si el dispositivo aceptó el vector de la cola.
+  - G2, grabar: cada dirección del sonido es un `Pcm` de `sound.rs` (`PLAYBACK`, `CAPTURE`), y
+    `What::Sound` lleva la suya. Un driver solo tiene captura si dice `READY_IN` y comparte
+    `SHARED_PAGES_CAPTURE` páginas: `hda` no lo hace. Las etiquetas de las órdenes son de las dos
+    direcciones (`NEXT_TAG`), porque un `DONE` solo dice la suya.
   - `MSG_PEEK` en un socket de red va a la pila como `PEEK`/`PEEK_FROM` y deja los bytes donde están:
     el servidor de Wine mira un byte de cada socket que se puede leer, y hasta N18 cada vistazo se
     comía uno (una descarga de `curl.exe` acababa con «~200 bytes missing»).

@@ -168,6 +168,76 @@ impl Resampler {
     }
 }
 
+/// G2: sample `v` (16 bits' range) in `format`, appended to `out`.
+fn put_sample(f: u8, v: i32, out: &mut Vec<u8>) {
+    use format::*;
+    let v = v.clamp(-32768, 32767);
+    match f {
+        U8 => out.push(((v >> 8) + 128) as u8),
+        S16LE => out.extend_from_slice(&(v as i16).to_le_bytes()),
+        S16BE => out.extend_from_slice(&(v as i16).to_be_bytes()),
+        FLOAT32LE => out.extend_from_slice(&(v as f32 / 32768.0).to_le_bytes()),
+        FLOAT32BE => out.extend_from_slice(&(v as f32 / 32768.0).to_be_bytes()),
+        S32LE => out.extend_from_slice(&(v << 16).to_le_bytes()),
+        S32BE => out.extend_from_slice(&(v << 16).to_be_bytes()),
+        S24LE => out.extend_from_slice(&(v << 8).to_le_bytes()[..3]),
+        S24BE => out.extend_from_slice(&(v << 8).to_be_bytes()[1..]),
+        S24_32LE => out.extend_from_slice(&(v << 8).to_le_bytes()),
+        S24_32BE => out.extend_from_slice(&(v << 8).to_be_bytes()),
+        _ => {}
+    }
+}
+
+/// G2: what the server records (48000 Hz stereo, 16 bits' range), into a record stream's spec:
+/// the other way of `Resampler`, linear interpolation between frames for another rate; mono the
+/// two sides' mean; more channels, the first two and silence.
+pub struct Encoder {
+    spec: SampleSpec,
+    /// How far one output frame moves in the input (32.32), and where it is between the first two
+    /// frames waiting.
+    step: u64,
+    frac: u64,
+    waiting: VecDeque<[i32; 2]>,
+}
+
+impl Encoder {
+    pub fn new(spec: SampleSpec) -> Encoder {
+        Encoder { spec, step: (OUT_RATE as u64 * ONE) / spec.rate.max(1) as u64, frac: 0, waiting: VecDeque::new() }
+    }
+
+    /// From the next frame on (a flush): nothing of before is kept.
+    pub fn reset(&mut self) {
+        *self = Encoder::new(self.spec);
+    }
+
+    /// `frames` recorded, encoded and appended to `out` as far as they go (the last one waits for
+    /// the next to interpolate towards).
+    pub fn push(&mut self, frames: &[[i16; 2]], out: &mut Vec<u8>) {
+        self.waiting.extend(frames.iter().map(|f| [f[0] as i32, f[1] as i32]));
+        while self.waiting.len() >= 2 {
+            let (a, b) = (self.waiting[0], self.waiting[1]);
+            let f = self.frac as i64;
+            let at = |c: usize| (a[c] as i64 + (((b[c] - a[c]) as i64 * f) >> 32)) as i32;
+            let (left, right) = (at(0), at(1));
+            match self.spec.channels {
+                1 => put_sample(self.spec.format, (left + right) / 2, out),
+                n => {
+                    put_sample(self.spec.format, left, out);
+                    put_sample(self.spec.format, right, out);
+                    for _ in 2..n {
+                        put_sample(self.spec.format, 0, out);
+                    }
+                }
+            }
+            self.frac += self.step;
+            while self.frac >= ONE && self.waiting.len() >= 2 {
+                self.frac -= ONE;
+                self.waiting.pop_front();
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,6 +270,42 @@ mod tests {
         // Two frames prime it; then each output takes one: 9 made from 10 frames (the last stays as `b`).
         assert_eq!((made, took), (9, 40));
         assert_eq!(&mix[..6], &[0, 0, 100, -100, 200, -200]);
+    }
+
+    #[test]
+    fn what_is_recorded_reads_back_in_each_format() {
+        for f in [
+            format::U8,
+            format::S16LE,
+            format::S16BE,
+            format::FLOAT32LE,
+            format::S32LE,
+            format::S24LE,
+            format::S24_32BE,
+        ] {
+            for v in [0i32, 1234, -1234, 32767, -32768] {
+                let mut out = Vec::new();
+                put_sample(f, v, &mut out);
+                assert_eq!(out.len(), sample_bytes(f).unwrap());
+                let back = sample(f, &out);
+                let tolerance = match f {
+                    format::U8 => 256,
+                    format::FLOAT32LE => 2, // 32768 one way, 32767 the other
+                    _ => 1,
+                };
+                assert!((back - v).abs() < tolerance, "format {f}: {v} came back as {back}");
+            }
+        }
+    }
+
+    #[test]
+    fn recording_at_24000_mono_takes_every_other_frame_averaged() {
+        let mut e = Encoder::new(spec(format::S16LE, 1, 24000));
+        let frames: Vec<[i16; 2]> = (0..9).map(|i| [i * 100, i * 300]).collect();
+        let mut out = Vec::new();
+        e.push(&frames, &mut out);
+        let got: Vec<i16> = out.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+        assert_eq!(got, [0, 400, 800, 1200]);
     }
 
     #[test]

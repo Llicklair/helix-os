@@ -20,6 +20,10 @@ const START: u64 = 0x4142;
 const DROP: u64 = 0x4143;
 const DRAIN: u64 = 0x4144;
 const WRITEI_FRAMES: u64 = 0x4018_4150;
+/// G2: reading what the device recorded (struct snd_xferi).
+const READI_FRAMES: u64 = 0x8018_4151;
+/// G2: the device to record (the kernel's sound.rs, ALSA's pcmC0D0c).
+pub const CAPTURE_DEVICE: &str = "/dev/snd/pcmC0D0c";
 
 // struct snd_pcm_hw_params: its masks, from 4 (32 bytes each), and its intervals, from 260
 // (12 bytes each, from SAMPLE_BITS on).
@@ -136,6 +140,11 @@ impl Pcm {
         }
     }
 
+    /// Its descriptor, for poll (G2: the server waits on what it records).
+    pub fn fd(&self) -> i32 {
+        self.fd
+    }
+
     /// The protocol's version: (major, minor, subminor).
     pub fn version(&self) -> Result<(u32, u32, u32), i64> {
         let mut v = 0u32;
@@ -225,6 +234,17 @@ impl Pcm {
         x[1] = samples.as_ptr() as u64;
         x[2] = frames;
         self.ioctl_ok(WRITEI_FRAMES, x.as_mut_ptr() as u64)?;
+        Ok(x[0])
+    }
+
+    /// G2: reads interleaved samples, `channels` to a frame (READI_FRAMES), into `out`: how many
+    /// frames came. Opened with O_NONBLOCK, as many as there are, and EAGAIN (-11) with none.
+    pub fn read(&self, out: &mut [i16], channels: usize) -> Result<u64, i64> {
+        let frames = (out.len() / channels) as u64;
+        let mut x = [0u64; 3];
+        x[1] = out.as_mut_ptr() as u64;
+        x[2] = frames;
+        self.ioctl_ok(READI_FRAMES, x.as_mut_ptr() as u64)?;
         Ok(x[0])
     }
 }
