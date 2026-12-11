@@ -24,7 +24,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from b1 import Person  # noqa: E402
-from n14 import power_off, serial_text, typed_in_terminal, wait_for, write_note  # noqa: E402
+from n14 import power_off, serial_text, skip_assistant, typed_in_terminal, wait_for, write_note  # noqa: E402
 from n19 import ABOUT, decide, enter, terminal  # noqa: E402
 
 REFUSALS = (
@@ -47,6 +47,9 @@ def first(p, signer, seconds):
     secure(p, "A", signer)
     if not enter(p):
         return
+    # Her first session opens with the welcome assistant over the desktop: skipped, or the note's
+    # click goes nowhere (N19's first development boot, 2026-12-11).
+    p.check("her first session's welcome assistant comes and is skipped", skip_assistant(p, 180) is True)
     kept = wait_for(p, ("is kept in /home/.helix/immune", "holds for this boot only"), seconds)
     p.check("version 1's first boot learns, and keeps what it learned", kept and "is kept in" in serial_text(p))
     write_note(p, "antes-de-n20")

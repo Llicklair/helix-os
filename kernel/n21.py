@@ -23,7 +23,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from b1 import Person  # noqa: E402
-from n14 import power_off, serial_text, wait_for, write_note  # noqa: E402
+from n14 import power_off, serial_text, skip_assistant, wait_for, write_note  # noqa: E402
 from n19 import decide, enter  # noqa: E402
 
 CHANGED = "/usr/bin/helix-display"
@@ -34,6 +34,7 @@ def up(p, seconds):
     p.check("version 2, written into slot B, boots on trial", trial)
     if not enter(p):
         return
+    p.check("her first session's welcome assistant comes and is skipped", skip_assistant(p, 180) is True)
     kept = wait_for(p, ("is kept in /home/.helix/immune", "holds for this boot only"), seconds)
     p.check("the machine's first boot learns, and keeps what it learned", kept and "is kept in" in serial_text(p))
     write_note(p, "antes-del-rescate")
