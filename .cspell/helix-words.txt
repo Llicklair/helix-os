@@ -8,6 +8,7 @@ DONTUNMAP
 ENODATA
 ENOTSUP
 EROFS
+FIONREAD
 HELIXEXT
 IFDIR
 IFMT
@@ -16,6 +17,9 @@ INDX
 Interix
 LZNT
 MAYMOVE
+NOWRITE
+ONESHOT
+ONLYDIR
 OneDrive
 aarch
 abajo
@@ -888,6 +892,7 @@ fsgsbase
 fshadow
 fsinfo
 fsmount
+fsnotify
 fsopen
 fspick
 fsprogs
@@ -2318,6 +2323,7 @@ spdif
 spectre
 spellcheck
 spki
+splice
 splitext
 splitlines
 splitmix

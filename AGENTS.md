@@ -98,6 +98,7 @@ bash kernel/e2-images.sh                        # E2: las memorias ext2, ext3 y 
 target/fat-tests e2_                            # E2: solo las pruebas de ext, tras compilar las de D8
 docker run --rm --platform linux/amd64 -v "$(pwd)/kernel/out:/out" -v "$(pwd)/kernel:/k:ro" helix-os-builder bash /k/e3-images.sh   # E3: las memorias NTFS (libntfs-3g desde Python, sin FUSE), en kernel/out/e3
 target/fat-tests e3_                            # E3: solo las pruebas de NTFS
+rustc --edition 2024 --test kernel/inotify-test.rs -o target/inotify-test && target/inotify-test   # I2, la lógica de inotify
 (cd kernel && cargo test -q -p helix-install)   # I1: GPT, CRC32, FAT32, el volumen de datos, PBKDF2
 (cd kernel && cargo test -q -p helix-get)       # A3: versiones y dependencias de Debian, índices, ar, tar, gzip, zstd y xz
 ONLY=A3 RUNS=0 bash kernel/run.sh               # A3: helix-get instala, con el espejo de prueba (kernel/a3-archive.sh) y QMP de persona
@@ -654,6 +655,12 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     - `mremap` mueve las entradas de la tabla de páginas (`memory::move_page`), no copia nada.
     - Una llamada nueva de número 335 o más tiene que ir también en `linux-check odd`, que espera
       `ENOSYS` en todas las que Hélix no tiene (N4.3).
+  - I2, inotify: las vigilancias son rutas, no inodos (`inotify_logic.rs`, probado en el
+    anfitrión). Los eventos los da la personalidad al terminar bien cada llamada que cambia algo:
+    `on_path`, `rename`, `symlink`, `open` (crear lo dice `storage::made`, un byte del `CREATE`
+    de `fs` tras la ruta), `read` y `write` de un fichero del disco, `Drop for Open` (cerrar), y
+    `media.rs`. Una llamada nueva que cambie ficheros tiene que llamar a `inotify::changed`, o
+    los programas no se enteran. Sin instancias, `inotify::watched()` es falso y no cuesta nada.
   - `MSG_PEEK` en un socket de red va a la pila como `PEEK`/`PEEK_FROM` y deja los bytes donde están:
     el servidor de Wine mira un byte de cada socket que se puede leer, y hasta N18 cada vistazo se
     comía uno (una descarga de `curl.exe` acababa con «~200 bytes missing»).

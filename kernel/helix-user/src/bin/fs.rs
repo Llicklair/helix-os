@@ -1455,6 +1455,7 @@ impl Server {
             Err(e) => return Err(e),
         };
         let writes = flags & O_ACCMODE != 0;
+        let made = existing.is_none();
         let (node, at, lower_dir) = match existing {
             Some(_) if flags & O_CREAT != 0 && flags & O_EXCL != 0 => return Err(error::EXISTS),
             Some((node, at, lower_dir)) => {
@@ -1522,6 +1523,11 @@ impl Server {
         };
         page[..ATTRIBUTES].copy_from_slice(&self.attributes(node)?.encode());
         put_path(page, &at);
+        // I2: after the path's ending 0, whether this made the file (inotify's IN_CREATE).
+        let end = ATTRIBUTES + at.len().min(page.len() - ATTRIBUTES - 1) + 1;
+        if end < page.len() {
+            page[end] = made as u8;
+        }
         self.new_handle(Handle { node, path: at, lower_dir, position: 0, append: flags & O_APPEND != 0 })
     }
 

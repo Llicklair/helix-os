@@ -2487,6 +2487,76 @@ formateada en Linux.
 
 El servidor y el núcleo compilan. Nada se ha arrancado.
 
+## La séptima tanda: lo que los programas de Linux esperan del núcleo (desde el 2026-12-11)
+
+Con la sexta tanda construida, Marcos pidió seguir sin parar. Esta tanda sale, como C2, de lo que
+los programas de verdad pidieron en los arranques y se les negó, y de lo que un escritorio usa a
+diario. Como las anteriores de este día, cada pieza se construye antes de fijar su prueba.
+
+| Pieza | Qué es | Estado |
+|---|---|---|
+| I2 | inotify: los programas se enteran de lo que cambia en los ficheros (GLib, dbus-daemon, WebKit) | construida, su lógica probada en el anfitrión, sin probar en una máquina (2026-12-11) |
+| P2 | pidfd y waitid: esperar a un proceso por un descriptor (GLib, Python) | propuesta |
+| T2 | Los temporizadores de POSIX (`timer_create` y los suyos) | propuesta |
+| F2 | Tuberías con nombre (`mkfifo`) | propuesta |
+| L2 | Enlaces duros en la capa escribible (`link`, `linkat`) | propuesta |
+| M2 | Memoria compartida de System V (`shmget`; el MIT-SHM de X11) | propuesta |
+| S3 | `sendfile`, `splice` y `copy_file_range` dentro del núcleo | propuesta |
+
+## I2 · inotify (construida el 2026-12-11, antes de fijar su prueba)
+
+GLib vigila las carpetas que muestran Archivos y el selector de ficheros de GTK, dbus-daemon su
+configuración y WebKit sus ficheros. Hasta I2 les llegaba `ENOSYS` (34 veces en los arranques), y
+volvían a mirar cada poco o no se enteraban de los cambios.
+
+**Diseño**:
+- **La lógica**, aparte y sin nada del núcleo (`helix-kernel/src/inotify_logic.rs`), como en
+  fsnotify de Linux 6.8:
+  - una instancia tiene vigilancias (una ruta y los eventos que quiere) y una cola;
+  - se lee como `struct inotify_event`: el nombre con ceros hasta un múltiplo de 16 bytes, y
+    `EINVAL` si no cabe ni el primero;
+  - un cambio llega a las vigilancias de lo que cambió (sin nombre) y a las de su carpeta (con su
+    nombre), primero la carpeta;
+  - borrar da `IN_DELETE` a la carpeta, e `IN_DELETE_SELF` e `IN_IGNORED` a lo borrado;
+  - renombrar da `IN_MOVED_FROM` e `IN_MOVED_TO` con una misma galleta, e `IN_MOVE_SELF`. Las
+    vigilancias de lo movido, y las de debajo, lo siguen. Lo que había en el destino se va;
+  - un evento igual al último sin leer no se repite. Pasados 16384, un solo `IN_Q_OVERFLOW`;
+  - `IN_ONESHOT`, `IN_MASK_ADD`, `IN_MASK_CREATE`, `IN_ONLYDIR` e `IN_DONT_FOLLOW`, como Linux;
+  - las vigilancias son rutas absolutas, no inodos. Todo cambio de un programa de Linux pasa por la
+    personalidad con su ruta.
+- **El núcleo** (`inotify.rs`):
+  - las cuatro llamadas (`inotify_init`, `inotify_init1`, `inotify_add_watch`,
+    `inotify_rm_watch`);
+  - el descriptor `What::Inotify`: `read` (espera o `EAGAIN`), `poll`, `select` y `epoll`, y
+    `FIONREAD`;
+  - `inotify_add_watch` pide que la ruta exista y que el proceso pueda leerla, como Linux.
+- **De dónde salen los eventos**: de la personalidad (`linux.rs`), cuando una llamada que cambia
+  algo termina bien:
+  - abrir (y crear: `fs` dice ahora en `CREATE` si hizo el fichero, un byte tras la ruta);
+  - leer y escribir; vaciar o alargar; cerrar (`IN_CLOSE_WRITE` si se abrió para escribir);
+  - hacer y quitar ficheros, carpetas, enlaces y nombres de sockets; renombrar;
+  - permisos, dueño y fechas;
+  - una memoria USB que llega o se va (`/media/<nombre>`; `IN_UNMOUNT` a lo vigilado dentro).
+- **Lo que no se ve**: lo que cambian las tareas de Hélix por su cuenta (el servidor de una memoria
+  USB, el propio núcleo), salvo el montaje de las memorias. Y `IN_ISDIR` al renombrar o cambiar
+  permisos solo si las vigilancias saben que es una carpeta: la personalidad no lo pregunta.
+- **Lo que cuesta**: sin ninguna instancia, cada cambio mira una lista vacía y sigue.
+
+**Cómo se probará** (la propuesta): un modo de `linux-check` que vigila una carpeta y hace en ella
+lo de las pruebas, en Hélix y en Linux (`ONLY=BOTH PIECE=I2`), con las líneas «I2 ...» iguales.
+Además, el escritorio: Archivos ve aparecer un fichero que hace la terminal.
+
+**Al construirlo**: la lógica tiene 7 pruebas en el anfitrión, que se escribieron con lo que hace
+Linux (`kernel/inotify-test.rs`; `check.sh` las corre). Prueban:
+- una carpeta y sus hijos;
+- el orden carpeta y fichero;
+- un renombrado con sus vigilancias, y uno sobre un fichero vigilado (como guardan los programas);
+- las máscaras y las banderas;
+- la cola, con nombres rellenados y el desbordamiento;
+- una memoria USB que se va.
+
+El núcleo y `fs` compilan, y clippy no dice nada del código nuevo. Nada se ha arrancado.
+
 ## E3 · Leer discos y memorias de Windows (construida el 2026-12-11, antes de fijar su prueba)
 
 Un disco externo que viene de Windows lleva NTFS, y Hélix no lo leía.

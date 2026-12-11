@@ -286,7 +286,9 @@ fn attach(l: Lane, a: Attached) {
     }
     let mut prefix = b"/media/".to_vec();
     prefix.extend_from_slice(&name);
-    storage::media_mounted(prefix, mount);
+    storage::media_mounted(prefix.clone(), mount);
+    // I2: /media/<name> is there now.
+    crate::inotify::changed(crate::inotify_logic::Change::Created { path: &prefix, folder: true });
     let text = |b: &[u8]| String::from_utf8_lossy(b).trim().replace('\0', "");
     kprintln!(
         "HELIX-KERNEL: media: stick {} ({:04x}:{:04x}, {} {}, {} MiB{}) at /media/{}: {}, label \"{}\", serial {}, the person's in front ({uid}:{gid}){}",
@@ -312,7 +314,13 @@ fn attach(l: Lane, a: Attached) {
 fn forget_mounted() {
     let Some(m) = without_interrupts(|| mounted().take()) else { return };
     storage::stop_media(true);
-    let _ = place(&m.name, false);
+    // I2: what watched the stick's files hears IN_UNMOUNT; /media's watchers, that it went.
+    let mut prefix = b"/media/".to_vec();
+    prefix.extend_from_slice(&m.name);
+    crate::inotify::changed(crate::inotify_logic::Change::Unmounted { under: &prefix });
+    if place(&m.name, false) == 0 {
+        crate::inotify::changed(crate::inotify_logic::Change::Deleted { path: &prefix, folder: true });
+    }
 }
 
 /// Ejecting, as process `ask` asked.

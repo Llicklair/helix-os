@@ -76,6 +76,11 @@ rustc --edition 2024 --test kernel/accounts-test.rs --out-dir target/accounts-te
 target/accounts-tests/accounts-test -q 2>&1 | grep -E '^test result|FAILED|panicked' | sed 's/^/  /'
 target/hda-tests/tests -q > /dev/null 2>&1
 target/accounts-tests/accounts-test -q > /dev/null 2>&1
+# I2: inotify's logic.
+mkdir -p target/inotify-tests
+rustc --edition 2024 --test kernel/inotify-test.rs --out-dir target/inotify-tests
+target/inotify-tests/inotify-test -q 2>&1 | grep -E '^test result|FAILED|panicked' | sed 's/^/  /'
+target/inotify-tests/inotify-test -q > /dev/null 2>&1
 if grep -q '^source = ' kernel/Cargo.lock; then
   echo "  kernel/Cargo.lock has packages from outside the repository:"
   grep -B2 '^source = ' kernel/Cargo.lock | grep '^name' | sed 's/^/    /'

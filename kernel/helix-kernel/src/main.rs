@@ -26,6 +26,8 @@ mod futex;
 mod gdt;
 mod heap;
 mod immune;
+mod inotify;
+mod inotify_logic;
 mod input;
 mod ipc;
 mod learning;

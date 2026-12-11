@@ -47,6 +47,7 @@ use helix_immune::Abi;
 use helix_immune::syscalls::name as call_name;
 
 use crate::arch::Global;
+use crate::inotify_logic::Change;
 use crate::memory::{self, BORROWED, NO_EXECUTE, PAGE, USER, USER_END, WRITABLE};
 use crate::pipes::Pipe;
 use crate::sched::{self, Ending, Personality};
@@ -153,6 +154,8 @@ pub(crate) enum What {
     /// ampliacion.md, I1: a disk whole, the system's image or the loader, for the installer the
     /// person approved (disks.rs).
     Raw(crate::disks::Raw),
+    /// I2: an inotify instance (inotify.rs).
+    Inotify(Rc<RefCell<crate::inotify::Inotify>>),
 }
 
 /// Hito N15: what an epoll instance watches. Level-triggered: epoll_wait reports whatever is
@@ -178,7 +181,14 @@ impl Open {
 impl Drop for Open {
     fn drop(&mut self) {
         match &self.what {
-            What::Disk { handle, .. } => storage::close_handle(*handle),
+            What::Disk { handle, path, directory, access, .. } => {
+                // I2: IN_CLOSE_WRITE for what was opened to write, IN_CLOSE_NOWRITE otherwise.
+                if crate::inotify::watched() {
+                    let (folder, wrote) = (*directory, *access != 0);
+                    crate::inotify::changed(Change::Closed { path, folder, wrote });
+                }
+                storage::close_handle(*handle)
+            }
             What::Reads(pipe) => pipe.borrow_mut().close_reader(),
             What::Writes(pipe) => pipe.borrow_mut().close_writer(),
             What::Sound(dir) => crate::sound::close(*dir),
@@ -558,7 +568,7 @@ impl Process {
         Some(self.fds.get(fd as usize)?.as_ref()?.open.clone())
     }
 
-    fn what(&self, fd: u64) -> Option<&What> {
+    pub(crate) fn what(&self, fd: u64) -> Option<&What> {
         Some(&self.fds.get(fd as usize)?.as_ref()?.open.what)
     }
 
@@ -811,6 +821,11 @@ const LREMOVEXATTR: u64 = 198;
 const FREMOVEXATTR: u64 = 199;
 const NAME_TO_HANDLE_AT: u64 = 303;
 const OPEN_BY_HANDLE_AT: u64 = 304;
+// I2 (docs/ampliacion.md): inotify (GLib, dbus-daemon, WebKit).
+const INOTIFY_INIT: u64 = 253;
+const INOTIFY_ADD_WATCH: u64 = 254;
+const INOTIFY_RM_WATCH: u64 = 255;
+const INOTIFY_INIT1: u64 = 294;
 
 /// Every call the personality answers (published with hito N4.3; hito N7's at the end).
 pub const IMPLEMENTED: &[u64] = &[
@@ -1015,6 +1030,11 @@ pub const IMPLEMENTED: &[u64] = &[
     FREMOVEXATTR,
     NAME_TO_HANDLE_AT,
     OPEN_BY_HANDLE_AT,
+    // I2: inotify.
+    INOTIFY_INIT,
+    INOTIFY_ADD_WATCH,
+    INOTIFY_RM_WATCH,
+    INOTIFY_INIT1,
 ];
 
 // Linux's error numbers, returned negated.
@@ -1279,6 +1299,17 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
                     -EFAULT
                 }
             }
+            // I2: FIONREAD of an inotify instance: the bytes of its events.
+            (Some(open), 0x541b) if matches!(open.what, What::Inotify(_)) => match &open.what {
+                What::Inotify(n) => {
+                    if copy_to_user(c, &crate::inotify::queued(n).to_le_bytes()) {
+                        0
+                    } else {
+                        -EFAULT
+                    }
+                }
+                _ => -ENOTTY,
+            },
             // FIOCLEX and FIONCLEX: FD_CLOEXEC, as fcntl's F_SETFD.
             (Some(_), 0x5451 | 0x5450) => {
                 if let Some(fd) = p.fds[a as usize].as_mut() {
@@ -1354,6 +1385,14 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         MUNMAP => munmap(p, a, b),
         MREMAP => mremap(p, a, b, c, d, f.r8),
         MSYNC => msync(p, a, b, c),
+        // I2: inotify.
+        INOTIFY_INIT => crate::inotify::init(p, 0),
+        INOTIFY_INIT1 => crate::inotify::init(p, a),
+        INOTIFY_RM_WATCH => crate::inotify::rm_watch(p, a, b),
+        INOTIFY_ADD_WATCH => {
+            let step = crate::inotify::add_watch(p, id, a, b, c);
+            return finish(p, frame, step);
+        }
         // C2: the CPU's time, capabilities, extended attributes of an open file, file handles.
         TIMES => times(p, a),
         GETRUSAGE => getrusage(p, a, b),
@@ -2083,6 +2122,7 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
         | What::Socket(_)
         | What::Counter(_)
         | What::Timer(_)
+        | What::Inotify(_)
         | What::Proposals(_)
         | What::PtyMaster(_)
         | What::PtySlave(_)
@@ -2113,6 +2153,7 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
             let (ptr, len) = buffers.first().copied().unwrap_or((0, 0));
             return crate::timers::read_timer(t, id, open.nonblocking.get(), ptr, len);
         }
+        What::Inotify(n) => return crate::inotify::read(n, id, open.nonblocking.get(), buffers),
         What::Made(made, _) | What::Proposals(made) => made,
         // ampliacion.md, R1: the next answer of a netlink socket.
         What::Netlink(nl) => {
@@ -2138,6 +2179,10 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
         What::Disk { access: 1, .. } => return Step::Done(-EBADF), // opened only to write
         What::Disk { handle, path, .. } => {
             let step = read_disk(p, id, *handle, buffers, at);
+            // I2: IN_ACCESS.
+            if matches!(step, Step::Done(n) if n > 0) && crate::inotify::watched() {
+                crate::inotify::changed(Change::Accessed { path });
+            }
             // Hito N11: a content of the sealed disk that does not match its inode.
             if seal::sealed()
                 && matches!(step, Step::Done(e) if e == -EIO)
@@ -2316,7 +2361,7 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
             crate::timers::write_counter(c, id, open.nonblocking.get(), ptr, len)
         }
         What::Disk { access: 0, .. } => Step::Done(-EBADF), // opened only to read
-        What::Disk { handle, .. } => write_disk(p, id, *handle, buffers, None),
+        What::Disk { handle, path, .. } => modified(write_disk(p, id, *handle, buffers, None), path),
         // ampliacion.md, I1.
         What::Raw(r) => crate::disks::write(p, id, r, buffers, None),
         // ampliacion.md, R1: requests to a netlink socket.
@@ -2924,6 +2969,7 @@ fn open_path(p: &mut Task, id: u64, program: &'static str, full: Vec<u8>, folder
     };
     let attributes = storage::attributes(slot);
     let resolved = storage::resolved_path(slot);
+    let made = writes && flags & O_TMPFILE == 0 && storage::made(slot);
     storage::free(slot);
     if handle < 0 {
         // Refused by a profile or by the permissions: the law looks at what it was all the same
@@ -2946,6 +2992,14 @@ fn open_path(p: &mut Task, id: u64, program: &'static str, full: Vec<u8>, folder
     {
         storage::close_handle(handle as u64);
         return Step::Done(-EACCES);
+    }
+    // I2: IN_CREATE if it made it, and IN_OPEN.
+    if crate::inotify::watched() {
+        let folder = attributes.is_directory();
+        if made {
+            crate::inotify::changed(Change::Created { path: disk_path, folder: false });
+        }
+        crate::inotify::changed(Change::Opened { path: disk_path, folder });
     }
     let open = Open::new(What::Disk {
         handle: handle as u64,
@@ -3371,7 +3425,7 @@ fn fstat(p: &mut Task, id: u64, fd: u64, at: u64) -> Step {
         What::Made(..) => (fd + 1, 0o100444),
         What::Proposals(_) => (fd + 1, 0o100666),
         What::MadeFolder(_) => (fd + 1, 0o040555),
-        What::Counter(_) | What::Timer(_) => (fd + 1, 0o600),
+        What::Counter(_) | What::Timer(_) | What::Inotify(_) => (fd + 1, 0o600),
         _ => (fd + 1, 0o010600),
     };
     let mut st = [0u8; 144];
@@ -3541,9 +3595,9 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
         PWRITE64 if (d as i64) < 0 => Step::Done(-EINVAL),
         PWRITE64 => match p.what(a) {
             Some(What::Disk { access: 0, .. }) => Step::Done(-EBADF),
-            Some(What::Disk { handle, directory: false, .. }) => {
-                let handle = *handle;
-                write_disk(p, id, handle, &[(b, c)], Some(d))
+            Some(What::Disk { handle, directory: false, path, .. }) => {
+                let (handle, path) = (*handle, path.clone());
+                modified(write_disk(p, id, handle, &[(b, c)], Some(d)), &path)
             }
             Some(What::Disk { .. }) => Step::Done(-EISDIR),
             // ampliacion.md, I1.
@@ -3564,9 +3618,9 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
             Step::Done(-EINVAL)
         }
         FALLOCATE => match p.what(a) {
-            Some(What::Disk { handle, directory: false, access, .. }) if *access != 0 => {
-                let handle = *handle;
-                done(p, id, request(op::TRUNCATE, handle, c + d, 1), None)
+            Some(What::Disk { handle, directory: false, access, path, .. }) if *access != 0 => {
+                let (handle, path) = (*handle, path.clone());
+                modified(done(p, id, request(op::TRUNCATE, handle, c + d, 1), None), &path)
             }
             Some(What::Disk { directory: false, .. }) => Step::Done(-EBADF),
             Some(What::Disk { .. }) => Step::Done(-EISDIR),
@@ -3576,17 +3630,17 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
         },
         FTRUNCATE if (b as i64) < 0 => Step::Done(-EINVAL),
         FTRUNCATE => match p.what(a) {
-            Some(What::Disk { handle, directory: false, access, .. }) if *access != 0 => {
-                let handle = *handle;
-                done(p, id, request(op::TRUNCATE, handle, b, 0), None)
+            Some(What::Disk { handle, directory: false, access, path, .. }) if *access != 0 => {
+                let (handle, path) = (*handle, path.clone());
+                modified(done(p, id, request(op::TRUNCATE, handle, b, 0), None), &path)
             }
             Some(_) => Step::Done(-EINVAL),
             None => Step::Done(-EBADF),
         },
         FCHMOD => match p.what(a) {
-            Some(What::Disk { handle, .. }) => {
-                let handle = *handle;
-                done(p, id, request(op::CHMOD, handle, b & 0o7777, 0), None)
+            Some(What::Disk { handle, path, directory, .. }) => {
+                let (handle, path, folder) = (*handle, path.clone(), *directory);
+                attrib(done(p, id, request(op::CHMOD, handle, b & 0o7777, 0), None), &path, folder)
             }
             Some(_) => Step::Done(0), // a pipe, a socket: nothing to keep
             None => Step::Done(-EBADF),
@@ -3639,9 +3693,9 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
         }
         FCHOWNAT => on_path(p, id, program, a, b, request(op::CHOWN, 0, c as u32 as u64, d as u32 as u64)),
         FCHOWN => match p.what(a) {
-            Some(What::Disk { handle, .. }) => {
-                let handle = *handle;
-                done(p, id, request(op::CHOWN, handle, b as u32 as u64, c as u32 as u64), None)
+            Some(What::Disk { handle, path, directory, .. }) => {
+                let (handle, path, folder) = (*handle, path.clone(), *directory);
+                attrib(done(p, id, request(op::CHOWN, handle, b as u32 as u64, c as u32 as u64), None), &path, folder)
             }
             Some(_) => Step::Done(0), // a pipe, a socket: nothing to keep
             None => Step::Done(-EBADF),
@@ -3653,9 +3707,19 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
         RENAMEAT2 if f.r8 != 0 => Step::Done(-EINVAL), // RENAME_NOREPLACE and the others: not yet
         RENAMEAT2 => rename(p, id, program, a, b, c, d),
         // utimensat: the dates stay those of the disk (2026-11-02): the path has to be there.
-        UTIMENSAT if b == 0 => Step::Done(if p.open(a) { 0 } else { -EBADF }),
+        UTIMENSAT if b == 0 => {
+            // I2: IN_ATTRIB.
+            if let Some(What::Disk { path, directory, .. }) = p.what(a) {
+                let (path, folder) = (path.clone(), *directory);
+                return attrib(Step::Done(0), &path, folder);
+            }
+            Step::Done(if p.open(a) { 0 } else { -EBADF })
+        }
         UTIMENSAT => match look_up(p, id, a, b, d & AT_SYMLINK_NOFOLLOW == 0) {
-            Ok(_) => Step::Done(0),
+            Ok(found) => {
+                let full = path(b).and_then(|name| absolute(p, a, &name)).map(|(full, _)| full).unwrap_or_default();
+                attrib(Step::Done(0), &full, found.is_directory())
+            }
             Err(step) => step,
         },
         _ => Step::Done(-ENOSYS),
@@ -3694,7 +3758,35 @@ fn on_path(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, re
         Ok(full) => full,
         Err(e) => return Step::Done(e),
     };
-    done(p, id, request, Some(&full))
+    let (what, length) = (request.op, request.length);
+    let step = done(p, id, request, Some(&full));
+    // I2: what it changed, to inotify.
+    if matches!(step, Step::Done(0)) && crate::inotify::watched() {
+        let path = full.as_slice();
+        crate::inotify::changed(match what {
+            op::MKDIR => Change::Created { path, folder: true },
+            op::UNLINK => Change::Deleted { path, folder: length == 1 },
+            op::TRUNCATE => Change::Modified { path },
+            _ => Change::Attrib { path, folder: false }, // CHMOD, CHOWN
+        });
+    }
+    step
+}
+
+/// I2: a write that ended well (some bytes, or 0 from a truncation) to inotify, IN_MODIFY.
+fn modified(step: Step, path: &[u8]) -> Step {
+    if matches!(step, Step::Done(n) if n >= 0) && crate::inotify::watched() {
+        crate::inotify::changed(Change::Modified { path });
+    }
+    step
+}
+
+/// I2: a change of permissions, owner or dates that ended well, IN_ATTRIB.
+fn attrib(step: Step, path: &[u8], folder: bool) -> Step {
+    if matches!(step, Step::Done(0)) && crate::inotify::watched() && !path.is_empty() {
+        crate::inotify::changed(Change::Attrib { path, folder });
+    }
+    step
 }
 
 /// Two paths for the server, each with its ending 0 but the last (the slot adds it).
@@ -3716,11 +3808,19 @@ fn symlink(p: &mut Task, id: u64, program: &'static str, target: u64, dirfd: u64
         Ok(t) => t,
         Err(e) => return Step::Done(e),
     };
-    let asked = path(at).and_then(|name| to_write(p, id, program, dirfd, &name)).and_then(|full| both(&target, &full));
-    match asked {
+    let full = match path(at).and_then(|name| to_write(p, id, program, dirfd, &name)) {
+        Ok(full) => full,
+        Err(e) => return Step::Done(e),
+    };
+    let step = match both(&target, &full) {
         Ok(both) => done(p, id, request(op::SYMLINK, 0, 0, 0), Some(&both)),
         Err(e) => Step::Done(e),
+    };
+    // I2: IN_CREATE.
+    if matches!(step, Step::Done(0)) && crate::inotify::watched() {
+        crate::inotify::changed(Change::Created { path: &full, folder: false });
     }
+    step
 }
 
 /// rename, renameat and renameat2: the name `from` becomes `to` (what `to` named goes).
@@ -3731,7 +3831,15 @@ fn rename(p: &mut Task, id: u64, program: &'static str, from_dir: u64, from: u64
         // V1: from one volume to the other, as from one file system to another on Linux.
         (Ok(from), Ok(to)) if storage::volume_of(&from) != storage::volume_of(&to) => Step::Done(-EXDEV),
         (Ok(from), Ok(to)) => match both(&from, &to) {
-            Ok(both) => done(p, id, request(op::RENAME, 0, 0, 0), Some(&both)),
+            Ok(both) => {
+                let step = done(p, id, request(op::RENAME, 0, 0, 0), Some(&both));
+                // I2: IN_MOVED_FROM and IN_MOVED_TO, with one cookie.
+                if matches!(step, Step::Done(0)) && crate::inotify::watched() {
+                    let cookie = crate::inotify::cookie();
+                    crate::inotify::changed(Change::Moved { from: &from, to: &to, cookie });
+                }
+                step
+            }
             Err(e) => Step::Done(e),
         },
         (Err(e), _) | (_, Err(e)) => Step::Done(e),
@@ -3749,7 +3857,13 @@ pub(crate) fn make_socket(p: &mut Task, id: u64, name: &[u8]) -> Result<Attribut
     let attributes = storage::attributes(slot);
     storage::free(slot);
     match result {
-        0 => Ok(attributes),
+        0 => {
+            // I2: a socket's name made is IN_CREATE, as any file.
+            if crate::inotify::watched() {
+                crate::inotify::changed(Change::Created { path: &full, folder: false });
+            }
+            Ok(attributes)
+        }
         r if r == crate::storage::protocol::error::EXISTS => Err(Step::Done(-98)), // EADDRINUSE
         r => Err(Step::Done(errno(r))),
     }
@@ -3823,6 +3937,7 @@ fn poll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
             Some(What::Framebuffer) => crate::consoles::wait(id), // ampliacion.md, B1
             Some(What::PtyMaster(t) | What::PtySlave(t)) => t.borrow_mut().wait(id),
             Some(What::Counter(c)) => c.borrow_mut().wait(id),
+            Some(What::Inotify(n)) => crate::inotify::wait(n, id),
             Some(What::Timer(t)) => {
                 let mut t = t.borrow_mut();
                 t.wait(id);
@@ -3999,6 +4114,7 @@ fn select_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
             Some(What::Framebuffer) => crate::consoles::wait(id),
             Some(What::PtyMaster(t) | What::PtySlave(t)) => t.borrow_mut().wait(id),
             Some(What::Counter(c)) => c.borrow_mut().wait(id),
+            Some(What::Inotify(n)) => crate::inotify::wait(n, id),
             Some(What::Timer(t)) => {
                 let mut t = t.borrow_mut();
                 t.wait(id);
@@ -4069,6 +4185,7 @@ fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
         Some(What::Made(..) | What::MadeFolder(_) | What::Random | What::Proposals(_)) => events & 5,
         Some(What::Raw(_)) => events & 5, // I1: as a file
         Some(What::Counter(c)) => c.borrow().events(events),
+        Some(What::Inotify(n)) => crate::inotify::events(n, events),
         Some(What::Timer(t)) => t.borrow_mut().events(events),
         Some(What::Event(n)) => {
             if input::gone(*n) {
@@ -4114,6 +4231,7 @@ pub fn waiting_for(p: &Task, frame: &TrapFrame) -> (alloc::string::String, bool)
             Some(What::Writes(_)) => "pipe-w",
             Some(What::Counter(_)) => "eventfd",
             Some(What::Timer(_)) => "timerfd",
+            Some(What::Inotify(_)) => "inotify",
             Some(What::Event(_)) => "evdev",
             Some(What::Epoll(_)) => "epoll",
             Some(What::PtyMaster(_) | What::PtySlave(_)) => "pty",
@@ -4360,6 +4478,7 @@ fn epoll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
             Some(What::Framebuffer) => crate::consoles::wait(id), // ampliacion.md, B1
             Some(What::PtyMaster(t) | What::PtySlave(t)) => t.borrow_mut().wait(id),
             Some(What::Counter(c)) => c.borrow_mut().wait(id),
+            Some(What::Inotify(n)) => crate::inotify::wait(n, id),
             Some(What::Timer(t)) => {
                 let mut t = t.borrow_mut();
                 t.wait(id);
@@ -4564,7 +4683,7 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
         // with O_NONBLOCK if it is set.
         3 => {
             let mode = match &open.what {
-                What::Input(_) | What::Reads(_) => 0,
+                What::Input(_) | What::Reads(_) | What::Inotify(_) => 0,
                 What::Disk { access, .. } => 0o100000 | *access as i64,
                 What::Null(access) => (*access as i64) | 0o100000,
                 What::Socket(_)

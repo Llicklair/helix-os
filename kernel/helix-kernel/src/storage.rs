@@ -1138,6 +1138,16 @@ pub fn attributes(slot: u8) -> Attributes {
 
 /// The path the server says a file it opened is, its links followed (OPEN and CREATE, hito
 /// N10): after the attributes in `slot`.
+/// I2: whether a CREATE answered in `slot` made its file (the byte after the path's ending 0),
+/// for inotify's IN_CREATE. Only `fs` says it: on a stick, never.
+pub fn made(slot: u8) -> bool {
+    let (v, slot) = split(slot);
+    let Some(d) = volume(v).filter(|_| v != MEDIA) else { return false };
+    let page = unsafe { core::slice::from_raw_parts(memory::virt(d.frames[slot][0]), PAGE as usize) };
+    let rest = &page[ATTRIBUTES..];
+    rest.iter().position(|&c| c == 0).and_then(|end| rest.get(end + 1)).is_some_and(|&b| b == 1)
+}
+
 pub fn resolved_path(slot: u8) -> Vec<u8> {
     let (v, slot) = split(slot);
     let Some(d) = volume(v) else { return Vec::new() };
