@@ -216,11 +216,32 @@ def system_info():
         # Hélix's own kernel: its name and version, and the commit its disk was made from.
         said = key_values(read("/proc/helix/system"))
         version = read("/etc/helix/version").strip()
-        out.update(system="Hélix", version=version or None, kernel=said.get("kernel", "Hélix"), helix=None)
+        out.update(system="Hélix", version=version or None, kernel=said.get("kernel", "Hélix"), helix=slots())
     else:
         release = dict(line.split("=", 1) for line in read("/etc/os-release").splitlines() if "=" in line)
         out.update(system=release.get("PRETTY_NAME", "").strip('"'), version=None, helix=read_json(UPDATE_STATUS))
     return out
+
+
+def slots():
+    """N19 (docs/nucleo.md): on a disk with two slots, the release that runs, its slot, and how the
+    last update went, from the kernel's /dev/helix/slots, in the shape «Acerca de este equipo» had
+    for Hélix Live's hito J; None from a medium or a disk with no slots."""
+    said = dict(line.split(" ", 1) for line in read("/dev/helix/slots").splitlines() if " " in line)
+    booted = said.get("booted", "-")
+    if booted not in ("A", "B"):
+        return None
+    release = read("/etc/helix/release").strip() or "?"
+    back = said.get("rolled-back", "").split()
+    if len(back) == 2:
+        update = {"state": "rolled-back", "text": f"La versión {back[1]} no arrancó bien en 3 intentos: el equipo "
+                  f"volvió solo a la {release}. No se ha perdido nada tuyo."}
+    elif said.get("good") != booted:
+        update = {"state": "trial", "text": f"La versión {release} se está probando: si no arranca bien, el equipo "
+                  "vuelve solo a la anterior."}
+    else:
+        update = {"state": "good", "text": f"La versión {release} arrancó bien."}
+    return {"version": release, "slot": booted, "update": update}
 
 
 SAMPLES = {}  # pid -> (CPU ticks, when): the CPU share is measured between two reads

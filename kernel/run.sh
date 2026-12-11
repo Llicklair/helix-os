@@ -330,7 +330,7 @@ docker build -q -t helix-os-builder -f ../os/Dockerfile.builder ../os > /dev/nul
 # The disk first (hito N11): the kernel carries its seal.
 MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA256="$BUSYBOX_SHA256" \
   -e LIBC_DEB="$LIBC_DEB" -e COREUTILS_DEB="$COREUTILS_DEB" -e LIBSSL_DEB="$LIBSSL_DEB" -e IMAGE="${IMAGE:-0}" \
-  -e N16_DEB="$N16_DEB" -e ONLY="${ONLY:-}" -e NIC="${NIC:-virtio}" \
+  -e N16_DEB="$N16_DEB" -e ONLY="${ONLY:-}" -e NIC="${NIC:-virtio}" -e HELIX_BROKEN="${HELIX_BROKEN:-}" \
   -v "$HERE/out:/out" -v "$HERE:/k:ro" helix-os-builder bash -c '
   set -o pipefail
   dpkg-deb --fsys-tarfile "/out/busybox/$BUSYBOX_DEB" | tar -xO ./usr/bin/busybox > /out/esp/HELIX/PROGRAMS/busybox
@@ -437,7 +437,16 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   files+=(--file /usr/bin/helix-install=/out/helix-install --link /usr/bin/helix-update=/usr/bin/helix-install)
   # ampliacion.md, A3: helix-get and the system s sources of packages (Ubuntu 24.04, signed).
   files+=(--file /usr/bin/helix-get=/out/helix-get --text /etc/helix/get/sources=/k/helix-get/sources)
-  for f in /k/desktop.d/*; do files+=(--text "/etc/helix/desktop.d/$(basename "$f")=$f"); done
+  # docs/nucleo.md, N19: HELIX_BROKEN=screen makes a version whose screen service runs a program
+  # that is not there: it boots, and its login screen never comes (the version that has to fail).
+  for f in /k/desktop.d/*; do
+    name=$(basename "$f")
+    if [ "$HELIX_BROKEN" = screen ] && [ "$name" = escritorio ]; then
+      sed "s|/usr/bin/helix-display\$|/usr/bin/helix-display-not-here|" "$f" > /tmp/escritorio-broken
+      f=/tmp/escritorio-broken
+    fi
+    files+=(--text "/etc/helix/desktop.d/$name=$f")
+  done
   for f in /k/services.d/*; do
     [ "$IMAGE" = 1 ] && [ "$(basename "$f")" = pruebas ] && continue
     files+=(--text "/etc/helix/services.d/$(basename "$f")=$f")

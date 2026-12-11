@@ -206,14 +206,14 @@ pub fn propose(bytes: &[u8], pid: u64, by: &str) -> Result<Vec<u8>, i64> {
     let disk_text;
     let text = if matches!(kind, Kind::Install | Kind::Update) {
         let Some((model, bytes, found, true)) = crate::disks::describe(target as usize) else { return Err(-EINVAL) };
-        // N19: an update is of a system with two slots, into the one not in use; the version it
-        // says it brings is the writer's (`version N` in its text), checked again when written.
+        // N19: an update is of a system with two slots, into the one not in use. Which version the
+        // disk brings is read only once approved (nobody reads it before): it has to be newer than
+        // the one that runs, which helix-update checks before it writes anything.
         if kind == Kind::Update && crate::slots::free_part().is_none() {
             return Err(-EINVAL);
         }
-        let brings = text.lines().find(|l| l.starts_with("version ")).unwrap_or("version ?");
         disk_text = if kind == Kind::Update {
-            format!("disk {target}\nmodel {model}\nsize {bytes} bytes\n{brings}")
+            format!("disk {target}\nmodel {model}\nsize {bytes} bytes")
         } else {
             format!("disk {target}\nmodel {model}\nsize {bytes} bytes\nhas {found}")
         };
@@ -866,9 +866,10 @@ fn update_change(p: &Proposal) -> Vec<String> {
     let into = crate::slots::booted().map_or('-', |s| crate::slots::protocol::letter(1 - s));
     alloc::vec![
         format!("Helix would be updated from disk {}: {}.", p.target, field("model ")),
-        format!("It brings version {}, which would be written into slot {into},", field("version ")),
-        format!("with 3 tries; slot {running}, the one running now, is not touched."),
-        "If the new version does not come up well, the machine goes back to this one by itself.".to_string(),
+        "What it brings is checked first: it has to be newer than the version that runs, and".to_string(),
+        format!("whole; only then is it written into slot {into}, with 3 tries. Slot {running}, the one"),
+        "running now, is not touched: if the new version does not come up well, the machine".to_string(),
+        "goes back to this one by itself.".to_string(),
     ]
 }
 

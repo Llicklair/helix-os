@@ -11,6 +11,8 @@
 //! helix-install --check FILE [--system-image IMAGE] [--loader EFI]
 //! helix-install --update N [--why TEXT]                  (helix-update) N19: update from disk N
 //! helix-install --make-update FILE --release N --kernel ELF --system-image IMAGE   its disk
+//! helix-install --apply-update DISK UPDATE   the same update, onto an installed disk's image on
+//!               the host, into the slot the good one is not (N19's development boots)
 //! helix-install --data-volume FILE --blocks N --user NAME --uid N --accounts FOLDER
 //! ```
 //!
@@ -55,6 +57,7 @@ fn main() {
         Some("--data-volume") => data_volume(&args),
         Some("--update") => update_from(&args),
         Some("--make-update") => make_update(&args),
+        Some("--apply-update") => apply_update(&args),
         Some(n) if n.parse::<usize>().is_ok() => from_terminal(&args),
         _ => {
             eprintln!(
@@ -161,6 +164,82 @@ impl update::Slot for SlotDevices {
         self.state
             .write_all(format!("written {release} {kernel_bytes}\n").as_bytes())
             .map_err(|e| format!("the kernel did not take the slots' new state: {e}"))
+    }
+}
+
+/// `--apply-update DISK UPDATE`: update.rs's apply, onto an installed disk's image on the host: into
+/// the slot that is not the good one, the slots' state written as the kernel would.
+fn apply_update(args: &[String]) -> i32 {
+    let applied = (|| -> Result<u64, Fail> {
+        let (Some(disk_path), Some(update_path)) = (args.get(1), args.get(2)) else {
+            return Err("--apply-update DISK UPDATE".into());
+        };
+        let open = |p: &str| OpenOptions::new().read(true).write(true).open(p).map_err(|e| format!("{p}: {e}"));
+        let mut disk = ImageFile(open(disk_path)?);
+        let bytes = disk.0.metadata().map_err(|e| e.to_string())?.len();
+        let found = check::check(&mut disk, bytes)?;
+        let state = found.slots.ok_or("the disk has no slots' state")?;
+        let good = if state.good <= 1 { state.good } else { 0 };
+        let into = helix_install::slots::State::other(good);
+        let parts = [found.system, found.system_b];
+        let running = update::Running {
+            release: state.versions[good as usize],
+            into: helix_install::slots::letter(into),
+            slot_bytes: parts[into as usize].1 * 512,
+            kernel_room: state.kernels[into as usize].sectors * 512,
+        };
+        let mut source = ImageFile(File::open(update_path).map_err(|e| format!("{update_path}: {e}"))?);
+        let mut slot = OnImage {
+            disk,
+            slot_at: parts[into as usize].0 * 512,
+            kernel_at: (found.esp.0 + state.kernels[into as usize].first) * 512,
+            state_at: (found.esp.0 + helix_install::slots::STATE_SECTOR) * 512,
+            state,
+            into,
+        };
+        let mut say = |line: &str| println!("{line}");
+        update::apply(&mut source, &running, &mut slot, &mut say)
+    })();
+    match applied {
+        Ok(release) => {
+            println!("helix-update: version {release} applied to the image");
+            0
+        }
+        Err(e) => {
+            println!("helix-update: {e}");
+            1
+        }
+    }
+}
+
+/// An installed disk's image, as update.rs's slot (`--apply-update`).
+struct OnImage {
+    disk: ImageFile,
+    slot_at: u64,
+    kernel_at: u64,
+    state_at: u64,
+    state: helix_install::slots::State,
+    into: u8,
+}
+
+impl update::Slot for OnImage {
+    fn write_image(&mut self, offset: u64, data: &[u8]) -> Result<(), Fail> {
+        self.disk.write_at(self.slot_at + offset, data)
+    }
+    fn read_image(&mut self, offset: u64, out: &mut [u8]) -> Result<(), Fail> {
+        self.disk.read_at(self.slot_at + offset, out)
+    }
+    fn write_kernel(&mut self, offset: u64, data: &[u8]) -> Result<(), Fail> {
+        self.disk.write_at(self.kernel_at + offset, data)
+    }
+    fn flush(&mut self) -> Result<(), Fail> {
+        self.disk.flush()
+    }
+    fn written(&mut self, release: u64, kernel_bytes: u64) -> Result<(), Fail> {
+        self.state.written(self.into, release, kernel_bytes);
+        let state_at = self.state_at;
+        let encoded = self.state.encode();
+        self.disk.write_at(state_at, &encoded)
     }
 }
 
