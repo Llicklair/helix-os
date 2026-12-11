@@ -65,6 +65,8 @@ NIC=netkvm ONLY=N15 RUNS=0 bash kernel/run.sh   # N17, W4: la prueba de la red c
 (cd kernel && cargo test -q -p ndiskpi)          # N17: el cargador de PE, _vsnprintf y las estructuras de NDIS 6 contra los tamaños que escribe NetKVM; NDISKPI_SYS=ruta/netkvm.sys lo prueba también con el de verdad
 ONLY=N18 RUNS=0 bash kernel/run.sh              # kernel/n18.sh (N18): la RTL8139 con 8139cp.ko y la virtio-net con NetKVM a la vez, wget y curl.exe por ellas, y el arranque con 8139cp.ko cambiado (baja el zip de curl.se con su SHA-256)
 docker run --rm -v "$(pwd)/kernel/out:/o" -v "$(pwd)/kernel:/k:ro" -v "$(pwd)/lab/wine:/l:ro" helix-wine-ref bash /l/n18.sh   # N18: qué abre Wine al correr curl.exe (kernel/n18-files.txt), con inotify
+bash kernel/n19-host.sh                         # N19: tres versiones (la 3 con la pantalla rota), el disco instalado con la 1, y los arranques: actualizar a la 2, las negativas, la 3 a A y la vuelta atrás sola (N19_REUSE=1 no vuelve a construir)
+(cd kernel && cargo test -q -p helix-install)   # I1 y N19: también el estado de las ranuras (slots-protocol.rs) y helix-update (update.rs)
 bash kernel/ndiskpi/layout.sh                    # N17: rehace ndiskpi/src/layout.rs (ndis6.h sobre las cabeceras de NT de mingw-w64, con clang); python3 kernel/ndiskpi/layout.py fetch rehace ndis6.h desde la documentación de Microsoft
 ONLY=N147 RUNS=0 bash kernel/run.sh             # kernel/n147.sh (N14.7): «Instalar Hélix» desde la sesión de la persona, y el disco instalado arrancando solo (hace la imagen él mismo)
 # la cuarta tanda (docs/ampliacion.md), cada pieza con su arranque: B1, L1, U2, R2, S2, C1, I1, H1 y F1 (con T1.3)
@@ -583,6 +585,24 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     pila (`helix-net`) elige la tarjeta de cada paquete por la subred de su destino. Lo que ven los
     programas (R1: `/sys/class/net`, `netif.rs`) es solo la primera. Una prueba que necesite la
     dirección de otra la pide con `net::config_on(i)`.
+  - N19, las dos ranuras: un disco instalado tiene la partición de arranque, Sistema A, Sistema B (las
+    dos del tipo del sistema; la primera es A) y Datos. El estado está en el sector 2 de la partición
+    de arranque (FAT32 no lo usa), con el formato de `kernel/slots-protocol.rs`, que incluyen el
+    cargador, el núcleo, el instalador y `helix-update`: un cambio ahí toca los cuatro. El núcleo de
+    cada ranura es `\HELIX\A\KERNEL` o `\HELIX\B\KERNEL`, ficheros enteros de 16 MiB hechos al
+    instalar en un solo tramo, que se reescriben en su sitio: no escribas la FAT desde Hélix.
+  - El cargador elige la ranura (gasta un intento o vuelve a la buena) con el Block I/O de UEFI sobre
+    su partición, y dice cuál en `BootInfo::slot`; sin estado, el núcleo que lleva dentro, como
+    antes. El núcleo es el tercer cliente del driver del disco del sistema (`block::layout_with`):
+    sus peticiones llevan `KERNEL_TAG` y van por el canal de informes, como las de `xhci` en la
+    mejora 14. Solo `slots.rs` las hace, y solo al estado, a los núcleos de las ranuras y a la
+    ranura que no está en uso.
+  - Arrancar bien (N19) es la pantalla de entrada (`helix-display`, `helix-session`, `helix-kiosk`)
+    y el sistema inmune vigilando, medio minuto seguido, antes de 10 minutos; si no, el núcleo
+    reinicia (`slots::watch_boot`). Un cambio que retrase la pantalla de entrada en la máquina
+    emulada puede hacer que una versión buena vuelva atrás sola.
+  - `helix-update` es `helix-install` con otro nombre (un enlace en el disco): `--update N`. Lee el
+    disco N solo con la propuesta `update N` aprobada, y lo comprueba entero antes de escribir.
   - `MSG_PEEK` en un socket de red va a la pila como `PEEK`/`PEEK_FROM` y deja los bytes donde están:
     el servidor de Wine mira un byte de cada socket que se puede leer, y hasta N18 cada vistazo se
     comía uno (una descarga de `curl.exe` acababa con «~200 bytes missing»).
