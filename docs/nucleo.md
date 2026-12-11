@@ -4138,6 +4138,24 @@ En QEMU con OVMF, sin red (la propuesta):
   `/dev/helix/slots` dice `refused`, `secure` y `signer`.
 - **BootInfo** tiene tres campos más al final: `secure`, `signer` y `signer_len`.
 
+**La prueba** (escrita el 2026-12-11, al integrar): `bash kernel/n20-host.sh`.
+- **Las claves son de prueba**: `os/keys.sh` las hace en `~/.helix-n20-keys`, fuera del repositorio,
+  y no son de nadie. Con ellas se construyen las versiones 1 y 2 (`HELIX_KEYS`), en `out/n20`.
+- **`kernel/n20.sh`**, en el contenedor de construcción, con OVMF y Secure Boot (SMM) y solo esas
+  claves:
+  - el firmware, con la partición de arranque como carpeta (vvfat): el cargador firmado arranca; ni
+    uno sin firma (`sbattach --remove`) ni uno firmado con otra clave de db;
+  - N20.1 y N20.4 en el primer arranque: cuatro discos de actualización rechazados, sin firma,
+    firmado con otra clave, con la cabecera cambiada tras firmarlo y con un núcleo que firmó otra
+    clave de db; y el quinto, bien firmado, escrito en B;
+  - N20.3 y la versión 2 a prueba: un byte cambiado en `/usr/bin/sort` de B;
+  - N20.2 en el cargador: el núcleo de B con un byte cambiado, firmado con otra clave y sin firma
+    (`kernel/n20-slot.py` lo escribe en su sitio y en el estado), cada uno desde el disco que dejó
+    el paso anterior;
+  - N20.6 con `kernel/n20-keys.py`: d, p, q y el PEM de cada privada, en el disco, las
+    actualizaciones, los ficheros de cada versión y todo lo que guarda git.
+- **N20.5** es la prueba de N19 con Secure Boot y actualizaciones firmadas (`N19_KEYS`).
+
 ## Hito N21 · el rescate: una ranura rota no deja el equipo atascado (propuesto el 2026-12-11, construido antes de fijarlo)
 
 El hito M de Hélix Live, en el núcleo propio. Como N20, se construyó antes de fijar sus criterios
@@ -4236,6 +4254,17 @@ En QEMU con OVMF y Secure Boot, sin red (la propuesta):
   Escribir sigue siendo `update N`, con la aprobación de la persona.
 - **La línea `I1 check: slots ...`** dice ahora los intentos de cada ranura, `well` y `rescued`.
   `n19.sh` y `n19.py` la leían con el formato de antes, y se ajustarán al integrar.
+
+**La prueba** (escrita el 2026-12-11, al integrar): `bash kernel/n21-host.sh`, con las versiones y
+las claves de N20 y Secure Boot. `kernel/n21.sh` hace el disco instalado y escribe la versión 2 en B
+desde el anfitrión (`helix-install --apply-update`), y luego:
+- N21.1: la 2 arranca bien y el estado le devuelve sus 3 intentos. Con un byte cambiado en
+  `/usr/bin/helix-display` de B (la pantalla de entrada no llega), tres intentos y vuelta sola a la 1,
+  sin cuarto;
+- N21.2: desde el disco de antes, el núcleo de B con un byte cambiado, rechazado por el cargador;
+- N21.3 y N21.4: desde el disco de N21.1, el mismo fichero cambiado en A. Tras los intentos de A, el
+  rescate. Rechaza el disco sin firma, ofrece la 2 en A (la más vieja de dos ranuras rotas), espera
+  sin reiniciar, y con la aprobación de nuria la escribe y arranca de ella.
 
 **Al integrarlo** (2026-12-11, con los primeros arranques de desarrollo de N19 a N21, que pidió
 Marcos ese día):
