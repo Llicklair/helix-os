@@ -87,8 +87,8 @@ fn gives_up_on_an_address_nobody_has() {
         .collect();
     assert_eq!(asks, vec![0, 1_000, 2_000]);
     assert!(net.now - start <= 3_100);
-    // Nothing for that address ever reached the wire but ARP.
-    assert!(net.sent_since(0, start).iter().all(|k| matches!(k, Kind::Arp { .. })));
+    // Nothing for that address ever reached the wire but ARP (N2: IPv6's own frames aside).
+    assert!(net.sent_since(0, start).iter().all(|k| matches!(k, Kind::Arp { .. } | Kind::Ipv6)));
 }
 
 #[test]

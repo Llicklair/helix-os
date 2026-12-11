@@ -34,7 +34,8 @@ fn dhcp_gets_exactly_what_qemu_gives() {
 
     // Only DHCP went out: a DISCOVER and a REQUEST, both broadcast, from 0.0.0.0, with the
     // broadcast flag, and the REQUEST naming the offer and the server.
-    let sent: Vec<_> = net.sent[0].iter().map(|(_, f)| f.clone()).collect();
+    // (N2: IPv6's own frames, duplicate detection and router solicitations, aside.)
+    let sent: Vec<_> = net.sent[0].iter().map(|(_, f)| f.clone()).filter(|f| classify(f) != Kind::Ipv6).collect();
     assert_eq!(
         sent.iter().map(|f| classify(f)).collect::<Vec<_>>(),
         vec![Kind::Dhcp { message: 1 }, Kind::Dhcp { message: 3 }]
@@ -60,7 +61,8 @@ fn dhcp_gets_exactly_what_qemu_gives() {
     // Bound and idle: nothing more leaves for a minute.
     let bound = net.now;
     net.run_until(60_000, |_| false);
-    assert_eq!(net.sent_since(0, bound + 1), vec![]);
+    // (N2: but for IPv6's last router solicitations, three in all.)
+    assert_eq!(net.sent_since(0, bound + 1).into_iter().filter(|k| *k != Kind::Ipv6).collect::<Vec<_>>(), vec![]);
     assert_eq!(net.spins, 0);
 }
 

@@ -1,5 +1,6 @@
 //! Hélix's network stack (hito N15, docs/nucleo.md): Ethernet II, ARP, IPv4, ICMP, UDP, TCP and
-//! the DHCP client, written here from the RFCs.
+//! the DHCP client, written here from the RFCs; and (N2, docs/ampliacion.md) IPv6 on each card:
+//! its addresses (link-local and SLAAC), neighbour discovery, routers and ICMPv6 (ipv6.rs).
 //!
 //! It is "sans-IO": it never touches a device, a clock or a system call. The `net` task feeds it
 //! the frames it receives (`receive`) and the time in milliseconds, and sends the frames that
@@ -11,6 +12,7 @@
 extern crate alloc;
 
 mod dhcp;
+pub mod ipv6;
 mod link;
 mod ring;
 mod tcp;
@@ -108,6 +110,8 @@ struct Raw {
 struct Iface {
     link: Link,
     dhcp: Dhcp,
+    /// N2: its IPv6.
+    ipv6: ipv6::Ipv6,
     /// ampliacion.md, R1: whether the card has a link (a cable), as its driver says.
     carrier: bool,
 }
@@ -163,7 +167,7 @@ impl Stack {
         let dhcp = Dhcp::new(mac, rng.next());
         let ip_id = rng.next() as u16;
         Stack {
-            ifaces: alloc::vec![Iface { link: Link::new(mac, ip_id), dhcp, carrier: true }],
+            ifaces: alloc::vec![Iface { link: Link::new(mac, ip_id), dhcp, ipv6: ipv6::Ipv6::new(mac), carrier: true }],
             rng,
             secret,
             up: false,
@@ -180,10 +184,12 @@ impl Stack {
     pub fn add_interface(&mut self, mac: [u8; 6], now_ms: u64) -> usize {
         let mut dhcp = Dhcp::new(mac, self.rng.next());
         let link = Link::new(mac, self.rng.next() as u16);
+        let mut ipv6 = ipv6::Ipv6::new(mac);
         if self.up {
             dhcp.start(now_ms);
+            ipv6.up(now_ms);
         }
-        self.ifaces.push(Iface { link, dhcp, carrier: true });
+        self.ifaces.push(Iface { link, dhcp, ipv6, carrier: true });
         self.ifaces.len() - 1
     }
 
@@ -198,6 +204,7 @@ impl Stack {
             self.up = true;
             for f in &mut self.ifaces {
                 f.dhcp.start(now_ms);
+                f.ipv6.up(now_ms);
             }
         }
     }
@@ -213,6 +220,7 @@ impl Stack {
             f.dhcp.stop();
             f.link.config = None;
             f.link.out.clear();
+            f.ipv6.down();
         }
     }
 
@@ -232,6 +240,7 @@ impl Stack {
         f.carrier = carrier;
         if carrier && up {
             f.dhcp.restart(now_ms);
+            f.ipv6.up(now_ms); // N2: its addresses checked again, routers asked again
         }
     }
 
@@ -246,6 +255,11 @@ impl Stack {
     /// None until DHCP has an ACK (and again if the lease is lost).
     pub fn config(&self) -> Option<Config> {
         self.config_on(0)
+    }
+
+    /// N2: what card `i` has of IPv6 (its link-local address ready, at least).
+    pub fn ipv6_on(&self, i: usize) -> Option<ipv6::Config6> {
+        self.ifaces.get(i)?.ipv6.config()
     }
 
     pub fn config_on(&self, i: usize) -> Option<Config> {
@@ -263,12 +277,14 @@ impl Stack {
             return;
         }
         let dst = mac_at(frame, 0);
-        if dst != self.ifaces[i].link.mac && dst != BROADCAST_MAC {
+        // N2: IPv6's groups too (all nodes, the solicited-node one of each address).
+        if dst != self.ifaces[i].link.mac && dst != BROADCAST_MAC && !self.ifaces[i].ipv6.wants_mac(dst) {
             return;
         }
         match get16(frame, 12) {
             ETHERTYPE_ARP => self.ifaces[i].link.arp_input(&frame[ETH_HEADER..], now_ms),
             ETHERTYPE_IPV4 => self.ip_input(i, &frame[ETH_HEADER..], now_ms),
+            ipv6::ETHERTYPE_IPV6 => self.ifaces[i].ipv6.input(&frame[ETH_HEADER..], mac_at(frame, 6), now_ms),
             _ => {}
         }
         self.sweep();
@@ -284,10 +300,10 @@ impl Stack {
         if !self.up || !self.carrier_on(i) {
             return None;
         }
-        if self.ifaces[i].link.out.is_empty() {
+        if self.ifaces[i].link.out.is_empty() && self.ifaces[i].ipv6.out.is_empty() {
             self.run(now_ms);
         }
-        self.ifaces[i].link.out.pop_front()
+        self.ifaces[i].link.out.pop_front().or_else(|| self.ifaces[i].ipv6.out.pop_front())
     }
 
     /// Milliseconds from `now_ms` until `poll` has timer work (0: it has work now). None: nothing
@@ -296,10 +312,15 @@ impl Stack {
         if !self.up {
             return None;
         }
-        if self.ifaces.iter().any(|f| !f.link.out.is_empty() || !f.link.loopback.is_empty()) {
+        if self.ifaces.iter().any(|f| !f.link.out.is_empty() || !f.link.loopback.is_empty() || !f.ipv6.out.is_empty()) {
             return Some(0);
         }
-        let mut next = self.ifaces.iter().flat_map(|f| [f.dhcp.deadline(), f.link.arp_deadline()]).flatten().min();
+        let mut next = self
+            .ifaces
+            .iter()
+            .flat_map(|f| [f.dhcp.deadline(), f.link.arp_deadline(), f.ipv6.deadline()])
+            .flatten()
+            .min();
         for s in self.sockets.values() {
             if let Socket::Tcp(t) = s {
                 if t.plan().is_some() {
@@ -325,6 +346,7 @@ impl Stack {
             for hop in self.ifaces[i].link.arp_tick(now) {
                 self.unreachable_hop(i, hop);
             }
+            self.ifaces[i].ipv6.tick(now);
         }
         for _ in 0..LOOPBACK_ROUNDS {
             for i in 0..self.ifaces.len() {

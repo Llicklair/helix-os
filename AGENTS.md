@@ -691,6 +691,10 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     (`memory::break_cow`): en `linux::fault`, en `linux::demand` (las copias del núcleo) y en
     `processes::write_in`. Código nuevo que escriba en la memoria de una tarea por otro camino
     tiene que llamar antes a `break_cow`. Y nada debe hacer escribible una entrada con `PRIVATE`.
+  - N2a, IPv6: cada tarjeta de `helix-net` tiene su `ipv6::Ipv6`, con sus direcciones, sus vecinos,
+    sus routers y su ICMPv6, y sus tramas salen por `poll` como las demás. Una prueba de
+    `helix-net` que cuente las tramas que salen tiene que dejar aparte las de IPv6 (`Kind::Ipv6`):
+    al encenderse se comprueba la dirección y se pregunta por routers.
   - `MSG_PEEK` en un socket de red va a la pila como `PEEK`/`PEEK_FROM` y deja los bytes donde están:
     el servidor de Wine mira un byte de cada socket que se puede leer, y hasta N18 cada vistazo se
     comía uno (una descarga de `curl.exe` acababa con «~200 bytes missing»).

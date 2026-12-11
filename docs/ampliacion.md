@@ -2496,9 +2496,60 @@ lo que los programas pidieron.
 |---|---|---|
 | T3 | Las fechas de los ficheros: cada uno las suyas, y `utimensat` las cambia | construida, sin probar en una máquina (2026-12-11) |
 | K3 | `fork` con copia al escribir: las páginas se copian cuando alguien escribe, no al hacer el hijo | construida, sin probar en una máquina (2026-12-11) |
-| N2 | IPv6 en la pila de red | propuesta |
+| N2 | IPv6 en la pila de red: N2a, la capa IPv6 de la pila; N2b, UDP, TCP y los sockets `AF_INET6` | N2a construida y probada en el anfitrión (2026-12-11); N2b propuesta |
 | C3 | Las llamadas de Linux que aún faltan (`preadv`, `pwritev`, `getcpu`, `personality`...) | propuesta |
 | V2 | virtio-gpu: la pantalla con su driver (resolución, cursor) | propuesta |
+
+## N2a · IPv6 en la pila (construida el 2026-12-11, antes de fijar su prueba)
+
+La pila de red de Hélix (`helix-net`, N15) era solo IPv4. N2 se hace en dos partes, porque la
+dirección de cuatro bytes (`Ip`) recorre la pila, el protocolo entre el núcleo y la tarea `net` y
+los sockets de la personalidad:
+- N2a, esta: la capa IPv6 de cada tarjeta;
+- N2b: UDP y TCP sobre IPv6 y los sockets `AF_INET6`.
+
+**Diseño** (`helix-net/src/ipv6.rs`, «sans-IO» como el resto de la pila, de los RFC):
+- **Direcciones**:
+  - la de enlace local (`fe80::/64` con la MAC como EUI-64, RFC 4291);
+  - una por cada prefijo que da un router con la bandera A (SLAAC, RFC 4862);
+  - cada una se comprueba antes de usarla (DAD: una solicitud de vecino desde `::`, un segundo). Si
+    otro la tiene, no se usa.
+- **Routers**: tres solicitudes, cuatro segundos aparte (RFC 4861 6.3.7). De su anuncio salen:
+  - el router por defecto (su vida);
+  - los prefijos;
+  - la MTU;
+  - los servidores DNS (RDNSS, RFC 8106).
+
+  Solo cuenta un anuncio con límite de saltos 255 y desde una dirección de enlace local.
+- **Vecinos** (RFC 4861 7):
+  - quién tiene una dirección: solicitudes a su grupo de nodo solicitado, tres a un segundo,
+    mientras sus paquetes esperan (hasta ocho);
+  - la respuesta a quien pregunta por una nuestra;
+  - un paquete fuera del enlace va al router.
+- **ICMPv6**: se contesta al eco (RFC 4443).
+- **En la pila** (`lib.rs`):
+  - cada tarjeta acepta las tramas de sus grupos (`33:33:...`) y el tipo `0x86DD`;
+  - `up`, `down` y el cable arrancan o paran su IPv6;
+  - sus temporizadores van con los demás;
+  - `Stack::ipv6_on(i)` dice lo que tiene.
+- **Lo que no hace aún**: UDP y TCP (N2b), direcciones de privacidad (RFC 8981), DHCPv6,
+  fragmentos y cabeceras de extensión.
+
+**Al construirlo**: 5 pruebas en el anfitrión (`cargo test -p helix-net --test ipv6`) con un router
+hecho del RFC:
+- la dirección de enlace local y su DAD;
+- las solicitudes al router (a los 1, 5 y 9 segundos, y no más);
+- SLAAC desde un anuncio, con RDNSS y MTU, y el anuncio falso (límite de saltos 64) que no cuenta;
+- vecinos en los dos sentidos, con el paquete que espera, y fuera del enlace por el router;
+- el eco;
+- el vecino que nunca contesta (tres solicitudes y nada más);
+- un duplicado.
+
+Las 47 pruebas de `helix-net` pasan. Dos pruebas de IPv4 (`dhcp.rs`, `arp_icmp.rs`) contaban todas
+las tramas que salían: ahora dejan aparte las de IPv6 (`Kind::Ipv6`).
+
+**Cómo se probará** (la propuesta, con N2b): en QEMU, el usuario de red da IPv6 (`ipv6=on`, su
+anuncio). Hélix toma su dirección, contesta a `ping6` desde el anfitrión y, con N2b, `curl -6`.
 
 ## K3 · `fork` con copia al escribir (construida el 2026-12-11, antes de fijar su prueba)
 
