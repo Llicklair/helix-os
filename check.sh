@@ -57,6 +57,11 @@ step "the Hélix kernel, its UEFI loader and its test programs build, with no pa
   cargo clippy -q -p ndiskpi --all-targets -- -D warnings
   cargo test -q -p ndiskpi 2>&1 | grep -E '^test result|FAILED|panicked' | grep -v ' 0 passed' | sed 's/^/  /'
   cargo test -q -p ndiskpi > /dev/null 2>&1
+  # W1: helix-sound's PulseAudio protocol against a client written as libpulse 16.1 reads and
+  # writes it, its frames and its conversion of formats, on the host, and its lints.
+  cargo clippy -q -p helix-sound --lib -- -D warnings
+  cargo test -q -p helix-sound --lib 2>&1 | grep -E '^test result|FAILED|panicked' | grep -v ' 0 passed' | sed 's/^/  /'
+  cargo test -q -p helix-sound --lib > /dev/null 2>&1
   # Hito N20: helix-sign (RSA, DER, PEM, EFI's db, the signed kernel) against openssl's signatures,
   # on the host, and its lints.
   cargo clippy -q -p helix-sign --all-targets -- -D warnings

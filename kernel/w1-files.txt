@@ -1,0 +1,19 @@
+# W1 (docs/ampliacion.md): what Wine's sound needs besides what N10, W2 and N18 have, out of libwine
+# (kernel/wine-debs.txt), each with its SHA-256: winepulse.drv and its Unix half, which talks to
+# helix-sound with libpulse (kernel/apps/w1.txt), mmdevapi (the endpoints), winmm and msacm32 (waveOut),
+# dsound, XAudio2 2.7 to 2.9 and X3DAudio, avrt and ksuser. Taken from the package, not found by
+# tracing a program as W2's were: the integration says whether something is missing.
+878772ce3e1970010a9ffa9b49f1faaf0f98a50b0418d8189a62ae0de16caf23 /usr/lib/x86_64-linux-gnu/wine/x86_64-unix/winepulse.so
+5c072ee77572436a479ef3076dfcfd0dd04283f91bc951a656f8f3c1720f839e /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/winepulse.drv
+aefd8435b0159af710389790e7b371990e7a920543d4746694cd1ec7067ee1d1 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/mmdevapi.dll
+d742a5ad9f82b5f5d7397b76744f16f10e76ae9445c6674e732994c476296db4 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/winmm.dll
+879f1461df109e7d8fd760cc8e08c2fae08f5b6f81c034ee5b597f3bf342f6e0 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/msacm32.dll
+e71447b28dd99d352e877ca34b143b0801d54130e0d3cf72eee70472ae177ef4 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/msacm32.drv
+49b5644bdc16abe3644e9b36a6e2b5bc930ecc6eb61938f5361ef693a70e16b4 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/midimap.dll
+973dfcbdaf43698353daa4d2779c62ce15a2d2f240f3dda0bb826bde9a106265 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/dsound.dll
+c4c1e18a58a4372f462b1ab7363bc6fe5f8300d9b5c3e9fb4dc7e343d41815b0 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/xaudio2_7.dll
+f5903bdd571a6e7ec9e064a63a4a56284119f5c236242e989b7113264d0e1553 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/xaudio2_8.dll
+76d5e4a81a861d137e57ce73ad14cc1084edfeca76391aef9503babf8da7b51d /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/xaudio2_9.dll
+e4a8efd07b8af2b62aecb48874182479e2a6d6e6dcda342ce82b02934edacab6 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/x3daudio1_7.dll
+c886cd0690b9f76443dbac9f6e3876d8d49da29ff5af4d8ad30a9d9683fbda26 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/avrt.dll
+b91be42ea263df5375a1ad0b982cf6be664389788c37d1fa56720f0e9ea5f010 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/ksuser.dll

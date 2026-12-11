@@ -474,7 +474,7 @@ interrupciones, hasta que la mejora 13 llegue a `main`.
 | L1 | Entrar desde el escritorio: la pantalla de entrada, con los perfiles de U1 | pasa a la cuarta tanda |
 | U2 | Cambiar la contraseña, y cuentas nuevas con la aprobación de la persona | pasa a la cuarta tanda |
 | I1 | Un instalador: el sistema sellado y el volumen de datos, a un disco vacío | pasa a la cuarta tanda |
-| W1 | El sonido de los programas de Windows (Wine, por el servidor de D4) | por construir |
+| W1 | El sonido de los programas de Windows (Wine, por el servidor de D4) | construida, sin probar en una máquina (2026-12-11) |
 
 El 2026-11-14 Marcos miró Hélix en la vista previa (`ONLY=PREVIEW`): la red no se ve y el cable
 no se detecta, y queda mucho por hacer en servicios. R1, R2 y L1 van antes que U2, I1 y W1.
@@ -3152,6 +3152,79 @@ da `ESOCKTNOSUPPORT`, como en Linux (R1 daba `EINVAL`, que no es lo que da Linux
 uno de datagramas de `NETLINK_ROUTE` se abre. `AF_INET6` sigue dando `EAFNOSUPPORT`.
 
 No cuenta: falta su tanda.
+
+## W1 · El sonido de los programas de Windows (construida el 2026-12-11, antes de fijar su prueba)
+
+Un programa de Windows suena por Wine, y Wine suena por un driver suyo que habla con el sistema de
+sonido de Linux. El Wine 9.0 de Ubuntu 24.04 trae dos: `winealsa.drv`, que usa `alsa-lib` y el
+dispositivo directamente, y `winepulse.drv`, que usa `libpulse` y un servidor de PulseAudio. No trae
+`wineoss`. La pieza dice «por el servidor de D4»: el sonido de Wine se mezcla con el resto.
+Construida, como N20 y N21, antes de fijar su prueba (construir primero, integrar después): lo de
+abajo es el diseño y una propuesta de prueba, y nada se ha probado aún en una máquina.
+
+**Diseño**:
+- **`helix-sound` habla el protocolo nativo de PulseAudio**, el que habla `libpulse` (la de Ubuntu,
+  sin tocar). Es lo mismo que hace PipeWire en Linux, y vale para todo programa con `libpulse`, no
+  solo para Wine.
+  - Está escrito a partir de las fuentes de PulseAudio 16.1 (la versión de Ubuntu 24.04): el lado del
+    servidor de lo que pide `libpulse`, campo a campo, en la versión 32 del protocolo.
+  - Está en `kernel/helix-sound/src/pulse/`, código puro:
+    - `tagstruct.rs`: los valores de un paquete;
+    - `frame.rs`: las tramas del socket;
+    - `convert.rs`: el formato de cada flujo, al de la mezcla;
+    - `connection.rs`: un cliente y sus flujos.
+- **Por el mismo socket que D4**, `/tmp/helix/sound.sock`, y el mismo servicio bajo demanda. Una
+  conexión que no empieza por «HSND» ni por «HVOL» habla PulseAudio: sus cuatro primeros bytes son
+  la longitud de una trama, y ninguna es tan larga.
+- **Lo que hace**:
+  - Un sumidero, `helix`, a 48000 Hz, 16 bits y estéreo, con el volumen de S2: se ve y se cambia
+    también desde PulseAudio.
+  - Flujos de reproducción en cualquier formato de PCM: U8, S16, S24, S24_32, S32 y float32, en los
+    dos órdenes de bytes, a cualquier frecuencia (con interpolación lineal) y con cualquier número de
+    canales (uno a los dos lados; de más, los dos primeros).
+  - `REQUEST` según lo que el flujo tiene y su `tlength`. `STARTED` y `UNDERFLOW`. Pausa (*cork*),
+    vaciado, arranque forzado, prebúfer, `DRAIN`.
+  - La latencia: el índice de lectura (los bytes tomados) y lo que el dispositivo tiene sin sonar,
+    de lo que `libpulse` saca la hora que Wine le pide.
+- **Lo que no hace, y lo dice**:
+  - Grabar: no hay fuentes, y un flujo de grabación falla como sin ninguna.
+  - Memoria compartida: nunca la ofrece, así que el audio va en las tramas.
+  - Muestras subidas, módulos, tarjetas y mover flujos: a lo demás contesta `PA_ERR_NOTSUPPORTED`,
+    sin cerrar la conexión.
+- **Cómo llega un programa de la sesión**:
+  - Los sockets del sistema son de la cuenta 999 (L1), y `libpulse` se conecta a una ruta. Por eso
+    `helix-session`, como la persona, escucha donde `libpulse` busca por defecto,
+    `$XDG_RUNTIME_DIR/pulse/native`.
+  - Por cada cliente pide al gestor una conexión `sound`, como las de antes, y pasa los bytes en los
+    dos sentidos.
+  - Sin variables nuevas ni sockets abiertos a todos.
+- **El dispositivo** está abierto mientras algo suena. Un cliente de PulseAudio conectado pero en
+  pausa no lo retiene.
+- **En el disco**:
+  - `libpulse0`, `libasyncns0` y `libsndfile1` con sus códecs, en `kernel/apps/w1.txt`. El árbol del
+    escritorio ya tenía D-Bus, systemd, X11, xcb y AppArmor.
+  - De Wine, `winepulse.drv` y su mitad de Unix, `mmdevapi`, `winmm`, `msacm32`, `dsound`, XAudio2
+    2.7 a 2.9, X3DAudio, `avrt` y `ksuser`, en `kernel/w1-files.txt`, cada uno con su SHA-256.
+    Salen del paquete, no de trazar un programa como los de W2: la integración dirá si falta algo.
+
+**Cómo se probará** (la propuesta):
+- En QEMU, con `-audiodev wav`, como D4: un programa de Windows hace sonar una señal fija con
+  `waveOut` (un modo nuevo de `windows-check`), y otra con XAudio2. A la vez suena `helix-play`.
+- En el WAV están las dos señales, mezcladas, muestra a muestra después de pasar de float a 16
+  bits.
+- El mismo programa en el Wine de Ubuntu sobre el PulseAudio de Ubuntu, para comparar lo que oye
+  `libpulse`.
+
+**Al construirlo** (2026-12-11):
+- **El protocolo se prueba en el anfitrión** (`cargo test -p helix-sound --lib`, también en
+  `check.sh`) con un cliente que escribe y lee como `libpulse`, con el orden y las comprobaciones de
+  `context.c`, `introspect.c` y `stream.c`:
+  - el saludo;
+  - el servidor y su sumidero, como los lee `context_get_sink_info_callback`;
+  - un flujo en float como lo pide Wine, sonando, pidiendo más y quedándose sin nada;
+  - lo que no hace.
+- **`alsa.rs` lleva sus llamadas al sistema tras `cfg(target_arch = "x86_64")`**, para que la
+  biblioteca compile y se pruebe también en el Mac.
 
 ## B1 · Arrancar en el escritorio
 

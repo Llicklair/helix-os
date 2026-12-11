@@ -2,6 +2,7 @@
 //! (x86_64), without alsa-lib: what helix-sound uses, and `linux-check sonido` (ampliacion.md,
 //! D4), the same on Hélix and on Linux. Errors are Linux's numbers, negative.
 
+#[cfg(target_arch = "x86_64")]
 use std::arch::asm;
 use std::ffi::CString;
 
@@ -39,6 +40,7 @@ const O_RDWR: u64 = 2;
 const O_NONBLOCK: u64 = 0o4000;
 const O_CLOEXEC: u64 = 0o2000000;
 
+#[cfg(target_arch = "x86_64")]
 unsafe fn syscall3(n: u64, a: u64, b: u64, c: u64) -> i64 {
     let r: i64;
     unsafe {
@@ -46,6 +48,12 @@ unsafe fn syscall3(n: u64, a: u64, b: u64, c: u64) -> i64 {
              out("rcx") _, out("r11") _, options(nostack));
     }
     r
+}
+
+/// W1: the library is also built on the host, for its tests (pulse); there is no device there.
+#[cfg(not(target_arch = "x86_64"))]
+unsafe fn syscall3(_: u64, _: u64, _: u64, _: u64) -> i64 {
+    -38 // ENOSYS
 }
 
 /// What the device offers: its formats (a mask of ALSA's), its rates and its channels.

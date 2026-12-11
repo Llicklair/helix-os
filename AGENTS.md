@@ -626,6 +626,11 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     - Lo que decide el rescate (`helix-install/src/rescue.rs`, `sealed.rs`) se prueba en el
       anfitrión. Cada núcleo lleva su sello detrás de `HELIX-SEAL-MARK1` (`seal.rs`, `SEAL_MARK`):
       no quites `seal::mark()` de `main`, o el enlazador la tira.
+  - W1, PulseAudio: `helix-sound` habla también el protocolo nativo de PulseAudio por el mismo
+    socket (`helix-sound/src/pulse/`; una conexión que no empieza por `HSND` ni `HVOL` lo habla). En
+    la sesión, `helix-session` escucha en `$XDG_RUNTIME_DIR/pulse/native` y pasa cada cliente a una
+    conexión `sound` del gestor. Un cambio en lo que el servidor contesta se prueba contra
+    `connection/tests.rs`, que lee como `libpulse` 16.1.
   - `MSG_PEEK` en un socket de red va a la pila como `PEEK`/`PEEK_FROM` y deja los bytes donde están:
     el servidor de Wine mira un byte de cada socket que se puede leer, y hasta N18 cada vistazo se
     comía uno (una descarga de `curl.exe` acababa con «~200 bytes missing»).
