@@ -40,6 +40,10 @@ const CODE: u64 = 17;
 /// Hito N16: the thread's GS base, as Linux's arch_prctl ARCH_SET_GS gives its own tasks (N9). A
 /// driver of Linux reads its stack canary at %gs:0x28 (linuxkpi).
 const GS: u64 = 18;
+/// D3 (irq.rs): the device's interrupts on (irq_enable(slot)), and waiting for one, no later than
+/// a tick (irq_wait(slot, until)): woken, the call runs again.
+const IRQ_ENABLE: u64 = 19;
+const IRQ_WAIT: u64 = 20;
 
 const NO_RIGHT: i64 = -1;
 const BAD_CAP: i64 = -9;
@@ -108,6 +112,17 @@ pub fn dispatch(frame: *mut TrapFrame) -> *mut TrapFrame {
                 0
             }
             None => NO_RIGHT,
+        },
+        IRQ_ENABLE => match device(f.rdi) {
+            Some(n) => crate::irq::enable(n),
+            None => BAD_CAP,
+        },
+        IRQ_WAIT => match device(f.rdi) {
+            Some(n) => match crate::irq::wait(n, f.rsi, frame) {
+                Ok(result) => result,
+                Err(next) => return next,
+            },
+            None => BAD_CAP,
         },
         SLEEP if TICKS.load(Ordering::Relaxed) < f.rdi => return sched::wait_until(f.rdi, frame),
         SLEEP => 0,

@@ -285,7 +285,83 @@ pub fn stop(n: u16) {
     if let Some(d) = get(n) {
         let command = read(d.bus, d.slot, d.function, COMMAND);
         write(d.bus, d.slot, d.function, COMMAND, command & !BUS_MASTER & 0xffff);
+        // D3: how many interrupts it had (none: its driver polled, or they never came).
+        let fired = crate::irq::count(n);
+        if fired > 0 {
+            kprintln!("HELIX-KERNEL: irq: {:04x}:{:04x} had {fired} interrupts", d.vendor, d.device);
+        }
     }
+}
+
+/// D3: how device `n` interrupts, once the kernel turned it on (irq.rs).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Interrupts {
+    /// MSI-X: on in its capability, with its table to be written by the driver (in the BAR the
+    /// capability names, which it maps), entry by entry.
+    MsiX,
+    /// MSI: written here whole, in the capability.
+    Msi,
+}
+
+const STATUS: u8 = 0x06;
+const CAPABILITIES: u8 = 0x34;
+const CAP_MSI: u8 = 0x05;
+const CAP_MSIX: u8 = 0x11;
+/// The command register's bit that turns the old interrupt line (INTx) off.
+const INTX_DISABLE: u32 = 1 << 10;
+
+/// Where capability `id` of device `n` starts in its configuration space, if it has one.
+fn capability(n: u16, id: u8) -> Option<u8> {
+    let d = get(n)?;
+    let status = read(d.bus, d.slot, d.function, STATUS & 0xfc) >> 16;
+    if status & (1 << 4) == 0 {
+        return None;
+    }
+    let mut at = (read(d.bus, d.slot, d.function, CAPABILITIES) & 0xfc) as u8;
+    // At most 48 capabilities fit in 256 bytes: a list that loops ends here.
+    for _ in 0..48 {
+        if at < 0x40 {
+            return None;
+        }
+        let head = read(d.bus, d.slot, d.function, at);
+        if head as u8 == id {
+            return Some(at);
+        }
+        at = ((head >> 8) & 0xfc) as u8;
+    }
+    None
+}
+
+/// D3: device `n`'s interrupts on, to the message (`address`, `data`): MSI-X if it has it (its
+/// table entries are the driver's to write, all masked until then), else MSI (written here).
+/// The old interrupt line goes off. None if it has neither: its driver polls, as before.
+pub fn enable_interrupts(n: u16, address: u32, data: u16) -> Option<Interrupts> {
+    let d = get(n)?;
+    let (b, s, f) = (d.bus, d.slot, d.function);
+    let interrupts = if let Some(at) = capability(n, CAP_MSIX) {
+        // Message control, the capability's upper half: enabled (bit 15), not masked as a
+        // whole (bit 14). Each entry stays masked until the driver writes it.
+        let head = read(b, s, f, at);
+        write(b, s, f, at, (head & 0x3fff_ffff) | (1 << 31));
+        Interrupts::MsiX
+    } else {
+        let at = capability(n, CAP_MSI)?;
+        let head = read(b, s, f, at);
+        let wide = head & (1 << 23) != 0; // 64-bit address capable
+        write(b, s, f, at + 4, address);
+        if wide {
+            write(b, s, f, at + 8, 0);
+            write(b, s, f, at + 12, data as u32);
+        } else {
+            write(b, s, f, at + 8, data as u32);
+        }
+        // Enabled (bit 16), one message (bits 20 to 22 at 0).
+        write(b, s, f, at, (head & !(0x7 << 20)) | (1 << 16));
+        Interrupts::Msi
+    };
+    let command = read(b, s, f, COMMAND);
+    write(b, s, f, COMMAND, (command | INTX_DISABLE) & 0xffff);
+    Some(interrupts)
 }
 
 /// Frames given for DMA and not let go yet.

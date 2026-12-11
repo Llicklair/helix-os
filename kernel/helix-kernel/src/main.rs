@@ -36,6 +36,8 @@ mod media;
 mod memory;
 mod net;
 // ampliacion.md, R1: the network as programs see it.
+/// D3: the devices' interrupts (MSI, MSI-X).
+mod irq;
 mod netif;
 mod pci;
 mod person;

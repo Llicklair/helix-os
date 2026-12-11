@@ -631,6 +631,11 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     la sesión, `helix-session` escucha en `$XDG_RUNTIME_DIR/pulse/native` y pasa cada cliente a una
     conexión `sound` del gestor. Un cambio en lo que el servidor contesta se prueba contra
     `connection/tests.rs`, que lee como `libpulse` 16.1.
+  - D3, interrupciones: el dispositivo `n` de PCI tiene el vector `0x50 + n` (`irq.rs`). Sus entradas en
+    la IDT van en `.text`, no en `.text.hot.0`. Un driver pide las suyas con `Interrupts::enable`
+    (`helix-user/src/irq.rs`); con MSI-X escribe él la entrada de la tabla. Espera con
+    `Interrupts::wait`: un tic como mucho, así que una interrupción que no llega no cuelga nada. Un
+    driver virtio solo quita `VIRTQ_AVAIL_F_NO_INTERRUPT` si el dispositivo aceptó el vector de la cola.
   - `MSG_PEEK` en un socket de red va a la pila como `PEEK`/`PEEK_FROM` y deja los bytes donde están:
     el servidor de Wine mira un byte de cada socket que se puede leer, y hasta N18 cada vistazo se
     comía uno (una descarga de `curl.exe` acababa con «~200 bytes missing»).

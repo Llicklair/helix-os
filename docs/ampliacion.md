@@ -25,7 +25,7 @@ desarrollo) o **cumplida** (pasó su tanda).
 | A1 | `/proc/helix`: lo que sabe el núcleo, para leerlo | construida |
 | A2 | `helix-api`: la API local del sistema, en HTTP y JSON | construida |
 | M1 | `helix-mcp`: un servidor MCP, para que un agente de IA vea y proponga | construida |
-| D3 | Interrupciones para los drivers (MSI-X), en lugar de sondear | después de la mejora 13 |
+| D3 | Interrupciones para los drivers (MSI-X), en lugar de sondear | construida, sin probar en una máquina (2026-12-11) |
 | D4 | Sonido: `virtio-snd` y un servidor de sonido | construida |
 | D5 | USB (xHCI): teclado y ratón de verdad | construida |
 | P1 | El canal de la persona: aprobar lo que propone un agente (R3) | construida |
@@ -252,6 +252,53 @@ Por el camino, en esos arranques:
   de él (D5 no lleva hubs). La prueba da al controlador ocho puertos de cada clase.
 - Lo que escribe `linux-check teclas` lo pasa el núcleo al puerto serie leyendo su fichero; recortar
   el final de lo leído dejaba la última línea esperando a la siguiente, y el host no veía «D5 ready».
+
+## D3 · Interrupciones para los drivers (construida el 2026-12-11, antes de fijar su prueba)
+
+Hasta D3 cada driver sondeaba. Mientras esperaba a su dispositivo, cedía su turno (`yield_now`) y
+volvía a mirar en cuanto le tocaba. Con la mejora 13 ya dentro, D3 da a los drivers las
+interrupciones de sus dispositivos (MSI-X, o MSI). Como W1, N20 y N21, se construyó antes de fijar
+su prueba, y nada se ha probado aún en una máquina.
+
+**Diseño**:
+- **Un vector por dispositivo**: el dispositivo `n` de la lista de PCI tiene el `0x50 + n`, hasta
+  el `0x7f` (48 dispositivos; los demás sondean como antes). Van dirigidos a la CPU de arranque.
+  Sus entradas en la IDT van en `.text`, no en `.text.hot.0`: las llamadas al sistema no se mueven
+  de su página.
+- **El núcleo enciende las interrupciones** (`IRQ_ENABLE`, `irq.rs` y `pci.rs`), porque solo él
+  escribe el espacio de configuración:
+  - el MSI-X del dispositivo, con cada entrada de su tabla enmascarada; si no tiene, su MSI,
+    escrito entero;
+  - y apaga la línea de interrupción vieja (INTx).
+- **Con MSI-X, la entrada de la tabla la escribe el driver**, en la BAR que ya mapea. El núcleo le da
+  la dirección y el dato del mensaje. Un driver ya puede escribir por DMA donde quiera (no hay
+  IOMMU), así que esto no le da nada nuevo, y el núcleo no tiene que mapear BARs por encima de
+  4 GiB en su mitad.
+- **Una interrupción** (`irq::fired`) marca su dispositivo y despierta a su driver si espera.
+- **El driver espera con `IRQ_WAIT` y un plazo de un tic**:
+  - si la interrupción no llega (un dispositivo sin ellas, o una mal puesta), mira cada tic: no se
+    queda colgado;
+  - si el dispositivo no tiene interrupciones, sigue con `yield_now`, como antes.
+
+  Así nada depende de que lleguen: solo ahorran el sondeo.
+- **Los drivers que las usan**:
+  - `virtio-blk`: la cola 0 en la entrada 0. El anillo deja de decir «sin interrupciones»
+    (`VIRTQ_AVAIL_F_NO_INTERRUPT`) solo si el dispositivo aceptó el vector.
+  - `virtio-net`: la cola de recibir. Lo enviado sigue sondeado.
+  - Los demás (NVMe, AHCI, e1000, xHCI, HDA, virtio-snd y los de Linux y Windows) siguen
+    sondeando: se pasan cuando se integre.
+- **Al terminar un driver**, el núcleo dice cuántas interrupciones tuvo su dispositivo
+  (`HELIX-KERNEL: irq: ... had N interrupts`). Ninguna quiere decir que sondeó.
+
+**Cómo se probará** (la propuesta):
+- Los arranques de siempre (N5, N15) pasan igual. En el puerto serie, los dos drivers dicen que
+  tienen interrupciones, y sus dispositivos tuvieron alguna.
+- La CPU de un arranque con el disco y la red quietos: menos que con sondeo.
+- Un dispositivo cuya interrupción se pierde a propósito (la entrada sin escribir): el driver sigue
+  funcionando, a un tic por mirada.
+
+**Lo que D3 no cubre**: el resto de drivers; repartir las interrupciones entre las CPUs (van todas
+a la de arranque); y varios vectores por dispositivo.
 
 ## D4 · Sonido: `virtio-snd` y un servidor de sonido
 

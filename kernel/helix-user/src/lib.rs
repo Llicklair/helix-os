@@ -12,6 +12,8 @@
 use core::arch::asm;
 
 pub mod heap;
+/// D3: a device's interrupts, from its driver's side.
+pub mod irq;
 pub mod sha256;
 
 /// How a block driver and whoever it serves talk (hito N5).
@@ -69,6 +71,9 @@ pub mod call {
     pub const PORT_OUT: u64 = 16;
     pub const CODE: u64 = 17;
     pub const GS: u64 = 18;
+    /// D3: a device's interrupts (irq.rs).
+    pub const IRQ_ENABLE: u64 = 19;
+    pub const IRQ_WAIT: u64 = 20;
 }
 
 /// What a capability lets its holder do with the channel.

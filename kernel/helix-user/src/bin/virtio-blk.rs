@@ -29,6 +29,7 @@ use core::sync::atomic::{Ordering, fence};
 
 use helix_user::block::{self, Client, SECTOR, WINDOW_PAGES, WINDOW_SECTORS, start};
 use helix_user::gpt;
+use helix_user::irq::{self, Interrupts};
 use helix_user::sha256::Sha256;
 use helix_user::{cycles, device_config, dma, exit, map_device, receive, send, share, write, yield_now};
 
@@ -58,6 +59,11 @@ const DEVICE_FEATURE_SELECT: u64 = 0x00;
 const DEVICE_FEATURE: u64 = 0x04;
 const DRIVER_FEATURE_SELECT: u64 = 0x08;
 const DRIVER_FEATURE: u64 = 0x0c;
+/// D3: the device's MSI-X vector for changes of its configuration, and the selected queue's.
+const MSIX_CONFIG: u64 = 0x10;
+const QUEUE_MSIX_VECTOR: u64 = 0x1a;
+/// virtio's "no vector".
+const NO_VECTOR: u16 = 0xffff;
 const DEVICE_STATUS: u64 = 0x14;
 const QUEUE_SELECT: u64 = 0x16;
 const QUEUE_SIZE_REG: u64 = 0x18;
@@ -120,6 +126,8 @@ struct Layout {
     device: u64,
     /// The first byte after the common configuration's BAR, which is nobody's.
     beyond: u64,
+    /// D3: the device's MSI-X table, where it is mapped, if it has one.
+    msix_table: Option<u64>,
 }
 
 fn fail(why: &str) -> ! {
@@ -175,7 +183,15 @@ fn layout() -> Layout {
     if common == 0 || notify == 0 || device == 0 {
         fail("virtio-blk: not a virtio 1.0 device");
     }
-    Layout { common, notify, notify_multiplier: multiplier, device, beyond }
+    // D3: its MSI-X table, in the BAR its capability names: mapped if it is not yet, and if that
+    // cannot be (the kernel refuses a BAR that shares its page), none: the driver polls. Never a
+    // reason for the driver to fail.
+    let msix_table = irq::msix_table(&config).filter(|&(bar, _, _)| bar < 6).and_then(|(bar, offset, _)| {
+        let at = DEVICE_AT + bar as u64 * (16 << 20);
+        let mapped = mapped[bar] != 0 || map_device(DEVICE, bar as u64, at) > 0;
+        mapped.then_some(at + offset)
+    });
+    Layout { common, notify, notify_multiplier: multiplier, device, beyond, msix_table }
 }
 
 struct Driver {
@@ -193,6 +209,8 @@ struct Driver {
     /// What the device offered: no writes at all; a cache that FLUSH empties.
     read_only: bool,
     flush: bool,
+    /// D3: its interrupts, if it sends them; otherwise the driver polls, as before.
+    interrupts: Interrupts,
 }
 
 /// I1: one the driver serves: the task it is (ANYONE: whoever asks), its part of the disk, whether
@@ -258,6 +276,14 @@ impl Driver {
         if read8(common + DEVICE_STATUS) & FEATURES_OK == 0 {
             fail("virtio-blk: the device refused the features");
         }
+        // D3: the device's interrupts: the kernel turns MSI-X on, the driver writes entry 0 of its
+        // table, and queue 0 is given that entry below. Without them, it polls.
+        let mut interrupts = Interrupts::enable(DEVICE);
+        let table = layout.msix_table.filter(|_| interrupts.msix());
+        if let Some(table) = table {
+            irq::write_msix_entry(table, 0, interrupts.message());
+            write16(common + MSIX_CONFIG, NO_VECTOR);
+        }
         write16(common + QUEUE_SELECT, 0);
         let most = read16(common + QUEUE_SIZE_REG);
         if most < QUEUE_SIZE {
@@ -268,8 +294,13 @@ impl Driver {
         write64(common + QUEUE_DESC, queue);
         write64(common + QUEUE_DRIVER, queue + 0x400);
         write64(common + QUEUE_DEVICE, queue + 0x800);
-        // No interrupts: the driver polls.
-        write16(virt[QUEUE_PAGE] + 0x400, 1);
+        // D3: queue 0's interrupts on entry 0, if the device takes it (it says NO_VECTOR if it
+        // cannot); without them, the ring tells the device not to send any, and the driver polls.
+        if table.is_some() {
+            write16(common + QUEUE_MSIX_VECTOR, 0);
+            interrupts.set_on(read16(common + QUEUE_MSIX_VECTOR) == 0);
+        }
+        write16(virt[QUEUE_PAGE] + 0x400, if interrupts.on() { 0 } else { 1 });
         write16(common + QUEUE_ENABLE, 1);
         let notify_at = layout.notify + read16(common + QUEUE_NOTIFY_OFF) as u64 * layout.notify_multiplier as u64;
         write8(common + DEVICE_STATUS, ACKNOWLEDGE | DRIVER | FEATURES_OK | DRIVER_OK);
@@ -286,6 +317,7 @@ impl Driver {
             sectors,
             read_only: low & F_RO != 0,
             flush: low & F_FLUSH != 0,
+            interrupts,
         }
     }
 
@@ -338,7 +370,8 @@ impl Driver {
     fn finish(&mut self) -> u8 {
         let used = self.page(QUEUE_PAGE) + 0x800;
         while read16(used + 2) == self.last_used {
-            yield_now();
+            // D3: its interrupt, a tick at most; without them, the turn given up (as before).
+            self.interrupts.wait();
         }
         fence(Ordering::SeqCst);
         self.last_used = self.last_used.wrapping_add(1);

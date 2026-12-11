@@ -236,8 +236,35 @@ stubs!(
     (255, 0), // the local APIC's spurious interrupt
 );
 
+/// D3 (irq.rs): one stub per device vector, 0x50 to 0x7f. In `.text`, not `.text.hot.0`: they
+/// would push the system calls' way off its page (AGENTS.md), and a device's interrupt is rarer.
+macro_rules! irq_stubs {
+    ($($vector:literal),* $(,)?) => {
+        core::arch::global_asm!(concat!(
+            ".pushsection .text\n",
+            $(
+                "irq_stub_", stringify!($vector), ":\n",
+                "push 0\n",
+                "push ", stringify!($vector), "\n",
+                "jmp trap_common\n",
+            )*
+            ".popsection\n",
+            ".pushsection .rodata\n.balign 8\n.global irq_stubs\nirq_stubs:\n",
+            $( ".quad irq_stub_", stringify!($vector), "\n", )*
+            ".popsection\n",
+        ));
+        const IRQ_VECTORS: &[u8] = &[$($vector),*];
+    };
+}
+
+irq_stubs!(
+    80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106,
+    107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127
+);
+
 unsafe extern "C" {
     static trap_stubs: [u64; VECTORS.len()];
+    static irq_stubs: [u64; IRQ_VECTORS.len()];
 }
 
 #[repr(C)]
@@ -281,6 +308,19 @@ pub fn init() {
             // ring 3, as on Linux: a program's breakpoint (GLib's G_BREAKPOINT after a fatal
             // message, WebKit's CRASH) is a #BP that ends it with SIGTRAP, not a #GP of the gate.
             attributes: if vector == 3 { 0xee } else { 0x8e },
+            offset_mid: (at >> 16) as u16,
+            offset_high: (at >> 32) as u32,
+            _zero: 0,
+        };
+    }
+    // D3: the devices' vectors, interrupt gates of ring 0, on the stack they come on.
+    for (i, &vector) in IRQ_VECTORS.iter().enumerate() {
+        let at = unsafe { irq_stubs[i] };
+        idt[vector as usize] = Gate {
+            offset_low: at as u16,
+            selector: gdt::KERNEL_CS,
+            ist: 0,
+            attributes: 0x8e,
             offset_mid: (at >> 16) as u16,
             offset_high: (at >> 32) as u32,
             _zero: 0,
@@ -514,6 +554,11 @@ fn handle(frame: *mut TrapFrame, from_user: bool) -> *mut TrapFrame {
     }
     match f.vector {
         TIMER | WAKE => sched::tick(frame),
+        // D3: a device's interrupt: its driver, if it waits, runs as soon as it may.
+        v if crate::irq::is_device(v) => {
+            crate::irq::fired(v);
+            sched::tick(frame)
+        }
         // A Linux task's call goes straight to its personality: the way of a call stays on one
         // page of code (trap_common, trap_entry, linux::dispatch), which matters under emulation.
         SYSCALL if sched::current_personality() == sched::Personality::Linux => crate::linux::dispatch(frame),
