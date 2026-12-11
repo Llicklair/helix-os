@@ -2499,7 +2499,7 @@ diario. Como las anteriores de este día, cada pieza se construye antes de fijar
 | P2 | pidfd y waitid: esperar a un proceso por un descriptor (GLib, Python) | construida, sin probar en una máquina (2026-12-11) |
 | T2 | Los temporizadores de POSIX (`timer_create` y los suyos) | construida, sin probar en una máquina (2026-12-11) |
 | F2 | Tuberías con nombre (`mkfifo`) | construida, sin probar en una máquina (2026-12-11) |
-| L2 | Enlaces duros en la capa escribible (`link`, `linkat`) | propuesta |
+| L2 | Enlaces duros en la capa escribible (`link`, `linkat`) | construida, sin probar en una máquina (2026-12-11) |
 | M2 | Memoria compartida de System V (`shmget`; el MIT-SHM de X11) | propuesta |
 | S3 | `sendfile`, `splice` y `copy_file_range` dentro del núcleo | propuesta |
 
@@ -2556,6 +2556,40 @@ Linux (`kernel/inotify-test.rs`; `check.sh` las corre). Prueban:
 - una memoria USB que se va.
 
 El núcleo y `fs` compilan, y clippy no dice nada del código nuevo. Nada se ha arrancado.
+
+## L2 · Enlaces duros (construida el 2026-12-11, antes de fijar su prueba)
+
+`link` y `linkat` daban `ENOSYS`. Los usan `ln`, `git` (para algunos de sus objetos), `dpkg` y las
+herramientas de copias. GLib guarda los ficheros así cuando puede: un fichero sin nombre
+(`O_TMPFILE`) al que luego da nombre con `linkat` sobre `/proc/self/fd/N`.
+
+**Diseño**:
+- **En `fs`**:
+  - un nodo de la capa escribible cuenta sus nombres (`Upper::names`, antes `named`). Se libera sin
+    nombres ni *handles*, y `stat` da esa cuenta como `st_nlink`;
+  - la operación nueva `LINK` da otro nombre al fichero de una ruta (siguiendo su último enlace con
+    `AT_SYMLINK_FOLLOW`) o al que tiene abierto un *handle*;
+  - un fichero del disco se copia antes a la capa, como para escribirlo, y sus *handles* pasan con
+    él;
+  - una carpeta no puede tener dos nombres (`EPERM`). Como el `protected_hardlinks` de Linux, solo
+    da otro nombre quien puede leer y escribir el fichero;
+  - renombrar un nombre sobre otro del mismo fichero no hace nada, como dice POSIX.
+- **En el disco** (mejora 7): un fichero con varios nombres es un solo inodo, con su cuenta en
+  `links`, y se escribe una sola vez. El fichero que un commit deja al disco sale de la capa solo
+  si tiene ese único nombre.
+- **En la personalidad**, `link` y `linkat`:
+  - con `AT_EMPTY_PATH` y sin ruta, el fichero del descriptor;
+  - con `/proc/self/fd/N` seguido, el del descriptor N;
+  - los dos nombres en un mismo volumen (`EXDEV` si no, como `rename`);
+  - inotify: `IN_CREATE` para el nombre nuevo, `IN_ATTRIB` para el fichero.
+
+**Cómo se probará** (la propuesta): un modo de `linux-check` con `link`, `linkat` de las tres formas,
+`O_TMPFILE` con nombre después, la cuenta de enlaces en `stat` y borrar uno de los dos nombres, en
+Hélix y en Linux (`ONLY=BOTH PIECE=L2`). Y un commit (mejora 7): el fichero con dos nombres, tras
+reiniciar.
+
+**Al construirlo**: el núcleo y `fs` compilan, y clippy no dice nada del código nuevo. Nada se ha
+arrancado.
 
 ## F2 · Tuberías con nombre (construida el 2026-12-11, antes de fijar su prueba)
 

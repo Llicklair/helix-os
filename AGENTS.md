@@ -672,6 +672,9 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     que pasa por ella es una tubería del núcleo (`fifo.rs`, por inodo). `open` cierra enseguida el
     *handle* de `fs` de una tubería con nombre (`attributes.is_fifo()`). Quien espera al otro lado
     guarda su extremo en `Task::fifo_pending`.
+  - L2, los enlaces duros: un nodo de la capa cuenta sus nombres (`Upper::names`). `fs` lo libera
+    sin nombres ni *handles*, y el commit lo escribe una vez, con `links` igual a sus nombres. La
+    operación `LINK` funciona por ruta o por *handle* (con `position` 1, para `O_TMPFILE`).
   - `MSG_PEEK` en un socket de red va a la pila como `PEEK`/`PEEK_FROM` y deja los bytes donde están:
     el servidor de Wine mira un byte de cada socket que se puede leer, y hasta N18 cada vistazo se
     comía uno (una descarga de `curl.exe` acababa con «~200 bytes missing»).

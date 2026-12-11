@@ -697,8 +697,17 @@ impl Server {
         }
 
         // 3. The files and links of the layer, written whole: all but those kept by the last
-        // commit and unchanged since.
+        // commit and unchanged since. L2: a file with several names is one inode, and says how
+        // many.
+        let mut name_count: BTreeMap<usize, u32> = BTreeMap::new();
         for (_, id) in &live {
+            *name_count.entry(*id).or_default() += 1;
+        }
+        let mut written: BTreeSet<usize> = BTreeSet::new();
+        for (_, id) in &live {
+            if !written.insert(*id) {
+                continue; // another name of one written already
+            }
             let u = self.upper(*id);
             let n = numbers[id];
             if u.kind == Kind::Directory || (!u.dirty && !u.mapped && u.disk == Some(n)) {
@@ -713,7 +722,7 @@ impl Server {
             let mode = (u.mode, u.uid, u.gid);
             let blocks = size.div_ceil(BLOCK);
             let first = take_run(&mut free, blocks).ok_or(error::NO_SPACE)?;
-            put_record(&mut table, n, kind, mode, 1, size, first, blocks, &sha);
+            put_record(&mut table, n, kind, mode, name_count[id], size, first, blocks, &sha);
             contents.push(Content { first, blocks, size, source });
         }
 
@@ -947,7 +956,7 @@ impl Server {
                 }
                 self.upper_mut(id).open = 0;
             }
-            self.upper_mut(id).named = false;
+            self.upper_mut(id).names = 0;
             self.maybe_free(id);
         }
         self.whiteouts.clear();

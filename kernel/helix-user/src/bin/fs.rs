@@ -227,8 +227,8 @@ struct Upper {
     pages: Vec<u64>,
     /// A link's target.
     target: Vec<u8>,
-    /// Whether a name has it, and how many handles.
-    named: bool,
+    /// How many names have it (L2: more than one, hard links), and how many handles.
+    names: u32,
     open: u32,
     /// Mejora 7: the disk inode it came from or was last kept as, whose number it keeps; and
     /// whether it changed since. A node the kernel maps (PAGES) may change at any moment.
@@ -949,7 +949,7 @@ impl Server {
                     mode: kind | (u.mode as u32 & 0o7777),
                     uid: u.uid,
                     gid: u.gid,
-                    links: if u.kind == Kind::Directory { 2 } else { 1 },
+                    links: if u.kind == Kind::Directory { 2 } else { u.names.max(1) },
                     size,
                     mtime: MTIME,
                     mtime_ns: 0,
@@ -968,7 +968,7 @@ impl Server {
             size: 0,
             pages: Vec::new(),
             target: Vec::new(),
-            named: true,
+            names: 1,
             open: 0,
             disk: None,
             dirty: true,
@@ -989,7 +989,7 @@ impl Server {
     /// A node with no name and no handle goes, with its pages.
     fn maybe_free(&mut self, id: usize) {
         let u = self.upper(id);
-        if u.named || u.open > 0 {
+        if u.names > 0 || u.open > 0 {
             return;
         }
         let pages = core::mem::take(&mut self.upper_mut(id).pages);
@@ -1119,7 +1119,7 @@ impl Server {
         let id = self.copy_of(n)?;
         let u = self.upper_mut(id);
         u.disk = Some(n);
-        u.named = true;
+        u.names += 1;
         self.names.insert(path.to_vec(), id);
         Ok(id)
     }
@@ -1133,7 +1133,7 @@ impl Server {
             _ => Kind::File,
         };
         let id = self.new_node(kind, inode.mode);
-        self.upper_mut(id).named = false;
+        self.upper_mut(id).names = 0;
         (self.upper_mut(id).uid, self.upper_mut(id).gid) = (inode.uid, inode.gid);
         let copied = match kind {
             Kind::File => {
@@ -1231,7 +1231,8 @@ impl Server {
     fn remove_name(&mut self, path: &[u8], node: Node) {
         if let Node::Upper(id) = node {
             self.names.remove(path);
-            self.upper_mut(id).named = false;
+            let u = self.upper_mut(id);
+            u.names = u.names.saturating_sub(1);
             self.maybe_free(id);
         }
         // A disk entry there (whether or not the layer had it above): hidden from now on.
@@ -1281,7 +1282,8 @@ impl Server {
     fn let_go_kept(&mut self, id: usize, path: &[u8]) {
         let u = self.upper(id);
         let Some(n) = u.disk else { return };
-        if u.open > 0 || u.dirty || u.mapped || !u.named || u.kind != Kind::File {
+        // L2: only one with this name alone (a file with others stays the layer's).
+        if u.open > 0 || u.dirty || u.mapped || u.names != 1 || u.kind != Kind::File {
             return;
         }
         if self.names.get(path) != Some(&id) || self.whiteouts.contains(path) {
@@ -1294,7 +1296,8 @@ impl Server {
             return;
         }
         self.names.remove(path);
-        self.upper_mut(id).named = false;
+        let u = self.upper_mut(id);
+        u.names = u.names.saturating_sub(1);
     }
 
     /// Writes the entries of the folder open as handle `h`, from where it is, as records that
@@ -1548,7 +1551,7 @@ impl Server {
         self.may_change_in(found.node, None)?; // U1
         let id = self.new_node(Kind::File, (mode & 0o7777) as u16);
         self.own(id, found.node)?;
-        self.upper_mut(id).named = false;
+        self.upper_mut(id).names = 0;
         let node = Node::Upper(id);
         page[..ATTRIBUTES].copy_from_slice(&self.attributes(node)?.encode());
         put_path(page, &at);
@@ -1599,6 +1602,54 @@ impl Server {
             out[i * 8..i * 8 + 8].copy_from_slice(&v.to_le_bytes());
         }
         values.len() * 8
+    }
+
+    /// L2: another name, `to`, for the file at `from` (its last link followed if `follow`) or that
+    /// handle `h` has open (an O_TMPFILE's): a node of the layer (copied up if it was the disk's)
+    /// with one more name. A folder cannot have two (NOT_PERMITTED), as on Linux; and, as Linux's
+    /// protected_hardlinks, only who may read and write the file gives it another.
+    fn link(&mut self, from: Option<&[u8]>, h: Option<u64>, to: &[u8], follow: bool) -> Result<i64, i64> {
+        let (node, source) = match (from, h) {
+            (Some(from), _) => {
+                let found = self.resolve(from, follow)?;
+                (found.node, found.path)
+            }
+            (None, Some(h)) => {
+                let handle = self.handle(h)?;
+                (handle.node, handle.path.clone())
+            }
+            _ => return Err(error::INVALID),
+        };
+        if self.is_dir(node) {
+            return Err(error::NOT_PERMITTED);
+        }
+        self.permits(node, 6).map_err(|_| error::NOT_PERMITTED)?;
+        let (dir, name) = self.parent_of(to)?;
+        if self.child(&dir, &name).is_ok() {
+            return Err(error::EXISTS);
+        }
+        let at = join(&dir.path, &name);
+        self.may_change(&at)?;
+        self.may_change_in(dir.node, None)?; // U1
+        let id = match node {
+            Node::Upper(id) => id,
+            Node::Lower(n) => {
+                let id = self.copy_up(&source, n)?;
+                // The handles that had the disk's file by that name have the layer's now.
+                let mut moved = 0;
+                for open in self.handles.iter_mut().flatten() {
+                    if open.node == Node::Lower(n) && open.path == source {
+                        open.node = Node::Upper(id);
+                        moved += 1;
+                    }
+                }
+                self.upper_mut(id).open += moved;
+                id
+            }
+        };
+        self.names.insert(at, id);
+        self.upper_mut(id).names += 1;
+        Ok(0)
     }
 
     fn symlink(&mut self, target: &[u8], path: &[u8]) -> Result<i64, i64> {
@@ -1654,6 +1705,10 @@ impl Server {
         }
         let is_dir = self.is_dir(node);
         if let Ok((old, _, old_lower)) = self.child(&to_dir, &to_name) {
+            // L2: two names of one file: nothing to do, as POSIX says.
+            if old == node {
+                return Ok(0);
+            }
             match (is_dir, self.is_dir(old)) {
                 (false, true) => return Err(error::IS_DIRECTORY),
                 (true, false) => return Err(error::NOT_DIRECTORY),
@@ -1796,6 +1851,7 @@ impl Server {
             | op::MKSOCK
             | op::RENAME
             | op::SYMLINK
+            | op::LINK
             | op::READLINK
             | op::CHMOD
             | op::CHOWN => r.cred,
@@ -1946,6 +2002,9 @@ impl Server {
             op::SEAL => Ok(self.seal_state(data) as i64),
             op::RENAME => two().and_then(|(from, to)| self.rename(&from, &to)),
             op::SYMLINK => two().and_then(|(target, at)| self.symlink(&target, &at)),
+            // L2: by a handle (position 1), the new name alone; otherwise both paths.
+            op::LINK if r.position == 1 => self.link(None, Some(r.handle), &path, false),
+            op::LINK => two().and_then(|(from, to)| self.link(Some(&from), None, &to, r.length == 1)),
             op::READLINK => self.resolve(&path, false).and_then(|found| {
                 self.may_read(&found.path)?;
                 if !self.is_symlink(found.node) {
@@ -2057,6 +2116,7 @@ impl Server {
                     | op::MKSOCK
                     | op::RENAME
                     | op::SYMLINK
+                    | op::LINK
                     | op::CHMOD
                     | op::PAGES
             )

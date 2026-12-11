@@ -851,6 +851,9 @@ const TIMER_DELETE: u64 = 226;
 // F2: mknod (named pipes, sockets' names, empty files).
 const MKNOD: u64 = 133;
 const MKNODAT: u64 = 259;
+// L2: hard links.
+const LINK: u64 = 86;
+const LINKAT: u64 = 265;
 
 /// Every call the personality answers (published with hito N4.3; hito N7's at the end).
 pub const IMPLEMENTED: &[u64] = &[
@@ -1073,6 +1076,9 @@ pub const IMPLEMENTED: &[u64] = &[
     // F2: mknod.
     MKNOD,
     MKNODAT,
+    // L2: hard links.
+    LINK,
+    LINKAT,
 ];
 
 // Linux's error numbers, returned negated.
@@ -1262,7 +1268,8 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         PWRITE64 | CREAT | TRUNCATE | FTRUNCATE | FSYNC | FDATASYNC | RENAME | MKDIR | RMDIR | UNLINK | SYMLINK
         | CHMOD | FCHMOD | MKDIRAT | UNLINKAT | RENAMEAT | SYMLINKAT | FCHMODAT | UTIMENSAT | RENAMEAT2 | SYNC
         | SYNCFS | MEMFD_CREATE | FALLOCATE | STATX | STATFS | CHOWN | FCHOWN | LCHOWN | FCHOWNAT | SETXATTR
-        | LSETXATTR | GETXATTR | LGETXATTR | LISTXATTR | LLISTXATTR | REMOVEXATTR | LREMOVEXATTR | MKNOD | MKNODAT => {
+        | LSETXATTR | GETXATTR | LGETXATTR | LISTXATTR | LLISTXATTR | REMOVEXATTR | LREMOVEXATTR | MKNOD | MKNODAT
+        | LINK | LINKAT => {
             let step = files(p, id, name, nr, f);
             return finish(p, frame, step);
         }
@@ -3758,6 +3765,8 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
             Some(_) => Step::Done(0), // a pipe, a socket: nothing to keep
             None => Step::Done(-EBADF),
         },
+        LINK => link(p, id, program, (AT_FDCWD as u64, a), (AT_FDCWD as u64, b), 0),
+        LINKAT => link(p, id, program, (a, b), (c, d), f.r8),
         MKNOD => mknod(p, id, program, AT_FDCWD as u64, a, b),
         MKNODAT => mknod(p, id, program, a, b, c),
         SYMLINK => symlink(p, id, program, a, AT_FDCWD as u64, b),
@@ -3860,6 +3869,80 @@ fn both(first: &[u8], second: &[u8]) -> Result<Vec<u8>, i64> {
     out.push(0);
     out.extend_from_slice(second);
     Ok(out)
+}
+
+/// L2: link and linkat: `to` becomes another name of the file at `from`, each (folder's
+/// descriptor, path). Its last link is followed only with AT_SYMLINK_FOLLOW; with AT_EMPTY_PATH
+/// and no path, the file the descriptor has open is the one; and /proc/self/fd/N, followed, is
+/// descriptor N's file (GLib names a file it made with O_TMPFILE so). Both names on one volume
+/// (EXDEV otherwise, as rename).
+fn link(p: &mut Task, id: u64, program: &'static str, from: (u64, u64), to: (u64, u64), flags: u64) -> Step {
+    if flags & !(AT_SYMLINK_FOLLOW | AT_EMPTY_PATH) != 0 {
+        return Step::Done(-EINVAL);
+    }
+    let to_full = match path(to.1).and_then(|name| to_write(p, id, program, to.0, &name)) {
+        Ok(full) => full,
+        Err(e) => return Step::Done(e),
+    };
+    let from_name = match path(from.1) {
+        Ok(name) => name,
+        Err(e) => return Step::Done(e),
+    };
+    let by_fd = if from_name.is_empty() && flags & AT_EMPTY_PATH != 0 {
+        Some(from.0)
+    } else if flags & AT_SYMLINK_FOLLOW != 0 {
+        proc_fd(p, &from_name)
+    } else {
+        None
+    };
+    if from_name.is_empty() && by_fd.is_none() {
+        return Step::Done(-ENOENT);
+    }
+    let (step, source) = match by_fd {
+        Some(fd) => match p.what(fd) {
+            Some(What::Disk { directory: true, .. }) => return Step::Done(-EPERM),
+            Some(What::Disk { handle, path: source, .. }) => {
+                if storage::volume_of(source) != storage::volume_of(&to_full) {
+                    return Step::Done(-EXDEV);
+                }
+                let (handle, source) = (*handle, source.clone());
+                (done(p, id, request(op::LINK, handle, 1, 0), Some(&to_full)), source)
+            }
+            Some(_) => return Step::Done(-ENOENT), // a pipe, a socket: nothing with a name
+            None => return Step::Done(-EBADF),
+        },
+        None => {
+            let from_full = match to_write(p, id, program, from.0, &from_name) {
+                Ok(full) => full,
+                Err(e) => return Step::Done(e),
+            };
+            if storage::volume_of(&from_full) != storage::volume_of(&to_full) {
+                return Step::Done(-EXDEV);
+            }
+            let follow = (flags & AT_SYMLINK_FOLLOW != 0) as u64;
+            match both(&from_full, &to_full) {
+                Ok(both) => (done(p, id, request(op::LINK, 0, 0, follow), Some(&both)), from_full),
+                Err(e) => return Step::Done(e),
+            }
+        }
+    };
+    // I2: IN_CREATE for the new name, IN_ATTRIB (its links) for the file.
+    if matches!(step, Step::Done(0)) && crate::inotify::watched() {
+        crate::inotify::changed(Change::Created { path: &to_full, folder: false });
+        crate::inotify::changed(Change::Attrib { path: &source, folder: false });
+    }
+    step
+}
+
+/// "/proc/self/fd/N" (or the process's own number for "self"): N.
+fn proc_fd(p: &Task, name: &[u8]) -> Option<u64> {
+    let rest = name.strip_prefix(b"/proc/")?;
+    let slash = rest.iter().position(|&c| c == b'/')?;
+    let (who, n) = (&rest[..slash], &rest[slash + 1..]);
+    let n = n.strip_prefix(b"fd/")?;
+    let mine = who == b"self" || core::str::from_utf8(who).ok()?.parse::<u64>().ok()? == p.pid;
+    let n: u64 = core::str::from_utf8(n).ok()?.parse().ok()?;
+    mine.then_some(n)
 }
 
 /// F2: mknod and mknodat: a named pipe (S_IFIFO), a socket's name (S_IFSOCK) or an empty file

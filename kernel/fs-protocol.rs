@@ -193,6 +193,12 @@ pub mod op {
     /// D8: everything written is on the stick and it is marked clean; from then on the server
     /// answers IO to everything. BUSY if something is open, unless `length` is 1.
     pub const UNMOUNT: u8 = 45;
+    /// L2: another name for a file (link, linkat): the slot has its path and the new one, each
+    /// with its ending 0, as RENAME, and with `length` 1 the first's last link is followed
+    /// (AT_SYMLINK_FOLLOW); or, with `position` 1, the new one alone, for the file `handle` has
+    /// open (an O_TMPFILE's). NOT_PERMITTED for a folder, or for who may not read and write it;
+    /// EXISTS if the name is taken.
+    pub const LINK: u8 = 46;
 }
 
 /// One snapshot in SNAPSHOTS's answer (and in the disk's list, docs/helixfs.md).
