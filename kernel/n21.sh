@@ -43,15 +43,15 @@ SIGNER=$(openssl x509 -in "$K/db.crt" -noout -subject -nameopt RFC2253 | sed 's/
 echo puerta-nuria | "$V/v1/helix-install" --image "$IMG" --size $((3 << 30)) --system-image "$V/v1/disk.img" \
   --loader "$V/v1/BOOTX64.EFI" --kernel "$V/v1/kernel.elf" --release 1 --user nuria --full-name "Nuria Vega" \
   --uid 1001 --password-stdin | grep -v "^I1 \(system\|verify\) " || exit 1
-"$OUT/helix-install" --make-update /tmp/n21-unsigned.img --release 2 --kernel "$V/v2/kernel.elf" \
+"$V/v1/helix-install" --make-update /tmp/n21-unsigned.img --release 2 --kernel "$V/v2/kernel.elf" \
   --system-image "$V/v2/disk.img" || exit 1
-"$OUT/helix-install" --make-update /tmp/n21-signed.img --release 2 --kernel "$V/v2/kernel.elf" \
+"$V/v1/helix-install" --make-update /tmp/n21-signed.img --release 2 --kernel "$V/v2/kernel.elf" \
   --system-image "$V/v2/disk.img" --sign "$K/update.key" --update-key "$K/update.pem" || exit 1
-"$OUT/helix-install" --apply-update "$IMG" /tmp/n21-signed.img --update-key "$K/update.pem" --db-cert "$K/db.crt" |
+"$V/v1/helix-install" --apply-update "$IMG" /tmp/n21-signed.img --update-key "$K/update.pem" --db-cert "$K/db.crt" |
   tail -1 | sed "s/^/  [host] /"
 
 check() {
-  "$OUT/helix-install" --check "$IMG" > /tmp/n21-check.txt 2>&1
+  "$V/v1/helix-install" --check "$IMG" > /tmp/n21-check.txt 2>&1
   grep -a "^I1 check: slots\|^I1 check: BAD" /tmp/n21-check.txt | sed "s/^/  [host] /"
 }
 at_of() {

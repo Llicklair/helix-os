@@ -57,7 +57,7 @@ U=/tmp/n20-u
 make_update() { # file kernel [signing key, its public half]
   local file=$1 kernel=$2
   shift 2
-  "$OUT/helix-install" --make-update "$file" --release 2 --kernel "$kernel" --system-image "$V/v2/disk.img" \
+  "$V/v1/helix-install" --make-update "$file" --release 2 --kernel "$kernel" --system-image "$V/v2/disk.img" \
     ${1:+--sign "$1" --update-key "$2"} || exit 1
 }
 # Version 2's kernel without its signature (helix-sign's footer: the ELF's length is its last 4 bytes),
@@ -68,7 +68,7 @@ b = open(sys.argv[1], "rb").read()
 assert b[-16:-8] == b"HXSIGNED", "version 2's kernel is not signed"
 open(sys.argv[2], "wb").write(b[:struct.unpack("<I", b[-4:])[0]])
 PY
-"$OUT/helix-install" --sign-kernel /tmp/v2-elf --key "$K/other-db.key" --cert "$K/other-db.crt" --out /tmp/v2-other.elf || exit 1
+"$V/v1/helix-install" --sign-kernel /tmp/v2-elf --key "$K/other-db.key" --cert "$K/other-db.crt" --out /tmp/v2-other.elf || exit 1
 make_update "${U}1.img" "$V/v2/kernel.elf"
 make_update "${U}2.img" "$V/v2/kernel.elf" "$K/other-update.key" "$K/other-update.pem"
 make_update "${U}3.img" "$V/v2/kernel.elf" "$K/update.key" "$K/update.pem"
@@ -85,7 +85,7 @@ make_update "${U}4.img" /tmp/v2-other.elf "$K/update.key" "$K/update.pem"
 make_update "${U}5.img" "$V/v2/kernel.elf" "$K/update.key" "$K/update.pem"
 
 check() {
-  "$OUT/helix-install" --check "$IMG" > /tmp/n20-check.txt 2>&1
+  "$V/v1/helix-install" --check "$IMG" > /tmp/n20-check.txt 2>&1
   grep -a "^I1 check: [0-9]* sectors\|^I1 check: slot\|^I1 check: BAD" /tmp/n20-check.txt | sed "s/^/  [host] /"
 }
 at_of() { # the first sector and the sectors of slot A or B, as the check says them
@@ -140,7 +140,7 @@ firmware_boot() { # name loader: whether the loader ran, by the serial port
   cp "$2" "$dir/EFI/BOOT/BOOTX64.EFI"
   # shellcheck disable=SC2046
   qemu-system-x86_64 $(machine "fw-$1") -cpu max -m 1024 -no-reboot \
-    -drive "if=none,id=esp,format=raw,file=fat:$dir" -device virtio-blk-pci,drive=esp,disable-legacy=on \
+    -drive "if=none,id=esp,format=raw,readonly=on,file=fat:$dir" -device virtio-blk-pci,drive=esp,disable-legacy=on \
     -display none -vga std -serial "file:$serial" &
   local qemu=$! waited=0
   while [ $waited -lt 300 ]; do
