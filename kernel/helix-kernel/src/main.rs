@@ -20,6 +20,7 @@ mod arch;
 mod bkl;
 mod clock;
 mod cpuinfo;
+mod fifo;
 mod files;
 mod font;
 mod futex;

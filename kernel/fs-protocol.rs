@@ -112,7 +112,8 @@ pub mod op {
     /// The permissions become `position`: the handle's (with no path) or the path's.
     pub const CHMOD: u8 = 21;
     /// A socket's name at the path (bind of an AF_UNIX socket), with `position` as its
-    /// permissions; its attributes, at the slot's start.
+    /// permissions; its attributes, at the slot's start. With `length` 1 (F2), a named pipe's
+    /// (mkfifo) instead.
     pub const MKSOCK: u8 = 22;
     /// The pages of the file the handle has open, `length` of them from page `position`,
     /// made if missing (a mapping past the end gets zeros): where they are in the server, a
@@ -433,6 +434,8 @@ pub const MODE_DIRECTORY: u32 = 0o040000;
 /// Hito N9: a symbolic link, and a socket's name.
 pub const MODE_SYMLINK: u32 = 0o120000;
 pub const MODE_SOCKET: u32 = 0o140000;
+/// F2: a named pipe.
+pub const MODE_FIFO: u32 = 0o010000;
 
 /// What the server says of a file, at the start of the slot.
 #[derive(Clone, Copy, Default)]
@@ -464,6 +467,11 @@ impl Attributes {
 
     pub fn is_socket(&self) -> bool {
         self.mode & 0o170000 == MODE_SOCKET
+    }
+
+    /// F2: a named pipe.
+    pub fn is_fifo(&self) -> bool {
+        self.mode & 0o170000 == MODE_FIFO
     }
 
     /// Of the writable layer, so its pages can change (hito N9); of either volume (V1).
@@ -517,6 +525,8 @@ pub const KIND_DIRECTORY: u8 = 4;
 pub const KIND_FILE: u8 = 8;
 pub const KIND_SYMLINK: u8 = 10;
 pub const KIND_SOCKET: u8 = 12;
+/// F2: a named pipe (DT_FIFO).
+pub const KIND_FIFO: u8 = 1;
 
 pub fn entry_length(name: usize) -> usize {
     (19 + name + 1).next_multiple_of(8)

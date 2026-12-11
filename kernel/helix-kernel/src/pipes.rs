@@ -32,6 +32,26 @@ impl Pipe {
         Pipe { data: VecDeque::new(), readers: 1, writers: 1, waiting: Vec::new(), number }
     }
 
+    /// F2: a named pipe's, with no end open yet (fifo.rs opens them).
+    pub fn unopened(number: u64) -> Self {
+        Pipe { data: VecDeque::new(), readers: 0, writers: 0, waiting: Vec::new(), number }
+    }
+
+    /// F2: one more end open, to read or to write; who waits for the pipe looks again.
+    pub fn open_end(&mut self, reader: bool) {
+        if reader {
+            self.readers += 1;
+        } else {
+            self.writers += 1;
+        }
+        self.changed();
+    }
+
+    /// F2: what is in it goes, as when the last end of a named pipe closes on Linux.
+    pub fn empty_out(&mut self) {
+        self.data.clear();
+    }
+
     fn changed(&mut self) {
         for id in self.waiting.drain(..) {
             sched::wake_task(id);

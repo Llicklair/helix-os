@@ -62,9 +62,9 @@ use core::cell::UnsafeCell;
 
 use helix_user::block::{self, SECTOR, WINDOW_PAGES};
 use helix_user::files::{
-    ATTRIBUTES, Answer, Attributes, DATA_OFFSET, KIND_DIRECTORY, KIND_FILE, KIND_SOCKET, KIND_SYMLINK, LAYER_INODES,
-    LOAN_SIZE, MODE_DIRECTORY, MODE_FILE, MODE_SOCKET, MODE_SYMLINK, NO_FOLLOW, NO_SLOT, REQUEST, Request, SEAL_AT,
-    SLOT_DATA, SLOTS, TO_CONNECT, entry_length, error, loan_at, op, slot_at, start,
+    ATTRIBUTES, Answer, Attributes, DATA_OFFSET, KIND_DIRECTORY, KIND_FIFO, KIND_FILE, KIND_SOCKET, KIND_SYMLINK,
+    LAYER_INODES, LOAN_SIZE, MODE_DIRECTORY, MODE_FIFO, MODE_FILE, MODE_SOCKET, MODE_SYMLINK, NO_FOLLOW, NO_SLOT,
+    REQUEST, Request, SEAL_AT, SLOT_DATA, SLOTS, TO_CONNECT, entry_length, error, loan_at, op, slot_at, start,
 };
 use helix_user::heap::Heap;
 use helix_user::sha256::Sha256;
@@ -211,6 +211,8 @@ enum Kind {
     Directory,
     Symlink,
     Socket,
+    /// F2: a named pipe (mkfifo): what goes through it is the kernel's.
+    Fifo,
 }
 
 /// A node of the writable layer.
@@ -934,12 +936,13 @@ impl Server {
                     Kind::Directory => MODE_DIRECTORY,
                     Kind::Symlink => MODE_SYMLINK,
                     Kind::Socket => MODE_SOCKET,
+                    Kind::Fifo => MODE_FIFO,
                 };
                 let size = match u.kind {
                     Kind::File => u.size,
                     Kind::Symlink => u.target.len() as u64,
                     Kind::Directory => 4096,
-                    Kind::Socket => 0,
+                    Kind::Socket | Kind::Fifo => 0,
                 };
                 Ok(Attributes {
                     inode: LAYER_INODES + id as u64,
@@ -1213,6 +1216,7 @@ impl Server {
                         Kind::Directory => KIND_DIRECTORY,
                         Kind::Symlink => KIND_SYMLINK,
                         Kind::Socket => KIND_SOCKET,
+                        Kind::Fifo => KIND_FIFO,
                     };
                     (LAYER_INODES + id as u64, k)
                 }
@@ -1569,14 +1573,16 @@ impl Server {
         Ok(0)
     }
 
-    fn mksock(&mut self, path: &[u8], mode: u64, page: &mut [u8]) -> Result<i64, i64> {
+    /// A socket's name, or (F2, `fifo`) a named pipe, at `path`.
+    fn mksock(&mut self, path: &[u8], mode: u64, fifo: bool, page: &mut [u8]) -> Result<i64, i64> {
         let (dir, name) = self.parent_of(path)?;
         if self.child(&dir, &name).is_ok() {
             return Err(error::EXISTS);
         }
         self.may_change(&join(&dir.path, &name))?;
         self.may_change_in(dir.node, None)?; // U1
-        let id = self.new_node(Kind::Socket, (mode & 0o7777) as u16);
+        let kind = if fifo { Kind::Fifo } else { Kind::Socket };
+        let id = self.new_node(kind, (mode & 0o7777) as u16);
         self.own(id, dir.node)?;
         self.names.insert(join(&dir.path, &name), id);
         page[..ATTRIBUTES].copy_from_slice(&self.attributes(Node::Upper(id))?.encode());
@@ -1935,7 +1941,7 @@ impl Server {
             }
             op::UNLINK => self.unlink(&path, r.length == 1),
             op::MKDIR => self.mkdir(&path, r.position),
-            op::MKSOCK => self.mksock(&path, r.position, page),
+            op::MKSOCK => self.mksock(&path, r.position, r.length == 1, page),
             op::STATS => Ok(self.stats(data) as i64),
             op::SEAL => Ok(self.seal_state(data) as i64),
             op::RENAME => two().and_then(|(from, to)| self.rename(&from, &to)),

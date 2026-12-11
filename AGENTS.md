@@ -668,6 +668,10 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `(pid, número)`. Se ponen en marcha con `kick`, que lo despierta. Su señal lleva `SI_TIMER`, y
     entonces `Info::pid` es el número del temporizador, `Info::status` sus vencimientos de más y
     `Info::value` su `sigval`. `execve` los borra (`alarms::forget`).
+  - F2, las tuberías con nombre: el nombre es de `fs` (`Kind::Fifo`, con `MKSOCK` y `length` 1) y lo
+    que pasa por ella es una tubería del núcleo (`fifo.rs`, por inodo). `open` cierra enseguida el
+    *handle* de `fs` de una tubería con nombre (`attributes.is_fifo()`). Quien espera al otro lado
+    guarda su extremo en `Task::fifo_pending`.
   - `MSG_PEEK` en un socket de red va a la pila como `PEEK`/`PEEK_FROM` y deja los bytes donde están:
     el servidor de Wine mira un byte de cada socket que se puede leer, y hasta N18 cada vistazo se
     comía uno (una descarga de `curl.exe` acababa con «~200 bytes missing»).

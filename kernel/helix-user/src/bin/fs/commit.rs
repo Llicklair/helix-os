@@ -235,7 +235,7 @@ fn code(kind: Kind) -> u16 {
         Kind::File => FILE,
         Kind::Directory => DIRECTORY,
         Kind::Symlink => SYMLINK,
-        Kind::Socket => 0,
+        Kind::Socket | Kind::Fifo => 0,
     }
 }
 
@@ -574,11 +574,12 @@ impl Server {
         let mut free = self.free.clone();
         let mut table = self.table.clone();
         let old = self.inodes;
-        // What goes to the disk: every name of the layer, but a socket's (and a stray "/").
+        // What goes to the disk: every name of the layer, but a socket's or a named pipe's (F2:
+        // helixfs has no such inodes; they are gone after a restart) and a stray "/".
         let live: Vec<(Vec<u8>, usize)> = self
             .names
             .iter()
-            .filter(|(p, id)| p.as_slice() != b"/" && self.upper(**id).kind != Kind::Socket)
+            .filter(|(p, id)| p.as_slice() != b"/" && !matches!(self.upper(**id).kind, Kind::Socket | Kind::Fifo))
             .map(|(p, &id)| (p.clone(), id))
             .collect();
 
@@ -921,7 +922,7 @@ impl Server {
                 let u = self.upper(id);
                 (u.kind, u.open, u.mapped)
             };
-            if kind == Kind::Socket {
+            if matches!(kind, Kind::Socket | Kind::Fifo) {
                 continue;
             }
             let number = numbers.get(&id).copied();

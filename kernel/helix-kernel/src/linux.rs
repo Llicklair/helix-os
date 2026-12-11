@@ -158,6 +158,8 @@ pub(crate) enum What {
     Inotify(Rc<RefCell<crate::inotify::Inotify>>),
     /// P2: a pidfd, for the process of this number (pidfd.rs).
     Pidfd(u64),
+    /// F2: a named pipe opened to read and write: both ends of its pipe (fifo.rs).
+    Fifo(Rc<RefCell<Pipe>>),
 }
 
 /// Hito N15: what an epoll instance watches. Level-triggered: epoll_wait reports whatever is
@@ -193,6 +195,11 @@ impl Drop for Open {
             }
             What::Reads(pipe) => pipe.borrow_mut().close_reader(),
             What::Writes(pipe) => pipe.borrow_mut().close_writer(),
+            What::Fifo(pipe) => {
+                let mut pipe = pipe.borrow_mut();
+                pipe.close_reader();
+                pipe.close_writer();
+            }
             What::Sound(dir) => crate::sound::close(*dir),
             What::PtyMaster(t) => crate::tty::close_master(t),
             What::PtySlave(t) => crate::tty::close_slave(t),
@@ -361,6 +368,8 @@ pub struct Task {
     pub approved_map: Option<u64>,
     /// C2: this thread's CPU time, in timer ticks: (in ring 3, in the kernel).
     pub thread_cpu: (u64, u64),
+    /// F2: the open of a named pipe it waits in, with its end held (fifo.rs).
+    pub fifo_pending: Option<crate::fifo::Pending>,
 }
 
 impl Deref for Task {
@@ -460,6 +469,7 @@ impl Task {
             thread_name: None,
             approved_map: None,
             thread_cpu: (0, 0),
+            fifo_pending: None,
         }
     }
 
@@ -838,6 +848,9 @@ const TIMER_SETTIME: u64 = 223;
 const TIMER_GETTIME: u64 = 224;
 const TIMER_GETOVERRUN: u64 = 225;
 const TIMER_DELETE: u64 = 226;
+// F2: mknod (named pipes, sockets' names, empty files).
+const MKNOD: u64 = 133;
+const MKNODAT: u64 = 259;
 
 /// Every call the personality answers (published with hito N4.3; hito N7's at the end).
 pub const IMPLEMENTED: &[u64] = &[
@@ -1057,6 +1070,9 @@ pub const IMPLEMENTED: &[u64] = &[
     TIMER_GETTIME,
     TIMER_GETOVERRUN,
     TIMER_DELETE,
+    // F2: mknod.
+    MKNOD,
+    MKNODAT,
 ];
 
 // Linux's error numbers, returned negated.
@@ -1246,7 +1262,7 @@ fn other(p: &mut Task, id: u64, name: &'static str, nr: u64, frame: *mut TrapFra
         PWRITE64 | CREAT | TRUNCATE | FTRUNCATE | FSYNC | FDATASYNC | RENAME | MKDIR | RMDIR | UNLINK | SYMLINK
         | CHMOD | FCHMOD | MKDIRAT | UNLINKAT | RENAMEAT | SYMLINKAT | FCHMODAT | UTIMENSAT | RENAMEAT2 | SYNC
         | SYNCFS | MEMFD_CREATE | FALLOCATE | STATX | STATFS | CHOWN | FCHOWN | LCHOWN | FCHOWNAT | SETXATTR
-        | LSETXATTR | GETXATTR | LGETXATTR | LISTXATTR | LLISTXATTR | REMOVEXATTR | LREMOVEXATTR => {
+        | LSETXATTR | GETXATTR | LGETXATTR | LISTXATTR | LLISTXATTR | REMOVEXATTR | LREMOVEXATTR | MKNOD | MKNODAT => {
             let step = files(p, id, name, nr, f);
             return finish(p, frame, step);
         }
@@ -2154,6 +2170,7 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
         What::Null(access) if access & 3 != 1 => return Step::Done(0),
         What::Input(_)
         | What::Reads(_)
+        | What::Fifo(_)
         | What::Socket(_)
         | What::Counter(_)
         | What::Timer(_)
@@ -2229,7 +2246,7 @@ fn read(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)], at: Option<u64>)
             }
             return step;
         }
-        What::Reads(pipe) => {
+        What::Reads(pipe) | What::Fifo(pipe) => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, true, |_, _, _| {})) {
                 return Step::Done(-EFAULT);
             }
@@ -2621,7 +2638,7 @@ fn write(p: &mut Task, id: u64, fd: u64, buffers: &[(u64, u64)]) -> Step {
                 Err(e) => Step::Done(e),
             }
         }
-        What::Writes(pipe) => {
+        What::Writes(pipe) | What::Fifo(pipe) => {
             if buffers.iter().any(|&(ptr, len)| !copy_user(ptr, len, false, |_, _, _| {})) {
                 return Step::Done(-EFAULT);
             }
@@ -3028,6 +3045,11 @@ fn open_path(p: &mut Task, id: u64, program: &'static str, full: Vec<u8>, folder
     {
         storage::close_handle(handle as u64);
         return Step::Done(-EACCES);
+    }
+    // F2: a named pipe: what goes through it is the kernel's, not the server's.
+    if attributes.is_fifo() {
+        storage::close_handle(handle as u64);
+        return crate::fifo::open(p, id, attributes.inode, flags);
     }
     // I2: IN_CREATE if it made it, and IN_OPEN.
     if crate::inotify::watched() {
@@ -3454,7 +3476,7 @@ fn fstat(p: &mut Task, id: u64, fd: u64, at: u64) -> Step {
         return Step::Done(if copy_to_user(at, &st) { 0 } else { -EFAULT });
     }
     let (inode, mode) = match what {
-        What::Reads(pipe) | What::Writes(pipe) => (pipe.borrow().number, 0o010600u32),
+        What::Reads(pipe) | What::Writes(pipe) | What::Fifo(pipe) => (pipe.borrow().number, 0o010600u32),
         What::Socket(socket) => (socket.borrow().number, 0o140777), // a socket, rwxrwxrwx
         // Hito N13: a file of /proc is r--r--r--, and says it is empty, as Linux's; a folder r-xr-xr-x;
         // an eventfd and a timerfd, rw------- with no kind, as Linux's anonymous inodes.
@@ -3736,6 +3758,8 @@ fn change(p: &mut Task, id: u64, program: &'static str, nr: u64, f: &TrapFrame) 
             Some(_) => Step::Done(0), // a pipe, a socket: nothing to keep
             None => Step::Done(-EBADF),
         },
+        MKNOD => mknod(p, id, program, AT_FDCWD as u64, a, b),
+        MKNODAT => mknod(p, id, program, a, b, c),
         SYMLINK => symlink(p, id, program, a, AT_FDCWD as u64, b),
         SYMLINKAT => symlink(p, id, program, a, b, c),
         RENAME => rename(p, id, program, AT_FDCWD as u64, a, AT_FDCWD as u64, b),
@@ -3801,6 +3825,7 @@ fn on_path(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, re
         let path = full.as_slice();
         crate::inotify::changed(match what {
             op::MKDIR => Change::Created { path, folder: true },
+            op::MKSOCK => Change::Created { path, folder: false },
             op::UNLINK => Change::Deleted { path, folder: length == 1 },
             op::TRUNCATE => Change::Modified { path },
             _ => Change::Attrib { path, folder: false }, // CHMOD, CHOWN
@@ -3835,6 +3860,39 @@ fn both(first: &[u8], second: &[u8]) -> Result<Vec<u8>, i64> {
     out.push(0);
     out.extend_from_slice(second);
     Ok(out)
+}
+
+/// F2: mknod and mknodat: a named pipe (S_IFIFO), a socket's name (S_IFSOCK) or an empty file
+/// (S_IFREG, or no type), with `mode`'s permissions less the umask; a device needs a capability
+/// nobody has (EPERM), and a folder is mkdir's (EPERM, as Linux).
+fn mknod(p: &mut Task, id: u64, program: &'static str, dirfd: u64, at: u64, mode: u64) -> Step {
+    let perms = mode & 0o7777 & !p.umask;
+    match mode & 0o170000 {
+        0o010000 => on_path(p, id, program, dirfd, at, request(op::MKSOCK, 0, perms, 1)),
+        0o140000 => on_path(p, id, program, dirfd, at, request(op::MKSOCK, 0, perms, 0)),
+        0 | 0o100000 => {
+            let full = match path(at).and_then(|name| to_write(p, id, program, dirfd, &name)) {
+                Ok(full) => full,
+                Err(e) => return Step::Done(e),
+            };
+            match ask(p, id, request(op::CREATE, 0, perms, O_CREAT | O_EXCL | 1), Some(&full)) {
+                Ok((handle, slot)) => {
+                    storage::free(slot);
+                    if handle < 0 {
+                        return Step::Done(errno(handle));
+                    }
+                    storage::close_handle(handle as u64);
+                    if crate::inotify::watched() {
+                        crate::inotify::changed(Change::Created { path: &full, folder: false });
+                    }
+                    Step::Done(0)
+                }
+                Err(step) => step,
+            }
+        }
+        0o020000 | 0o060000 | 0o040000 => Step::Done(-EPERM),
+        _ => Step::Done(-EINVAL),
+    }
 }
 
 /// symlink and symlinkat: a link at `at` (from `dirfd`) that points to `target`, as it is.
@@ -3967,7 +4025,7 @@ fn poll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
         }
         let fd = i32::from_le_bytes(pfd[..4].try_into().unwrap());
         match p.what(fd as u64) {
-            Some(What::Reads(pipe) | What::Writes(pipe)) => pipe.borrow_mut().wait(id),
+            Some(What::Reads(pipe) | What::Writes(pipe) | What::Fifo(pipe)) => pipe.borrow_mut().wait(id),
             Some(What::Socket(socket)) => sockets::register_poll(socket, id),
             Some(What::Event(n)) => input::wait(*n, id),
             Some(What::Framebuffer) => crate::consoles::wait(id), // ampliacion.md, B1
@@ -4145,7 +4203,7 @@ fn select_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
             continue;
         }
         match p.what(fd as u64) {
-            Some(What::Reads(pipe) | What::Writes(pipe)) => pipe.borrow_mut().wait(id),
+            Some(What::Reads(pipe) | What::Writes(pipe) | What::Fifo(pipe)) => pipe.borrow_mut().wait(id),
             Some(What::Socket(socket)) => sockets::register_poll(socket, id),
             Some(What::Event(n)) => input::wait(*n, id),
             Some(What::Framebuffer) => crate::consoles::wait(id),
@@ -4213,6 +4271,11 @@ fn fd_revents(p: &Task, fd: i32, events: u16) -> u16 {
         Some(What::Writes(pipe)) => {
             let pipe = pipe.borrow();
             (if pipe.len() < crate::pipes::SIZE { events & 4 } else { 0 }) | if pipe.readers() == 0 { 8 } else { 0 }
+        }
+        // F2: a named pipe opened both ways: it is its own reader and writer.
+        Some(What::Fifo(pipe)) => {
+            let pipe = pipe.borrow();
+            (if pipe.len() > 0 { events & 1 } else { 0 }) | if pipe.len() < crate::pipes::SIZE { events & 4 } else { 0 }
         }
         // ampliacion.md, B1: POLLPRI when its console came to the front or went behind.
         Some(What::Framebuffer) => events & 5 | if crate::consoles::changed(p.pid) { events & 2 } else { 0 },
@@ -4512,7 +4575,7 @@ fn epoll_wait(p: &mut Task, frame: *mut TrapFrame, nr: u64) -> *mut TrapFrame {
     let mut until = until;
     for &(fd, _, _) in &items {
         match p.what(fd) {
-            Some(What::Reads(pipe) | What::Writes(pipe)) => pipe.borrow_mut().wait(id),
+            Some(What::Reads(pipe) | What::Writes(pipe) | What::Fifo(pipe)) => pipe.borrow_mut().wait(id),
             Some(What::Socket(socket)) => sockets::register_poll(socket, id),
             Some(What::Event(n)) => input::wait(*n, id),
             Some(What::Framebuffer) => crate::consoles::wait(id), // ampliacion.md, B1
@@ -4730,6 +4793,7 @@ fn fcntl(p: &mut Task, fd: u64, cmd: u64, arg: u64) -> i64 {
                 What::Socket(_)
                 | What::Framebuffer
                 | What::Pidfd(_)
+                | What::Fifo(_)
                 | What::Counter(_)
                 | What::Random
                 | What::Sound(_)

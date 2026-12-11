@@ -2498,7 +2498,7 @@ diario. Como las anteriores de este día, cada pieza se construye antes de fijar
 | I2 | inotify: los programas se enteran de lo que cambia en los ficheros (GLib, dbus-daemon, WebKit) | construida, su lógica probada en el anfitrión, sin probar en una máquina (2026-12-11) |
 | P2 | pidfd y waitid: esperar a un proceso por un descriptor (GLib, Python) | construida, sin probar en una máquina (2026-12-11) |
 | T2 | Los temporizadores de POSIX (`timer_create` y los suyos) | construida, sin probar en una máquina (2026-12-11) |
-| F2 | Tuberías con nombre (`mkfifo`) | propuesta |
+| F2 | Tuberías con nombre (`mkfifo`) | construida, sin probar en una máquina (2026-12-11) |
 | L2 | Enlaces duros en la capa escribible (`link`, `linkat`) | propuesta |
 | M2 | Memoria compartida de System V (`shmget`; el MIT-SHM de X11) | propuesta |
 | S3 | `sendfile`, `splice` y `copy_file_range` dentro del núcleo | propuesta |
@@ -2556,6 +2556,41 @@ Linux (`kernel/inotify-test.rs`; `check.sh` las corre). Prueban:
 - una memoria USB que se va.
 
 El núcleo y `fs` compilan, y clippy no dice nada del código nuevo. Nada se ha arrancado.
+
+## F2 · Tuberías con nombre (construida el 2026-12-11, antes de fijar su prueba)
+
+`mkfifo` (el de coreutils y el de BusyBox) es `mknod` con `S_IFIFO`, y `mknod` daba `ENOSYS`. Las
+tuberías con nombre las usan los guiones de la terminal y algunos programas para hablar entre sí.
+
+**Diseño**:
+- **El nombre** es del servidor de ficheros. `fs` tiene un nodo nuevo en la capa escribible
+  (`Kind::Fifo`, `MODE_FIFO`, `DT_FIFO` en `getdents`). Se hace con `MKSOCK` y `length` 1, sin
+  contenido, como el nombre de un socket. Tampoco va al disco en un commit: tras reiniciar no
+  está.
+- **`mknod` y `mknodat`**:
+  - hacen una tubería con nombre, el nombre de un socket o un fichero vacío (`S_IFREG`), con los
+    permisos menos la `umask`;
+  - un dispositivo necesita una capacidad que nadie tiene (`EPERM`);
+  - una carpeta es cosa de `mkdir` (`EPERM`, como Linux).
+- **Lo que pasa por ella** es una tubería del núcleo (`pipes.rs`), una por inodo, mientras alguno
+  de sus extremos está abierto (`fifo.rs`). Abrirla es como el `fifo_open` de Linux 6.8:
+  - para leer y escribir, en el acto: un descriptor que es los dos extremos (`What::Fifo`);
+  - para leer, en el acto con `O_NONBLOCK`; si no, cuando la abre quien escribe;
+  - para escribir, cuando la abre quien lee; con `O_NONBLOCK` y sin lector, `ENXIO`.
+- **Quien espera** ya tiene su extremo (Linux lo cuenta así), guardado en su tarea
+  (`Task::fifo_pending`). El otro lado lo ve y sigue, y quien esperaba lo toma al repetir su
+  llamada.
+- **Lo que difiere de Linux**:
+  - una señal que corta la espera suelta ese extremo y da `EINTR`, también con `SA_RESTART`
+    (Linux la repetiría);
+  - cuando no queda ningún extremo abierto, lo que había dentro se pierde, como en Linux.
+
+**Cómo se probará** (la propuesta): un modo de `linux-check` con `mkfifo`, un lector y un escritor
+que se esperan, `O_NONBLOCK` con y sin el otro lado, y `O_RDWR`, en Hélix y en Linux
+(`ONLY=BOTH PIECE=F2`). Además, `mkfifo p; cat p & echo hola > p` en la terminal.
+
+**Al construirlo**: el núcleo y `fs` compilan, y clippy no dice nada del código nuevo. Nada se ha
+arrancado.
 
 ## T2 · Los temporizadores de POSIX (construida el 2026-12-11, antes de fijar su prueba)
 
