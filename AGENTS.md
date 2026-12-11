@@ -916,6 +916,11 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
 - `sha2` necesita `force-soft` para `x86_64-unknown-none` (ya configurado en
   `crates/helix-audit/Cargo.toml`); sin eso, rustc sale con el código 101.
 - Las explicaciones y la salida de la CLI están en inglés como el resto del código.
+- El corrector ortográfico (cSpell) lee `cspell.json`: inglés y español, y las palabras propias del
+  proyecto en `.cspell/helix-words.txt` (Linux, los nombres de Hélix, el español de los comentarios).
+  Una palabra nueva y correcta va ahí (el arreglo rápido «Add to project dictionary»). Para los
+  documentos, que están en español, hace falta la extensión del diccionario español
+  (`.vscode/extensions.json` la recomienda).
 - Los ganchos LSM-BPF son **globales al kernel de WSL2** (lo comparten Docker Desktop y
   las distros). `helix-enforcer` solo actúa sobre los cgroups que recibe; no lo lances
   pasándole el cgroup raíz. Si muere su padre, muere él y se sueltan los enlaces.
