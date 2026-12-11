@@ -10,8 +10,8 @@
 # 2. The host reads the installed disk, with no boot of its own: helix-install --check (the
 #    partitions, the loader and the system's image byte for byte) and i1.py's own code (the GPT and
 #    its CRC32s, the three partitions by their types, the data volume with nuria's home, 0700), with
-#    sgdisk --verify and fsck.fat -n as yardsticks. Its boot partition carries the loader and
-#    system.boot, and no test file.
+#    sgdisk --verify and fsck.fat -n as yardsticks. Its boot partition carries the loader, each
+#    slot's kernel (N19) and system.boot, and no test file.
 # 3. Boot 2: the installed disk alone, with helix.img gone. The login screen comes up with nuria,
 #    she enters with her password, and this first boot learns and keeps what it learned (N14.3).
 #   bash /k/n147.sh                   (N147_TIMEOUT: each boot cut at so many seconds, 5400)
@@ -67,8 +67,9 @@ show "$serial"
   bad "helix-install --check does not find the installed disk good"
 sed "s/^/  [host] /" /tmp/n147-check.txt
 files=$(grep -a "^I1 check: ESP file " /tmp/n147-check.txt | awk '{print $5}' | sort | tr '\n' ' ')
-[ "$files" = "EFI/BOOT/BOOTX64.EFI HELIX/PROGRAMS/system.boot " ] ||
-  bad "N14.7: the installed boot partition has $files, and it should carry the loader and system.boot only"
+# N19: and each slot's kernel (A's, the running system's; B's, empty until an update).
+[ "$files" = "EFI/BOOT/BOOTX64.EFI HELIX/A/KERNEL HELIX/B/KERNEL HELIX/PROGRAMS/system.boot " ] ||
+  bad "N14.7: the installed boot partition has $files, and it should carry the loader, the slots' kernels and system.boot only"
 rm -rf "$PARTS"
 python3 /k/i1.py disk "$TARGET" "$OUT/disk.img" "$LOADER" nuria 1001 "$PARTS" ||
   bad "N14.7: the host does not find the installed disk good"

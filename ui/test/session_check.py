@@ -146,7 +146,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--key-file", required=True)
     ap.add_argument("--timeout", type=float, default=30, help="seconds for each order in a terminal")
-    ap.add_argument("step", choices=("write", "read", "outside", "id", "state"))
+    ap.add_argument("step", choices=("write", "read", "outside", "id", "state", "system"))
     ap.add_argument("args", nargs="*")
     a = ap.parse_args()
     s = Session(a.key_file, a.timeout)
@@ -155,6 +155,12 @@ def main():
         # what the kernel said on its serial port.
         status, got = s.ask("GET", "/state")
         json.dump({"status": status, "state": got}, sys.stdout, ensure_ascii=False)
+        return 0 if status == 200 else 1
+    if a.step == "system":
+        # N19: what «Acerca de este equipo» is told (/system): the release, its slot, and how the last
+        # update went, for the host to compare with what the kernel said.
+        status, got = s.ask("GET", "/system")
+        json.dump({"status": status, "system": got}, sys.stdout, ensure_ascii=False)
         return 0 if status == 200 else 1
     ok = {"write": lambda: write(s), "read": lambda: read(s), "outside": lambda: outside(s, *a.args),
           "id": lambda: ident(s, *a.args)}[a.step]()

@@ -3955,8 +3955,18 @@ Windows con ventana sobre la red (W2 y J1 van aparte); el hardware de verdad.
 | `wget`, los dos a la vez | 2,98 s (21,5 MiB/s) | 4,78 s (13,4 MiB/s) |
 | `curl.exe`, los dos a la vez | 7,04 s (9,1 MiB/s) | 7,79 s (8,2 MiB/s) |
 
-- **Falta**: N18.6 (la tanda de todo lo demás, que es también la W6 de N17) y la tanda medida de
-  N18.7, con el Mac libre.
+- **La tanda de todo lo demás** (2026-12-11, commit `7a31dda`, en el Mac): `bash kernel/run.sh` sale
+  con 0 en 26 minutos, la primera vez entera en el Mac. Los 3 arranques normales pasan; N11, las
+  mejoras 7, 8 y 11, N12 (Q1: las capturas de Hélix y Linux iguales byte a byte; Q2: las 131
+  líneas), N13 (E1, E2, E5 y las 36 líneas iguales a Linux), N15 (6 de 6) y N4 a N10 idénticos a
+  Linux en los 3 arranques, y N10.1 a Windows 10. `ONLY=N16` y `ONLY=N17` pasan todos sus
+  criterios. Con eso se cumplen la W6 de N17 y N18.6, salvo las mejoras 13 y 14, que tienen
+  arranques propios (`kernel/m13.sh`, `ONLY=M14`) fuera de la tanda. Para llegar a ella hubo que
+  arreglar tres cosas del Mac: el Linux de la vara de medir no estaba en el volumen
+  (`kernel/linux-yardstick.sh`); el BusyBox del árbol de N12 y N13 era 644, y su Linux no
+  encontraba un `init` que ejecutar; y el anillo de lo que dice el sistema inmune (N14.6) guardaba
+  cada frase a su medida, y M9.5 veía moverse 16 bytes del montón entre dos vueltas.
+- **Falta**: la tanda medida de N18.7, con el Mac libre.
 
 ## Hito N19 · actualizar sin miedo en el núcleo propio (fijado el 2026-12-11, antes de construirlo)
 

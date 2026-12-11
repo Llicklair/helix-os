@@ -782,6 +782,21 @@ fn check_file(args: &[String]) -> i32 {
             "I1 check: {} sectors; ESP at {} ({} sectors), system at {} ({}), data at {} ({})",
             found.sectors, found.esp.0, found.esp.1, found.system.0, found.system.1, found.data.0, found.data.1
         );
+        // N19: slot B, and the slots' state.
+        println!("I1 check: slot B at {} ({})", found.system_b.0, found.system_b.1);
+        match &found.slots {
+            Some(s) => println!(
+                "I1 check: slots boot {} good {} tries {} versions {} {} last {} from {}",
+                helix_install::slots::letter(s.boot),
+                helix_install::slots::letter(s.good),
+                s.tries,
+                s.versions[0],
+                s.versions[1],
+                s.last,
+                helix_install::slots::letter(s.from)
+            ),
+            None => println!("I1 check: slots none"),
+        }
         for (name, size) in &found.esp_files {
             println!("I1 check: ESP file {name} {size}");
         }
