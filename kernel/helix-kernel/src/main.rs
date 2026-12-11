@@ -45,6 +45,7 @@ mod processes;
 mod procfs;
 mod profiles;
 mod programs;
+mod rescue;
 mod sched;
 mod screen;
 mod seal;
@@ -189,6 +190,10 @@ extern "sysv64" fn _start(info: &'static BootInfo) -> ! {
     slots::set_booted(info.slot); // hito N19: the slot the loader chose
     // Hito N20: whether Secure Boot was on, and whose key signed this kernel.
     slots::set_secure(info.secure == 1, &info.signer[..(info.signer_len as usize).min(info.signer.len())]);
+    // Hito N21: whether the loader started this kernel as the rescue.
+    slots::set_rescue(info.rescue == 1, info.slot_kernels);
+    // Hito N21: the seal after its mark, kept for the rescue to read from this kernel's file.
+    let _ = seal::mark();
     smp::start(info); // mejora 13: the other CPUs start, say so and wait for threads to run
     smp::tell_firmware(); // mejora 14: what the firmware left (x2APIC, the MADT) and what started
     tests::run(info)

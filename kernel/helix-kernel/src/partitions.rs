@@ -47,6 +47,14 @@ static SPARES: Global<Vec<Spare>> = Global::new(Vec::new());
 static LAYOUT: Global<Option<([block::Client; 2], usize, u16)>> = Global::new(None);
 /// N19: whether the LAYOUT has the kernel as the driver's third client (a disk with two slots).
 static KERNEL_CLIENT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// N21: in the rescue, the system's disk, whose driver serves only the kernel (u32::MAX: none).
+static RESCUE_DEVICE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(u32::MAX);
+
+/// N21: the system's disk in the rescue, which no volume took.
+pub fn rescue_device() -> Option<u16> {
+    let device = RESCUE_DEVICE.load(core::sync::atomic::Ordering::Relaxed);
+    (device != u32::MAX).then_some(device as u16)
+}
 
 /// What every probe found so far: (device, probe).
 pub fn probes() -> Vec<(u16, Probe)> {
@@ -195,6 +203,21 @@ fn partitioned(d: Disk, mut p: Probe) -> Result<(), &'static str> {
             }
             _ => kprintln!("HELIX-KERNEL: disk: the driver said there were two slots, but not where: slot A only"),
         }
+    }
+    // N21: the rescue mounts no slot nor the data volume: the driver serves only the kernel, which
+    // reads the state, the slots and their kernels for the rescue (slots.rs, disks.rs).
+    if crate::slots::rescue() {
+        if !KERNEL_CLIENT.load(core::sync::atomic::Ordering::Relaxed) {
+            return Err("the rescue, and the system's disk has no two slots");
+        }
+        RESCUE_DEVICE.store(device as u32, core::sync::atomic::Ordering::Relaxed);
+        without_interrupts(|| unsafe { *LAYOUT.get() = Some(([block::Client::default(); 2], 0, u16::MAX)) });
+        tell(to_driver);
+        let _ = (d, driver);
+        kprintln!(
+            "HELIX-KERNEL: disk: the rescue: no slot and no data volume mounted; the driver serves the kernel only"
+        );
+        return Ok(());
     }
     kprintln!(
         "HELIX-KERNEL: disk: Hélix's partitions, found by their types: the system at sector {}, {} sectors; the data volume {}",

@@ -24,6 +24,10 @@ pub mod helixfs;
 pub mod install;
 pub mod layout;
 pub mod pbkdf2;
+/// N21: what the rescue decides: which slot, which keys, which update.
+pub mod rescue;
+/// N21: a slot checked without starting it: the seal its kernel carries, and its image against it.
+pub mod sealed;
 /// N19: an update's disk, and helix-update's checks and writing.
 pub mod update;
 
@@ -169,20 +173,24 @@ mod gpt_tests {
     }
 }
 
-/// kernel/slots-protocol.rs (N19), which the loader and the kernel include with no tests of their
-/// own: what the loader does with each state, from installing to going back by itself.
+/// kernel/slots-protocol.rs (N19, N20, N21), which the loader and the kernel include with no tests
+/// of their own: what the loader does with each state, from installing to the rescue.
 #[cfg(test)]
 mod slots_tests {
     use crate::slots::{Kernel, NONE, STATE_BYTES, State, TRIES, crc32, last};
 
     fn installed() -> State {
         let k = |first| Kernel { first, sectors: 32 * 1024, bytes: 4_000_000 };
-        State::installed(1, [k(4096), k(4096 + 32 * 1024)])
+        let mut s = State::installed(1, [k(4096), k(4096 + 32 * 1024)]);
+        s.kernels[1].bytes = 0;
+        s
     }
 
     #[test]
     fn it_reads_back_what_it_wrote_and_nothing_else() {
-        let s = installed();
+        let mut s = installed();
+        s.written(1, 2, 4_100_000);
+        s.rescued = 1;
         let b = s.encode();
         assert_eq!(b.len(), STATE_BYTES);
         assert_eq!(State::decode(&b), Some(s));
@@ -191,70 +199,102 @@ mod slots_tests {
         changed[20] ^= 1;
         assert_eq!(State::decode(&changed), None, "a changed byte: no state");
         assert_eq!(State::decode(&[0u8; STATE_BYTES]), None, "an empty sector: no state");
+        let mut old = b;
+        old[..8].copy_from_slice(b"HXSLOTS1");
+        assert_eq!(State::decode(&old), None, "N19's format is not read: the loader reads its own");
+    }
+
+    /// N21: every boot counts, and coming up well gives the tries back.
+    #[test]
+    fn every_boot_counts_and_coming_up_well_gives_the_tries_back() {
+        let mut s = installed();
+        assert_eq!(s.tries, [TRIES, 0]);
+        for left in (0..TRIES).rev() {
+            assert_eq!(s.choose(), Some(0));
+            assert_eq!(s.tries[0], left);
+        }
+        s.came_up_well(0);
+        assert_eq!((s.tries, s.good, s.well[0]), ([TRIES, 0], 0, 1));
+        // Without the kernel saying so, the fourth boot has none left, and B has no version: the rescue.
+        for _ in 0..TRIES {
+            assert_eq!(s.choose(), Some(0));
+        }
+        assert_eq!(s.choose(), None);
+        assert_eq!((s.last, s.from), (last::RESCUE, 0));
     }
 
     #[test]
     fn a_new_version_gets_three_tries_then_the_loader_goes_back() {
         let mut s = installed();
-        assert_eq!(s.choose(), 0, "the installed one, without counting");
-        assert_eq!(s.tries, 0);
+        assert_eq!(s.choose(), Some(0));
+        s.came_up_well(0);
         s.written(1, 3, 4_100_000);
-        assert_eq!((s.boot, s.good, s.tries), (1, 0, TRIES));
+        assert_eq!((s.boot, s.good, s.tries), (1, 0, [TRIES, TRIES]));
         // Three boots of B, none of which comes up well.
         for left in (0..TRIES).rev() {
-            assert_eq!(s.choose(), 1);
-            assert_eq!(s.tries, left);
+            assert_eq!(s.choose(), Some(1));
+            assert_eq!(s.tries[1], left);
         }
-        // The fourth: back to A, and said.
-        assert_eq!(s.choose(), 0);
-        assert_eq!((s.last, s.from, s.versions[1]), (last::ROLLED_BACK, 1, 3));
-        // From then on, A without counting.
-        assert_eq!(s.choose(), 0);
-        assert_eq!(s.tries, 0);
+        // The fourth: back to A, a try of it spent, and said: B never came up well.
+        assert_eq!(s.choose(), Some(0));
+        assert_eq!((s.boot, s.last, s.from, s.versions[1], s.tries[0]), (0, last::ROLLED_BACK, 1, 3, TRIES - 1));
+        assert_eq!(s.last_said(), Some((1, "did not come up well: it used up its tries")));
+        s.came_up_well(0);
+        assert_eq!(s.choose(), Some(0));
     }
 
+    /// N21, M1: the good one that stops booting well also uses up its tries, and the loader goes to
+    /// the other, which says the version came up well before.
     #[test]
-    fn a_version_that_comes_up_well_stays() {
+    fn a_good_slot_that_stops_booting_well_gives_way() {
         let mut s = installed();
+        s.choose();
+        s.came_up_well(0);
         s.written(1, 2, 4_100_000);
-        assert_eq!(s.choose(), 1);
+        assert_eq!(s.choose(), Some(1));
         s.came_up_well(1);
-        assert_eq!((s.boot, s.good, s.tries), (1, 1, 0));
-        for _ in 0..5 {
-            assert_eq!(s.choose(), 1, "no counting once it is the good one");
+        assert_eq!((s.good, s.well, s.tries[1]), (1, [1, 2], TRIES));
+        for _ in 0..TRIES {
+            assert_eq!(s.choose(), Some(1), "a boot of B that does not come up well");
         }
-        // The next update goes into A, and B stays the good one meanwhile.
-        s.written(State::other(1), 3, 4_200_000);
-        assert_eq!((s.boot, s.good), (0, 1));
+        assert_eq!(s.choose(), Some(0), "no fourth try of B");
+        assert_eq!(s.last_said(), Some((1, "came up well before, and no longer does: it used up its tries")));
+        // The next update goes into B, and A stays the good one meanwhile.
+        s.came_up_well(0);
+        s.written(State::other(0), 3, 4_200_000);
+        assert_eq!((s.boot, s.good, s.well[1]), (1, 0, 0));
     }
 
+    /// N20 and N21: a kernel no key of db signed is not started: the slot has no try left, and the
+    /// loader goes to the other one, or, with neither, to the rescue.
     #[test]
-    fn with_no_good_slot_it_boots_what_it_has() {
+    fn a_refused_kernel_gives_way() {
         let mut s = installed();
-        s.good = NONE;
-        s.boot = 1;
-        s.tries = 0;
-        assert_eq!(s.choose(), 1);
-        assert_eq!(s.last, last::NOTHING);
-    }
-    /// N20: with Secure Boot on, a kernel no key of db signed is not started: the loader goes to the
-    /// good slot at once, without spending the tries, and says so.
-    #[test]
-    fn a_refused_kernel_goes_back_to_the_good_one() {
-        let mut s = installed();
+        s.choose();
+        s.came_up_well(0);
         s.written(1, 3, 4_100_000);
-        assert_eq!(s.choose(), 1);
-        assert!(s.refused());
-        assert_eq!((s.boot, s.good, s.tries, s.last, s.from), (0, 0, 0, last::REFUSED, 1));
+        assert_eq!(s.choose(), Some(1));
+        assert_eq!(s.refused(), Some(0));
+        assert_eq!((s.boot, s.tries, s.last, s.from), (0, [TRIES - 1, 0], last::REFUSED, 1));
         assert_eq!(State::decode(&s.encode()), Some(s), "the state says it");
-        assert_eq!(s.choose(), 0, "from then on, the good one");
-        // The good one refused: nothing to go to.
-        let mut good = installed();
-        assert_eq!(good.choose(), 0);
-        assert!(!good.refused());
-        assert_eq!((good.boot, good.last), (0, last::NOTHING));
-        let mut none = installed();
-        none.good = NONE;
-        assert!(!none.refused());
+        // A refused too: nothing left but the rescue.
+        assert_eq!(s.refused(), None);
+        assert_eq!((s.tries, s.last, s.from), ([0, 0], last::RESCUE, 0));
+        assert_eq!(s.choose(), None, "and the rescue again on the next boot");
+    }
+
+    /// N21: the rescue writes a slot as helix-update does, and the version there says so until it
+    /// comes up well.
+    #[test]
+    fn the_rescue_writes_a_slot() {
+        let mut s = installed();
+        s.tries = [0, 0];
+        assert_eq!(s.choose(), None);
+        s.written(1, 2, 4_100_000);
+        s.rescued = 1;
+        assert_eq!(s.choose(), Some(1));
+        assert_eq!(State::decode(&s.encode()).map(|d| d.rescued), Some(1));
+        s.came_up_well(1);
+        assert_eq!((s.rescued, s.good, s.tries[1]), (NONE, 1, TRIES));
     }
 }

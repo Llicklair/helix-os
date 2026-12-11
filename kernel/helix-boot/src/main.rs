@@ -568,61 +568,95 @@ impl Partition {
     }
 }
 
-/// Hito N19: on a disk with two slots, the kernel of the slot the state in sector 2 of this
-/// partition says (kernel/slots-protocol.rs), the state written back first if choosing changed it
-/// (a try spent, or the way back to the good slot); which slot (1 A, 2 B); and whose key signed it.
-/// None with no state there: the kernel helix-boot carries (a medium, or a disk installed before
-/// N19). N20: with Secure Boot on, a kernel `trust` refuses is not started: the loader goes to the
-/// good slot, and says so in the state; with no good slot to go to, it stops there.
-fn slot_kernel(boot: &Loader, image: Handle, trust: &Trust) -> Option<(&'static [u8], u64, Signer)> {
+/// What the loader starts on a disk with two slots.
+enum Start {
+    /// A slot's kernel (its ELF), which slot, and whose key signed it.
+    Slot(&'static [u8], u8, Signer),
+    /// Hito N21: no slot had a try left or a kernel it could start: the kernel inside the loader,
+    /// as the rescue; and what the loader found of each slot's kernel (BootInfo::slot_kernels).
+    Rescue([u64; 2]),
+}
+
+/// Hito N19: on a disk with two slots, what the state in sector 2 of this partition says
+/// (kernel/slots-protocol.rs), the state written back first (N21: every boot spends a try). None
+/// with no state there: the kernel helix-boot carries (a medium, or a disk installed before N21).
+/// N20: with Secure Boot on, a kernel `trust` refuses is not started: the slot has no try left,
+/// and the loader goes to the other one. N21: with neither, the rescue.
+fn slots_start(boot: &Loader, image: Handle, trust: &Trust) -> Option<Start> {
     let partition = Partition::new(boot, image)?;
     let mut state = partition.read_state()?;
-    let before = state;
-    let slot = state.choose();
-    if state != before {
-        partition.write_state(&state);
-        if state.last == slots::last::ROLLED_BACK && before.last != slots::last::ROLLED_BACK {
-            say!(
-                "helix-boot: slots: slot {} (version {}) used up its {} tries: back to slot {} by itself",
-                slots::letter(state.from),
-                state.versions[state.from as usize],
-                slots::TRIES,
-                slots::letter(slot)
-            );
-        }
-    }
-    say!(
-        "helix-boot: slots: booting slot {} (version {}){}",
-        slots::letter(slot),
-        state.versions[slot as usize],
-        if slot != state.good { ", on trial" } else { "" }
-    );
-    let refusal = match trust.check(partition.kernel(boot, slot, state.kernels[slot as usize].bytes)) {
-        Ok((elf, signer)) => return Some((elf, slot as u64 + 1, signer)),
-        Err(why) => why,
-    };
-    say!(
-        "helix-boot: secure boot: the kernel of slot {} (version {}) is refused: {refusal}",
-        slots::letter(slot),
-        state.versions[slot as usize]
-    );
-    if !state.refused() {
-        fail("secure boot: the good slot's kernel is refused, and there is no other to go to");
-    }
+    // What the loader did on this boot is said once: `last` stays in the state until it changes.
+    let mut told = (state.last, state.from);
+    let mut choice = state.choose();
     partition.write_state(&state);
-    let good = state.boot;
-    say!(
-        "helix-boot: slots: back to slot {} (version {}), the good one, by itself",
-        slots::letter(good),
-        state.versions[good as usize]
-    );
-    match trust.check(partition.kernel(boot, good, state.kernels[good as usize].bytes)) {
-        Ok((elf, signer)) => Some((elf, good as u64 + 1, signer)),
-        Err(why) => {
-            say!("helix-boot: secure boot: the kernel of slot {} is refused too: {why}", slots::letter(good));
-            fail("secure boot: no slot has a kernel signed by a key of the firmware's db")
+    loop {
+        if (state.last, state.from) != told {
+            told = (state.last, state.from);
+            match (state.last, choice) {
+                (slots::last::ROLLED_BACK, Some(slot)) => {
+                    say!(
+                        "helix-boot: slots: slot {} (version {}) used up its {} tries: back to slot {} by itself",
+                        slots::letter(state.from),
+                        state.versions[state.from as usize],
+                        slots::TRIES,
+                        slots::letter(slot)
+                    );
+                }
+                _ => {
+                    if let Some((from, said)) = state.last_said() {
+                        say!(
+                            "helix-boot: slots: slot {} (version {}) {said}",
+                            slots::letter(from),
+                            state.versions[from as usize]
+                        );
+                    }
+                }
+            }
+        }
+        let Some(slot) = choice else {
+            say!("helix-boot: slots: no slot has a try left or a kernel to start: the rescue");
+            return Some(Start::Rescue(rescue_checks(boot, &partition, &state, trust)));
+        };
+        say!(
+            "helix-boot: slots: booting slot {} (version {}){}, {} tries left after this one",
+            slots::letter(slot),
+            state.versions[slot as usize],
+            if slot != state.good { ", on trial" } else { "" },
+            state.tries[slot as usize]
+        );
+        match trust.check(partition.kernel(boot, slot, state.kernels[slot as usize].bytes)) {
+            Ok((elf, signer)) => return Some(Start::Slot(elf, slot, signer)),
+            Err(why) => {
+                say!(
+                    "helix-boot: secure boot: the kernel of slot {} (version {}) is refused: {why}",
+                    slots::letter(slot),
+                    state.versions[slot as usize]
+                );
+                choice = state.refused();
+                partition.write_state(&state);
+            }
         }
     }
+}
+
+/// Hito N21, for the rescue to say: each slot's kernel, checked as the loader would start it. 0: not
+/// checked (Secure Boot off, or the slot has no kernel), 1: signed by a key of db, 2: not.
+fn rescue_checks(boot: &Loader, partition: &Partition, state: &slots::State, trust: &Trust) -> [u64; 2] {
+    let mut out = [0u64; 2];
+    if !trust.secure() {
+        return out;
+    }
+    for slot in 0..2u8 {
+        let bytes = state.kernels[slot as usize].bytes;
+        if state.versions[slot as usize] == 0 || bytes == 0 {
+            continue;
+        }
+        out[slot as usize] = match trust.check(partition.kernel(boot, slot, bytes)) {
+            Ok(_) => 1,
+            Err(_) => 2,
+        };
+    }
+    out
 }
 
 /// Reads every file of `\HELIX\PROGRAMS` on the partition helix-boot came from, whole, into
@@ -722,17 +756,19 @@ extern "efiapi" fn efi_main(image: Handle, system: *const SystemTable) -> Status
     say!("helix-boot: kernel of {} bytes inside", KERNEL.len());
     // Hito N20: Secure Boot, and the keys it trusts.
     let trust = Trust::new(&boot, system);
-    // Hito N19: on a disk with two slots, the kernel of the slot the state chooses; N20: signed.
-    let (elf, slot, signer) = match slot_kernel(&boot, image, &trust) {
-        Some((kernel, slot, signer)) => {
+    // Hito N19: on a disk with two slots, the kernel of the slot the state chooses; N20: signed;
+    // N21: or, with no slot to start, the kernel inside as the rescue.
+    let (elf, slot, signer, rescue, slot_kernels) = match slots_start(&boot, image, &trust) {
+        Some(Start::Slot(kernel, slot, signer)) => {
             say!("helix-boot: the slot's kernel, {} bytes", kernel.len());
             if trust.secure() {
                 say!("helix-boot: secure boot: the slot's kernel is signed by {}", signer.text());
             }
-            (kernel, slot, signer)
+            (kernel, slot as u64 + 1, signer, false, [0; 2])
         }
         // The kernel inside: the firmware checked it with the loader.
-        None => (KERNEL, 0, Signer::NOBODY),
+        Some(Start::Rescue(checks)) => (KERNEL, 0, Signer::NOBODY, true, checks),
+        None => (KERNEL, 0, Signer::NOBODY, false, [0; 2]),
     };
 
     // --- The kernel's segments (an ELF64 executable for x86_64 at fixed addresses).
@@ -876,6 +912,8 @@ extern "efiapi" fn efi_main(image: Handle, system: *const SystemTable) -> Status
         secure: trust.secure() as u64,
         signer: signer.name,
         signer_len: signer.len as u64,
+        rescue: rescue as u64,
+        slot_kernels,
     };
     // The kernel's view of the stack and of this information: through PHYSICAL_OFFSET. A
     // function expects its stack 8 bytes off a 16-byte boundary (a return address on it).

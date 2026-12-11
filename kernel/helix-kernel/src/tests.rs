@@ -195,6 +195,12 @@ pub fn run(info: &BootInfo) -> ! {
         crate::tests_i1::run(&mut r, boot);
         verdict(r)
     }
+    // docs/nucleo.md, N21: the rescue, which the loader starts when no slot can boot: not a test,
+    // and before the system boot, whose system.boot its boot partition has too.
+    if crate::slots::rescue() {
+        arch::enable_interrupts();
+        crate::rescue::run();
+    }
     // ampliacion.md, B1: the system boot (system.boot), the one a person uses: not a test.
     if crate::startup::boot() {
         arch::enable_interrupts();

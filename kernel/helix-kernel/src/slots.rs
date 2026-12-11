@@ -17,13 +17,17 @@
 //!   the slot not in use and its kernel through /dev/helix/slot and /dev/helix/slot-kernel, and
 //!   then the state, through /dev/helix/slots.
 //!
+//! - N21, the rescue (rescue.rs): its process reads both slots and their kernels, says which slot
+//!   it writes (`into A|B`), and once the person approved, writes it as helix-update would, as a
+//!   version no older than the newest on the disk, marked as the rescue's.
+//!
 //! The kernel reads no disk format: the state is the kernel's own (slots-protocol.rs), and the
 //! slots' images and kernels are bytes it writes where it was told at installing.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use crate::arch::{Global, without_interrupts};
 use crate::ipc::{self, MESSAGE, Message};
@@ -97,6 +101,65 @@ pub fn secure_signer() -> Option<String> {
     without_interrupts(|| unsafe { (*SECURE.get()).clone() })
 }
 
+/// Hito N21: whether the loader started this kernel as the rescue, and what it found of each slot's
+/// kernel (BootInfo::slot_kernels): set once, at boot.
+static RESCUE: Global<Option<[u64; 2]>> = Global::new(None);
+
+pub fn set_rescue(on: bool, slot_kernels: [u64; 2]) {
+    without_interrupts(|| unsafe { *RESCUE.get() = on.then_some(slot_kernels) });
+    if on {
+        kprintln!("HELIX-KERNEL: slots: no slot had a try left or a kernel the loader could start: the rescue");
+    }
+}
+
+/// Whether this kernel is the rescue.
+pub fn rescue() -> bool {
+    without_interrupts(|| unsafe { (*RESCUE.get()).is_some() })
+}
+
+/// N21: the rescue's process (its pid; 0: none yet), and the slot it writes (NONE until it says).
+static RESCUER: AtomicU64 = AtomicU64::new(0);
+static RESCUE_INTO: AtomicU8 = AtomicU8::new(protocol::NONE);
+
+pub fn set_rescuer(pid: u64) {
+    RESCUER.store(pid, Ordering::Relaxed);
+}
+
+/// Whether process `pid` is the rescue's.
+pub fn rescuer(pid: u64) -> bool {
+    pid != 0 && rescue() && RESCUER.load(Ordering::Relaxed) == pid
+}
+
+/// N21: the rescue's process says which slot it writes, before it asks the person.
+pub fn rescue_into(pid: u64, slot: u8) -> Result<(), &'static str> {
+    if !rescuer(pid) || slot > 1 {
+        return Err("only the rescue says which slot it writes");
+    }
+    RESCUE_INTO.store(slot, Ordering::Relaxed);
+    kprintln!("HELIX-KERNEL: slots: the rescue writes slot {}, if the person approves", letter(slot));
+    Ok(())
+}
+
+/// The slot that is written: the one not in use; in the rescue, the one it said.
+fn target() -> Option<u8> {
+    if rescue() {
+        let slot = RESCUE_INTO.load(Ordering::Relaxed);
+        return (slot <= 1).then_some(slot);
+    }
+    booted().map(State::other)
+}
+
+/// The lines of /dev/helix/slots that say it is the rescue, and how the loader found each kernel.
+fn describe_rescue() -> String {
+    let Some(kernels) = without_interrupts(|| unsafe { *RESCUE.get() }) else { return String::new() };
+    let said = |v: u64| match v {
+        1 => "signed",
+        2 => "refused",
+        _ => "unchecked",
+    };
+    format!("rescue yes\nkernel-a {}\nkernel-b {}\n", said(kernels[0]), said(kernels[1]))
+}
+
 /// The lines of /dev/helix/slots that say how this kernel was checked.
 fn describe_secure() -> String {
     match secure_signer() {
@@ -127,10 +190,14 @@ pub fn present() -> bool {
     without_interrupts(|| unsafe { (*DISK.get()).is_some() })
 }
 
-/// The slot not in use: its part of the disk.
+/// The slot not in use (N21: in the rescue, the one it writes): its part of the disk.
 pub fn free_part() -> Option<(u64, u64)> {
-    let slot = booted()?;
-    without_interrupts(|| unsafe { (*DISK.get()).as_ref().map(|d| d.slots[State::other(slot) as usize]) })
+    part_of(target()?)
+}
+
+/// N21: slot `slot`'s part of the disk: (first sector, sectors).
+pub fn part_of(slot: u8) -> Option<(u64, u64)> {
+    without_interrupts(|| unsafe { (*DISK.get()).as_ref().map(|d| d.slots[slot as usize & 1]) })
 }
 
 /// The kernel's window (its pages), once the driver gave it; empty before.
@@ -277,37 +344,56 @@ fn cached() -> Option<State> {
 /// What the state says, a line each, for /dev/helix/slots (and «Acerca de este equipo»): as the
 /// kernel last read it.
 pub fn describe() -> String {
-    let Some(s) = cached() else { return String::from("slots none\n") + &describe_secure() };
+    let Some(s) = cached() else { return String::from("slots none\n") + &describe_secure() + &describe_rescue() };
+    let booted_slot = booted();
     let mut out = format!(
-        "slots 2\nbooted {}\ngood {}\nboot {}\ntries {}\nversion-a {}\nversion-b {}\n",
-        booted().map_or('-', letter),
+        "slots 2\nbooted {}\ngood {}\nboot {}\ntries {}\ntries-a {}\ntries-b {}\nversion-a {}\nversion-b {}\nwell-a {}\nwell-b {}\n",
+        booted_slot.map_or('-', letter),
         letter(s.good),
         letter(s.boot),
-        s.tries,
+        booted_slot.map_or(0, |b| s.tries[b as usize]),
+        s.tries[0],
+        s.tries[1],
         s.versions[0],
-        s.versions[1]
+        s.versions[1],
+        s.well[0],
+        s.well[1]
     );
-    if s.last == protocol::last::ROLLED_BACK && s.from <= 1 {
-        out += &format!("rolled-back {} {}\n", letter(s.from), s.versions[s.from as usize]);
+    if s.from <= 1 {
+        let (from, version) = (letter(s.from), s.versions[s.from as usize]);
+        // N21: a version that came up well before and no longer does says so (`well`).
+        let before = if s.well[s.from as usize] == version && version != 0 { " well" } else { "" };
+        match s.last {
+            protocol::last::ROLLED_BACK => out += &format!("rolled-back {from} {version}{before}\n"),
+            protocol::last::REFUSED => out += &format!("refused {from} {version}\n"),
+            _ => {}
+        }
     }
-    if s.last == protocol::last::REFUSED && s.from <= 1 {
-        out += &format!("refused {} {}\n", letter(s.from), s.versions[s.from as usize]);
+    // N21: the version that runs, written by the rescue.
+    if booted_slot.is_some_and(|b| s.rescued == b) {
+        out += "rescued yes\n";
     }
     out += &describe_secure();
-    // For helix-update: the slot not in use, and the room it and its kernel have.
-    if let (Some(slot), Some((_, sectors))) = (booted(), free_part()) {
-        let other = State::other(slot);
+    out += &describe_rescue();
+    // N21: each slot's room and its kernel's length, for the rescue to read them.
+    for (i, l) in ['a', 'b'].iter().enumerate() {
+        let part = part_of(i as u8).map_or(0, |p| p.1 * SECTOR);
+        out += &format!("slot-bytes-{l} {part}\nkernel-bytes-{l} {}\n", s.kernels[i].bytes);
+    }
+    // For helix-update: the slot not in use (N21: in the rescue, the one it writes), and the room
+    // it and its kernel have.
+    if let (Some(into), Some((_, sectors))) = (target(), free_part()) {
         out += &format!(
             "into {}\nslot-bytes {}\nkernel-room {}\n",
-            letter(other),
+            letter(into),
             sectors * SECTOR,
-            s.kernels[other as usize].sectors * SECTOR
+            s.kernels[into as usize].sectors * SECTOR
         );
     }
     out
 }
 
-/// At boot, on a disk with slots: which slot and version, and what the loader did.
+/// At boot, on a disk with slots: which slot and version, its tries, and what the loader did.
 pub fn tell() {
     let Some(slot) = booted() else { return };
     let Some(s) = read_state() else {
@@ -315,27 +401,24 @@ pub fn tell() {
         return;
     };
     kprintln!(
-        "HELIX-KERNEL: slots: booted from slot {} (version {}); the good one is {}{}",
+        "HELIX-KERNEL: slots: booted from slot {} (version {}); the good one is {}, {} tries left after this one",
         letter(slot),
         s.versions[slot as usize],
         letter(s.good),
-        if s.good != slot { format!(", {} tries left after this one", s.tries) } else { String::new() }
+        s.tries[slot as usize]
     );
-    if s.last == protocol::last::ROLLED_BACK && s.from <= 1 {
+    if let Some((from, said)) = s.last_said().filter(|&(from, _)| from != slot) {
         kprintln!(
-            "HELIX-KERNEL: slots: version {} (slot {}) did not come up well in {} tries: back on version {} (slot {}) by itself",
-            s.versions[s.from as usize],
-            letter(s.from),
-            protocol::TRIES,
+            "HELIX-KERNEL: slots: version {} (slot {}) {said}: on version {} (slot {}) by itself",
+            s.versions[from as usize],
+            letter(from),
             s.versions[slot as usize],
             letter(slot)
         );
     }
-    if s.last == protocol::last::REFUSED && s.from <= 1 {
+    if s.rescued == slot {
         kprintln!(
-            "HELIX-KERNEL: slots: the kernel of version {} (slot {}) was not signed by a key of the firmware's db: the loader did not start it, and came back to version {} (slot {})",
-            s.versions[s.from as usize],
-            letter(s.from),
+            "HELIX-KERNEL: slots: version {} was written into slot {} by the rescue",
             s.versions[slot as usize],
             letter(slot)
         );
@@ -349,8 +432,8 @@ fn up_well() -> bool {
     SCREEN.iter().all(|n| running(n)) && immune::mode_name(Personality::Linux) == "watching"
 }
 
-/// The system boot, on a slot that is not the good one yet: a kernel thread that marks it good
-/// once it came up well, or restarts the machine (the loader counts the try).
+/// The system boot, on a slot: a kernel thread that marks it good once it came up well (N21: its
+/// tries back, every boot), or restarts the machine (the loader has counted the try).
 pub fn watch_boot() {
     if booted().is_none() || !present() {
         return;
@@ -363,10 +446,6 @@ pub fn watch_boot() {
 extern "sysv64" fn watcher(_: u64) -> ! {
     let slot = booted().unwrap_or(0);
     tell();
-    let state = read_state();
-    if state.is_some_and(|s| s.good == slot) {
-        rest();
-    }
     let start = trap::TICKS.load(Ordering::Relaxed);
     let mut since: Option<u64> = None;
     loop {
@@ -414,33 +493,52 @@ fn rest() -> ! {
 }
 
 /// helix-update wrote version `version` into the slot not in use, its kernel `bytes` long: the
-/// next boot is of it, with its tries.
+/// next boot is of it, with its tries. N21: in the rescue, into the slot it said, as a version no
+/// older than the newest on the disk, and the state says the rescue wrote it.
 pub fn written(version: u64, bytes: u64) -> Result<(), &'static str> {
-    let slot = booted().ok_or("not booted from a slot")?;
+    let into = target().ok_or("no slot to write")?;
     let mut s = read_state().ok_or("the state could not be read")?;
-    let other = State::other(slot);
-    if bytes == 0 || bytes > s.kernels[other as usize].sectors * SECTOR {
+    if bytes == 0 || bytes > s.kernels[into as usize].sectors * SECTOR {
         return Err("the kernel does not fit its room");
     }
-    if version <= s.versions[slot as usize] {
-        return Err("not newer than the version that runs");
+    match booted() {
+        _ if rescue() => {
+            if version < s.versions[0].max(s.versions[1]) {
+                return Err("older than the newest version on the disk");
+            }
+        }
+        Some(slot) if version <= s.versions[slot as usize] => return Err("not newer than the version that runs"),
+        Some(_) => {}
+        None => return Err("not booted from a slot"),
     }
-    s.written(other, version, bytes);
+    s.written(into, version, bytes);
+    if rescue() {
+        s.rescued = into;
+    }
     write_state(&s)?;
     kprintln!(
-        "HELIX-KERNEL: slots: version {version} written into slot {}, with {} tries; slot {} untouched",
-        letter(other),
+        "HELIX-KERNEL: slots: version {version} written into slot {}, with {} tries{}",
+        letter(into),
         protocol::TRIES,
-        letter(slot)
+        if rescue() {
+            String::from(", by the rescue")
+        } else {
+            format!("; slot {} untouched", letter(State::other(into)))
+        }
     );
     Ok(())
 }
 
-/// The room of the slot not in use's kernel: (first disk sector, sectors).
+/// The room of the slot not in use's kernel (N21: in the rescue, the one it writes): (first disk
+/// sector, sectors).
 pub fn free_kernel() -> Option<(u64, u64)> {
-    let slot = booted()?;
+    kernel_of(target()?)
+}
+
+/// N21: the room of slot `slot`'s kernel: (first disk sector, sectors).
+pub fn kernel_of(slot: u8) -> Option<(u64, u64)> {
     let s = cached()?;
     let (esp_first, _) = esp()?;
-    let k = s.kernels[State::other(slot) as usize];
+    let k = s.kernels[slot as usize & 1];
     Some((esp_first + k.first, k.sectors))
 }

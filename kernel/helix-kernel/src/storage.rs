@@ -1269,6 +1269,12 @@ pub fn volume_device(v: usize) -> Option<u16> {
     volume(v).map(|d| d.device)
 }
 
+/// The system's disk: its volume's, or, in the rescue (N21), the one whose driver serves only the
+/// kernel.
+pub fn system_device() -> Option<u16> {
+    volume_device(SYSTEM).or_else(partitions::rescue_device)
+}
+
 fn request(op: u8, handle: u64, position: u64, length: u64) -> Request {
     Request { op, slot: 0, tag: 0, handle, position, length, path: 0, confined: 0, cred: 0 }
 }

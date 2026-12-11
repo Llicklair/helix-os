@@ -238,9 +238,15 @@ def slots():
     if len(refused) == 2:
         update = {"state": "refused", "text": f"La versión {refused[1]} no estaba firmada con tus claves: el equipo no "
                   f"la arrancó y siguió con la {release}. No se ha perdido nada tuyo."}
-    elif len(back) == 2:
+    elif len(back) >= 2 and back[2:] == ["well"]:
+        # N21: a version that came up well before, and no longer does.
+        update = {"state": "rolled-back", "text": f"La versión {back[1]} arrancaba bien, pero dejó de hacerlo en 3 "
+                  f"intentos: el equipo volvió solo a la {release}. No se ha perdido nada tuyo."}
+    elif len(back) >= 2:
         update = {"state": "rolled-back", "text": f"La versión {back[1]} no arrancó bien en 3 intentos: el equipo "
                   f"volvió solo a la {release}. No se ha perdido nada tuyo."}
+    elif said.get("rescued") == "yes":
+        update = {"state": "rescued", "text": f"El rescate escribió la versión {release} en esta ranura."}
     elif said.get("good") != booted:
         update = {"state": "trial", "text": f"La versión {release} se está probando: si no arranca bien, el equipo "
                   "vuelve solo a la anterior."}

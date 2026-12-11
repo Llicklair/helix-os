@@ -175,7 +175,8 @@ pub fn layout_has_kernel(b: &[u8]) -> bool {
 
 /// The clients of a LAYOUT, and how many.
 pub fn read_layout(b: &[u8]) -> Option<([Client; 2], usize)> {
-    if b.len() < 64 || b[0] != kind::LAYOUT || !(1..=2).contains(&b[1]) {
+    // N21: none but the kernel, in the rescue.
+    if b.len() < 64 || b[0] != kind::LAYOUT || b[1] > 2 || (b[1] == 0 && b[4] == 0) {
         return None;
     }
     let mut clients = [Client::default(); 2];

@@ -614,6 +614,18 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     `helix-install --sign-kernel`, `--make-update --sign`): el código de Hélix nunca lee una clave
     privada. La única que hay en el repositorio es la de las pruebas (`helix-sign`, `rsa::testing`,
     con la *feature* `test-signing`), que no es de nadie.
+  - N21, cada arranque cuenta y el rescate. El estado es el segundo formato (`HXSLOTS2`):
+    - Cada ranura tiene sus intentos. El cargador gasta uno por arranque, y `slots::watch_boot` se
+      los devuelve al arrancar bien, en todo arranque desde una ranura.
+    - Sin intentos en ninguna ranura, el cargador arranca su propio núcleo con `BootInfo::rescue`,
+      y `rescue.rs` corre `helix-install --rescue` desde `\HELIX\PROGRAMS` (lo copia el
+      instalador), solo si su SHA-256 es el de `HELIX_RESCUE_SHA256` (`run.sh`).
+    - En el rescate, el driver del disco sirve solo al núcleo (`partitions.rs`, un `LAYOUT` sin
+      más clientes), y `storage::system_device` dice cuál es el disco del sistema aunque no haya
+      volumen.
+    - Lo que decide el rescate (`helix-install/src/rescue.rs`, `sealed.rs`) se prueba en el
+      anfitrión. Cada núcleo lleva su sello detrás de `HELIX-SEAL-MARK1` (`seal.rs`, `SEAL_MARK`):
+      no quites `seal::mark()` de `main`, o el enlazador la tira.
   - `MSG_PEEK` en un socket de red va a la pila como `PEEK`/`PEEK_FROM` y deja los bytes donde están:
     el servidor de Wine mira un byte de cada socket que se puede leer, y hasta N18 cada vistazo se
     comía uno (una descarga de `curl.exe` acababa con «~200 bytes missing»).

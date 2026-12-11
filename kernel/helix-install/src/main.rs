@@ -17,6 +17,7 @@
 //!               (N19's development boots; N20: with those keys, as a system that has them)
 //! helix-install --sign-kernel ELF --key KEY --cert CRT --out FILE   N20: a signed kernel (openssl),
 //!               checked against the certificate
+//! helix-install --rescue                                 N21: the rescue (the kernel runs it)
 //! helix-install --data-volume FILE --blocks N --user NAME --uid N --accounts FOLDER
 //! ```
 //!
@@ -68,6 +69,7 @@ fn main() {
         Some("--make-update") => make_update(&args),
         Some("--apply-update") => apply_update(&args),
         Some("--sign-kernel") => sign_kernel(&args),
+        Some("--rescue") => rescue(),
         Some(n) if n.parse::<usize>().is_ok() => from_terminal(&args),
         _ => {
             eprintln!(
@@ -122,6 +124,7 @@ fn try_update(args: &[String], say: &mut dyn FnMut(&str)) -> Result<Option<u64>,
         into: field("into ").and_then(|v| v.chars().next()).unwrap_or('?'),
         slot_bytes: number("slot-bytes ").ok_or("the slots say no room")?,
         kernel_room: number("kernel-room ").ok_or("the slots say no room for a kernel")?,
+        at_least: false,
     };
     // N20: what this system trusts an update by, read before asking the person anything.
     let keys = keys_from(Some(SYSTEM_UPDATE_KEY), Some(SYSTEM_DB_CERT), false)?;
@@ -161,8 +164,181 @@ fn try_update(args: &[String], say: &mut dyn FnMut(&str)) -> Result<Option<u64>,
 }
 
 /// N20: where the sealed disk has the person's public keys (kernel/sign.sh puts them there).
-const SYSTEM_UPDATE_KEY: &str = "/etc/helix/keys/update.pem";
-const SYSTEM_DB_CERT: &str = "/etc/helix/keys/db.crt";
+const SYSTEM_UPDATE_KEY: &str = helix_install::rescue::UPDATE_KEY;
+const SYSTEM_DB_CERT: &str = helix_install::rescue::DB_CERT;
+
+/// N21: this program, for the boot partition (\HELIX\PROGRAMS\helix-install): the rescue's, which the
+/// kernel runs only if it is the one it was built with (its SHA-256).
+fn rescue_program() -> Result<(String, Vec<u8>), Fail> {
+    let path = std::env::current_exe().map_err(|e| format!("where this program is: {e}"))?;
+    let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(("helix-install".to_string(), bytes))
+}
+
+/// N21: `--rescue`, which the kernel runs when no slot can boot (helix-kernel/src/rescue.rs). It says
+/// what each slot has, finds an update disk that can go in, and once the person approves it, writes
+/// it into a slot as helix-update would: exit 0 then, and the kernel restarts into it. Every line it
+/// writes goes to the screen.
+fn rescue() -> i32 {
+    let mut say = |line: &str| println!("{line}");
+    match try_rescue(&mut say) {
+        Ok(Some(release)) => {
+            say(&format!("rescue: version {release} written: the machine restarts into it"));
+            0
+        }
+        Ok(None) => 1,
+        Err(e) => {
+            say(&format!("rescue: {e}"));
+            1
+        }
+    }
+}
+
+fn try_rescue(say: &mut dyn FnMut(&str)) -> Result<Option<u64>, Fail> {
+    use helix_install::rescue::{self as r, Slot};
+    use helix_install::sealed;
+    let text = fs::read_to_string("/dev/helix/slots").map_err(|e| format!("cannot read the slots: {e}"))?;
+    let field = |name: &str| text.lines().find_map(|l| l.strip_prefix(name).map(|v| v.trim().to_string()));
+    let number = |name: &str| field(name).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    if field("rescue ").as_deref() != Some("yes") {
+        return Err("this is not the rescue: the kernel did not start it".into());
+    }
+    say("rescue: no slot has a try left, or a kernel the loader could start. What each slot has:");
+    let open = |path: &str| File::open(path).map_err(|e| format!("cannot open {path}: {e}"));
+    let mut slots = Vec::new();
+    for (i, l) in ['a', 'b'].into_iter().enumerate() {
+        let letter = helix_install::slots::letter(i as u8);
+        let version = number(&format!("version-{l} "));
+        let signed = match field(&format!("kernel-{l} ")).as_deref() {
+            Some("signed") => Some(true),
+            Some("refused") => Some(false),
+            _ => None,
+        };
+        let mut slot = Slot {
+            letter,
+            version,
+            tries: number(&format!("tries-{l} ")) as u8,
+            well: number(&format!("well-{l} ")),
+            signed,
+            seal: None,
+            verdict: None,
+        };
+        let bytes = number(&format!("kernel-bytes-{l} "));
+        if version > 0 && bytes > 0 {
+            let mut kernel = vec![0u8; bytes.div_ceil(512) as usize * 512];
+            Device(open(&format!("/dev/helix/kernel-{l}"))?).read_at(0, &mut kernel)?;
+            kernel.truncate(bytes as usize);
+            slot.seal = sealed::seal_of_kernel(&kernel);
+            if let Some(Some(seal)) = slot.seal {
+                say(&format!("rescue: reading slot {letter} whole, against the seal its kernel carries..."));
+                let mut image = Device(open(&format!("/dev/helix/slot-{l}"))?);
+                slot.verdict = Some(sealed::check(&mut |at, out| image.read_at(at, out), &seal)?);
+            }
+        }
+        for line in slot.said() {
+            say(&format!("rescue: {line}"));
+        }
+        slots.push(slot);
+    }
+    let slots: [Slot; 2] = slots.try_into().map_err(|_| "two slots")?;
+    // The keys the installed system trusted: from a slot whose seal counts.
+    let mut keys = None;
+    for (i, slot) in slots.iter().enumerate() {
+        let Some(Some(seal)) = slot.seal.filter(|_| slot.trusted()) else { continue };
+        let l = ['a', 'b'][i];
+        let mut image = Device(open(&format!("/dev/helix/slot-{l}"))?);
+        let mut read = |at: u64, out: &mut [u8]| image.read_at(at, out);
+        let update = sealed::read_file(&mut read, &seal, r::UPDATE_KEY)?.ok();
+        let db = sealed::read_file(&mut read, &seal, r::DB_CERT)?.ok();
+        if update.is_some() || db.is_some() || keys.is_none() {
+            keys = Some((update::Keys::from_pem(update.as_deref(), db.as_deref())?, slot.letter));
+        }
+        if update.is_some() {
+            break;
+        }
+    }
+    let secure = slots.iter().any(|s| s.signed.is_some());
+    let keys = match keys {
+        Some((keys, from)) if keys.update.is_some() => {
+            say(&format!("rescue: updates are checked with the person's keys, as slot {from} has them"));
+            keys
+        }
+        _ if secure => {
+            return Err("no slot has the person's keys whole, and Secure Boot is on: no update can be checked".into());
+        }
+        Some((keys, _)) => {
+            say("rescue: this system has no update key: updates are checked by their SHA-256s only");
+            keys
+        }
+        None => update::Keys::default(),
+    };
+    // Where to write, and from which disk.
+    let into = r::target(&slots);
+    let newest = slots[0].version.max(slots[1].version);
+    let disks = fs::read_to_string("/dev/helix/disks").map_err(|e| format!("cannot list the disks: {e}"))?;
+    let mut offer: Option<(usize, u64)> = None;
+    for line in disks.lines() {
+        let mut w = line.split_whitespace();
+        let (Some(n), Some("free")) = (w.next().and_then(|n| n.parse::<usize>().ok()), w.next()) else { continue };
+        let mut head = vec![0u8; update::HEADER];
+        let judged = Device(open(&format!("/dev/helix/disk/{n}"))?)
+            .read_at(0, &mut head)
+            .and_then(|_| r::judge(&head, &keys, newest));
+        match judged {
+            Ok(release) => {
+                say(&format!("rescue: disk {n}: version {release}, which can go into slot {}", slots[into].letter));
+                if offer.is_none_or(|(_, best)| release > best) {
+                    offer = Some((n, release));
+                }
+            }
+            Err(why) => say(&format!("rescue: disk {n}: not an update that can go in: {why}")),
+        }
+    }
+    let Some((n, release)) = offer else {
+        say("rescue: no update disk that can go in: connect one, and restart the machine");
+        return Ok(None);
+    };
+    OpenOptions::new()
+        .write(true)
+        .open("/dev/helix/slots")
+        .and_then(|mut f| f.write_all(format!("into {}\n", slots[into].letter).as_bytes()))
+        .map_err(|e| format!("the kernel did not take the slot to write: {e}"))?;
+    let why = format!("The rescue: version {release} from disk {n}, into slot {}", slots[into].letter);
+    let id = propose_kind("update", n, &why)?;
+    say(&format!(
+        "rescue: to write version {release} into slot {}, approve proposal {id} in the person's console (Ctrl+Alt+H)",
+        slots[into].letter
+    ));
+    match decision(id)? {
+        Decision::Approved => say("rescue: approved"),
+        Decision::Rejected => {
+            say("rescue: the person did not approve it: nothing written");
+            return Ok(None);
+        }
+        Decision::Failed(why) => return Err(format!("the proposal failed: {why}")),
+    }
+    let running = update::Running {
+        release: newest,
+        into: slots[into].letter,
+        slot_bytes: number(&format!("slot-bytes-{} ", ['a', 'b'][into])),
+        kernel_room: helix_install::slots::KERNEL_SECTORS * 512,
+        at_least: true,
+    };
+    let mut disk =
+        Device(File::open(format!("/dev/helix/disk/{n}")).map_err(|e| format!("cannot open disk {n}: {e}"))?);
+    let rw = |path: &str| {
+        OpenOptions::new().read(true).write(true).open(path).map_err(|e| format!("cannot open {path}: {e}"))
+    };
+    let mut slot = SlotDevices {
+        image: rw("/dev/helix/slot")?,
+        kernel: rw("/dev/helix/slot-kernel")?,
+        state: OpenOptions::new()
+            .write(true)
+            .open("/dev/helix/slots")
+            .map_err(|e| format!("cannot open the slots: {e}"))?,
+    };
+    update::apply(&mut disk, &running, &keys, &mut slot, say).map(Some)
+}
 
 /// N20: the keys of these files (update.rs's Keys). A file that is not there is no key, unless
 /// `needed`: a system built without keys has none.
@@ -286,6 +462,7 @@ fn apply_update(args: &[String]) -> i32 {
             into: helix_install::slots::letter(into),
             slot_bytes: parts[into as usize].1 * 512,
             kernel_room: state.kernels[into as usize].sectors * 512,
+            at_least: false,
         };
         let keys = keys_from(opt(args, "--update-key").as_deref(), opt(args, "--db-cert").as_deref(), true)?;
         let mut source = ImageFile(File::open(update_path).map_err(|e| format!("{update_path}: {e}"))?);
@@ -554,7 +731,7 @@ fn prepare_and_install(
         loader: &loader,
         kernel: &kernel,
         release: release(),
-        boot_files: vec![(SYSTEM_BOOT.to_string(), SYSTEM_BOOT_TEXT.to_vec())],
+        boot_files: vec![(SYSTEM_BOOT.to_string(), SYSTEM_BOOT_TEXT.to_vec()), rescue_program()?],
         person: Some(Person { user: user.into(), full_name: full_name.into(), uid, entry, day: today() }),
         random: randomness,
     };
@@ -842,7 +1019,7 @@ fn make_image(args: &[String]) -> Result<(), Fail> {
     let loader = fs::read(need("--loader")?).map_err(|e| format!("the loader: {e}"))?;
     let kernel = fs::read(need("--kernel")?).map_err(|e| format!("the kernel: {e}"))?;
     let release: u64 = need("--release")?.parse().map_err(|_| "--release is a number")?;
-    let mut boot_files = vec![(SYSTEM_BOOT.to_string(), SYSTEM_BOOT_TEXT.to_vec())];
+    let mut boot_files = vec![(SYSTEM_BOOT.to_string(), SYSTEM_BOOT_TEXT.to_vec()), rescue_program()?];
     for (i, a) in args.iter().enumerate() {
         if a == "--boot-file"
             && let Some((name, from)) = args.get(i + 1).and_then(|s| s.split_once('='))
@@ -896,14 +1073,18 @@ fn check_file(args: &[String]) -> i32 {
         println!("I1 check: slot B at {} ({})", found.system_b.0, found.system_b.1);
         match &found.slots {
             Some(s) => println!(
-                "I1 check: slots boot {} good {} tries {} versions {} {} last {} from {}",
+                "I1 check: slots boot {} good {} tries {} {} versions {} {} last {} from {} well {} {} rescued {}",
                 helix_install::slots::letter(s.boot),
                 helix_install::slots::letter(s.good),
-                s.tries,
+                s.tries[0],
+                s.tries[1],
                 s.versions[0],
                 s.versions[1],
                 s.last,
-                helix_install::slots::letter(s.from)
+                helix_install::slots::letter(s.from),
+                s.well[0],
+                s.well[1],
+                helix_install::slots::letter(s.rescued)
             ),
             None => println!("I1 check: slots none"),
         }

@@ -179,6 +179,21 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
+/// N20: whether the header is signed as `keys` ask (nothing, without an update key): what to say
+/// if so, why it is refused if not.
+pub fn check_signature(h: &Header, keys: &Keys) -> Result<&'static str, Fail> {
+    match (&keys.update, &h.signature) {
+        (None, _) => Ok("helix-update: this system has no update key: the update is checked by its SHA-256s only"),
+        (Some(_), None) => Err("refused: the update is not signed: nothing written".into()),
+        (Some(key), Some(s)) if key.verify(&crate::sha256::hash(&s.over), &s.bytes) => {
+            Ok("helix-update: the update is signed with this system's update key")
+        }
+        (Some(_), Some(_)) => {
+            Err("refused: the update's signature is not of this system's update key: nothing written".into())
+        }
+    }
+}
+
 /// N20: whether `kernel` is a signed kernel (helix-sign) whose signature is of one of `keys`.
 pub fn kernel_signed(kernel: &[u8], keys: &[PublicKey]) -> bool {
     helix_sign::kernel::split(kernel).is_some_and(|(elf, signature)| {
@@ -195,6 +210,8 @@ pub struct Running {
     pub into: char,
     pub slot_bytes: u64,
     pub kernel_room: u64,
+    /// N21: the rescue's: the update may be `release` itself (the newest on the disk), not only newer.
+    pub at_least: bool,
 }
 
 /// Where the update goes (on Hélix: /dev/helix/slot, /dev/helix/slot-kernel, /dev/helix/slots).
@@ -240,21 +257,16 @@ pub fn apply(
     disk.read_at(0, &mut head)?;
     let h = Header::decode(&head)?;
     // N20: whose it is, before anything else it says is believed.
-    match (&keys.update, &h.signature) {
-        (None, _) => say("helix-update: this system has no update key: the update is checked by its SHA-256s only"),
-        (Some(_), None) => return Err("refused: the update is not signed: nothing written".into()),
-        (Some(key), Some(s)) if key.verify(&crate::sha256::hash(&s.over), &s.bytes) => {
-            say("helix-update: the update is signed with this system's update key")
-        }
-        (Some(_), Some(_)) => {
-            return Err("refused: the update's signature is not of this system's update key: nothing written".into());
-        }
-    }
-    if h.release <= running.release {
-        return Err(format!(
-            "refused: version {} is not newer than {}, which runs: nothing written",
-            h.release, running.release
-        ));
+    say(check_signature(&h, keys)?);
+    if h.release < running.release || (h.release == running.release && !running.at_least) {
+        return Err(if running.at_least {
+            format!(
+                "refused: version {} is older than {}, the newest on this disk: nothing written",
+                h.release, running.release
+            )
+        } else {
+            format!("refused: version {} is not newer than {}, which runs: nothing written", h.release, running.release)
+        });
     }
     if h.kernel.bytes == 0 || h.kernel.bytes > running.kernel_room {
         return Err(format!("refused: its kernel ({} bytes) does not fit its room: nothing written", h.kernel.bytes));
@@ -367,7 +379,7 @@ mod tests {
     }
 
     fn running() -> Running {
-        Running { release: 1, into: 'B', slot_bytes: 1 << 20, kernel_room: 1 << 16 }
+        Running { release: 1, into: 'B', slot_bytes: 1 << 20, kernel_room: 1 << 16, at_least: false }
     }
 
     fn slot() -> Into {

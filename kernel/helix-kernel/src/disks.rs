@@ -68,6 +68,9 @@ pub enum Target {
     Slot,
     SlotKernel,
     Slots,
+    /// Hito N21: slot A or B whole, and its kernel's room: read by the rescue only.
+    SlotOf(u8),
+    KernelOf(u8),
 }
 
 /// An open raw device (linux.rs, What::Raw): what, whether it was opened to write, and where a
@@ -231,7 +234,16 @@ pub fn ours(path: &[u8]) -> bool {
         || path == b"/dev/helix/slot"
         || path == b"/dev/helix/slot-kernel"
         || path == b"/dev/helix/slots"
+        || RESCUE_PATHS.iter().any(|(p, _)| *p == path)
 }
+
+/// N21: what the rescue reads, each slot and its kernel.
+const RESCUE_PATHS: [(&[u8], Target); 4] = [
+    (b"/dev/helix/slot-a", Target::SlotOf(0)),
+    (b"/dev/helix/slot-b", Target::SlotOf(1)),
+    (b"/dev/helix/kernel-a", Target::KernelOf(0)),
+    (b"/dev/helix/kernel-b", Target::KernelOf(1)),
+];
 
 /// What opening `path` (one of `ours`) is for task `id` of process `p`: the listing (made the
 /// first time, while the process waits), or a raw device, if the person approved this process.
@@ -258,6 +270,7 @@ pub fn open(p: &Task, id: u64, path: &[u8], flags: u64) -> Result<crate::linux::
         b"/dev/helix/slot" => Target::Slot,
         b"/dev/helix/slot-kernel" => Target::SlotKernel,
         b"/dev/helix/slots" => Target::Slots,
+        _ if let Some(&(_, target)) = RESCUE_PATHS.iter().find(|(p, _)| *p == path) => target,
         _ => {
             let n = core::str::from_utf8(&path[b"/dev/helix/disk/".len()..]).ok().and_then(|n| n.parse().ok());
             match n {
@@ -266,6 +279,20 @@ pub fn open(p: &Task, id: u64, path: &[u8], flags: u64) -> Result<crate::linux::
             }
         }
     };
+    // N21: the rescue reads both slots, their kernels and the free disks, and says which slot it
+    // writes (`into A|B`); it writes only once the person approved, as an update (below).
+    if crate::slots::rescuer(p.pid) && updating(p.pid).is_none() {
+        let raw = |writable| Ok(crate::linux::What::Raw(Raw { target, writable, position: Cell::new(0) }));
+        return match target {
+            Target::SlotOf(_) | Target::KernelOf(_) if !writes => raw(false),
+            Target::Disk(n) if !writes && describe(n).is_some_and(|d| d.3) => raw(false),
+            Target::Slots => raw(writes),
+            _ => Err(Step::Done(-EACCES)),
+        };
+    }
+    if matches!(target, Target::SlotOf(_) | Target::KernelOf(_)) {
+        return Err(Step::Done(-EACCES));
+    }
     // N19: the updating process reads its update's disk, and writes the slot not in use.
     if let Some(update) = updating(p.pid) {
         return match target {
@@ -382,7 +409,6 @@ pub fn read(p: &mut Task, id: u64, r: &Raw, buffers: &[(u64, u64)], at: Option<u
 /// write, writev and pwrite64 of disk N: the buffers' bytes, 128 KiB at most, written from its
 /// position; the process waits while the thread writes them.
 pub fn write(p: &mut Task, id: u64, r: &Raw, buffers: &[(u64, u64)], at: Option<u64>) -> Step {
-    let _ = p;
     if !r.writable || !matches!(r.target, Target::Disk(_) | Target::Slot | Target::SlotKernel | Target::Slots) {
         return Step::Done(-EBADF);
     }
@@ -397,6 +423,17 @@ pub fn write(p: &mut Task, id: u64, r: &Raw, buffers: &[(u64, u64)], at: Option<
             return Step::Done(-EFAULT);
         }
         let text = core::str::from_utf8(&text[..n]).unwrap_or("").trim();
+        // N21: `into A|B`, the slot the rescue writes: said to the kernel at once.
+        if let Some(slot) = text.strip_prefix("into ").and_then(|l| match l.trim() {
+            "A" => Some(0),
+            "B" => Some(1),
+            _ => None,
+        }) {
+            return Step::Done(match crate::slots::rescue_into(p.pid, slot) {
+                Ok(()) => length as i64,
+                Err(_) => -EACCES,
+            });
+        }
         let mut w = text.split_whitespace();
         match (w.next(), w.next().and_then(|v| v.parse::<u64>().ok()), w.next().and_then(|v| v.parse::<u64>().ok())) {
             (Some("written"), Some(version), Some(bytes)) => {
@@ -473,6 +510,8 @@ fn bounds(target: Target, kind: Kind, position: u64, length: u64) -> Result<Opti
         Target::Loader | Target::Kernel | Target::Slots => return Err(-EINVAL),
         Target::Slot => (SECTOR, crate::slots::free_part().map(|p| p.1 * SECTOR).ok_or(-EIO)?),
         Target::SlotKernel => (SECTOR, crate::slots::free_kernel().map(|k| k.1 * SECTOR).ok_or(-EIO)?),
+        Target::SlotOf(i) => (SECTOR, crate::slots::part_of(i).map(|p| p.1 * SECTOR).ok_or(-EIO)?),
+        Target::KernelOf(i) => (SECTOR, crate::slots::kernel_of(i).map(|k| k.1 * SECTOR).ok_or(-EIO)?),
     };
     if position % unit != 0 || length % unit != 0 {
         return Err(-EINVAL);
@@ -523,7 +562,9 @@ fn copy_frames(buffers: &[(u64, u64)], frames: &[u64], length: usize, to_user: b
 /// system's image).
 fn window_of(target: Target, each: impl FnOnce(&[u64]) -> bool) -> bool {
     let frames: Vec<u64> = match target {
-        Target::Slot | Target::SlotKernel | Target::Slots => crate::slots::window(),
+        Target::Slot | Target::SlotKernel | Target::Slots | Target::SlotOf(_) | Target::KernelOf(_) => {
+            crate::slots::window()
+        }
         _ => without_interrupts(|| match target {
             Target::Disk(n) => disks().get(n).map(|d| d.window.clone()).unwrap_or_default(),
             _ => unsafe { (*SYSTEM_FRAMES.get()).clone() },
@@ -650,7 +691,7 @@ extern "sysv64" fn worker(_: u64) -> ! {
 fn survey() {
     let probes = storage::probes();
     let mut spares = storage::take_spares();
-    let (system, data) = (storage::volume_device(storage::SYSTEM), storage::volume_device(storage::DATA));
+    let (system, data) = (storage::system_device(), storage::volume_device(storage::DATA));
     let mut list = Vec::new();
     for device in pci::find_all(VIRTIO_VENDOR, VIRTIO_BLOCK) {
         let probe = probes.iter().rev().find(|(d, _)| *d == device).map(|(_, p)| *p);
@@ -824,9 +865,14 @@ fn run(asked: Asked) -> i64 {
         }
         Target::Loader | Target::Kernel => -EINVAL,
         // N19: through the kernel's own window to the system disk's driver (slots.rs).
-        Target::Slot | Target::SlotKernel => {
-            let part =
-                if asked.target == Target::Slot { crate::slots::free_part() } else { crate::slots::free_kernel() };
+        Target::Slot | Target::SlotKernel | Target::SlotOf(_) | Target::KernelOf(_) => {
+            let part = match asked.target {
+                Target::Slot => crate::slots::free_part(),
+                Target::SlotKernel => crate::slots::free_kernel(),
+                Target::SlotOf(i) => crate::slots::part_of(i),
+                Target::KernelOf(i) => crate::slots::kernel_of(i),
+                _ => None,
+            };
             let Some((first, _)) = part else { return -EIO };
             let kind = match asked.kind {
                 Kind::Read => crate::slots::Io::Read,

@@ -355,7 +355,7 @@ mod tests {
         assert_eq!(found.data_inodes, 6);
         // N19: slot A is the good one, with release 1 and its kernel; B is there, empty.
         let state = found.slots.expect("the slots' state");
-        assert_eq!((state.boot, state.good, state.tries, state.versions), (0, 0, 0, [1, 0]));
+        assert_eq!((state.boot, state.good, state.tries, state.versions), (0, 0, [crate::slots::TRIES, 0], [1, 0]));
         assert_eq!(state.kernels[0].bytes, b"\x7fELF the kernel".len() as u64);
         assert_eq!(found.system_b.1, found.system.1);
         let kernel_at = (found.esp.0 + state.kernels[0].first) * 512;

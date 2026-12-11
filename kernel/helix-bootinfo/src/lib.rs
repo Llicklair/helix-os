@@ -104,6 +104,12 @@ pub struct BootInfo {
     /// signed it (its first SIGNER bytes); empty for the loader's own kernel.
     pub signer: [u8; SIGNER],
     pub signer_len: u64,
+    /// Hito N21: 1 if the loader started this kernel (the one inside it) as the rescue: no slot had
+    /// a try left, or a kernel it could start.
+    pub rescue: u64,
+    /// For the rescue: each slot's kernel as the loader checked it. 0 not checked (Secure Boot off,
+    /// or no kernel in the slot), 1 signed by a key of the firmware's db, 2 not.
+    pub slot_kernels: [u64; 2],
 }
 
 /// The room BootInfo has for a signer's name.

@@ -182,6 +182,7 @@ derecho.
 | N18 | **La unificación**: un programa de Linux y uno de Windows, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, en el sistema sellado, y medidos frente a cada sistema original | — |
 | N19 | **Actualizar sin miedo** (el hito J de Hélix Live, en el núcleo propio): dos ranuras del sistema sellado, la versión nueva en la que no está en uso con la aprobación de la persona, y vuelta atrás sola si no arranca bien | — |
 | N20 | **Arranque verificado con las claves de la persona** (el hito K de Hélix Live, en el núcleo propio): el firmware solo arranca el cargador que firmó su clave, el cargador solo el núcleo que firmó, el núcleo solo el sistema de su sello, y una actualización solo se escribe si la firmó ella | — |
+| N21 | **El rescate** (el hito M de Hélix Live, en el núcleo propio): cada arranque cuenta, un núcleo rechazado deja paso a la otra ranura, y con las dos rotas arranca un rescate desde la memoria, que dice qué pasa en cada una y escribe una versión comprobada desde un disco de actualización | — |
 
 Desde el 2026-11-07, a petición de Marcos, se construye primero y las tandas medidas se pasan
 juntas más adelante: drivers, servicios, una API y un servidor MCP, en
@@ -4136,6 +4137,105 @@ En QEMU con OVMF, sin red (la propuesta):
 - **El estado de las ranuras** tiene un valor nuevo en `last`, `REFUSED`, que escribe el cargador.
   `/dev/helix/slots` dice `refused`, `secure` y `signer`.
 - **BootInfo** tiene tres campos más al final: `secure`, `signer` y `signer_len`.
+
+## Hito N21 · el rescate: una ranura rota no deja el equipo atascado (propuesto el 2026-12-11, construido antes de fijarlo)
+
+El hito M de Hélix Live, en el núcleo propio. Como N20, se construyó antes de fijar sus criterios
+(construir primero, integrar después): los de abajo son una propuesta, y ninguno se ha comprobado
+aún en una máquina.
+
+N19 y N20 dejaron tres huecos:
+- **Una ranura que ya arrancó bien no cuenta sus intentos.** Si deja de arrancar bien, por ejemplo
+  con un byte cambiado en su sistema, el núcleo no la marca buena, pero tampoco reinicia: el
+  vigilante de N19 solo miraba las versiones a prueba.
+- **Una ranura buena cuyo núcleo se rechaza** (N20) para el cargador.
+- **Con las dos ranuras rotas no hay a qué volver**, ni con qué arreglarlo sin reinstalar y perder
+  Datos.
+
+**Diseño**:
+- **Cada arranque cuenta.**
+  - Cada ranura tiene sus intentos. El cargador gasta uno en cada arranque de cualquier ranura, y
+    el núcleo se los devuelve todos (3) cuando arranca bien.
+  - Una ranura sin intentos deja paso a la otra, si a esa le quedan.
+  - El estado guarda la versión que arrancó bien en cada ranura, para decir «arrancaba bien y dejó
+    de hacerlo» y no «no arrancó».
+  - El vigilante de N19 mira ahora todos los arranques desde una ranura, no solo los de prueba.
+  - Es el segundo formato del estado (`HXSLOTS2`). El cargador del disco solo lee el suyo, y el
+    cargador no se actualiza: un disco instalado antes de N21 se instala otra vez.
+- **Un núcleo rechazado también deja paso.** El cargador no tiene intentos que gastar en un núcleo
+  sin firma: deja esa ranura sin intentos y va a la otra (`refused`), o al rescate.
+- **El rescate.** Sin ranura que arrancar, el cargador arranca el núcleo que lleva dentro, que su
+  firma cubre, con `BootInfo::rescue`.
+  - Corre desde la memoria y no monta ninguna ranura ni Datos. El driver del disco sirve solo al
+    núcleo (un `LAYOUT` sin más clientes).
+  - El cargador le dice cómo encontró el núcleo de cada ranura: firmado por db, rechazado o sin
+    comprobar.
+  - Lo que mira y lo que hace es del anillo 3: `helix-install --rescue`, que el instalador copia a
+    la partición de arranque. El núcleo lo corre solo si es el que se compiló con él (su SHA-256,
+    `HELIX_RESCUE_SHA256`): el núcleo está firmado, y la partición de arranque no.
+  - Lo que escribe sale en la pantalla y por el puerto serie (`HELIX-RESCUE:`). Hasta que un
+    programa toma la pantalla, el núcleo dibuja ahí sus propias líneas.
+- **Lo que dice de cada ranura**:
+  - su versión y los intentos que le quedan;
+  - si arrancó bien antes;
+  - si el cargador aceptó su núcleo;
+  - si su sistema cuadra con el sello que lleva su núcleo, y qué fichero no cuadra.
+
+  Cada núcleo lleva su sello detrás de una marca (`HELIX-SEAL-MARK1`), para leerlo del fichero sin
+  ejecutarlo. La comprobación lee la ranura entera, como la iría encontrando `fs`
+  (`helix-install/src/sealed.rs`).
+- **Con qué claves comprueba una actualización**: con las de la ranura cuyo núcleo cuenta (firmado,
+  o Secure Boot apagado) y cuya tabla es la de su sello. `/etc/helix/keys`, cada fichero contra su
+  inodo, aunque otro byte de esa ranura haya cambiado: son las claves que confiaba el sistema
+  instalado. Con Secure Boot activo y sin claves enteras en ninguna ranura, no se escribe nada.
+- **Qué escribe y dónde.**
+  - Busca en los discos libres una actualización que pueda entrar: comprobada como en
+    `helix-update` y no más vieja que la versión más nueva del disco.
+  - La escribe en una ranura que no cuadra. Si cuadran las dos, o ninguna, en la de versión más
+    vieja.
+  - Con la aprobación de la persona (la propuesta `update N`, Ctrl+Alt+H, que dice «the rescue,
+    into slot X»), la escribe como `helix-update`: la comprueba entera y le da 3 intentos.
+  - El estado dice que la escribió el rescate (`rescued`), y la versión que arranca lo dice.
+  - Después el núcleo reinicia. Sin actualización, o sin aprobación, no escribe nada y se queda
+    esperando: no reinicia.
+
+En QEMU con OVMF y Secure Boot, sin red (la propuesta):
+
+| # | Criterio |
+|---|---|
+| N21.1 | **Lo que ya arrancó bien también cuenta.** Al arrancar bien, la versión 2 en B vuelve a tener 3 intentos. Con un byte cambiado en un fichero de B, no llega a arrancar bien: el equipo reinicia, y tras tres intentos vuelve solo a la versión 1 en A, que dice que la 2 arrancaba bien y dejó de hacerlo. No hay un cuarto intento de B |
+| N21.2 | **Un núcleo rechazado también deja paso.** Con un byte cambiado en el núcleo de B (la versión 2, que arrancó bien), el cargador lo rechaza y arranca la versión 1 en A, que lo dice. El núcleo de B no llega a correr |
+| N21.3 | **Con las dos ranuras rotas, arranca el rescate, solo.** Con un byte cambiado también en un fichero de A, tras los intentos de A arranca el rescate, sin montar ninguna ranura ni Datos. De cada ranura dice, en la pantalla y en el puerto serie: su versión, que no le quedan intentos, si el cargador aceptó su núcleo y qué fichero no cuadra (el que se cambió). Después espera sin reiniciar |
+| N21.4 | **El rescate arregla desde un disco de actualización.** Rechaza un disco sin firma, y dice por qué. Ofrece la versión 2 y, con la aprobación de la persona, la comprueba entera, la escribe en una ranura que no cuadra, con 3 intentos, y reinicia. La versión 2 arranca bien desde esa ranura y dice que la escribió el rescate. Lo de la persona sigue igual (N19.3) |
+| N21.5 | **Lo demás, igual.** N19 y N20 se siguen cumpliendo con el estado nuevo. Cambia, y se fija aquí, lo que N19.4 llamaba «sin contar»: la ranura buena gasta un intento en cada arranque y los recupera al arrancar bien |
+
+**Lo que N21 no cubre, y se dice**:
+- **Un disco instalado antes de N21**: su cargador no lee el estado nuevo, y arranca el núcleo que
+  lleva dentro, como un medio. Actualizar el propio cargador sigue fuera.
+- **Un rescate que se actualice con el sistema**: el rescate es el núcleo del cargador, el de la
+  instalación.
+- **Discos que se conectan con el rescate ya en marcha**: la lista de discos se hace una vez.
+  Se conecta el disco y se reinicia.
+- **Apagar desde el rescate**: con el botón de la máquina.
+- **El rescate solo con virtio-blk**, como las ranuras (I1): el driver es el único que dice lo
+  que hay en el disco.
+
+**Al construirlo** (2026-12-11):
+- **Lo que decide el rescate es código puro y probado en el anfitrión** (`cargo test -p
+  helix-install`):
+  - el estado nuevo (`slots_tests`);
+  - la comprobación de una imagen sellada y la lectura de un fichero por su ruta (`sealed.rs`,
+    sobre una imagen helixfs hecha en la prueba);
+  - qué ranura escribir y qué disco sirve (`rescue.rs`).
+- **Los dispositivos del rescate** (`disks.rs`) solo los abre su proceso, y solo mientras es el
+  rescate:
+  - `/dev/helix/slot-a`, `slot-b`, `kernel-a` y `kernel-b`, de solo lectura;
+  - los discos libres, de solo lectura;
+  - `into A|B`, escrito en `/dev/helix/slots`, que dice qué ranura escribir.
+
+  Escribir sigue siendo `update N`, con la aprobación de la persona.
+- **La línea `I1 check: slots ...`** dice ahora los intentos de cada ranura, `well` y `rescued`.
+  `n19.sh` y `n19.py` la leían con el formato de antes, y se ajustarán al integrar.
 
 ## Mejora 13 · varios núcleos de la CPU, con un cerrojo grande (fijada el 2026-11-06, antes de escribir el código)
 

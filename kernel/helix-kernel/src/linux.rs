@@ -499,6 +499,11 @@ impl Process {
         self.fds = Vec::new();
     }
 
+    /// N21: what its standard output gathered so far, taken (the rescue shows it as it goes).
+    pub fn take_stdout_so_far(&mut self) -> Vec<u8> {
+        self.sinks.as_ref().map(|(out, _)| core::mem::take(&mut *out.borrow_mut())).unwrap_or_default()
+    }
+
     /// It was freed: what its outputs gathered is taken.
     pub fn take_output(&mut self) {
         if let Some((out, err)) = self.sinks.take() {

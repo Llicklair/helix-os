@@ -212,7 +212,14 @@ pub fn propose(bytes: &[u8], pid: u64, by: &str) -> Result<Vec<u8>, i64> {
         if kind == Kind::Update && crate::slots::free_part().is_none() {
             return Err(-EINVAL);
         }
-        disk_text = if kind == Kind::Update {
+        disk_text = if kind == Kind::Update && crate::slots::rescue() {
+            // N21: the rescue's, into the slot it said.
+            let into = crate::slots::describe().lines().find_map(|l| l.strip_prefix("into ").map(String::from));
+            format!(
+                "disk {target}\nmodel {model}\nsize {bytes} bytes\nthe rescue, into slot {}",
+                into.unwrap_or_default()
+            )
+        } else if kind == Kind::Update {
             format!("disk {target}\nmodel {model}\nsize {bytes} bytes")
         } else {
             format!("disk {target}\nmodel {model}\nsize {bytes} bytes\nhas {found}")

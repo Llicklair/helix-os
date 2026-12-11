@@ -505,6 +505,9 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
 '
 # The kernel, with the disk's seal, and its loader; and both without a seal, for mejora 7's
 # chain, whose disk changes in every boot.
+# docs/nucleo.md, N21: and with the SHA-256 of the helix-install the installer copies to the boot
+# partition, the only one the rescue runs.
+HELIX_RESCUE_SHA256=$(sha256sum < out/helix-install | cut -d" " -f1) \
 HELIX_SEAL=$(cat out/disk.seal) HELIX_USER_DIR="$HERE/target/user/x86_64-unknown-none/release" \
   cargo build -q --release -p helix-kernel --target x86_64-unknown-none ${TRACE:+--features trace}
 HELIX_KERNEL_ELF="$HERE/target/x86_64-unknown-none/release/helix-kernel" \
