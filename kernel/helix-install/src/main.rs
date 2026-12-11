@@ -11,8 +11,12 @@
 //! helix-install --check FILE [--system-image IMAGE] [--loader EFI]
 //! helix-install --update N [--why TEXT]                  (helix-update) N19: update from disk N
 //! helix-install --make-update FILE --release N --kernel ELF --system-image IMAGE   its disk
-//! helix-install --apply-update DISK UPDATE   the same update, onto an installed disk's image on
-//!               the host, into the slot the good one is not (N19's development boots)
+//!               [--sign KEY --update-key PEM]      N20: its header signed (openssl), and checked
+//! helix-install --apply-update DISK UPDATE [--update-key PEM] [--db-cert CRT]   the same update,
+//!               onto an installed disk's image on the host, into the slot the good one is not
+//!               (N19's development boots; N20: with those keys, as a system that has them)
+//! helix-install --sign-kernel ELF --key KEY --cert CRT --out FILE   N20: a signed kernel (openssl),
+//!               checked against the certificate
 //! helix-install --data-volume FILE --blocks N --user NAME --uid N --accounts FOLDER
 //! ```
 //!
@@ -30,6 +34,11 @@
 //! `--seed` too, the same bytes every time. `--check` reads an installed disk with the library's own code.
 //! `--data-volume` writes only a data volume of N blocks, with FOLDER's passwd, group and shadow,
 //! for the host to set beside what kernel/helixfs.py makes of the same.
+//!
+//! N20: `--sign-kernel` and `--make-update --sign` run on the machine that builds Hélix, where the
+//! person's private keys are: openssl signs (`openssl dgst -sha256 -sign`), and Hélix's code only
+//! checks what it made, with the public half. On Hélix, helix-update trusts an update by the keys on
+//! the sealed disk (/etc/helix/keys: update.pem and db.crt, update.rs's Keys).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, Read, Seek, SeekFrom, Write};
@@ -58,6 +67,7 @@ fn main() {
         Some("--update") => update_from(&args),
         Some("--make-update") => make_update(&args),
         Some("--apply-update") => apply_update(&args),
+        Some("--sign-kernel") => sign_kernel(&args),
         Some(n) if n.parse::<usize>().is_ok() => from_terminal(&args),
         _ => {
             eprintln!(
@@ -113,6 +123,8 @@ fn try_update(args: &[String], say: &mut dyn FnMut(&str)) -> Result<Option<u64>,
         slot_bytes: number("slot-bytes ").ok_or("the slots say no room")?,
         kernel_room: number("kernel-room ").ok_or("the slots say no room for a kernel")?,
     };
+    // N20: what this system trusts an update by, read before asking the person anything.
+    let keys = keys_from(Some(SYSTEM_UPDATE_KEY), Some(SYSTEM_DB_CERT), false)?;
     // The disks the kernel knows (it takes the proposal only of a free one it has listed): disk N's
     // line, said.
     let disks = fs::read_to_string("/dev/helix/disks").map_err(|e| format!("cannot list the disks: {e}"))?;
@@ -145,7 +157,83 @@ fn try_update(args: &[String], say: &mut dyn FnMut(&str)) -> Result<Option<u64>,
             .open("/dev/helix/slots")
             .map_err(|e| format!("cannot open the slots: {e}"))?,
     };
-    update::apply(&mut disk, &running, &mut slot, say).map(Some)
+    update::apply(&mut disk, &running, &keys, &mut slot, say).map(Some)
+}
+
+/// N20: where the sealed disk has the person's public keys (kernel/sign.sh puts them there).
+const SYSTEM_UPDATE_KEY: &str = "/etc/helix/keys/update.pem";
+const SYSTEM_DB_CERT: &str = "/etc/helix/keys/db.crt";
+
+/// N20: the keys of these files (update.rs's Keys). A file that is not there is no key, unless
+/// `needed`: a system built without keys has none.
+fn keys_from(update_key: Option<&str>, db_cert: Option<&str>, needed: bool) -> Result<update::Keys, Fail> {
+    let read = |path: Option<&str>| -> Result<Option<Vec<u8>>, Fail> {
+        let Some(path) = path else { return Ok(None) };
+        match fs::read(path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !needed => Ok(None),
+            Err(e) => Err(format!("{path}: {e}")),
+        }
+    };
+    update::Keys::from_pem(read(update_key)?.as_deref(), read(db_cert)?.as_deref())
+}
+
+/// N20, on the machine that builds Hélix: the signature of `data` with the private key in the file
+/// `key` (PKCS #1 v1.5, SHA-256), by openssl: Hélix's own code never reads a private key.
+fn openssl_sign(key: &str, data: &[u8]) -> Result<Vec<u8>, Fail> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("openssl")
+        .args(["dgst", "-sha256", "-sign", key])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("openssl: {e}"))?;
+    // openssl reads all of it before it writes the signature: nothing waits on the other end.
+    child.stdin.take().ok_or("openssl's input")?.write_all(data).map_err(|e| format!("openssl's input: {e}"))?;
+    let out = child.wait_with_output().map_err(|e| format!("openssl: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("openssl did not sign with {key}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(out.stdout)
+}
+
+/// `--sign-kernel ELF --key KEY --cert CRT --out FILE`: the kernel signed with db's private key
+/// (helix-sign's signed kernel), and checked against db's certificate before it is written.
+fn sign_kernel(args: &[String]) -> i32 {
+    let made = (|| -> Result<String, Fail> {
+        let need = |name: &str| opt(args, name).ok_or_else(|| format!("{name} is needed"));
+        let elf_path = args.get(1).ok_or("--sign-kernel ELF")?;
+        let (key, cert, out) = (need("--key")?, need("--cert")?, need("--out")?);
+        let elf = fs::read(elf_path).map_err(|e| format!("{elf_path}: {e}"))?;
+        if helix_sign::kernel::split(&elf).is_some() {
+            return Err(format!("{elf_path} is signed already"));
+        }
+        let signature = openssl_sign(&key, &elf)?;
+        let mut signed = elf.clone();
+        signed.extend_from_slice(&signature);
+        signed.extend_from_slice(&helix_sign::kernel::footer(elf.len(), signature.len()));
+        let keys = keys_from(None, Some(&cert), true)?;
+        if !update::kernel_signed(&signed, &keys.boot) {
+            return Err(format!("the signature with {key} is not of {cert}'s key"));
+        }
+        fs::write(&out, &signed).map_err(|e| format!("{out}: {e}"))?;
+        Ok(format!(
+            "{out}: {} bytes of kernel, its signature ({} bytes), checked against {cert}",
+            elf.len(),
+            signature.len()
+        ))
+    })();
+    match made {
+        Ok(said) => {
+            println!("helix-sign: {said}");
+            0
+        }
+        Err(e) => {
+            println!("helix-sign: {e}");
+            1
+        }
+    }
 }
 
 /// N19: the slot not in use, its kernel's room and the slots' state, as Hélix gives them to the
@@ -199,6 +287,7 @@ fn apply_update(args: &[String]) -> i32 {
             slot_bytes: parts[into as usize].1 * 512,
             kernel_room: state.kernels[into as usize].sectors * 512,
         };
+        let keys = keys_from(opt(args, "--update-key").as_deref(), opt(args, "--db-cert").as_deref(), true)?;
         let mut source = ImageFile(File::open(update_path).map_err(|e| format!("{update_path}: {e}"))?);
         let mut slot = OnImage {
             disk,
@@ -209,7 +298,7 @@ fn apply_update(args: &[String]) -> i32 {
             into,
         };
         let mut say = |line: &str| println!("{line}");
-        update::apply(&mut source, &running, &mut slot, &mut say)
+        update::apply(&mut source, &running, &keys, &mut slot, &mut say)
     })();
     match applied {
         Ok(release) => {
@@ -263,11 +352,20 @@ fn make_update(args: &[String]) -> i32 {
         let release: u64 = need("--release")?.parse().map_err(|_| "--release is a number")?;
         let kernel = fs::read(need("--kernel")?).map_err(|e| format!("the kernel: {e}"))?;
         let image = fs::read(need("--system-image")?).map_err(|e| format!("the image: {e}"))?;
-        let h = update::Header::new(
+        let mut h = update::Header::new(
             release,
             (kernel.len() as u64, helix_install::sha256::hash(&kernel)),
             (image.len() as u64, helix_install::sha256::hash(&image)),
         );
+        // N20: signed with the person's update key, and checked with its public half.
+        if let Some(key) = opt(args, "--sign") {
+            let public = keys_from(Some(&need("--update-key")?), None, true)?.update.ok_or("--update-key")?;
+            let signature = openssl_sign(&key, h.text().as_bytes())?;
+            if !public.verify(&helix_install::sha256::hash(h.text().as_bytes()), &signature) {
+                return Err(format!("the signature with {key} is not of --update-key's"));
+            }
+            h = h.signed(signature);
+        }
         let mut out = File::create(&path).map_err(|e| format!("{path}: {e}"))?;
         let mut write = |at: u64, data: &[u8]| -> Result<(), Fail> {
             out.seek(SeekFrom::Start(at)).and_then(|_| out.write_all(data)).map_err(|e| format!("{path}: {e}"))
@@ -278,9 +376,10 @@ fn make_update(args: &[String]) -> i32 {
         let end = (h.image.offset + h.image.bytes).div_ceil(1 << 20) * (1 << 20);
         out.set_len(end).map_err(|e| format!("{path}: {e}"))?;
         println!(
-            "helix-update: made {path}: version {release}, kernel {} bytes, image {} bytes",
+            "helix-update: made {path}: version {release}, kernel {} bytes, image {} bytes{}",
             kernel.len(),
-            image.len()
+            image.len(),
+            if h.signature.is_some() { ", signed" } else { "" }
         );
         Ok(())
     })();

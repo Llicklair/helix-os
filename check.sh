@@ -57,6 +57,11 @@ step "the Hélix kernel, its UEFI loader and its test programs build, with no pa
   cargo clippy -q -p ndiskpi --all-targets -- -D warnings
   cargo test -q -p ndiskpi 2>&1 | grep -E '^test result|FAILED|panicked' | grep -v ' 0 passed' | sed 's/^/  /'
   cargo test -q -p ndiskpi > /dev/null 2>&1
+  # Hito N20: helix-sign (RSA, DER, PEM, EFI's db, the signed kernel) against openssl's signatures,
+  # on the host, and its lints.
+  cargo clippy -q -p helix-sign --all-targets -- -D warnings
+  cargo test -q -p helix-sign 2>&1 | grep -E '^test result|FAILED|panicked' | grep -v ' 0 passed' | sed 's/^/  /'
+  cargo test -q -p helix-sign > /dev/null 2>&1
 )
 # H1's codec logic and U2's merge of the accounts, which touch no hardware: plain rustc tests.
 mkdir -p target/hda-tests target/accounts-tests

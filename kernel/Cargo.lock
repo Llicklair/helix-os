@@ -11,6 +11,7 @@ name = "helix-boot"
 version = "0.1.0"
 dependencies = [
  "helix-bootinfo",
+ "helix-sign",
 ]
 
 [[package]]
@@ -32,6 +33,9 @@ version = "0.1.0"
 [[package]]
 name = "helix-install"
 version = "0.1.0"
+dependencies = [
+ "helix-sign",
+]
 
 [[package]]
 name = "helix-kernel"
@@ -56,6 +60,10 @@ version = "0.1.0"
 
 [[package]]
 name = "helix-session"
+version = "0.1.0"
+
+[[package]]
+name = "helix-sign"
 version = "0.1.0"
 
 [[package]]

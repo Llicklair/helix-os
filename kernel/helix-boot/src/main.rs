@@ -7,7 +7,12 @@
 //! the files of `\HELIX\PROGRAMS` on its own partition into memory, for the kernel to run
 //! (there is no disk driver yet). It also passes on where ACPI's tables are, and a page below
 //! 1 MiB for the other CPUs to start in (mejora 13). Only the few firmware calls it needs are
-//! declared here, from the UEFI specification: no crates.
+//! declared here, from the UEFI specification: no crates from outside.
+//!
+//! Hito N20: with Secure Boot on, the firmware started this loader only because a key of its db
+//! signed it, and the loader starts a slot's kernel only if one of those keys signed it too
+//! (helix-sign: the signature after the ELF). One that is not is refused, and the loader goes to
+//! the good slot, as when a version uses up its tries.
 #![no_std]
 #![no_main]
 
@@ -16,6 +21,7 @@ use core::fmt::Write;
 use core::ptr;
 
 use helix_bootinfo::{self as bi, BootInfo, File, Framebuffer, MemoryDescriptor, Segment};
+use helix_sign::{efi, kernel as signed};
 
 static KERNEL: &[u8] = include_bytes!(env!("HELIX_KERNEL_ELF"));
 
@@ -25,6 +31,11 @@ static KERNEL: &[u8] = include_bytes!(env!("HELIX_KERNEL_ELF"));
 mod slots {
     include!("../../slots-protocol.rs");
 }
+
+/// Hito N20: the kernel's SHA-256, for its signature (the one ring 3 and the kernel use).
+#[allow(dead_code)]
+#[path = "../../helix-user/src/sha256.rs"]
+mod sha256;
 
 type Handle = *mut c_void;
 type Status = usize;
@@ -45,6 +56,12 @@ const BLOCK_IO: Guid = Guid(0x964e_5b21, 0x6459, 0x11d2, [0x8e, 0x39, 0x00, 0xa0
 // ampliacion.md, E1: ACPI's tables, 2.0 and later, and 1.0 (mejora 13 reads the MADT in them).
 const ACPI_20: Guid = Guid(0x8868_e871, 0xe4f1, 0x11d3, [0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81]);
 const ACPI_10: Guid = Guid(0xeb9d_2d30, 0x2d88, 0x11d3, [0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d]);
+// Hito N20: the firmware's variables: SecureBoot (EFI_GLOBAL_VARIABLE), and the keys it trusts, db.
+const GLOBAL_VARIABLE: Guid = Guid(0x8be4_df61, 0x93ca, 0x11d2, [0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c]);
+const SECURITY_DATABASE: Guid = {
+    let (a, b, c, d) = efi::SECURITY_DATABASE;
+    Guid(a, b, c, d)
+};
 
 #[repr(C)]
 struct TableHeader {
@@ -93,11 +110,15 @@ fn acpi(system: *const SystemTable) -> u64 {
     find(&ACPI_20).or_else(|| find(&ACPI_10)).unwrap_or(0)
 }
 
-/// EFI_RUNTIME_SERVICES: only its first entry, GetTime (hito N13).
+/// EFI_RUNTIME_SERVICES, up to GetVariable: GetTime (hito N13) and GetVariable (hito N20).
 #[repr(C)]
 struct RuntimeServices {
     hdr: TableHeader,
     get_time: unsafe extern "efiapi" fn(*mut Time, *mut c_void) -> Status,
+    _set_time: usize,
+    _wakeup_time: [usize; 2],
+    _virtual_memory: [usize; 2],
+    get_variable: unsafe extern "efiapi" fn(*const u16, *const Guid, *mut u32, *mut usize, *mut u8) -> Status,
 }
 
 /// EFI_TIME.
@@ -361,51 +382,205 @@ const fn utf16<const N: usize>(ascii: &[u8]) -> [u16; N] {
 /// Hito N19: each slot's kernel, on the boot partition.
 const SLOT_KERNELS: [[u16; 16]; 2] = [utf16(b"\\HELIX\\A\\KERNEL"), utf16(b"\\HELIX\\B\\KERNEL")];
 
-/// Hito N19: on a disk with two slots, the kernel of the slot the state in sector 2 of this
-/// partition says (kernel/slots-protocol.rs), the state written back first if choosing changed it
-/// (a try spent, or the way back to the good slot); and which slot (1 A, 2 B). None with no state
-/// there: the kernel helix-boot carries (a medium, or a disk installed before N19).
-fn slot_kernel(boot: &Loader, image: Handle) -> Option<(&'static [u8], u64)> {
-    let bs = boot.bs;
-    let mut loaded: *mut c_void = ptr::null_mut();
-    let mut block: *mut c_void = ptr::null_mut();
-    let device = unsafe {
-        if (bs.handle_protocol)(image, &LOADED_IMAGE, &mut loaded) != SUCCESS {
-            return None;
-        }
-        (*(loaded as *const LoadedImage)).device
-    };
-    if unsafe { (bs.handle_protocol)(device, &BLOCK_IO, &mut block) } != SUCCESS {
+/// Hito N20: a variable of the firmware's, whole, in pages of the loader's; None if it has none.
+fn variable(boot: &Loader, system: *const SystemTable, name: &[u16], vendor: &Guid) -> Option<&'static [u8]> {
+    let rt = unsafe { (*system).runtime_services } as *const RuntimeServices;
+    if rt.is_null() {
         return None;
     }
-    let block = block as *mut BlockIo;
-    let (media_id, block_size, read_only) = unsafe {
-        let media = &*(*block).media;
-        (media.media_id, media.block_size, media.read_only != 0)
-    };
-    if block_size as usize != slots::STATE_BYTES {
+    let get = unsafe { (*rt).get_variable };
+    let mut size = 0usize;
+    if unsafe { get(name.as_ptr(), vendor, ptr::null_mut(), &mut size, ptr::null_mut()) } != BUFFER_TOO_SMALL
+        || size == 0
+    {
         return None;
     }
-    let page = boot.pages(1, LOADER_DATA) as *mut u8;
-    let sector = unsafe {
-        if ((*block).read_blocks)(block, media_id, slots::STATE_SECTOR, slots::STATE_BYTES, page) != SUCCESS {
+    let at = boot.pages((size as u64).div_ceil(PAGE), LOADER_DATA);
+    if unsafe { get(name.as_ptr(), vendor, ptr::null_mut(), &mut size, at as *mut u8) } != SUCCESS {
+        return None;
+    }
+    Some(unsafe { core::slice::from_raw_parts(at as *const u8, size) })
+}
+
+/// Hito N20: what the loader trusts a kernel by. With Secure Boot on, the keys of the firmware's db
+/// (none, if it could not read them: then no slot's kernel starts); with it off, nothing is checked,
+/// as the firmware checked nothing.
+struct Trust {
+    db: Option<&'static [u8]>,
+}
+
+/// Whose key signed the kernel (the common name of its certificate), for BootInfo.
+#[derive(Clone, Copy)]
+struct Signer {
+    name: [u8; bi::SIGNER],
+    len: usize,
+}
+
+impl Signer {
+    const NOBODY: Signer = Signer { name: [0; bi::SIGNER], len: 0 };
+
+    fn of(name: &[u8]) -> Signer {
+        let mut s = Signer::NOBODY;
+        s.len = name.len().min(bi::SIGNER);
+        s.name[..s.len].copy_from_slice(&name[..s.len]);
+        s
+    }
+
+    fn text(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.len]).unwrap_or("?")
+    }
+}
+
+impl Trust {
+    fn new(boot: &Loader, system: *const SystemTable) -> Trust {
+        const SECURE_BOOT: [u16; 11] = utf16(b"SecureBoot");
+        const DB: [u16; 3] = utf16(b"db");
+        let on = variable(boot, system, &SECURE_BOOT, &GLOBAL_VARIABLE).is_some_and(|v| v == [1]);
+        if !on {
+            say!("helix-boot: secure boot: off: no kernel is checked");
+            return Trust { db: None };
+        }
+        let db = variable(boot, system, &DB, &SECURITY_DATABASE).unwrap_or(&[]);
+        let mut keys = 0;
+        efi::keys(db, &mut |key, name| {
+            keys += 1;
+            say!(
+                "helix-boot: secure boot: on: db key {keys}, RSA {} bits, {}",
+                key.bits(),
+                core::str::from_utf8(name).unwrap_or("?")
+            );
+        });
+        if keys == 0 {
+            say!("helix-boot: secure boot: on, but no RSA key in db: no slot's kernel can start");
+        }
+        Trust { db: Some(db) }
+    }
+
+    fn secure(&self) -> bool {
+        self.db.is_some()
+    }
+
+    /// The ELF of the kernel `file` and whose key signed it, if this loader may start it.
+    fn check<'a>(&self, file: &'a [u8]) -> Result<(&'a [u8], Signer), &'static str> {
+        let Some(db) = self.db else {
+            return Ok((signed::split(file).map_or(file, |(elf, _)| elf), Signer::NOBODY));
+        };
+        let (elf, signature) = signed::split(file).ok_or("it carries no signature")?;
+        let (name, _) =
+            efi::signed_by(db, &sha256::hash(elf), signature).ok_or("no key of the firmware's db signed it")?;
+        Ok((elf, Signer::of(name)))
+    }
+}
+
+/// The partition helix-boot came from, as blocks (the slots' state) and as files (their kernels).
+struct Partition {
+    device: Handle,
+    block: *mut BlockIo,
+    media_id: u32,
+    read_only: bool,
+    /// A page for the state's sector.
+    page: *mut u8,
+}
+
+impl Partition {
+    fn new(boot: &Loader, image: Handle) -> Option<Partition> {
+        let bs = boot.bs;
+        let mut loaded: *mut c_void = ptr::null_mut();
+        let mut block: *mut c_void = ptr::null_mut();
+        let device = unsafe {
+            if (bs.handle_protocol)(image, &LOADED_IMAGE, &mut loaded) != SUCCESS {
+                return None;
+            }
+            (*(loaded as *const LoadedImage)).device
+        };
+        if unsafe { (bs.handle_protocol)(device, &BLOCK_IO, &mut block) } != SUCCESS {
             return None;
         }
-        core::slice::from_raw_parts_mut(page, slots::STATE_BYTES)
-    };
-    let mut state = slots::State::decode(sector)?;
-    let before = state;
-    let slot = state.choose();
-    if state != before {
-        sector.copy_from_slice(&state.encode());
-        let written = !read_only
+        let block = block as *mut BlockIo;
+        let (media_id, block_size, read_only) = unsafe {
+            let media = &*(*block).media;
+            (media.media_id, media.block_size, media.read_only != 0)
+        };
+        if block_size as usize != slots::STATE_BYTES {
+            return None;
+        }
+        let page = boot.pages(1, LOADER_DATA) as *mut u8;
+        Some(Partition { device, block, media_id, read_only, page })
+    }
+
+    fn sector(&self) -> &'static mut [u8] {
+        unsafe { core::slice::from_raw_parts_mut(self.page, slots::STATE_BYTES) }
+    }
+
+    /// The slots' state, if the partition has one.
+    fn read_state(&self) -> Option<slots::State> {
+        let read = unsafe {
+            ((*self.block).read_blocks)(self.block, self.media_id, slots::STATE_SECTOR, slots::STATE_BYTES, self.page)
+        };
+        if read != SUCCESS {
+            return None;
+        }
+        slots::State::decode(self.sector())
+    }
+
+    fn write_state(&self, state: &slots::State) {
+        self.sector().copy_from_slice(&state.encode());
+        let (block, id) = (self.block, self.media_id);
+        let written = !self.read_only
             && unsafe {
-                ((*block).write_blocks)(block, media_id, slots::STATE_SECTOR, slots::STATE_BYTES, page) == SUCCESS
+                ((*block).write_blocks)(block, id, slots::STATE_SECTOR, slots::STATE_BYTES, self.page) == SUCCESS
                     && ((*block).flush_blocks)(block) == SUCCESS
             };
         if !written {
             say!("helix-boot: slots: the state could not be written back");
         }
+    }
+
+    /// The kernel file of `slot`, the first `length` bytes (the installer made it in one run; its
+    /// length is the state's).
+    fn kernel(&self, boot: &Loader, slot: u8, length: u64) -> &'static [u8] {
+        let bs = boot.bs;
+        let mut fs: *mut c_void = ptr::null_mut();
+        let mut volume: *mut FileHandle = ptr::null_mut();
+        let mut file: *mut FileHandle = ptr::null_mut();
+        unsafe {
+            if (bs.handle_protocol)(self.device, &SIMPLE_FILE_SYSTEM, &mut fs) != SUCCESS
+                || ((*(fs as *mut FileSystem)).open_volume)(fs as *mut FileSystem, &mut volume) != SUCCESS
+                || ((*volume).open)(volume, &mut file, SLOT_KERNELS[slot as usize].as_ptr(), READ_ONLY, 0) != SUCCESS
+            {
+                fail("the slot's kernel is not on the boot partition");
+            }
+        }
+        let at = boot.pages(length.div_ceil(PAGE).max(1), LOADER_DATA);
+        let mut done = 0;
+        while done < length {
+            let mut n = (length - done) as usize;
+            if unsafe { ((*file).read)(file, &mut n, (at + done) as *mut u8) } != SUCCESS || n == 0 {
+                fail("the slot's kernel could not be read whole");
+            }
+            done += n as u64;
+        }
+        unsafe {
+            ((*file).close)(file);
+            ((*volume).close)(volume);
+        }
+        unsafe { core::slice::from_raw_parts(at as *const u8, length as usize) }
+    }
+}
+
+/// Hito N19: on a disk with two slots, the kernel of the slot the state in sector 2 of this
+/// partition says (kernel/slots-protocol.rs), the state written back first if choosing changed it
+/// (a try spent, or the way back to the good slot); which slot (1 A, 2 B); and whose key signed it.
+/// None with no state there: the kernel helix-boot carries (a medium, or a disk installed before
+/// N19). N20: with Secure Boot on, a kernel `trust` refuses is not started: the loader goes to the
+/// good slot, and says so in the state; with no good slot to go to, it stops there.
+fn slot_kernel(boot: &Loader, image: Handle, trust: &Trust) -> Option<(&'static [u8], u64, Signer)> {
+    let partition = Partition::new(boot, image)?;
+    let mut state = partition.read_state()?;
+    let before = state;
+    let slot = state.choose();
+    if state != before {
+        partition.write_state(&state);
         if state.last == slots::last::ROLLED_BACK && before.last != slots::last::ROLLED_BACK {
             say!(
                 "helix-boot: slots: slot {} (version {}) used up its {} tries: back to slot {} by itself",
@@ -422,33 +597,32 @@ fn slot_kernel(boot: &Loader, image: Handle) -> Option<(&'static [u8], u64)> {
         state.versions[slot as usize],
         if slot != state.good { ", on trial" } else { "" }
     );
-    // Its kernel, the file the installer made in one run (its length, the state's).
-    let length = state.kernels[slot as usize].bytes;
-    let mut fs: *mut c_void = ptr::null_mut();
-    let mut volume: *mut FileHandle = ptr::null_mut();
-    let mut file: *mut FileHandle = ptr::null_mut();
-    unsafe {
-        if (bs.handle_protocol)(device, &SIMPLE_FILE_SYSTEM, &mut fs) != SUCCESS
-            || ((*(fs as *mut FileSystem)).open_volume)(fs as *mut FileSystem, &mut volume) != SUCCESS
-            || ((*volume).open)(volume, &mut file, SLOT_KERNELS[slot as usize].as_ptr(), READ_ONLY, 0) != SUCCESS
-        {
-            fail("the slot's kernel is not on the boot partition");
+    let refusal = match trust.check(partition.kernel(boot, slot, state.kernels[slot as usize].bytes)) {
+        Ok((elf, signer)) => return Some((elf, slot as u64 + 1, signer)),
+        Err(why) => why,
+    };
+    say!(
+        "helix-boot: secure boot: the kernel of slot {} (version {}) is refused: {refusal}",
+        slots::letter(slot),
+        state.versions[slot as usize]
+    );
+    if !state.refused() {
+        fail("secure boot: the good slot's kernel is refused, and there is no other to go to");
+    }
+    partition.write_state(&state);
+    let good = state.boot;
+    say!(
+        "helix-boot: slots: back to slot {} (version {}), the good one, by itself",
+        slots::letter(good),
+        state.versions[good as usize]
+    );
+    match trust.check(partition.kernel(boot, good, state.kernels[good as usize].bytes)) {
+        Ok((elf, signer)) => Some((elf, good as u64 + 1, signer)),
+        Err(why) => {
+            say!("helix-boot: secure boot: the kernel of slot {} is refused too: {why}", slots::letter(good));
+            fail("secure boot: no slot has a kernel signed by a key of the firmware's db")
         }
     }
-    let at = boot.pages(length.div_ceil(PAGE).max(1), LOADER_DATA);
-    let mut done = 0;
-    while done < length {
-        let mut n = (length - done) as usize;
-        if unsafe { ((*file).read)(file, &mut n, (at + done) as *mut u8) } != SUCCESS || n == 0 {
-            fail("the slot's kernel could not be read whole");
-        }
-        done += n as u64;
-    }
-    unsafe {
-        ((*file).close)(file);
-        ((*volume).close)(volume);
-    }
-    Some((unsafe { core::slice::from_raw_parts(at as *const u8, length as usize) }, slot as u64 + 1))
 }
 
 /// Reads every file of `\HELIX\PROGRAMS` on the partition helix-boot came from, whole, into
@@ -546,13 +720,19 @@ extern "efiapi" fn efi_main(image: Handle, system: *const SystemTable) -> Status
     // The firmware's watchdog resets the machine after 5 minutes in a boot application.
     unsafe { (bs.set_watchdog_timer)(0, 0, 0, ptr::null()) };
     say!("helix-boot: kernel of {} bytes inside", KERNEL.len());
-    // Hito N19: on a disk with two slots, the kernel of the slot the state chooses.
-    let (elf, slot) = match slot_kernel(&boot, image) {
-        Some((kernel, slot)) => {
+    // Hito N20: Secure Boot, and the keys it trusts.
+    let trust = Trust::new(&boot, system);
+    // Hito N19: on a disk with two slots, the kernel of the slot the state chooses; N20: signed.
+    let (elf, slot, signer) = match slot_kernel(&boot, image, &trust) {
+        Some((kernel, slot, signer)) => {
             say!("helix-boot: the slot's kernel, {} bytes", kernel.len());
-            (kernel, slot)
+            if trust.secure() {
+                say!("helix-boot: secure boot: the slot's kernel is signed by {}", signer.text());
+            }
+            (kernel, slot, signer)
         }
-        None => (KERNEL, 0),
+        // The kernel inside: the firmware checked it with the loader.
+        None => (KERNEL, 0, Signer::NOBODY),
     };
 
     // --- The kernel's segments (an ELF64 executable for x86_64 at fixed addresses).
@@ -693,6 +873,9 @@ extern "efiapi" fn efi_main(image: Handle, system: *const SystemTable) -> Status
         acpi: acpi_at,
         trampoline,
         slot,
+        secure: trust.secure() as u64,
+        signer: signer.name,
+        signer_len: signer.len as u64,
     };
     // The kernel's view of the stack and of this information: through PHYSICAL_OFFSET. A
     // function expects its stack 8 bytes off a 16-byte boundary (a return address on it).

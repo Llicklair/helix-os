@@ -181,6 +181,7 @@ derecho.
 | N17 | Un driver de Windows, sin tocar, como proceso aislado bajo la ley y el sistema inmune (NetKVM de `virtio-win`, con `ndiskpi`) | — |
 | N18 | **La unificación**: un programa de Linux y uno de Windows, sin modificar, a la vez, sobre un driver de Linux y uno de Windows, bajo la misma ley y el mismo sistema inmune, en el sistema sellado, y medidos frente a cada sistema original | — |
 | N19 | **Actualizar sin miedo** (el hito J de Hélix Live, en el núcleo propio): dos ranuras del sistema sellado, la versión nueva en la que no está en uso con la aprobación de la persona, y vuelta atrás sola si no arranca bien | — |
+| N20 | **Arranque verificado con las claves de la persona** (el hito K de Hélix Live, en el núcleo propio): el firmware solo arranca el cargador que firmó su clave, el cargador solo el núcleo que firmó, el núcleo solo el sistema de su sello, y una actualización solo se escribe si la firmó ella | — |
 
 Desde el 2026-11-07, a petición de Marcos, se construye primero y las tandas medidas se pasan
 juntas más adelante: drivers, servicios, una API y un servidor MCP, en
@@ -4048,6 +4049,93 @@ fallo antes de que corra el núcleo.
   en `\HELIX\PROGRAMS\KERNEL`, para que «Instalar Hélix» lo copie (`/dev/helix/kernel`).
 - **«Acerca de este equipo»** usa la forma que tenía para el hito J de Hélix Live: la versión, su
   ranura y cómo fue la última actualización, ahora de `/dev/helix/slots`.
+
+## Hito N20 · arranque verificado con las claves de la persona (propuesto el 2026-12-11, construido antes de fijarlo)
+
+El hito K de Hélix Live, en el núcleo propio. El 2026-12-11 Marcos pidió dejar de esperar a los
+arranques: construir primero e integrar y pulir después. Por eso N20 se construyó antes de que sus
+criterios quedaran fijados. Los de abajo son una propuesta, y ninguno se ha comprobado aún en una
+máquina.
+
+Con N19, cualquiera que tenga el disco en la mano puede cambiar el cargador, el núcleo de una ranura
+o el estado. `helix-update` comprueba que cada pieza es la que dice la cabecera, pero no quién
+escribió la cabecera. N20 encadena el arranque con las claves de la persona.
+
+En Hélix Live la cadena llegaba al núcleo y al `initrd`, y la raíz quedaba sin verificar hasta el
+hito L (dm-verity). Aquí llega a la raíz desde el principio: el núcleo lleva el sello del sistema
+(N11), y `fs` comprueba cada contenido del disco sellado contra él.
+
+**Diseño**:
+- **Las claves son de la persona**, las mismas que hace `os/keys.sh` para Hélix Live (openssl, RSA
+  de 3072 bits). Se hacen una vez, en la máquina que construye Hélix, fuera del repositorio.
+  - **PK, KEK y db**, de Secure Boot. La clave de db firma el cargador para el firmware, y también
+    los núcleos de las ranuras para el cargador.
+  - **`update`**, que firma las cabeceras de las actualizaciones.
+  - En el disco sellado va solo lo público: `/etc/helix/keys/update.pem` y
+    `/etc/helix/keys/db.crt`.
+- **El firmware** arranca solo el cargador firmado con una clave de su db (`sbsign`). En la prueba
+  irá OVMF con solo las claves de la persona (`virt-fw-vars`).
+- **El cargador** ve Secure Boot en la variable `SecureBoot` y lee las claves RSA de la variable
+  `db` (sus certificados X.509).
+  - Con Secure Boot activo, arranca el núcleo de una ranura solo si lleva una firma de una de esas
+    claves (`helix-sign`: la firma va detrás del ELF).
+  - Si no la lleva, no lo arranca y va a la ranura buena, como cuando una versión gasta sus
+    intentos, y lo dice en el estado (`refused`).
+  - El núcleo que lleva dentro lo cubre la firma del propio cargador.
+  - Así el cargador no tiene clave propia: confía en lo que confía el firmware.
+- **El núcleo** dice si Secure Boot estaba activo y quién firmó el núcleo: por el puerto serie y en
+  `/dev/helix/slots`. Esto lo ve también «Acerca de este equipo».
+- **Actualizaciones firmadas**: la última línea de la cabecera, `signature`, es la firma con la clave
+  de actualizaciones de todo lo que hay antes.
+  - Un sistema con `/etc/helix/keys/update.pem` en su disco sellado no acepta una actualización sin
+    esa firma, y la comprueba antes de creer nada de lo que dice.
+  - Con `db.crt`, tampoco acepta una actualización cuyo núcleo no firmó la clave de db: el cargador
+    no lo arrancaría.
+  - Un sistema hecho sin claves sigue como en N19, comprobando solo los SHA-256, y lo dice.
+- **Construir con claves**: `HELIX_KEYS=<carpeta> bash kernel/run.sh` pone las públicas en el disco
+  sellado. Además, `kernel/sign.sh` firma el cargador (`sbsign`) y el núcleo
+  (`helix-install --sign-kernel`) con db, en el contenedor de construcción, con la carpeta de las
+  claves de solo lectura.
+- **Las operaciones privadas son de openssl** (`openssl dgst -sha256 -sign`), en la máquina que
+  construye. El código de Hélix solo comprueba firmas, y comprueba también lo que acaba de firmarse
+  antes de escribirlo.
+
+En QEMU con OVMF, sin red (la propuesta):
+
+| # | Criterio |
+|---|---|
+| N20.1 | **Solo sus claves.** El firmware de la prueba tiene en PK, KEK y db solo las claves de la persona, con Secure Boot activo. Hélix arranca así, y el núcleo dice que Secure Boot estaba activo y quién firmó el núcleo que corre |
+| N20.2 | **Lo que no firmó, no arranca.** El firmware no arranca un cargador sin firmar ni uno firmado con otra clave. El cargador no arranca el núcleo de una ranura con un byte cambiado, uno firmado con otra clave ni uno sin firma: vuelve a la ranura buena y lo dice, en el puerto serie y en «Acerca de este equipo» |
+| N20.3 | **La cadena llega a la raíz.** Con Secure Boot activo, un byte cambiado en el sistema de la ranura en uso se detecta al leerlo (N11), como sin Secure Boot |
+| N20.4 | **Actualizaciones firmadas.** `helix-update` rechaza, sin escribir nada, cuatro actualizaciones: una sin firma, una firmada con otra clave, una con la cabecera cambiada después de firmarla, y una bien firmada cuyo núcleo no firmó db |
+| N20.5 | **N19, con Secure Boot.** N19.2 a N19.6 se cumplen con Secure Boot activo y actualizaciones firmadas |
+| N20.6 | **Las privadas no salen.** Ninguna clave privada está en la imagen, en las actualizaciones ni en el repositorio. Se buscan byte a byte y no aparecen |
+| N20.7 | **Lo demás, igual.** Sin `HELIX_KEYS`, el sistema se construye y arranca como antes, y los arranques de siempre siguen pasando |
+
+**Lo que N20 no cubre, y se dice**:
+- **Poner las claves en un PC de verdad**, en el modo Setup de su firmware.
+- **El arranque medido con el TPM**, y revocar o cambiar las claves (dbx).
+- **Una ranura buena cuyo núcleo se rechaza**: el cargador se para y dice por qué. Arrancar un
+  rescate entonces es el hito M de Hélix Live, que será N21.
+- **Dónde guarda la persona sus privadas**: en una carpeta de la máquina que construye, sin cifrar.
+
+**Al construirlo** (2026-12-11):
+- **`helix-sign`** (`kernel/helix-sign`) es código propio, sin nada de fuera (N1.6), sin `std` ni
+  reserva de memoria. Lo comparten el cargador y `helix-update`, y contiene:
+  - la comprobación de RSA PKCS #1 v1.5 con SHA-256, en forma de Montgomery (de 2048 a 4096 bits);
+  - lo poco de DER que hace falta (la clave de un certificado X.509 o de un `PUBLIC KEY`, y el
+    nombre común del certificado) y PEM;
+  - las listas de firmas de EFI (la variable `db`);
+  - el formato del núcleo firmado: el ELF, la firma y 16 bytes al final (`HXSIGNED`, la longitud de
+    la firma y la del ELF).
+
+  Sus pruebas, en el anfitrión, comprueban firmas que hizo openssl. Su firma de prueba, con una
+  clave que solo sirve para las pruebas, da byte a byte la misma que openssl.
+- **El núcleo firmado arranca también donde nada lo comprueba**: el cargador toma el ELF por sus
+  cabeceras de programa, y los bytes de detrás no estorban.
+- **El estado de las ranuras** tiene un valor nuevo en `last`, `REFUSED`, que escribe el cargador.
+  `/dev/helix/slots` dice `refused`, `secure` y `signer`.
+- **BootInfo** tiene tres campos más al final: `secure`, `signer` y `signer_len`.
 
 ## Mejora 13 · varios núcleos de la CPU, con un cerrojo grande (fijada el 2026-11-06, antes de escribir el código)
 

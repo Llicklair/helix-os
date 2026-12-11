@@ -216,7 +216,8 @@ def system_info():
         # Hélix's own kernel: its name and version, and the commit its disk was made from.
         said = key_values(read("/proc/helix/system"))
         version = read("/etc/helix/version").strip()
-        out.update(system="Hélix", version=version or None, kernel=said.get("kernel", "Hélix"), helix=slots())
+        out.update(system="Hélix", version=version or None, kernel=said.get("kernel", "Hélix"), helix=slots(),
+                   secure=secure_boot())
     else:
         release = dict(line.split("=", 1) for line in read("/etc/os-release").splitlines() if "=" in line)
         out.update(system=release.get("PRETTY_NAME", "").strip('"'), version=None, helix=read_json(UPDATE_STATUS))
@@ -233,7 +234,11 @@ def slots():
         return None
     release = read("/etc/helix/release").strip() or "?"
     back = said.get("rolled-back", "").split()
-    if len(back) == 2:
+    refused = said.get("refused", "").split()
+    if len(refused) == 2:
+        update = {"state": "refused", "text": f"La versión {refused[1]} no estaba firmada con tus claves: el equipo no "
+                  f"la arrancó y siguió con la {release}. No se ha perdido nada tuyo."}
+    elif len(back) == 2:
         update = {"state": "rolled-back", "text": f"La versión {back[1]} no arrancó bien en 3 intentos: el equipo "
                   f"volvió solo a la {release}. No se ha perdido nada tuyo."}
     elif said.get("good") != booted:
@@ -242,6 +247,15 @@ def slots():
     else:
         update = {"state": "good", "text": f"La versión {release} arrancó bien."}
     return {"version": release, "slot": booted, "update": update}
+
+
+def secure_boot():
+    """N20 (docs/nucleo.md): whether Secure Boot was on, and whose key signed the kernel that runs, from
+    the kernel's /dev/helix/slots (what the loader said); None if the kernel does not say."""
+    said = dict(line.split(" ", 1) for line in read("/dev/helix/slots").splitlines() if " " in line)
+    if said.get("secure") not in ("on", "off"):
+        return None
+    return {"on": said["secure"] == "on", "signer": said.get("signer")}
 
 
 SAMPLES = {}  # pid -> (CPU ticks, when): the CPU share is measured between two reads

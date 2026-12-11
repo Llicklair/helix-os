@@ -7,7 +7,8 @@
 //! keeps to the state, the two slots' kernels and the slot not in use. Here:
 //! - what happened is told at boot: which slot and version, and whether the loader went back
 //!   from a version that did not come up well (on the serial port, and in /dev/helix/slots for
-//!   «Acerca de este equipo»);
+//!   «Acerca de este equipo»); N20: and whether Secure Boot was on, and whose key signed this
+//!   kernel, or the loader refused a slot's kernel no key of the firmware's db signed;
 //! - while the slot booted is not the good one, `watch_boot` decides whether it came up well:
 //!   the login screen's tasks (helix-display, helix-session and helix-kiosk) running and the immune
 //!   system watching, for half a minute, within ten minutes. Then the slot is the good one;
@@ -47,6 +48,9 @@ const SCREEN: [&str; 3] = ["helix-display", "helix-session", "helix-kiosk"];
 
 /// The slot BootInfo said (1 A, 2 B), or 0.
 static BOOTED: AtomicU64 = AtomicU64::new(0);
+/// Hito N20: whether Secure Boot was on, and whose key signed this kernel (BootInfo's): set once,
+/// at boot, before any other thread.
+static SECURE: Global<Option<String>> = Global::new(None);
 
 /// The system disk's parts and how the kernel reaches its driver, once storage found two slots.
 #[derive(Clone)]
@@ -68,6 +72,38 @@ static TAG: AtomicU64 = AtomicU64::new(1);
 
 pub fn set_booted(slot: u64) {
     BOOTED.store(slot, Ordering::Relaxed);
+}
+
+/// Hito N20: what the loader said of Secure Boot (BootInfo): on or off, and with it on, the common
+/// name of the certificate whose key signed this kernel, empty for the loader's own.
+pub fn set_secure(on: bool, signer: &[u8]) {
+    let signer = String::from_utf8_lossy(signer).replace(['\n', '\r'], " ");
+    without_interrupts(|| unsafe { *SECURE.get() = on.then_some(signer) });
+    match (on, booted()) {
+        (false, _) => kprintln!("HELIX-KERNEL: secure boot: off: nothing checked the loader nor this kernel"),
+        (true, None) => kprintln!(
+            "HELIX-KERNEL: secure boot: on: the firmware checked the loader against its db, and this kernel inside it"
+        ),
+        (true, Some(slot)) => kprintln!(
+            "HELIX-KERNEL: secure boot: on: the firmware checked the loader against its db, and the loader the kernel of slot {}, signed by {}",
+            letter(slot),
+            secure_signer().unwrap_or_default()
+        ),
+    }
+}
+
+/// With Secure Boot on, whose key signed this kernel (empty for the loader's own); None with it off.
+pub fn secure_signer() -> Option<String> {
+    without_interrupts(|| unsafe { (*SECURE.get()).clone() })
+}
+
+/// The lines of /dev/helix/slots that say how this kernel was checked.
+fn describe_secure() -> String {
+    match secure_signer() {
+        None => String::from("secure off\n"),
+        Some(signer) if signer.is_empty() => String::from("secure on\nsigner loader\n"),
+        Some(signer) => format!("secure on\nsigner {signer}\n"),
+    }
 }
 
 /// The slot this kernel was loaded from: 0 for A, 1 for B; None from a medium.
@@ -241,7 +277,7 @@ fn cached() -> Option<State> {
 /// What the state says, a line each, for /dev/helix/slots (and «Acerca de este equipo»): as the
 /// kernel last read it.
 pub fn describe() -> String {
-    let Some(s) = cached() else { return String::from("slots none\n") };
+    let Some(s) = cached() else { return String::from("slots none\n") + &describe_secure() };
     let mut out = format!(
         "slots 2\nbooted {}\ngood {}\nboot {}\ntries {}\nversion-a {}\nversion-b {}\n",
         booted().map_or('-', letter),
@@ -254,6 +290,10 @@ pub fn describe() -> String {
     if s.last == protocol::last::ROLLED_BACK && s.from <= 1 {
         out += &format!("rolled-back {} {}\n", letter(s.from), s.versions[s.from as usize]);
     }
+    if s.last == protocol::last::REFUSED && s.from <= 1 {
+        out += &format!("refused {} {}\n", letter(s.from), s.versions[s.from as usize]);
+    }
+    out += &describe_secure();
     // For helix-update: the slot not in use, and the room it and its kernel have.
     if let (Some(slot), Some((_, sectors))) = (booted(), free_part()) {
         let other = State::other(slot);
@@ -287,6 +327,15 @@ pub fn tell() {
             s.versions[s.from as usize],
             letter(s.from),
             protocol::TRIES,
+            s.versions[slot as usize],
+            letter(slot)
+        );
+    }
+    if s.last == protocol::last::REFUSED && s.from <= 1 {
+        kprintln!(
+            "HELIX-KERNEL: slots: the kernel of version {} (slot {}) was not signed by a key of the firmware's db: the loader did not start it, and came back to version {} (slot {})",
+            s.versions[s.from as usize],
+            letter(s.from),
             s.versions[slot as usize],
             letter(slot)
         );

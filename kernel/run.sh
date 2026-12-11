@@ -142,6 +142,13 @@ git rev-parse --short HEAD > out/version 2> /dev/null || echo unknown > out/vers
 # docs/nucleo.md, N19: the release, a number that only grows (/etc/helix/release): what the slots
 # of an installed disk keep, and helix-update compares. HELIX_RELEASE=N makes another (N19's test).
 echo "${HELIX_RELEASE:-1}" > out/release
+# docs/nucleo.md, N20: with HELIX_KEYS (a folder made by os/keys.sh, outside the repository), the
+# person's public keys go on the sealed disk (/etc/helix/keys, for helix-update), and kernel/sign.sh
+# signs the loader and the kernel with db. Only the public keys are copied here.
+rm -rf out/keys
+if [ -n "${HELIX_KEYS:-}" ]; then
+  mkdir -p out/keys && cp "$HELIX_KEYS/update.pem" "$HELIX_KEYS/db.crt" out/keys/ || exit 1
+fi
 cp target/x86_64-unknown-linux-musl/release/helix-term out/
 cp target/x86_64-unknown-linux-musl/release/linux-check out/esp/HELIX/PROGRAMS/linux-check
 if [ ! -f "out/busybox/$BUSYBOX_DEB" ]; then
@@ -348,6 +355,10 @@ MSYS_NO_PATHCONV=1 docker run --rm -e BUSYBOX_DEB="$BUSYBOX_DEB" -e BUSYBOX_SHA2
   done < /out/packages/files.txt
   # Hito N8: linux-check, the same file as on the boot partition, on the disk too.
   files+=(--file /usr/bin/linux-check=/out/esp/HELIX/PROGRAMS/linux-check)
+  # docs/nucleo.md, N20: the public keys of the person, for helix-update (only with HELIX_KEYS).
+  if [ -f /out/keys/update.pem ]; then
+    files+=(--file /etc/helix/keys/update.pem=/out/keys/update.pem --file /etc/helix/keys/db.crt=/out/keys/db.crt)
+  fi
   # Hito N9: the BusyBox of N4, the same file, at /usr/bin/busybox, and /bin/sh a link to it; and
   # linux-check-wx, linux-check by another name.
   files+=(--file /usr/bin/busybox=/out/esp/HELIX/PROGRAMS/busybox --link /bin/sh=/usr/bin/busybox)
@@ -504,6 +515,10 @@ cp target/x86_64-unknown-uefi/release/helix-boot.efi out/esp/EFI/BOOT/BOOTX64.EF
 cp out/esp/EFI/BOOT/BOOTX64.EFI out/esp/HELIX/PROGRAMS/BOOTX64.EFI
 cp target/x86_64-unknown-none/release/helix-kernel out/kernel.elf
 cp out/kernel.elf out/esp/HELIX/PROGRAMS/KERNEL
+# docs/nucleo.md, N20: the loader and the kernel, signed with the person's db key.
+if [ -n "${HELIX_KEYS:-}" ]; then
+  bash sign.sh "$HELIX_KEYS" || exit 1
+fi
 echo "[kernel] kernel $(wc -c < target/x86_64-unknown-none/release/helix-kernel) bytes, loader with it inside $(wc -c < out/esp/EFI/BOOT/BOOTX64.EFI) bytes, with the seal $(cat out/disk.seal)"
 HELIX_USER_DIR="$HERE/target/user/x86_64-unknown-none/release" \
   cargo build -q --release -p helix-kernel --target x86_64-unknown-none --target-dir target/unsealed

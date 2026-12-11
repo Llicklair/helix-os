@@ -6,3 +6,4 @@ license.workspace = true
 
 [dependencies]
 helix-bootinfo = { path = "../helix-bootinfo" }
+helix-sign = { path = "../helix-sign" }

@@ -237,4 +237,24 @@ mod slots_tests {
         assert_eq!(s.choose(), 1);
         assert_eq!(s.last, last::NOTHING);
     }
+    /// N20: with Secure Boot on, a kernel no key of db signed is not started: the loader goes to the
+    /// good slot at once, without spending the tries, and says so.
+    #[test]
+    fn a_refused_kernel_goes_back_to_the_good_one() {
+        let mut s = installed();
+        s.written(1, 3, 4_100_000);
+        assert_eq!(s.choose(), 1);
+        assert!(s.refused());
+        assert_eq!((s.boot, s.good, s.tries, s.last, s.from), (0, 0, 0, last::REFUSED, 1));
+        assert_eq!(State::decode(&s.encode()), Some(s), "the state says it");
+        assert_eq!(s.choose(), 0, "from then on, the good one");
+        // The good one refused: nothing to go to.
+        let mut good = installed();
+        assert_eq!(good.choose(), 0);
+        assert!(!good.refused());
+        assert_eq!((good.boot, good.last), (0, last::NOTHING));
+        let mut none = installed();
+        none.good = NONE;
+        assert!(!none.refused());
+    }
 }

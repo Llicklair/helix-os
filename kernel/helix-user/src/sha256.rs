@@ -83,7 +83,7 @@ impl Sha256 {
             return;
         }
         for block in data.as_chunks::<64>().0 {
-            self.compress_plain(block.try_into().unwrap());
+            self.compress_plain(block);
         }
     }
 

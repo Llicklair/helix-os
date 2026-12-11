@@ -96,7 +96,18 @@ pub struct BootInfo {
     /// the slots' state (kernel/slots-protocol.rs); 0 for the kernel the loader carries (a medium,
     /// or a disk with no slots).
     pub slot: u64,
+    /// Hito N20: 1 if Secure Boot was on, so that the firmware started only a loader signed by a
+    /// key of its db, and the loader only a kernel signed by one too: its own (inside it, signed
+    /// with it) or a slot's, checked against the same keys. 0 if it was off: nothing was checked.
+    pub secure: u64,
+    /// With Secure Boot on and a slot's kernel: the common name of the certificate whose key
+    /// signed it (its first SIGNER bytes); empty for the loader's own kernel.
+    pub signer: [u8; SIGNER],
+    pub signer_len: u64,
 }
+
+/// The room BootInfo has for a signer's name.
+pub const SIGNER: usize = 64;
 
 /// One UEFI memory descriptor.
 #[repr(C)]

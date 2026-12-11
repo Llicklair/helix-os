@@ -67,6 +67,9 @@ ONLY=N18 RUNS=0 bash kernel/run.sh              # kernel/n18.sh (N18): la RTL813
 docker run --rm -v "$(pwd)/kernel/out:/o" -v "$(pwd)/kernel:/k:ro" -v "$(pwd)/lab/wine:/l:ro" helix-wine-ref bash /l/n18.sh   # N18: qué abre Wine al correr curl.exe (kernel/n18-files.txt), con inotify
 bash kernel/n19-host.sh                         # N19: tres versiones (la 3 con la pantalla rota), el disco instalado con la 1, y los arranques: actualizar a la 2, las negativas, la 3 a A y la vuelta atrás sola (N19_REUSE=1 no vuelve a construir)
 (cd kernel && cargo test -q -p helix-install)   # I1 y N19: también el estado de las ranuras (slots-protocol.rs) y helix-update (update.rs)
+bash kernel/lint.sh                             # el lazo rápido: cada crate del núcleo compilado y pasado por clippy para su target, nativo, en segundos (no arranca nada)
+(cd kernel && cargo test -q -p helix-sign)      # N20: RSA, DER, PEM, la db de EFI y el núcleo firmado, contra lo que firmó openssl
+HELIX_KEYS=~/.helix-keys bash kernel/run.sh     # N20: con las claves de la persona (os/keys.sh, fuera del repositorio): las públicas en el disco sellado, y el cargador y el núcleo firmados (kernel/sign.sh)
 bash kernel/ndiskpi/layout.sh                    # N17: rehace ndiskpi/src/layout.rs (ndis6.h sobre las cabeceras de NT de mingw-w64, con clang); python3 kernel/ndiskpi/layout.py fetch rehace ndis6.h desde la documentación de Microsoft
 ONLY=N147 RUNS=0 bash kernel/run.sh             # kernel/n147.sh (N14.7): «Instalar Hélix» desde la sesión de la persona, y el disco instalado arrancando solo (hace la imagen él mismo)
 # la cuarta tanda (docs/ampliacion.md), cada pieza con su arranque: B1, L1, U2, R2, S2, C1, I1, H1 y F1 (con T1.3)
@@ -603,6 +606,14 @@ docker run --rm --privileged --cgroupns=private -v "$(pwd -W)/lab:/lab" \
     emulada puede hacer que una versión buena vuelva atrás sola.
   - `helix-update` es `helix-install` con otro nombre (un enlace en el disco): `--update N`. Lee el
     disco N solo con la propuesta `update N` aprobada, y lo comprueba entero antes de escribir.
+  - N20, el arranque verificado: con Secure Boot activo (la variable `SecureBoot`), el cargador arranca
+    el núcleo de una ranura solo si lleva una firma de una clave RSA de la `db` del firmware
+    (`helix-sign`: ELF, firma y 16 bytes al final). Si no, va a la ranura buena (`last::REFUSED`). El
+    cargador no tiene clave propia. `helix-update` toma sus claves de `/etc/helix/keys` del disco
+    sellado; sin ellas, comprueba solo los SHA-256, como en N19. Las firmas las hace openssl (`kernel/sign.sh`,
+    `helix-install --sign-kernel`, `--make-update --sign`): el código de Hélix nunca lee una clave
+    privada. La única que hay en el repositorio es la de las pruebas (`helix-sign`, `rsa::testing`,
+    con la *feature* `test-signing`), que no es de nadie.
   - `MSG_PEEK` en un socket de red va a la pila como `PEEK`/`PEEK_FROM` y deja los bytes donde están:
     el servidor de Wine mira un byte de cada socket que se puede leer, y hasta N18 cada vistazo se
     comía uno (una descarga de `curl.exe` acababa con «~200 bytes missing»).

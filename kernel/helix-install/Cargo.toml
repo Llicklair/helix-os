@@ -9,3 +9,7 @@ license.workspace = true
 # /usr/bin/helix-install. Its formats (GPT, FAT32, helixfs, PBKDF2) are in the library, which
 # also builds and is tested on the host.
 [dependencies]
+helix-sign = { path = "../helix-sign" }
+
+[dev-dependencies]
+helix-sign = { path = "../helix-sign", features = ["test-signing"] }

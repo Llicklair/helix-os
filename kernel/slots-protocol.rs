@@ -23,6 +23,9 @@ pub mod last {
     pub const NOTHING: u8 = 0;
     /// The slot it was told to boot used up its tries: it went back to the good one.
     pub const ROLLED_BACK: u8 = 1;
+    /// Hito N20: with Secure Boot on, the kernel of the slot it was told to boot was not signed by
+    /// a key of the firmware's db: it went to the good one.
+    pub const REFUSED: u8 = 2;
 }
 
 /// A slot's kernel, in the boot partition: its first sector, its room, and its length in bytes.
@@ -118,6 +121,20 @@ impl State {
             }
         }
         self.boot
+    }
+
+    /// Hito N20: the loader, with Secure Boot on, refused the kernel of the slot `choose` gave (not
+    /// signed by a key of the firmware's db): it goes to the good one, as when the tries run out,
+    /// and says so in `last`. False if there is no other good slot to go to.
+    pub fn refused(&mut self) -> bool {
+        if self.good == NONE || self.boot == self.good {
+            return false;
+        }
+        self.last = last::REFUSED;
+        self.from = self.boot;
+        self.boot = self.good;
+        self.tries = 0;
+        true
     }
 
     /// The kernel, once the system came up well on `slot`: it is the good one, and the one booted.
